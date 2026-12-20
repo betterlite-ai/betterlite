@@ -1,0 +1,64 @@
+name: ui-users-defaults-null-and-object-teams
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-defaults-null-and-object-teams, STORE_MODEL_IN_DB: "true"}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: operator, user_email: staff@example.org}]
+    keys: [{token: sk-operator, user_id: operator, role: proxy_admin}]
+    teams: [{team_id: core, team_alias: Core}]
+    scim: {teams: [{team_id: core, members_with_roles: []}]}
+steps:
+  - request: &defaults {method: GET, path: /get/internal_user_settings, headers: &admin {authorization: Bearer sk-operator, content-type: application/json}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PATCH
+      path: /update/internal_user_settings
+      headers: *admin
+      body:
+        user_role: internal_user
+        max_budget: 12.5
+        budget_duration: 7d
+        models: [gpt-4o]
+        teams: [{team_id: core, max_budget_in_team: 2.5, user_role: user}]
+    captures: [{name: saved, source: {body: {pointer: /settings/teams/0/team_id}}}]
+    compare: *json
+  - request: *defaults
+    captures:
+      - {name: role, source: {body: {pointer: /values/user_role}}}
+      - {name: duration, source: {body: {pointer: /values/budget_duration}}}
+      - {name: model, source: {body: {pointer: /values/models/0}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        {pointer: /values/teams/0/max_budget_in_team, reference: 2.5, rust: 2.5, why: Reload the saved membership,
+          link: &values "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L868"},
+        {pointer: /values/max_budget, reference: 12.5, rust: 12.5, why: The user budget is separate, link: *values}]}
+  - request: {method: POST, path: /user/new, headers: *admin,
+      body: {user_id: inherited, user_email: inherited@example.org, user_role: internal_user, send_invite_email: false, auto_create_key: false}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [{pointer: /teams, reference: [core], rust: [core], why: Missing teams inherits the saved membership,
+        link: &enroll "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L601"}]}
+  - request: {method: POST, path: /user/new, headers: *admin,
+      body: {user_id: explicit, user_email: explicit@example.org, user_role: internal_user, teams: [], send_invite_email: false, auto_create_key: false}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [{pointer: /teams, reference: [], rust: [], why: Explicit empty teams overrides the saved membership,
+        link: *enroll}]}
+  - request: {method: GET, path: "/v2/user/info?user_id=inherited", headers: *admin, body: null}
+    captures: [{name: enrolled, source: {body: {pointer: /teams/0}}}]
+    compare: &detail {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: &clock Independent database clocks}, {pointer: /updated_at, why: *clock},
+      {pointer: /budget_reset_at, why: Relative to the creation time}]}
+  - request: {method: GET, path: "/v2/user/info?user_id=explicit", headers: *admin, body: null}
+    compare: *detail
+  - request: {method: PATCH, path: /update/internal_user_settings, headers: *admin,
+      body: {user_role: null, max_budget: null, budget_duration: null, models: null, teams: null}}
+    compare: *json
+  - request: *defaults
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        {pointer: /values/teams, reference: null, rust: null, why: Clearing defaults removes the team, link: *values},
+        {pointer: /values/user_role, reference: internal_user_viewer, rust: internal_user_viewer,
+          why: Null settings are dropped before reapplying the schema defaults,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5609"}]}
