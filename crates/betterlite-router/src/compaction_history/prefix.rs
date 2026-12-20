@@ -71,13 +71,8 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
                     known_count: fields.len(),
                 }))?;
             }
-            let output_text =
-                matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "output_text");
             for (name, item) in fields {
-                let annotations = name == "annotations"
-                    && !output_text
-                    && matches!(item, Json::Object(_) | Json::List(_));
-                let mapped = in_map || annotations || MAP_FIELDS.contains(&name.as_str());
+                let mapped = in_map || MAP_FIELDS.contains(&name.as_str());
                 check_nested_limits(item, limits, mapped)?;
             }
             Ok(())
@@ -86,12 +81,31 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
     }
 }
 
+fn check_mcp_annotations(item: &Json, limits: ApiLimits) -> Result<(), ApiLimitError> {
+    let Json::Object(fields) = item else {
+        return Ok(());
+    };
+    let listing = matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "mcp_list_tools");
+    let Some(Json::List(tools)) = fields.get("tools").filter(|_| listing) else {
+        return Ok(());
+    };
+    for tool in tools {
+        if let Json::Object(tool_fields) = tool
+            && let Some(annotations) = tool_fields.get("annotations")
+        {
+            check_nested_limits(annotations, limits, true)?;
+        }
+    }
+    Ok(())
+}
+
 fn check_items_limits(items: &[Json], limits: ApiLimits) -> Result<(), ApiLimitError> {
     limits.check(ApiBoundariesInput::Items(ItemsBoundary {
         known_count: items.len(),
     }))?;
     for item in items {
         check_nested_limits(item, limits, false)?;
+        check_mcp_annotations(item, limits)?;
     }
     Ok(())
 }

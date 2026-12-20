@@ -568,6 +568,18 @@ fn prefix_limit_counts_maps_inside_mcp_tool_annotation_lists() {
 }
 
 #[test]
+fn prefix_limit_counts_mcp_annotations_when_the_tool_has_an_output_text_type() {
+    assert_map_limit(
+        r#"[{"type":"mcp_list_tools","id":"mcp_ann","server_label":"srv","tools":[{"type":"output_text","name":"tool","input_schema":{},"annotations":[{"A":1}]}]}]"#,
+        r#"[{"type":"mcp_list_tools","id":"mcp_ann","server_label":"srv","tools":[{"type":"output_text","name":"tool","input_schema":{},"annotations":[{"A":1,"B":2}]}]}]"#,
+    );
+    assert_map_limit(
+        r#"[{"type":"mcp_list_tools","id":"mcp_ann","server_label":"srv","tools":[{"type":"output_text","name":"tool","input_schema":{},"annotations":{"A":1}}]}]"#,
+        r#"[{"type":"mcp_list_tools","id":"mcp_ann","server_label":"srv","tools":[{"type":"output_text","name":"tool","input_schema":{},"annotations":{"A":1,"B":2}}]}]"#,
+    );
+}
+
+#[test]
 fn prefix_limit_leaves_output_text_annotation_records_unbounded() {
     let prefix = prefix_with_max_items(1);
     let request: Json = serde_json::from_str("{}").unwrap();
