@@ -56,14 +56,14 @@ enum Role {
     Guardrail,
 }
 
-// a listed callback whose every fact a case sets; no override of covers_full_request or as_live, so those keep their defaults
+// a listed callback whose every fact a case sets; switched answers scan_raw_request and covers_full_request, and as_live keeps its default
 struct FakeCallback {
     name: &'static str,
     role: Role,
     overrides: HookOverrides,
     native: bool,
     base: Option<Arc<GuardrailBase>>,
-    scan_raw: bool,
+    switched: bool,
     skip: GuardrailSkipFlags,
 }
 
@@ -75,7 +75,7 @@ impl FakeCallback {
             overrides: HookOverrides::default(),
             native: false,
             base,
-            scan_raw: false,
+            switched: false,
             skip: GuardrailSkipFlags::default(),
         }
     }
@@ -126,7 +126,7 @@ impl GuardrailCallback for FakeCallback {
         false
     }
     fn scan_raw_request(&self) -> bool {
-        self.scan_raw
+        self.switched
     }
     fn use_native_during_call_hook(&self) -> bool {
         false
@@ -150,6 +150,9 @@ impl GuardrailCallback for FakeCallback {
     }
     fn base(&self) -> Option<Arc<GuardrailBase>> {
         self.base.as_ref().map(Arc::clone)
+    }
+    fn covers_full_request(&self) -> bool {
+        self.switched
     }
 }
 
@@ -281,7 +284,7 @@ async fn hook_ports_lookup_takes_the_first_listed_name() {
 
 #[rstest]
 #[case::plain(false)]
-#[case::scans_raw_and_records(true)]
+#[case::switched(true)]
 #[tokio::test]
 async fn hook_ports_listed_guardrail_reads_its_callback_s_facts(#[case] switched: bool) {
     let outputs = loaded().await;
@@ -294,7 +297,7 @@ async fn hook_ports_listed_guardrail_reads_its_callback_s_facts(#[case] switched
         scan_only_tool_results: None,
     };
     let mut fake = FakeCallback::named("fake", Some(Arc::new(base)));
-    fake.scan_raw = switched;
+    fake.switched = switched;
     fake.skip = skip;
     register(&outputs.proxy_logging, fake);
     callbacks(&outputs.proxy_logging).await;
@@ -302,8 +305,8 @@ async fn hook_ports_listed_guardrail_reads_its_callback_s_facts(#[case] switched
     assert_eq!(found.guardrail_name(), Some("fake"));
     assert_eq!(found.scan_raw_request(), switched);
     assert_eq!(found.records_own_information(), switched);
+    assert_eq!(found.messages_cover_full_request(), switched);
     assert_eq!(found.skip_flags(), skip);
-    assert!(!found.messages_cover_full_request());
     assert!(found.live_callback().is_none());
 }
 
