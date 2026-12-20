@@ -1,14 +1,15 @@
 import asyncio
-from typing import Protocol
 from unittest.mock import patch
 
 from litellm.router import Router
 from litellm.router_strategy.quality_router.quality_router import QualityRouter
 from litellm.types.router import PreRoutingHookResponse as Response
+from litellm.types.router import PreRoutingStrategy
 from pydantic import JsonValue
 from typing_extensions import override
 
 from probes.protocol import Operation, Strict
+
 # pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
 
 
@@ -24,12 +25,8 @@ class Output(Strict):
     attempts: list[dict[str, object]]
 
 
-class Hook(Protocol):
-    async def async_pre_routing_hook(self, model: str, kwargs: dict[str, object], /) -> Response | None: ...
-
-
 class ProbeRouter(Router):
-    async def observe(self, hook: Hook, call: Call, keys: list[str]) -> dict[str, object]:
+    async def observe(self, hook: PreRoutingStrategy, call: Call, keys: list[str]) -> dict[str, object]:
         if call.delete is not None:
             _ = self.delete_deployment(call.delete)
         kwargs: dict[str, object] = dict(call.kwargs)

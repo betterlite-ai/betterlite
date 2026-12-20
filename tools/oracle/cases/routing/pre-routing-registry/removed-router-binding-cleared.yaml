@@ -7,8 +7,14 @@ probes:
       pre_routing_registry:
         model_list:
           - model_name: smart
-            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}}
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}, "tags": ["first"]}
             model_info: {"id": "tier"}
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "remaining"}, "tags": ["remaining"]}
+            model_info: {"id": "remaining"}
+          - model_name: smart
+            litellm_params: {"model": "openai/gpt-4o", "api_key": "sk-test"}
+            model_info: {"id": "plain"}
           - model_name: other
             litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "fallback"}}
             model_info: {"id": "fallback"}
@@ -17,7 +23,7 @@ probes:
           - model: smart
             kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01"}}, "fallback_depth": 0}
           - model: other
-            kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01", "X-Claude-Code-Agent-ID": "worker"}}, "fallback_depth": 0}
+            kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01", "X-Claude-Code-Agent-ID": "worker"}}, "enable_tag_filtering": true}
             delete: "tier"
           - model: other
             kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01", "X-Claude-Code-Agent-ID": "worker"}}, "fallback_depth": 0}

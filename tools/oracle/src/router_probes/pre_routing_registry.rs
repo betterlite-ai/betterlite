@@ -29,7 +29,10 @@ struct Call {
     delete: Option<String>,
 }
 pub type Output = BTreeMap<String, Vec<JsonMap>>;
-fn invalid<T: Display>(error: T) -> Error {
+fn invalid<T>(error: T) -> Error
+where
+    T: Display,
+{
     Error::InvalidRequest {
         message: error.to_string(),
     }
