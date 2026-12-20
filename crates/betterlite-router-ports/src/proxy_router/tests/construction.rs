@@ -693,3 +693,65 @@ fn from_resolved_strips_implicit_ids_and_drops_out_of_bounds_deployments() {
     );
     assert_eq!(parts.entries[3].model_name, "extra");
 }
+
+#[test]
+fn from_resolved_keeps_implicit_ids_unless_attribution_applies_to_ptu_deployment() {
+    let config = config_from(
+        "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n",
+    );
+    let lookup = SecretLookup::environment_only();
+    let enabled_entries = vec![
+        entry(
+            "plain",
+            params("openai/gpt-4o"),
+            JsonObject::from_iter([("id".to_owned(), Json::Text("plain-implicit".to_owned()))]),
+        ),
+        entry(
+            "ptu",
+            params("openai/gpt-4o"),
+            JsonObject::from_iter([
+                ("id".to_owned(), Json::Text("ptu-implicit".to_owned())),
+                ("ptu_count".to_owned(), Json::Number(Number::from(10_u32))),
+            ]),
+        ),
+    ];
+    let enabled = RouterParts::from_resolved(
+        &config,
+        false,
+        &lookup,
+        enabled_entries,
+        &environment_flag("true"),
+    );
+    assert!(enabled.construction.ptu_cost_attribution);
+    assert_eq!(
+        enabled.entries[0].model_info.get("id"),
+        Some(&Json::Text("plain-implicit".to_owned()))
+    );
+    assert!(!enabled.entries[1].model_info.contains_key("id"));
+    let disabled_entries = vec![
+        entry(
+            "plain",
+            params("openai/gpt-4o"),
+            JsonObject::from_iter([("id".to_owned(), Json::Text("plain-implicit".to_owned()))]),
+        ),
+        entry(
+            "ptu",
+            params("openai/gpt-4o"),
+            JsonObject::from_iter([
+                ("id".to_owned(), Json::Text("ptu-implicit".to_owned())),
+                ("ptu_count".to_owned(), Json::Number(Number::from(10_u32))),
+            ]),
+        ),
+    ];
+    let disabled =
+        RouterParts::from_resolved(&config, false, &lookup, disabled_entries, &BTreeMap::new());
+    assert!(!disabled.construction.ptu_cost_attribution);
+    assert_eq!(
+        disabled.entries[0].model_info.get("id"),
+        Some(&Json::Text("plain-implicit".to_owned()))
+    );
+    assert_eq!(
+        disabled.entries[1].model_info.get("id"),
+        Some(&Json::Text("ptu-implicit".to_owned()))
+    );
+}
