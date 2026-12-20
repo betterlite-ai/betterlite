@@ -174,20 +174,17 @@ impl RoutingAdapter {
         let router = self.source.current()?;
         let (spec, checks) = self.pre_call_parts(deployment)?;
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
         let pre_call = PreCallChecks {
             deployment: &spec,
             checks: &checks,
         };
         let model = text(&deployment.litellm_params, "model").unwrap_or_default();
-        pre_call
-            .run_async(
-                self.config.cooldown.as_ref(),
-                &queries.lookup,
-                self.config.cooldown_time,
-            )
-            .await
-            .map_err(|error| pre_call_error(error, model))
+        let checked = pre_call.run_async(
+            self.config.cooldown.as_ref(),
+            &router.catalog_queries(&snapshot).lookup,
+            self.config.cooldown_time,
+        );
+        checked.await.map_err(|error| pre_call_error(error, model))
     }
 
     fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {

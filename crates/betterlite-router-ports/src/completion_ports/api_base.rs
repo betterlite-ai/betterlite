@@ -61,7 +61,8 @@ fn api_base_params(params: &IndexMap<String, Json>) -> ApiBaseParams {
     }
 }
 
-struct VertexHooks;
+// The get_api_base hooks the gateway shares: no login-free base, and vertex claude urls from get_vertex_base_url
+pub struct VertexHooks;
 
 impl ApiBaseHooks for VertexHooks {
     // litellm reads the login-free base from the provider's auth file, which is not a runtime input
