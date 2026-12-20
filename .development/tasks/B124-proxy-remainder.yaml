@@ -87,6 +87,8 @@ description: >-
   allow roughly 180 implementation lines, 300 native tests and 250 HTTP fixture lines.
 scope:
   paths:
+    - "crates/betterlite-server/src/state/auth_admission.rs"
+    - "crates/betterlite-server/src/app/edge.rs"
     - crates/betterlite-server/src/app/edge/route_directory.rs
     - crates/betterlite-server/src/app/edge/route_directory/**
     - crates/betterlite-server/Cargo.toml
