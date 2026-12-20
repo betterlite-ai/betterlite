@@ -1,0 +1,39 @@
+name: prompts-versions-admin
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {prompt_id: history, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Hello}}
+    compare: &stored
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Independent database clocks}
+        - {pointer: /updated_at, why: Independent database clocks}
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {prompt_id: history, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Second}}
+    compare: *stored
+  - request:
+      method: GET
+      path: /prompts/history/versions
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: Independent database clocks}
+        - {pointer: /prompts/0/updated_at, why: Independent database clocks}
+        - {pointer: /prompts/1/created_at, why: Independent database clocks}
+        - {pointer: /prompts/1/updated_at, why: Independent database clocks}

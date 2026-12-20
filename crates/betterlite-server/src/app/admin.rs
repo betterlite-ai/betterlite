@@ -19,9 +19,9 @@ use crate::state::ServerState;
 use self::usage_chat::mount_usage_chat;
 
 #[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    debugging::mount(router, state)
+pub fn mount(mut router: Router, state: &Arc<ServerState>) -> Router {
+    router = debugging::mount(router, state);
+    prompts::mount_prompts(router, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
