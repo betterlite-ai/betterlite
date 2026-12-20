@@ -4,7 +4,6 @@ use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
-
 use rstest::rstest;
 
 use super::{

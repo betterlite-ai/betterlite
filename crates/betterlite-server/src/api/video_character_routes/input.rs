@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header::CONTENT_TYPE, request::Parts};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::request_body::Settings;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::{request_body::Settings, settings::JsonValue};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput, form_body};
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
@@ -90,7 +89,7 @@ fn hint(parts: &Parts) -> Option<String> {
         .or_else(|| provider_from_query(parts.uri.query()).filter(|value| !value.is_empty()))
 }
 
-fn invalid(missing: &[&str]) -> Rejection {
+fn invalid(missing: &[&str]) -> Response {
     let detail: Vec<_> = missing
         .iter()
         .map(|name| ValidationIssue {
@@ -100,7 +99,7 @@ fn invalid(missing: &[&str]) -> Rejection {
         })
         .collect();
     let body = Json(BTreeMap::from([("detail", detail)]));
-    Box::new((StatusCode::UNPROCESSABLE_ENTITY, body).into_response())
+    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
 }
 
 fn required(form: FormParts) -> Result<(Object, UploadFile), Rejection> {
@@ -118,11 +117,11 @@ fn required(form: FormParts) -> Result<(Object, UploadFile), Rejection> {
             }
         }
     }
-    let upload = match (video, !fields.contains_key("name")) {
-        (Some(file), false) => file,
-        (None, true) => return Err(invalid(&["video", "name"])),
-        (None, false) => return Err(invalid(&["video"])),
-        (Some(_), true) => return Err(invalid(&["name"])),
+    let upload = match (video, fields.contains_key("name")) {
+        (Some(file), true) => file,
+        (None, false) => return Err(Box::new(invalid(&["video", "name"]))),
+        (None, true) => return Err(Box::new(invalid(&["video"]))),
+        (Some(_), false) => return Err(Box::new(invalid(&["name"]))),
     };
     let data = form_body(&fields).map_err(|error| Box::new(body_failure(&error)))?;
     Ok((data.into_iter().collect(), upload))
@@ -145,9 +144,9 @@ fn create_fields(parts: &Parts, data: &mut Object) -> Result<Option<Encoding>, I
     };
     data.insert(PROVIDER.to_owned(), JsonValue::from(provider.clone()));
     Ok(target.map(|_name| Encoding {
-        use_hidden: true,
         provider,
         model: text(data, "model").map(str::to_owned),
+        use_hidden: true,
     }))
 }
 
@@ -171,13 +170,13 @@ pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Rejection> {
     let encoding = create_fields(parts, &mut data)
         .map_err(|error| Box::new(detail_response(400, &error.to_string())))?;
     Ok(Input {
-        data,
         route_type: RouteType::VideoCreateCharacter,
+        data,
         video: Some(VideoUpload {
             field: "video".to_owned(),
             filename: file.filename,
-            bytes: file.content,
             content_type: file.content_type,
+            bytes: file.content,
         }),
         encoding,
     })
@@ -221,20 +220,17 @@ pub(super) fn get(
     resolver: Option<&dyn Resolver>,
 ) -> Result<Input, Rejection> {
     let decoded = decode_character_id(id);
-    let raw = match decoded.character_id.as_str() {
-        "" => id,
-        value => value,
+    let raw = decoded.character_id.as_str();
+    let character_id = if raw.is_empty() { id } else { raw };
+    let from_id = decoded.custom_llm_provider.filter(|name| !name.is_empty());
+    let provider = match hint(parts) {
+        Some(value) => value,
+        None => body_provider(settings, parts, bytes)?
+            .or_else(|| from_id.clone())
+            .unwrap_or_else(|| "openai".to_owned()),
     };
-    let from_id = decoded.custom_llm_provider.filter(|id| !id.is_empty());
-    let supplied = match hint(parts) {
-        Some(value) => Some(value),
-        None => body_provider(settings, parts, bytes)?,
-    };
-    let provider = supplied
-        .or_else(|| from_id.clone())
-        .unwrap_or_else(|| "openai".to_owned());
     let mut data = Object::new();
-    data.insert("character_id".to_owned(), JsonValue::from(raw));
+    data.insert("character_id".to_owned(), JsonValue::from(character_id));
     data.insert(PROVIDER.to_owned(), JsonValue::from(provider.clone()));
     let model = decoded
         .model_id
@@ -245,13 +241,13 @@ pub(super) fn get(
         data.insert("model".to_owned(), JsonValue::from(name));
     }
     let encoding = id.starts_with("character_").then(|| Encoding {
-        use_hidden: false,
         provider: from_id.unwrap_or(provider),
         model: decoded.model_id,
+        use_hidden: false,
     });
     Ok(Input {
-        data,
         route_type: RouteType::VideoGetCharacter,
+        data,
         video: None,
         encoding,
     })

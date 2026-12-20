@@ -356,6 +356,18 @@ fn get_id_decoding() {
     assert!(bad.encoding.is_some());
 }
 
+#[test]
+fn empty_decoded_id() {
+    let parts = Request::get(GET).body(()).unwrap().into_parts().0;
+    let id = concat!(
+        "character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmF6dXJl",
+        "O21vZGVsX2lkOmRlcDE7Y2hhcmFjdGVyX2lkOg=="
+    );
+    let lookup = input::get(&Settings::default(), &parts, &[], id, None).unwrap();
+    assert_eq!(lookup.data.get("character_id"), Some(&JsonValue::from(id)));
+    assert_eq!(lookup.data.get(PROVIDER), Some(&JsonValue::from("azure")));
+}
+
 #[rstest]
 #[case::header("azure", "vertex_ai", "anthropic", "azure")]
 #[case::query("", "vertex_ai", "anthropic", "vertex_ai")]
