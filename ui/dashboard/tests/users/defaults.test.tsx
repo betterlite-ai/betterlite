@@ -2,7 +2,7 @@ import { DefaultUserSettingsForm } from "@/app/(dashboard)/users/_components/def
 import { getPossibleUserRoles } from "@/components/networking";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { renderWithProviders, screen, waitFor } from "../test-utils";
+import { renderWithProviders, screen } from "../test-utils";
 import { get, headers, recordRequests, roles, token } from "./transport";
 
 vi.mock("@/components/ModelSelect/ModelSelect", () => ({ ModelSelect: () => null, MODEL_SENTINEL_OPTIONS: [] }));
@@ -29,7 +29,10 @@ it.each([
   let saved = false;
   const calls = recordRequests(({ path }) => {
     if (path === "/user/available_roles") return Response.json(roles);
-    if (path === read) return Response.json({ values: saved ? after : before, field_schema: {} });
+    if (path === read) {
+      const reloaded = { ...after, user_role: after.user_role ?? "internal_user_viewer" };
+      return Response.json({ values: saved ? reloaded : before, field_schema: {} });
+    }
     saved = true;
     return Response.json({ status: "success", settings: after });
   });
@@ -48,9 +51,10 @@ it.each([
     expect(screen.getByText("core · $2.5 max budget · user")).toBeInTheDocument();
     expect(screen.getByText("ops · admin")).toBeInTheDocument();
   } else {
-    expect(await screen.findByText("None")).toBeInTheDocument();
+    expect(await screen.findByText("Observer")).toBeInTheDocument();
+    expect(screen.getByText("None")).toBeInTheDocument();
     expect(screen.getByText("No reset")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByText("Not set")).toHaveLength(3));
+    expect(screen.getAllByText("Not set")).toHaveLength(2);
   }
   const settings = { ...get(read), headers: { authorization: headers.authorization } };
   expect(calls).toEqual([

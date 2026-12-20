@@ -156,3 +156,34 @@ it("uploads CSV rows in order and continues after duplicate and invitation error
     post(invite, { user_id: "cam" }),
   ]);
 });
+
+it.each([true, false])("checks CSV identities before displaying an SSO link, valid first row=%s", async (valid) => {
+  const user = userEvent.setup();
+  const completed = vi.fn();
+  const responses = valid ? [Response.json({ user_id: "ann" })] : [];
+  const calls = recordRequests(({ path }) => {
+    if (path === "/sso/get/ui_settings") return Response.json({ SSO_ENABLED: true });
+    return responses.shift() ?? Response.json({ data: { user_id: "nested-only" }, key: "", error: "No identity" });
+  });
+  renderWithProviders(
+    <BulkCreateUsersButton accessToken={token} teams={[team]} possibleUIRoles={roles} onUsersCreated={completed} />,
+  );
+  await user.click(screen.getByText("+ Bulk Invite Users"));
+  const file = new File(
+    ["user_email,user_role\nann@example.org,internal_user\nben@example.org,internal_user"],
+    "users.csv",
+    {
+      type: "text/csv",
+    },
+  );
+  fireEvent.change(screen.getByLabelText(/drag and drop your csv file here/i), { target: { files: [file] } });
+  await user.click((await screen.findAllByRole("button", { name: "Create 2 Users" }))[0]);
+  expect(await screen.findByText(valid ? "1 Failed" : "2 Failed")).toBeInTheDocument();
+  expect(screen.getAllByText(/No identity/)).toHaveLength(valid ? 1 : 2);
+  expect(completed).toHaveBeenCalledTimes(valid ? 1 : 0);
+  if (valid) expect(screen.getByText(window.location.origin + "/ui")).toBeInTheDocument();
+  expect(calls.filter(({ method }) => method === "POST")).toEqual([
+    post(create, base),
+    post(create, { ...base, user_email: "ben@example.org" }),
+  ]);
+});

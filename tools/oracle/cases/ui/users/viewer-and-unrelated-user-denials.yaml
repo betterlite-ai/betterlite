@@ -57,8 +57,10 @@ steps:
   - request: {method: POST, path: /team/bulk_member_add, headers: *other, body: *team}
     compare: *denial
   - request: {method: POST, path: /invitation/new, headers: *viewer, body: &invite {user_id: ann}}
+    captures: [{name: refusedViewerInvite, source: {body: {pointer: /error/code}}}]
     compare: *denial
   - request: {method: POST, path: /invitation/new, headers: *other, body: *invite}
+    captures: [{name: refusedOtherInvite, source: {body: {pointer: /error/code}}}]
     compare: *denial
   - request: {method: POST, path: /user/delete, headers: *viewer, body: &remove {user_ids: [ann]}}
     compare: *denial

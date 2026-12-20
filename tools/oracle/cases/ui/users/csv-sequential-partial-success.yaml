@@ -42,11 +42,20 @@ steps:
     captures: [{name: last-link, source: {body: {pointer: /id}}, secret: true}]
     compare: *invitation
   - request: {method: GET, path: "/invitation/info?invitation_id={{capture:first-link:query}}", headers: *admin, body: null}
+    captures: [{name: invited-first, source: {body: {pointer: /user_id}}}]
     compare: *invitation
   - request: {method: GET, path: "/invitation/info?invitation_id={{capture:last-link:query}}", headers: *admin, body: null}
+    captures: [{name: invited-last, source: {body: {pointer: /user_id}}}]
     compare: *invitation
-  - request: {method: GET, path: "/v2/user/info?user_id={{capture:first:query}}", headers: *admin, body: null}
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:invited-first:query}}", headers: *admin, body: null}
     captures: [{name: duration, source: {body: {pointer: /budget_duration}}}]
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /user_id, why: *identity}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock},
-      {pointer: /budget_reset_at, why: The first reset is relative to creation}]}
+      {pointer: /budget_reset_at, why: The first reset is relative to creation}],
+      expected_difference: [{pointer: /user_email, reference: ann@example.org, rust: ann@example.org,
+        why: The first link belongs to the first row, link: &user "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1146"}]}
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:invited-last:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /user_id, why: *identity}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /user_email, reference: cam@example.org, rust: cam@example.org,
+        why: The last link belongs to the row after the duplicate, link: *user}]}

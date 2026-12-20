@@ -51,14 +51,28 @@ it("loads the initial page, resets the selected user's password and removes the 
   ]);
 });
 
-it("shows viewer rows without invitation, bulk or settings controls", async () => {
-  const calls = recordRequests(({ path }) => Response.json(path === first ? page : { data: [] }));
+it("pages viewer rows without invitation, bulk or settings controls", async () => {
+  const user = userEvent.setup();
+  const second = "/user/list?page=2&page_size=25&sort_by=created_at&sort_order=desc";
+  const nextRow = { ...row, user_id: "ben", user_email: "ben@example.org", key_count: 0 };
+  const calls = recordRequests(({ path }) => {
+    if (path === first) return Response.json({ ...page, total: 26, total_pages: 2 });
+    if (path === second) return Response.json({ ...page, page: 2, total: 26, total_pages: 2, users: [nextRow] });
+    return Response.json({ data: [] });
+  });
   renderWithProviders(<ViewUserDashboard {...dashboard} userRole="Admin Viewer" />);
   expect(await screen.findByText(member.user_email)).toBeInTheDocument();
+  expect(screen.getByText("Annie")).toBeInTheDocument();
+  expect(screen.getByText("sso-ann")).toBeInTheDocument();
+  expect(screen.getByText("2 Keys")).toBeInTheDocument();
   expect(screen.queryByTestId("toggle-user-selection")).not.toBeInTheDocument();
   expect(screen.queryByText(/Invite User/)).not.toBeInTheDocument();
   expect(screen.queryByText("Default User Settings")).not.toBeInTheDocument();
-  expect(calls).toContainEqual(get(first));
+  await user.click(screen.getByRole("button", { name: "Go to next page" }));
+  expect(await screen.findByText(nextRow.user_email)).toBeInTheDocument();
+  expect(screen.getByText("No Keys")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Go to next page" })).toBeDisabled();
+  expect(calls.filter(({ path }) => path.startsWith("/user/list"))).toEqual([get(first), get(second)]);
 });
 
 it("serializes the combined filters once, escapes reserved characters and omits empty filters", async () => {
@@ -111,12 +125,22 @@ it("sorts and deduplicates lookup ids and excludes missing email addresses", asy
   expect(calls).toEqual([get("/user/list?user_ids=ann%2Cben&page=1&page_size=2")]);
 });
 
-it("caps both the sorted id list and the requested page size at 100", async () => {
+it.each([100, 101])("caps both the sorted id list and page size at 100 with %i IDs", async (count) => {
   const ids = Array.from({ length: 100 }, (_, i) => String(i + 100));
   const calls = recordRequests(() => Response.json({ ...page, users: [] }));
-  const { result } = renderHook(() => useUserEmailLookup(["200", ...ids]), { wrapper });
+  const input = Array.from({ length: count }, (_, i) => String(99 + count - i));
+  const { result } = renderHook(() => useUserEmailLookup(input), { wrapper });
   await waitFor(() => expect(result.current.data).toEqual({}));
   expect(calls).toEqual([get(`/user/list?user_ids=${ids.join("%2C")}&page=1&page_size=100`)]);
+});
+
+it("does not turn blank lookups into unfiltered list requests", () => {
+  const calls = recordRequests(() => Response.json(page));
+  const emails = renderHook(() => useUserEmailLookup(["", ""]), { wrapper });
+  const single = renderHook(() => useUserLookup(null), { wrapper });
+  expect(emails.result.current.fetchStatus).toBe("idle");
+  expect(single.result.current.fetchStatus).toBe("idle");
+  expect(calls).toEqual([]);
 });
 
 it.each(["ann", "an"])("requires an exact single-user lookup match for %s", async (id) => {
