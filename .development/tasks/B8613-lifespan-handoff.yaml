@@ -191,6 +191,12 @@ scope:
     - crates/betterlite-server/src/server/shared_state.rs
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
+    - crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs
+    - crates/betterlite-server/src/server/inputs/memory.rs
+    - crates/betterlite-guardrails/src/third_party_hooks_a/tests/lakera_tests.rs
+    - tools/oracle/src/helpers/guardrails/b3683.rs
+    - tools/oracle/src/helpers/guardrails/b9451/lakera.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7008-L7018
