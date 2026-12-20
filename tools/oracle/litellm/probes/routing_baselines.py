@@ -180,15 +180,16 @@ def build_router(operation: RoutingBaselines) -> Router:
     litellm.model_cost = dict(operation.catalog)
     entries: list[dict[str, object]] = []
     for deployment in operation.deployments:
-        params: dict[str, object] = {"model": deployment.model}
-        for name, value in (
+        optional = (
             ("api_key", deployment.api_key),
             ("api_base", deployment.api_base),
             ("custom_llm_provider", deployment.custom_llm_provider),
             ("base_model", deployment.base_model),
-        ):
-            if value is not None:
-                params[name] = value
+        )
+        params: dict[str, object] = {
+            "model": deployment.model,
+            **{name: value for name, value in optional if value is not None},
+        }
         info: dict[str, object] = {}
         if deployment.id is not None:
             info["id"] = deployment.id

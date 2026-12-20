@@ -487,7 +487,7 @@ async fn init_callbacks_registers_the_database_hook_with_a_database() {
     assert_eq!(listed.len(), 9);
     assert_eq!(
         listed.last().map(|callback| callback.class_name()),
-        Some("AutoRouterBaselineCache")
+        Some("autorouter_baseline_cache")
     );
 }
 
