@@ -96,6 +96,7 @@ scope:
     - crates/betterlite-server/src/routes/user_management/mailer.rs
     - crates/betterlite-server/src/state/audit_sink.rs
     - docs/deviations/B055.yaml
+    - tools/oracle/src/helpers/server/key_policy_fields.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1940-L1954
