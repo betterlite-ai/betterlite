@@ -8,10 +8,10 @@ use betterlite_core::api::responses_tool_namespaces::responses_tools::responses_
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{ChatMessage, Tool};
 
+use self::validation::validate_input_items;
 use super::blocks::field_text;
 use super::compactor::ResponsesPrefix;
 use super::error::{CompactionError, CompactionSource, ErrorKind};
-use super::validation::validate_input_items;
 
 pub struct CachedPrefix {
     pub cache: Arc<DualLocalCache>,
@@ -107,4 +107,4 @@ impl ResponsesPrefix for CachedPrefix {
 }
 
 mod tests;
-mod validation;
+pub mod validation;

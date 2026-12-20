@@ -16,11 +16,12 @@ pub enum RequestValidationError {
     TypeNotText { position: usize },
     #[error("input item {position} has unsupported type {kind}")]
     UnknownType { position: usize, kind: String },
-    #[error("input item {position} of type {kind} is missing required field {field}")]
-    MissingField {
+    #[error("input item {position} of type {kind} is invalid: {source}")]
+    Invalid {
         position: usize,
         kind: &'static str,
-        field: &'static str,
+        #[source]
+        source: serde_json::Error,
     },
 }
 

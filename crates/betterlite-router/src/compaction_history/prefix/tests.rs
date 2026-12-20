@@ -300,11 +300,21 @@ fn prefix_unreadable_message_is_a_conversion_error() {
         cache: Arc::new(cache),
         limits: ApiLimits::default(),
     };
-    let items: Vec<Json> = serde_json::from_str(r#"[{"role":"wizard","content":"hi"}]"#).unwrap();
+    let items: Vec<Json> =
+        serde_json::from_str(r#"[{"type":"message","role":"wizard","content":"hi"}]"#).unwrap();
     let request: Json = serde_json::from_str("{}").unwrap();
     let error = prefix.messages(&items, &request).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Conversion);
-    assert!(matches!(error.source, Some(CompactionSource::Json(_))));
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind: "message",
+                ..
+            }
+        ))
+    ));
 }
 
 #[test]
@@ -357,17 +367,18 @@ fn prefix_rejects_incomplete_function_call_output() {
     let error = prefix.messages(&items, &request).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Conversion);
     assert_eq!(error.model, "");
-    assert_eq!(
-        error.reason,
-        "input item 1 of type function_call_output is missing required field output"
+    assert!(
+        error
+            .reason
+            .starts_with("input item 1 of type function_call_output is invalid")
     );
     assert!(matches!(
         error.source,
         Some(CompactionSource::Validation(
-            RequestValidationError::MissingField {
+            RequestValidationError::Invalid {
                 position: 1,
                 kind: "function_call_output",
-                field: "output",
+                ..
             }
         ))
     ));
@@ -410,7 +421,10 @@ fn prefix_rejects_non_text_item_type() {
 #[test]
 fn prefix_accepts_an_item_reference() {
     let prefix = prefix_with_limits(ApiLimits::default());
-    let items: Vec<Json> = serde_json::from_str(r#"[{"id":"item_1"}]"#).unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"item_1"},{"id":"item_2","type":"item_reference"},{"id":"item_3","type":null}]"#,
+    )
+    .unwrap();
     let request: Json = serde_json::from_str("{}").unwrap();
     assert!(prefix.messages(&items, &request).unwrap().is_empty());
 }
@@ -541,10 +555,10 @@ fn prefix_rejects_null_function_call_output() {
     assert!(matches!(
         error.source,
         Some(CompactionSource::Validation(
-            RequestValidationError::MissingField {
+            RequestValidationError::Invalid {
                 position: 0,
                 kind: "function_call_output",
-                field: "output",
+                ..
             }
         ))
     ));
@@ -560,10 +574,33 @@ fn prefix_rejects_untyped_message_missing_fields() {
     assert!(matches!(
         error.source,
         Some(CompactionSource::Validation(
-            RequestValidationError::MissingField {
+            RequestValidationError::Invalid {
                 position: 0,
                 kind: "message",
-                field: "content",
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+fn prefix_rejects_incomplete_output_content_block() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_block","output":[{"type":"input_text"}]}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(error.model, "");
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind: "function_call_output",
+                ..
             }
         ))
     ));

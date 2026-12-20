@@ -1,140 +1,104 @@
 use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
+use serde::de::DeserializeOwned;
 
+use self::schema::{
+    AdditionalTools, ApplyCall, ApplyOut, CodeCall, CompactionItem, ComputerCall, ComputerOutput,
+    CustomCall, CustomOut, EasyMsg, FileSearch, FnCall, FnOutput, ImageCall, ItemRef, LocalOut,
+    LocalShell, McpCallItem, McpList, McpRequest, McpResponse, Object, OutputMsg, ProgramItem,
+    ProgramOutputItem, ReasoningItem, ShellCallItem, ShellOutputItem, ToolSearchCall,
+    ToolSearchOutput, WebSearch,
+};
 use crate::compaction_history::error::RequestValidationError;
 
-type Fields = IndexMap<String, Json>;
+pub mod schema;
 
-const REQUIRED_FIELDS: [(&str, &[&str]); 30] = [
-    ("message", &["content", "role"]),
-    ("function_call", &["arguments", "call_id", "name", "type"]),
-    ("custom_tool_call", &["call_id", "input", "name", "type"]),
-    ("function_call_output", &["call_id", "output", "type"]),
-    ("custom_tool_call_output", &["call_id", "output", "type"]),
-    (
-        "computer_call",
-        &["call_id", "id", "pending_safety_checks", "status", "type"],
-    ),
-    ("computer_call_output", &["call_id", "output", "type"]),
-    ("file_search_call", &["id", "queries", "status", "type"]),
-    ("web_search_call", &["action", "id", "status", "type"]),
-    ("tool_search_call", &["arguments", "type"]),
-    ("tool_search_output", &["tools", "type"]),
-    ("additional_tools", &["role", "tools", "type"]),
-    ("reasoning", &["id", "summary", "type"]),
-    ("compaction", &["encrypted_content", "type"]),
-    ("image_generation_call", &["id", "result", "status", "type"]),
-    (
-        "code_interpreter_call",
-        &["code", "container_id", "id", "outputs", "status", "type"],
-    ),
-    (
-        "local_shell_call",
-        &["action", "call_id", "id", "status", "type"],
-    ),
-    ("local_shell_call_output", &["id", "output", "type"]),
-    ("shell_call", &["action", "call_id", "type"]),
-    ("shell_call_output", &["call_id", "output", "type"]),
-    (
-        "apply_patch_call",
-        &["call_id", "operation", "status", "type"],
-    ),
-    ("apply_patch_call_output", &["call_id", "status", "type"]),
-    ("mcp_list_tools", &["id", "server_label", "tools", "type"]),
-    (
-        "mcp_approval_request",
-        &["arguments", "id", "name", "server_label", "type"],
-    ),
-    (
-        "mcp_approval_response",
-        &["approval_request_id", "approve", "type"],
-    ),
-    (
-        "mcp_call",
-        &["arguments", "id", "name", "server_label", "type"],
-    ),
-    ("compaction_trigger", &["type"]),
-    ("item_reference", &["id"]),
-    ("program", &["call_id", "code", "fingerprint", "id", "type"]),
-    (
-        "program_output",
-        &["call_id", "id", "result", "status", "type"],
-    ),
-];
+type Verdict = Result<(), RequestValidationError>;
 
-fn field_missing(fields: &Fields, kind: &str, field: &str) -> bool {
-    let nullable = matches!(
-        (kind, field),
-        ("tool_search_call", "arguments")
-            | ("code_interpreter_call", "code" | "outputs")
-            | ("image_generation_call", "result")
-    );
-    match fields.get(field) {
-        None => true,
-        Some(Json::Null) => !nullable,
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            false
-        }
+fn parse<T: DeserializeOwned>(position: usize, kind: &'static str, item: &Json) -> Verdict {
+    let parsed = serde_json::to_value(item).and_then(serde_json::from_value::<T>);
+    match parsed {
+        Ok(_) => Ok(()),
+        Err(source) => Err(RequestValidationError::Invalid {
+            position,
+            kind,
+            source,
+        }),
     }
 }
 
-fn validate_untyped(position: usize, fields: &Fields) -> Result<(), RequestValidationError> {
-    if !field_missing(fields, "item_reference", "id") {
+fn validate_message(position: usize, item: &Json) -> Verdict {
+    parse::<EasyMsg>(position, "message", item)
+        .or_else(|_| parse::<OutputMsg>(position, "message", item))
+}
+
+fn validate_untyped(position: usize, item: &Json) -> Verdict {
+    let message = parse::<EasyMsg>(position, "message", item);
+    if message.is_ok() {
         return Ok(());
     }
-    for field in ["content", "role"] {
-        if field_missing(fields, "message", field) {
-            return Err(RequestValidationError::MissingField {
-                position,
-                kind: "message",
-                field,
-            });
-        }
+    let reference = parse::<ItemRef>(position, "item_reference", item);
+    if reference.is_ok() {
+        return Ok(());
     }
-    Ok(())
+    message
 }
 
-fn validate_item(position: usize, fields: &Fields) -> Result<(), RequestValidationError> {
-    let kind = match fields.get("type") {
-        None => return validate_untyped(position, fields),
-        Some(Json::Text(text)) => text.as_str(),
-        Some(
-            Json::Null
-            | Json::Bool(_)
-            | Json::Number(_)
-            | Json::Text(_)
-            | Json::List(_)
-            | Json::Object(_),
-        ) => {
-            return Err(RequestValidationError::TypeNotText { position });
-        }
-    };
-    let Some((name, required)) = REQUIRED_FIELDS
-        .iter()
-        .find_map(|(name, names)| (*name == kind).then_some((*name, *names)))
-    else {
-        return Err(RequestValidationError::UnknownType {
+fn validate_kind(position: usize, kind: &str, item: &Json) -> Verdict {
+    match kind {
+        "message" => validate_message(position, item),
+        "function_call" => parse::<FnCall>(position, "function_call", item),
+        "custom_tool_call" => parse::<CustomCall>(position, "custom_tool_call", item),
+        "function_call_output" => parse::<FnOutput>(position, "function_call_output", item),
+        "custom_tool_call_output" => parse::<CustomOut>(position, "custom_tool_call_output", item),
+        "computer_call" => parse::<ComputerCall>(position, "computer_call", item),
+        "computer_call_output" => parse::<ComputerOutput>(position, "computer_call_output", item),
+        "file_search_call" => parse::<FileSearch>(position, "file_search_call", item),
+        "web_search_call" => parse::<WebSearch>(position, "web_search_call", item),
+        "tool_search_call" => parse::<ToolSearchCall>(position, "tool_search_call", item),
+        "tool_search_output" => parse::<ToolSearchOutput>(position, "tool_search_output", item),
+        "additional_tools" => parse::<AdditionalTools>(position, "additional_tools", item),
+        "reasoning" => parse::<ReasoningItem>(position, "reasoning", item),
+        "compaction" => parse::<CompactionItem>(position, "compaction", item),
+        "image_generation_call" => parse::<ImageCall>(position, "image_generation_call", item),
+        "code_interpreter_call" => parse::<CodeCall>(position, "code_interpreter_call", item),
+        "local_shell_call" => parse::<LocalShell>(position, "local_shell_call", item),
+        "local_shell_call_output" => parse::<LocalOut>(position, "local_shell_call_output", item),
+        "shell_call" => parse::<ShellCallItem>(position, "shell_call", item),
+        "shell_call_output" => parse::<ShellOutputItem>(position, "shell_call_output", item),
+        "apply_patch_call" => parse::<ApplyCall>(position, "apply_patch_call", item),
+        "apply_patch_call_output" => parse::<ApplyOut>(position, "apply_patch_call_output", item),
+        "mcp_list_tools" => parse::<McpList>(position, "mcp_list_tools", item),
+        "mcp_approval_request" => parse::<McpRequest>(position, "mcp_approval_request", item),
+        "mcp_approval_response" => parse::<McpResponse>(position, "mcp_approval_response", item),
+        "mcp_call" => parse::<McpCallItem>(position, "mcp_call", item),
+        "compaction_trigger" => parse::<Object>(position, "compaction_trigger", item),
+        "item_reference" => parse::<ItemRef>(position, "item_reference", item),
+        "program" => parse::<ProgramItem>(position, "program", item),
+        "program_output" => parse::<ProgramOutputItem>(position, "program_output", item),
+        _ => Err(RequestValidationError::UnknownType {
             position,
             kind: kind.to_owned(),
-        });
-    };
-    for &field in required {
-        if field_missing(fields, name, field) {
-            return Err(RequestValidationError::MissingField {
-                position,
-                kind: name,
-                field,
-            });
-        }
+        }),
     }
-    Ok(())
 }
 
-pub(crate) fn validate_input_items(items: &[Json]) -> Result<(), RequestValidationError> {
-    for (position, item) in items.iter().enumerate() {
-        if let Json::Object(fields) = item {
-            validate_item(position, fields)?;
+fn validate_item(position: usize, item: &Json) -> Verdict {
+    let Json::Object(fields) = item else {
+        return Ok(());
+    };
+    match fields.get("type") {
+        None => validate_untyped(position, item),
+        Some(Json::Null) => parse::<ItemRef>(position, "item_reference", item),
+        Some(Json::Text(kind)) => validate_kind(position, kind.as_str(), item),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Err(RequestValidationError::TypeNotText { position })
         }
+    }
+}
+
+pub(crate) fn validate_input_items(items: &[Json]) -> Verdict {
+    for (position, item) in items.iter().enumerate() {
+        validate_item(position, item)?;
     }
     Ok(())
 }

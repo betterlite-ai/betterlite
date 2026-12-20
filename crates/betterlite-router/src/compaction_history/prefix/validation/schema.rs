@@ -1,0 +1,171 @@
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct Object(pub IndexMap<String, Json>);
+
+macro_rules! records {
+    ($( $name:ident { $( $field:ident: $ty:ty ),* $(,)? } )*) => {
+        $(
+            #[derive(Deserialize)]
+            pub struct $name {
+                $( pub $field: $ty, )*
+            }
+        )*
+    };
+}
+
+macro_rules! unit_enums {
+    ($( $name:ident { $( $variant:ident ),* $(,)? } )*) => {
+        $(
+            #[derive(Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            pub enum $name {
+                $( $variant, )*
+            }
+        )*
+    };
+}
+
+macro_rules! tags {
+    ($( enum $name:ident { $( $tag:literal => $variant:ident ( $payload:ty ) ),* $(,)? } )*) => {
+        $(
+            #[derive(Deserialize)]
+            #[serde(tag = "type")]
+            pub enum $name {
+                $( #[serde(rename = $tag)] $variant(Box<$payload>), )*
+            }
+        )*
+    };
+}
+
+records! {
+    EasyMsg { content: MessageContent, role: EasyRole }
+    OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus }
+    FnCall { arguments: String, call_id: String, name: String }
+    CustomCall { call_id: String, input: String, name: String }
+    FnOutput { call_id: String, output: FunctionOutput }
+    CustomOut { call_id: String, output: CustomOutput }
+    ComputerCall { call_id: String, id: String, pending_safety_checks: Vec<SafetyCheck>, status: MessageStatus }
+    SafetyCheck { id: String }
+    ComputerOutput { call_id: String, output: Screenshot }
+    FileSearch { id: String, queries: Vec<String>, status: FileSearchStatus }
+    WebSearch { id: String, action: WebAction, status: WebStatus }
+    ToolSearchCall { arguments: Json }
+    ToolSearchOutput { tools: Vec<ToolParam> }
+    AdditionalTools { role: DeveloperRole, tools: Vec<ToolParam> }
+    ReasoningItem { id: String, summary: Vec<SummaryBlock> }
+    CompactionItem { encrypted_content: String }
+    ImageCall { id: String, result: Nullable<String>, status: ImageStatus }
+    CodeCall { code: Nullable<String>, container_id: String, id: String, outputs: Nullable<Vec<CodeOutput>>, status: CodeStatus }
+    LocalShell { action: LocalShellAction, call_id: String, id: String, status: ShellStatus }
+    LocalOut { id: String, output: String }
+    ShellCallItem { action: ShellAction, call_id: String }
+    ShellAction { commands: Vec<String> }
+    ShellOutputItem { call_id: String, output: Vec<ShellContent> }
+    ShellContent { outcome: ShellOutcome, stderr: String, stdout: String }
+    ApplyCall { call_id: String, operation: PatchOp, status: PatchStatus }
+    ApplyOut { call_id: String, status: PatchOutputStatus }
+    McpList { id: String, server_label: String, tools: Vec<McpTool> }
+    McpTool { input_schema: Json, name: String }
+    McpRequest { arguments: String, id: String, name: String, server_label: String }
+    McpResponse { approval_request_id: String, approve: bool }
+    McpCallItem { arguments: String, id: String, name: String, server_label: String }
+    ItemRef { id: String }
+    ProgramItem { call_id: String, code: String, fingerprint: String, id: String }
+    ProgramOutputItem { call_id: String, id: String, result: String, status: ProgramStatus }
+    TextBlock { text: String }
+    ImageBlock { detail: Detail }
+    OutputText { annotations: Vec<Annotation>, text: String }
+    RefusalText { refusal: String }
+    FileCitation { file_id: String, filename: String, index: i64 }
+    UrlCitation { end_index: i64, start_index: i64, title: String, url: String }
+    ContainerCitation { container_id: String, end_index: i64, file_id: String, filename: String, start_index: i64 }
+    FilePath { file_id: String, index: i64 }
+    FindPage { pattern: String, url: String }
+    LogsBlock { logs: String }
+    ImageUrl { url: String }
+    DiffPath { diff: String, path: String }
+    PathOnly { path: String }
+    ExitCode { exit_code: i64 }
+    LocalShellExec { command: Vec<String>, env: IndexMap<String, String> }
+    FnTool { name: String, parameters: Nullable<Object>, strict: Nullable<bool> }
+    SearchTool { vector_store_ids: Vec<String> }
+    PreviewComputer { display_height: i64, display_width: i64, environment: PreviewEnv }
+    McpToolDef { server_label: String }
+    NameTool { name: String }
+    NamespaceDef { description: String, name: String, tools: Vec<NamespaceMember> }
+    CodeInterpreterDef { container: Container }
+}
+
+unit_enums! {
+    EasyRole { User, Assistant, System, Developer }
+    OutputRole { Assistant }
+    DeveloperRole { Developer }
+    MessageStatus { InProgress, Completed, Incomplete }
+    Detail { Low, High, Auto, Original }
+    FileSearchStatus { InProgress, Searching, Completed, Incomplete, Failed }
+    WebStatus { InProgress, Searching, Completed, Failed }
+    ImageStatus { InProgress, Completed, Generating, Failed }
+    CodeStatus { InProgress, Completed, Incomplete, Interpreting, Failed }
+    ShellStatus { InProgress, Completed, Incomplete }
+    PatchStatus { InProgress, Completed }
+    PatchOutputStatus { Completed, Failed }
+    ProgramStatus { Completed, Incomplete }
+    PreviewEnv { Windows, Mac, Linux, Ubuntu, Browser }
+}
+
+tags! {
+    enum InputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(Object) }
+    enum ToolOutputBlock { "input_text" => Text(TextBlock), "input_image" => Image(Object), "input_file" => File(Object) }
+    enum CustomBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(Object) }
+    enum OutputBlock { "output_text" => Text(OutputText), "refusal" => Refusal(RefusalText) }
+    enum Annotation { "file_citation" => FileCitation(FileCitation), "url_citation" => UrlCitation(UrlCitation), "container_file_citation" => ContainerCitation(ContainerCitation), "file_path" => FilePath(FilePath) }
+    enum Screenshot { "computer_screenshot" => Computer(Object) }
+    enum WebAction { "search" => Search(Object), "open_page" => OpenPage(Object), "find_in_page" => Find(FindPage) }
+    enum SummaryBlock { "summary_text" => SummaryText(TextBlock) }
+    enum CodeOutput { "logs" => Logs(LogsBlock), "image" => Image(ImageUrl) }
+    enum PatchOp { "create_file" => Create(DiffPath), "delete_file" => Delete(PathOnly), "update_file" => Update(DiffPath) }
+    enum ShellOutcome { "timeout" => Timeout(Object), "exit" => Exit(ExitCode) }
+    enum LocalShellAction { "exec" => Exec(LocalShellExec) }
+    enum AutoContainer { "auto" => Auto(Object) }
+    enum NamespaceMember { "function" => Function(NameTool), "custom" => Custom(NameTool) }
+    enum ToolParam { "function" => Function(FnTool), "file_search" => FileSearch(SearchTool), "computer" => Computer(Object), "computer_use_preview" => ComputerPreview(PreviewComputer), "web_search" => WebSearch(Object), "web_search_2025_08_26" => WebSearchV2(Object), "mcp" => Mcp(McpToolDef), "code_interpreter" => CodeInterpreter(CodeInterpreterDef), "programmatic_tool_calling" => Programmatic(Object), "image_generation" => ImageGeneration(Object), "local_shell" => LocalShell(Object), "shell" => Shell(Object), "custom" => Custom(NameTool), "namespace" => Namespace(NamespaceDef), "tool_search" => ToolSearch(Object), "web_search_preview" => WebPreview(Object), "web_search_preview_2025_03_11" => WebPreviewV2(Object), "apply_patch" => ApplyPatch(Object) }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Nullable<T> {
+    Value(Box<T>),
+    Null(Box<()>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum MessageContent {
+    Text(String),
+    Blocks(Vec<InputBlock>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum FunctionOutput {
+    Text(String),
+    Blocks(Vec<ToolOutputBlock>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum CustomOutput {
+    Text(String),
+    Blocks(Vec<CustomBlock>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Container {
+    Id(Box<String>),
+    Auto(Box<AutoContainer>),
+}

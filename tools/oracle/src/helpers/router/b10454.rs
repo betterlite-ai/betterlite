@@ -62,8 +62,8 @@ impl Helper for Op {
             cache: Arc::new(cache),
             limits: ApiLimits::default(),
         };
-        let converted = native_prefix(&input.items, &input.tools, &input.request, &converter)
+        let output = native_prefix(&input.items, &input.tools, &input.request, &converter)
             .or_value_error()?;
-        Ok(json!({"messages": converted.messages, "tools": converted.tools}))
+        Ok(json!({"messages": output.messages, "tools": output.tools}))
     }
 }

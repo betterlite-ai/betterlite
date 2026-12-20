@@ -1,3 +1,7 @@
 task: B10454
-deviations: []
+deviations:
+  - what: A reasoning item with summary blocks only converts to a user inspection message carrying the summary text, where LiteLLM's _native_prefix returns no message for it.
+    why: >-
+      LiteLLM validates input with TypeAdapter(ResponseInputParam) at https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L308, so summary reaches _reasoning_text_from_summary as a validated iterator and the list check at https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1459 returns None, dropping the item's text; betterlite reads the summary list directly and keeps the text instead of losing it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1458-L1460
 kept_bugs: []
