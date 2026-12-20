@@ -28,7 +28,10 @@ pub(super) enum DefaultsError {
     Model(#[from] serde_json::Error),
 }
 
-fn model_defaults<T: DeserializeOwned + Serialize>() -> Result<OpaqueParams, DefaultsError> {
+fn model_defaults<T>() -> Result<OpaqueParams, DefaultsError>
+where
+    T: DeserializeOwned + Serialize,
+{
     let model: T = serde_json::from_str("{}")?;
     let fields = serde_json::to_value(model)?;
     serde_json::from_value(fields).map_err(DefaultsError::from)
