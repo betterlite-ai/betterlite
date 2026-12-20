@@ -174,7 +174,7 @@ fn pathless(working: &mut Working, op: PatchOp, raw: &str) -> Result<(), PatchEr
     for field in pathless_fields(raw)? {
         match field {
             PathlessField::Attribute { path, value } => working.field(&path, op, value)?,
-            PathlessField::Name(raw) => working.nested_names(op, &raw)?,
+            PathlessField::Name(names) => working.nested_names(op, &names)?,
         }
     }
     Ok(())

@@ -97,10 +97,14 @@ pub fn parse_member_entries(value: &JsonData) -> Result<Vec<Member>, serde_json:
         let display = fields
             .get("display")
             .filter(|item| !matches!(item, JsonData::Null));
-        let mut kind = None;
-        if let Some(JsonData::String(text)) = fields.get("type") {
-            kind = Some(text.clone());
-        }
+        let kind = fields.get("type").and_then(|item| match item {
+            JsonData::String(text) => Some(text.clone()),
+            JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::Object(_) => None,
+        });
         members.push(Member {
             value: attribute_text(id)?,
             display: display.map(attribute_text).transpose()?,

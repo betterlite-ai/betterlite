@@ -95,8 +95,10 @@ fn parses_members_and_preserves_group_types() {
 }
 
 fn project(ops: &str) -> Result<Changes, PatchError> {
-    let patch: Patch = serde_json::from_str(&format!(r#"{{"Operations":{ops}}}"#)).unwrap();
-    let metadata = serde_json::from_str(r#"{"scim_metadata":{"familyName":"Old","other":1},"custom":4,"scim_roles":[{"value":"old"}]}"#).unwrap();
+    let patch: Patch = serde_json::from_str(&format!(r#"{{"Operations":{ops}}}"#))?;
+    let metadata = serde_json::from_str(
+        r#"{"scim_metadata":{"familyName":"Old","other":1},"custom":4,"scim_roles":[{"value":"old"}]}"#,
+    )?;
     apply_patch(metadata, &["team".to_owned()], &patch)
 }
 
@@ -368,10 +370,9 @@ impl Database {
 
     async fn open(admin: Option<&str>) -> Self {
         let fixture = Self::provision().await;
-        let roles = match admin {
-            Some(group) => format!("litellm_settings:\n  scim_admin_group: {group}\n"),
-            None => String::new(),
-        };
+        let roles = admin.map_or_else(String::new, |group| {
+            format!("litellm_settings:\n  scim_admin_group: {group}\n")
+        });
         let config = ConfigLoader {
             lookup: BTreeMap::<String, String>::new(),
         }
