@@ -64,7 +64,7 @@ macro_rules! input_item {
 records! {
     EasyMsg { content: MessageContent, role: EasyRole, #[serde(skip_serializing_if = "Option::is_none")] phase: Option<Phase> }
     PhasedMsg { content: MessageContent, role: EasyRole, phase: Nullable<Phase> }
-    MessageMsg { content: Vec<InputBlock>, role: MessageRole, #[serde(default, skip_serializing_if = "Option::is_none")] status: Option<MessageStatus> }
+    MessageMsg { content: Vec<InputBlock>, role: MessageRole, #[serde(default, skip_serializing_if = "Present::is_absent")] status: Present<MessageStatus> }
     OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus, #[serde(skip_serializing_if = "Option::is_none")] phase: Option<Phase> }
     FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller>, #[serde(default)] status: MessageStatus, #[serde(default, skip_serializing_if = "String::is_empty")] namespace: String }
     CustomCall { call_id: String, input: String, name: String, caller: Option<Caller> }

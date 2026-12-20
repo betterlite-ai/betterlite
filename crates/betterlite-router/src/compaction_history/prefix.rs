@@ -71,8 +71,12 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
                     known_count: fields.len(),
                 }))?;
             }
+            let output_text =
+                matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "output_text");
             for (name, item) in fields {
-                let annotations = name == "annotations" && matches!(item, Json::Object(_));
+                let annotations = name == "annotations"
+                    && !output_text
+                    && matches!(item, Json::Object(_) | Json::List(_));
                 let mapped = in_map || annotations || MAP_FIELDS.contains(&name.as_str());
                 check_nested_limits(item, limits, mapped)?;
             }
