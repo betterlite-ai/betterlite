@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::http::header::InvalidHeaderValue;
 use axum::response::{IntoResponse, Response};
 use betterlite_core::api::stored_skill_reads::error::StoredSkillReadError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -25,11 +25,6 @@ pub(crate) enum AgentSkillsError {
     Build(#[source] JoinError),
     #[error("the archive download header is not valid")]
     Header(#[source] InvalidHeaderValue),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 impl IntoResponse for AgentSkillsError {
