@@ -3,6 +3,8 @@ pub mod bindings;
 #[cfg(any(test, feature = "testing"))]
 pub mod support;
 mod tests;
+use self::attempt::stamp;
+use self::bindings::{Bindings, session};
 use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::deployment_catalog::error::CatalogLookupError as LookupError;
 use crate::deployment_catalog::scope::{across_teams, all_deployments, litellm_model};
@@ -10,6 +12,7 @@ use crate::deployment_catalog::types::Authority;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 use crate::quality_router::QualityRouter;
+use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::strategy_registration::complexity::ComplexityStrategy;
 use crate::strategy_registration::registry::{AdaptiveEntry, Registries, Registry, SemanticEntry};
@@ -17,6 +20,7 @@ use crate::strategy_router_kind::AUTO_ROUTER_MODEL_PREFIX;
 use crate::tag_matchers::candidates::is_valid_deployment_tag as matches_tags;
 use crate::tag_routing::deployment::TagDeployment;
 use betterlite_config::sections::tag_routing::Settings;
+use betterlite_models::decisions::Json;
 use indexmap::IndexSet;
 use std::sync::Arc;
 pub enum Strategy<'view, E: RouteEmbedder + 'static> {
@@ -66,10 +70,10 @@ impl<E: RouteEmbedder + 'static> Snapshot<E> {
         }
         let sets = &self.strategies;
         let mut pool = Vec::new();
-        gather(&mut pool, &names, &sets.semantic, Strategy::Semantic);
-        gather(&mut pool, &names, &sets.complexity, Strategy::Complexity);
-        gather(&mut pool, &names, &sets.adaptive, Strategy::Adaptive);
-        gather(&mut pool, &names, &sets.quality, Strategy::Quality);
+        Self::gather(&mut pool, &names, &sets.semantic, Strategy::Semantic);
+        Self::gather(&mut pool, &names, &sets.complexity, Strategy::Complexity);
+        Self::gather(&mut pool, &names, &sets.adaptive, Strategy::Adaptive);
+        Self::gather(&mut pool, &names, &sets.quality, Strategy::Quality);
         pool
     }
     pub fn select(
@@ -117,16 +121,48 @@ impl<E: RouteEmbedder + 'static> Snapshot<E> {
             matched: priority == 0,
         }))
     }
-}
-fn gather<'view, E: RouteEmbedder + 'static, S>(
-    pool: &mut Vec<Slot<'view, E>>,
-    names: &IndexSet<&str>,
-    registry: &'view Registry<S>,
-    wrap: fn(&'view S) -> Strategy<'view, E>,
-) {
-    for name in names {
-        for entry in registry.entries.get(*name).into_iter().flatten() {
-            pool.push((&entry.tags, wrap(&entry.strategy)));
+    pub async fn resolve(
+        &self,
+        model: &str,
+        kwargs: &mut JsonMap,
+        store: &Bindings<'_>,
+        request: &Request<'_>,
+    ) -> Result<String, LookupError> {
+        let requested = self.registered(model).to_owned();
+        if request.compaction || self.empty() {
+            return Ok(requested);
+        }
+        let Some((key, agent)) = session(kwargs) else {
+            return Ok(requested);
+        };
+        if agent {
+            let Some(alias) = store.read(&key).await else {
+                return Ok(requested);
+            };
+            let name = self.registered(&alias).to_owned();
+            if self.select(&name, request)?.is_none() {
+                store.save(&key, None).await;
+                return Ok(requested);
+            }
+            store.save(&key, Some(&alias)).await;
+            stamp(kwargs, "model_group", Some(Json::Text(alias)));
+            return Ok(name);
+        }
+        if self.select(&requested, request)?.is_some() {
+            store.save(&key, Some(model)).await;
+        }
+        Ok(requested)
+    }
+    fn gather<'view, S>(
+        pool: &mut Vec<Slot<'view, E>>,
+        names: &IndexSet<&str>,
+        registry: &'view Registry<S>,
+        wrap: fn(&'view S) -> Strategy<'view, E>,
+    ) {
+        for name in names {
+            for entry in registry.entries.get(*name).into_iter().flatten() {
+                pool.push((&entry.tags, wrap(&entry.strategy)));
+            }
         }
     }
 }

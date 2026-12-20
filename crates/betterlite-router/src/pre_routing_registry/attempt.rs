@@ -1,10 +1,10 @@
 use super::{Choice, RouteEmbedder};
 use crate::affinity_claims::identity::SESSION_TTL_MARKER_KEY;
 use crate::cache_cost_routing::PreRoutingResponse;
+use crate::capability_classifier::decision::redact_prompt_text;
 use crate::router_predicates::JsonMap;
 use crate::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
-use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
-use betterlite_logging::spend_bodies::redaction::should_redact_message_logging;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::call_helpers::generic_params::normalize_generic_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::custom_fields::CUSTOM_PRICING_FIELDS;
@@ -44,27 +44,21 @@ fn baseline(decision: &JsonMap) -> Option<Json> {
     }
     Some(Json::Object(route))
 }
-pub fn record<E: RouteEmbedder + 'static>(
+pub fn record<E>(
     kwargs: &mut JsonMap,
     selected: Option<&Choice<'_, E>>,
     response: Option<&PreRoutingResponse>,
     global_redaction: bool,
-) -> Forwarded {
+) -> Forwarded
+where
+    E: RouteEmbedder + 'static,
+{
     let decision = response.and_then(|route| route.routing_decision.as_ref());
     let savings = decision.and_then(baseline);
     stamp(kwargs, "_autorouter_baseline_route", savings);
-    let dynamic = mapping_field(kwargs, "standard_callback_dynamic_params");
-    let value = decision.cloned().map(|mut fields| {
-        if should_redact_message_logging(Some(kwargs), dynamic, global_redaction) {
-            fields.retain(|key, _| {
-                !matches!(
-                    key.as_str(),
-                    "signals" | "matched_keyword" | "escalation_keyword" | "classifier_crux"
-                )
-            });
-        }
-        Json::Object(fields)
-    });
+    let value = decision
+        .cloned()
+        .map(|fields| Json::Object(redact_prompt_text(fields, Some(kwargs), global_redaction)));
     stamp(kwargs, "routing_decision", value);
     let ttl = response.and_then(|route| route.session_affinity_ttl_seconds);
     let seconds = ttl.map(|count| Json::Number(Number::from(count)));

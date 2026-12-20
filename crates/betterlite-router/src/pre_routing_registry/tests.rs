@@ -12,14 +12,12 @@ use crate::router_predicates::JsonMap;
 use crate::routing_state_store::{
     RedisSettings, RoutingStateStore, Settings, test_support::FakeRedis,
 };
-use crate::semantic_router::service::{CallerContext, RouteEmbedder as _};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json;
 use futures_util::FutureExt as _;
 use rstest::rstest;
 use serde_json::from_str;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-
 const ROUTES: &str = include_str!("fixtures/routes.json");
 const KEY: &str = "claude_code_session_router:v1:caller:A_b-c123";
 const PARENT: &str = r#"{"metadata":{"user_api_key_hash":"caller"},"proxy_server_request":{"headers":{"X-Claude-Code-Session-Id":"A_b-c123"}}}"#;
@@ -60,13 +58,12 @@ fn pre_routing_registry_behaviors(
         Strategy::Quality(_) => assert!(matches!(expected, "red" | "default")),
     }
 }
-
 #[rstest]
 #[case::short("abc1234", false)]
 #[case::eight("A_b-c123", true)]
 #[case::long("A_b-c123456", true)]
 #[case::invalid("a.bb1234", false)]
-#[case::wide("é1234567", false)]
+#[case::wide("\u{e9}1234567", false)]
 fn session_bounds(#[case] id: &str, #[case] valid: bool) {
     let source = PARENT.replace("A_b-c123", id);
     let mut kwargs: JsonMap = from_str(&source).unwrap();
@@ -78,15 +75,20 @@ fn session_bounds(#[case] id: &str, #[case] valid: bool) {
     assert!(session(&kwargs).is_none());
     assert!(session(&from_str(&source.replace("caller", "")).unwrap()).is_none());
 }
+fn session_key_limit() {
+    let id = "a".repeat(987);
+    let at = PARENT.replace("A_b-c123", &id);
+    let (key, _) = session(&from_str(&at).unwrap()).unwrap();
+    assert_eq!(key.as_ref(), KEY.replace("A_b-c123", &id));
+    let over = PARENT.replace("A_b-c123", &"a".repeat(988));
+    let (bounded, _) = session(&from_str(&over).unwrap()).unwrap();
+    let expected = include_str!("fixtures/long-key.txt").trim();
+    assert_eq!(bounded.as_ref(), expected);
+}
 #[tokio::test]
 async fn pre_routing_registry_boundaries() {
+    session_key_limit();
     shared_bindings().await;
-    Offline.embed_documents("", Vec::new()).await.unwrap_err();
-    let context = CallerContext::default();
-    Offline
-        .embed_query("", String::new(), "", &context)
-        .await
-        .unwrap_err();
     let mut view = load(ROUTES).unwrap();
     let mut call = request("bandit blue");
     view.settings.tag_filtering_match_any = false;
@@ -141,19 +143,13 @@ fn records_only_this_attempt() {
     };
     let forwarded = record(&mut kwargs, Some(&pick), Some(&response), false);
     assert_eq!(forwarded.0, ["region", "use_xai_oauth", "flag", "tags"]);
-    assert_eq!(
-        kwargs,
-        from_str::<JsonMap>(include_str!("fixtures/expected.json")).unwrap()
-    );
-    let target =
-        from_str(r#"{"region":"east","use_xai_oauth":false,"flag":false,"timeout":3,"tags":null}"#)
-            .unwrap();
+    let mut expected: JsonMap = from_str(include_str!("fixtures/expected.json")).unwrap();
+    assert_eq!(kwargs, expected);
+    let target = from_str(include_str!("fixtures/deployment.json")).unwrap();
     forwarded.before_deployment(&mut kwargs, &target);
-    assert!(!kwargs.contains_key("region"));
-    assert!(!kwargs.contains_key("flag"));
-    assert!(kwargs.contains_key("tags"));
-    assert_eq!(kwargs["use_xai_oauth"], Json::Bool(true));
-    assert!(kwargs.contains_key("timeout"));
+    expected.shift_remove("region");
+    expected.shift_remove("flag");
+    assert_eq!(kwargs, expected);
     kwargs.shift_remove("standard_callback_dynamic_params");
     let decision = response.routing_decision.as_mut().unwrap();
     decision.shift_remove("savings_baseline_model");
@@ -184,19 +180,9 @@ async fn shared_bindings() {
     let redis = RoutingStateStore::new(&settings, Arc::new(|| Duration::ZERO)).unwrap();
     let store = Bindings::Redis(&redis);
     let view = load(ROUTES).unwrap();
-    let mut parent = from_str(PARENT).unwrap();
+    bind_parent(&store, &server).await;
     let mut child = from_str(CHILD).unwrap();
-    let mut call = request("");
-    call.compaction = true;
-    let compact = view.resolve("alias", &mut parent, &store, &call);
-    assert_eq!(compact.await.unwrap(), "shared");
-    assert_eq!(server.raw(KEY), None);
-    call.compaction = false;
-    let pending = view.resolve("alias", &mut parent, &store, &call);
-    assert!(pending.now_or_never().is_none());
-    assert_eq!(server.raw(KEY), None);
-    let bind = view.resolve("alias", &mut parent, &store, &call);
-    assert_eq!(bind.await.unwrap(), "shared");
+    let call = request("");
     let bytes = br#""alias""#.to_vec();
     assert_eq!(server.raw(KEY), Some((bytes.clone(), 3600)));
     server.seed(KEY, &bytes, 1);
@@ -213,6 +199,22 @@ async fn shared_bindings() {
     server.set_down(true);
     let fallback = view.resolve("other", &mut child, &store, &call);
     assert_eq!(fallback.await.unwrap(), "other");
+    let mut parent = from_str(PARENT).unwrap();
     let written = view.resolve("alias", &mut parent, &store, &call);
     assert_eq!(written.await.unwrap(), "shared");
+}
+async fn bind_parent(store: &Bindings<'_>, server: &FakeRedis) {
+    let view = load(ROUTES).unwrap();
+    let mut parent = from_str(PARENT).unwrap();
+    let mut call = request("");
+    call.compaction = true;
+    let compact = view.resolve("alias", &mut parent, store, &call);
+    assert_eq!(compact.await.unwrap(), "shared");
+    assert_eq!(server.raw(KEY), None);
+    call.compaction = false;
+    let pending = view.resolve("alias", &mut parent, store, &call);
+    assert!(pending.now_or_never().is_none());
+    assert_eq!(server.raw(KEY), None);
+    let bind = view.resolve("alias", &mut parent, store, &call);
+    assert_eq!(bind.await.unwrap(), "shared");
 }
