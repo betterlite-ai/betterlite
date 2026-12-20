@@ -6,9 +6,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use rstest::rstest;
 
-use super::{
-    CREATE, GET, HERO, configured_gateway, deployment_gateway, finish, form, request, send,
-};
+use super::upstream::{configured_gateway, deployment_gateway, finish};
+use super::{CREATE, GET, HERO, form, request, send};
 
 #[tokio::test]
 async fn credential_failure() {
@@ -51,6 +50,12 @@ async fn credential_failure() {
     GET,
     "GET /openai/v1/videos/characters/char_9",
     "openai/sora-2, custom_llm_provider: azure"
+)]
+#[case::prefix(
+    Method::GET,
+    GET,
+    "GET /openai/v1/videos/characters/char_9",
+    "azure/command-a-03-2025"
 )]
 #[tokio::test]
 async fn azure_character(

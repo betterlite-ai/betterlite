@@ -1,12 +1,13 @@
 #![cfg(test)]
 
 mod azure;
+mod upstream;
+
+use self::upstream::{deployment_gateway, finish, gateway, unresolved_gateway};
 use super::{Routes, sdk};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
-use crate::proxy_logging::state::callbacks::install_hooks_service;
-use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -20,7 +21,6 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_base::auth_context::testing::master_caller;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -31,13 +31,10 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::error::FixtureError;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::Request as Captured;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::Serving;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::encode_character_id;
 use rstest::rstest;
-use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::input::{self, Resolver};
@@ -50,55 +47,6 @@ const GET: &str = "/videos/characters/char_9";
 const FORM: &str = "multipart/form-data; boundary=movie";
 const KEY: &str = "Bearer sk-test";
 const PROVIDER: &str = "custom_llm_provider";
-
-fn gateway(status: &str, body: &str) -> (Router, Serving) {
-    deployment_gateway(status, body, "openai/sora-2", "/v1")
-}
-
-fn deployment_gateway(status: &str, body: &str, model: &str, suffix: &str) -> (Router, Serving) {
-    configured_gateway(status, body, model, suffix, "api_key: sk-upstream")
-}
-
-fn configured_gateway(
-    status: &str,
-    body: &str,
-    model: &str,
-    suffix: &str,
-    credential: &str,
-) -> (Router, Serving) {
-    let upstream = serve(
-        reply(status, &[("content-type", "application/json")], body),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let source = format!(
-        "general_settings: {{master_key: sk-test, completion_model: m1}}
-model_list:
-  - model_name: m1
-    litellm_params: {{model: {model}, api_base: 'http://{}{suffix}', {credential}}}
-    model_info: {{id: dep1}}",
-        upstream.address
-    );
-    let mut lookup = BTreeMap::new();
-    if credential == "api_key: null" {
-        lookup.insert("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned());
-    }
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    let server = state_for(&config);
-    let hooks = Arc::new(RecordingProxyHooks::default());
-    hooks.set_headers(BTreeMap::from([
-        ("x-character-hook".to_owned(), "ran".to_owned()),
-        ("content-length".to_owned(), "1".to_owned()),
-    ]));
-    install_hooks_service(&server.shared.proxy_logging, hooks);
-    (router(server, Router::new(), Router::new()), upstream)
-}
-
-async fn finish(server: Serving) -> Result<Captured, FixtureError> {
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || server.finish());
-    tasks.join_next().await.unwrap().unwrap()
-}
 
 fn form(fields: &[(&str, &str)], video: bool) -> Vec<u8> {
     let mut parts: Vec<_> = fields
@@ -144,31 +92,61 @@ async fn send(app: Router, call: Request<Body>, status: StatusCode) -> (HeaderMa
 }
 
 #[rstest]
-#[case::post(Method::POST, CREATE, "POST /v1/videos/characters")]
-#[case::post_short(Method::POST, "/videos/characters", "POST /v1/videos/characters")]
+#[case::post(Method::POST, CREATE, "POST /v1/videos/characters", None)]
+#[case::post_short(Method::POST, "/videos/characters", "POST /v1/videos/characters", None)]
 #[case::get(
     Method::GET,
     "/v1/videos/characters/char_1",
-    "GET /v1/videos/characters/char_1"
+    "GET /v1/videos/characters/char_1",
+    None
 )]
 #[case::content(
     Method::GET,
     "/videos/characters/content",
-    "GET /v1/videos/characters/content"
+    "GET /v1/videos/characters/content",
+    None
 )]
 #[case::get_short(
     Method::GET,
     "/videos/characters/char_1",
-    "GET /v1/videos/characters/char_1"
+    "GET /v1/videos/characters/char_1",
+    None
+)]
+#[case::unknown_create(
+    Method::POST,
+    CREATE,
+    "POST /v1/videos/characters",
+    Some("my-custom-model")
+)]
+#[case::unknown_lookup(
+    Method::GET,
+    GET,
+    "GET /v1/videos/characters/char_9",
+    Some("my-custom-model")
+)]
+#[case::unknown_prefix(
+    Method::GET,
+    GET,
+    "GET /v1/videos/characters/char_9",
+    Some("foo/sora-2")
 )]
 #[tokio::test]
 async fn character_route_aliases(
     #[case] method: Method,
     #[case] path: &str,
     #[case] expected: &str,
+    #[case] unresolved: Option<&str>,
 ) {
-    let (app, server) = gateway("200 OK", HERO);
-    let (headers, body) = send(app, request(method.clone(), path), StatusCode::OK).await;
+    let mut call = request(method.clone(), path);
+    let (app, server) = match unresolved {
+        Some(model) => {
+            call.headers_mut()
+                .insert("custom-llm-provider", "azure".parse().unwrap());
+            unresolved_gateway(model)
+        }
+        None => gateway("200 OK", HERO),
+    };
+    let (headers, body) = send(app, call, StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
     assert!(headers.contains_key("x-litellm-call-id"));
     assert_eq!(headers.get("x-character-hook").unwrap(), "ran");
@@ -927,9 +905,12 @@ async fn create_overrides() {
     assert!(wire.body.contains("name=\"name\"\r\n\r\n\r\n"));
 }
 
+#[rstest]
+#[case::absent("sora-2")]
+#[case::empty("sora-2, custom_llm_provider: ''")]
 #[tokio::test]
-async fn inferred_openai_provider() {
-    let (app, server) = deployment_gateway("200 OK", HERO, "sora-2", "/v1");
+async fn inferred_openai_provider(#[case] model: &str) {
+    let (app, server) = deployment_gateway("200 OK", HERO, model, "/v1");
     let mut call = request(Method::POST, CREATE);
     call.headers_mut()
         .insert("custom-llm-provider", "anthropic".parse().unwrap());
