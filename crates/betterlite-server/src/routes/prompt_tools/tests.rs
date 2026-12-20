@@ -173,11 +173,11 @@ fn rejects_wrong_field_types() {
     let json = br#"{"dotprompt_content":"test","conversation_history":[{"content":2}]}"#;
     assert!(matches!(
         decode_preview_body(json, &limits),
-        Err(DecodeError::Json(_))
+        Err(DecodeError::Json { .. })
     ));
     assert!(matches!(
         decode_preview_body(b"{}", &limits),
-        Err(DecodeError::Json(_))
+        Err(DecodeError::Json { .. })
     ));
     let nullable =
         br#"{"dotprompt_content":"hi","conversation_history":null,"prompt_variables":null}"#;
@@ -210,7 +210,7 @@ async fn assert_limit(response: Response, status: u16, param: &str, code: &str) 
 #[tokio::test]
 async fn limits_body_and_upload() {
     let limits = ApiLimits::default();
-    assert_eq!(limits.max_json_bytes, 16_777_216);
+    assert_eq!(limits.max_json_bytes, 0x0100_0000);
     let mut body = PREVIEW_BODY.as_bytes().to_vec();
     body.resize(limits.max_json_bytes, b' ');
     decode_preview_body(&body, &limits).unwrap();
@@ -315,7 +315,7 @@ fn upload_checks_file_field() {
 #[tokio::test]
 async fn limits_http_bodies() {
     let app = application();
-    let large = vec![b'x'; 16_777_217];
+    let large = vec![b'x'; 0x0100_0001];
     let request = Request::post(PREVIEW)
         .header("authorization", "Bearer oracle-master")
         .body(Body::from(large))
@@ -375,4 +375,174 @@ fn replays_the_upload_seed() {
         text,
         r#"{"prompt_id":"demo.v1","json_data":{"content":"{{hello}}","metadata":{"stream":false}}}"#
     );
+}
+
+#[rstest]
+#[case::absent("", String::new())]
+#[case::non_form("application/json", "{}".to_owned())]
+#[case::unselected(FORM, upload("", ""))]
+#[tokio::test]
+async fn missing_upload(#[case] media: &str, #[case] body: String) {
+    let failure =
+        decode_prompt_upload(media.as_bytes(), body.as_bytes(), &ApiLimits::default()).unwrap_err();
+    assert!(matches!(failure, DecodeError::MissingFile));
+    let response = ToolError::from(failure).into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(&*bytes, br#"{"detail":[{"type":"missing","loc":["body","file"],"msg":"Field required","input":null}]}"#);
+}
+
+#[test]
+fn distinguishes_empty_file() {
+    let limits = ApiLimits::default();
+    let unnamed = upload("", "text");
+    assert!(matches!(
+        decode_prompt_upload(FORM.as_bytes(), unnamed.as_bytes(), &limits),
+        Err(DecodeError::Extension)
+    ));
+    let named = upload("blank.prompt", "");
+    decode_prompt_upload(FORM.as_bytes(), named.as_bytes(), &limits).unwrap();
+    let invalid =
+        decode_prompt_upload(b"multipart/form-data", named.as_bytes(), &limits).unwrap_err();
+    assert_eq!(
+        ToolError::from(invalid).into_response().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[test]
+fn limits_form_parts() {
+    let field = "--prompt\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nx\r\n";
+    let full = format!("{}{}", field.repeat(999), upload("test.prompt", "text"));
+    let limits = ApiLimits::default();
+    decode_prompt_upload(FORM.as_bytes(), full.as_bytes(), &limits).unwrap();
+    let overflow = format!("{field}{full}");
+    let error = decode_prompt_upload(FORM.as_bytes(), overflow.as_bytes(), &limits).unwrap_err();
+    assert_eq!(
+        ToolError::from(error).into_response().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let encoded = "a=1&".repeat(1000);
+    let invalid = decode_prompt_upload(
+        b"application/x-www-form-urlencoded",
+        encoded.as_bytes(),
+        &limits,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ToolError::from(invalid).into_response().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[rstest]
+#[case::empty("", "missing", r#"["body"]"#, "null")]
+#[case::null("null", "missing", r#"["body"]"#, "null")]
+#[case::missing("{}", "missing", r#"["body","dotprompt_content"]"#, "{}")]
+#[case::syntax("{", "json_invalid", r#"["body",1]"#, r#""""#)]
+#[case::string(
+    r#"{"dotprompt_content":42}"#,
+    "string_type",
+    r#"["body","dotprompt_content"]"#,
+    "42"
+)]
+#[case::list(
+    r#"{"dotprompt_content":"secret","conversation_history":false}"#,
+    "list_type",
+    r#"["body","conversation_history"]"#,
+    "false"
+)]
+#[case::nested(
+    r#"{"dotprompt_content":"secret","conversation_history":[{"content":5}]}"#,
+    "string_type",
+    r#"["body","conversation_history",0,"content"]"#,
+    "5"
+)]
+#[case::text(
+    r#"{"dotprompt_content":"secret","conversation_history":"secret"}"#,
+    "list_type",
+    r#"["body","conversation_history"]"#,
+    r#""""#
+)]
+#[case::array(
+    r#"{"dotprompt_content":["secret"]}"#,
+    "string_type",
+    r#"["body","dotprompt_content"]"#,
+    "[]"
+)]
+#[case::map(
+    r#"{"dotprompt_content":"secret","prompt_variables":true}"#,
+    "value_error",
+    r#"["body","prompt_variables"]"#,
+    "true"
+)]
+#[tokio::test]
+async fn validation_issues(
+    #[case] body: &str,
+    #[case] kind: &str,
+    #[case] loc: &str,
+    #[case] input: &str,
+) {
+    let error = decode_preview_body(body.as_bytes(), &ApiLimits::default()).unwrap_err();
+    let response = ToolError::from(error).into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
+    assert!(text.starts_with(r#"{"detail":[{"#));
+    assert!(text.contains(&format!(r#""type":"{kind}""#)));
+    assert!(text.contains(&format!(r#""loc":{loc}"#)));
+    assert!(text.contains(&format!(r#""input":{input}"#)));
+    assert!(!text.contains("secret"));
+    if kind == "value_error" {
+        assert!(text.contains("Invalid field value"));
+    }
+}
+
+#[tokio::test]
+async fn unknown_model_detail() {
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(PREVIEW_BODY.replace("demo", "missing")))
+        .unwrap();
+    let response = application().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(&*bytes,br#"{"detail":{"error":"/chat/completions: Invalid model name passed in model=missing. Call `/v1/models` to view available models for your key."}}"#);
+}
+
+#[rstest]
+#[case::retry_header("x-litellm-num-retries", "num_retries")]
+#[case::stream_header("x-litellm-stream-timeout", "stream_timeout")]
+#[tokio::test]
+async fn unsupported_transport(#[case] header: &str, #[case] param: &str) {
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .header(header, "2")
+        .body(Body::from(PREVIEW_BODY))
+        .unwrap();
+    let response = application().oneshot(request).await.unwrap();
+    assert_limit(response, 400, param, "400").await;
+}
+
+#[rstest]
+#[case::negative("timeout", "-1")]
+#[case::typed("max_tokens", "wrong")]
+#[case::option("mock_timeout", "invalid")]
+#[case::retries("max_retries", "-2")]
+#[case::delay("mock_delay", "-1")]
+#[case::cached("caching", "wrong")]
+#[case::context("context_window_fallback_dict", "1")]
+#[case::version("api_version", "42")]
+#[tokio::test]
+async fn invalid_chat_field(#[case] param: &str, #[case] value: &str) {
+    let data = PREVIEW_BODY.replace("model: demo", &format!("model: demo\\n{param}: {value}"));
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(data))
+        .unwrap();
+    let response = application().oneshot(request).await.unwrap();
+    assert_limit(response, 400, param, "400").await;
 }
