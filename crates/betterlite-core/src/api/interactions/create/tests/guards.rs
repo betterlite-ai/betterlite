@@ -531,9 +531,9 @@ fn request_item_limit_counts_members_nested_inside_kwargs() {
 fn request_item_limit_ignores_punctuation_and_empty_containers() {
     let request = FixtureRequest::default()
         .model("openai/gpt-4o")
+        .kwarg("text,key", text("x,\"y,[{"))
         .kwarg("empty", Json::List(Vec::new()))
-        .kwarg("obj", Json::Object(IndexMap::new()))
-        .kwarg("text", text("x,\"y,[{"));
+        .kwarg("obj", Json::Object(IndexMap::new()));
 
     assert_item_budget(&request, 3_usize);
 }
