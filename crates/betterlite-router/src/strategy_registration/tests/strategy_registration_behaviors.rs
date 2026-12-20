@@ -206,6 +206,32 @@ fn adaptive_complexity_and_pins() {
     ));
 }
 
+#[test]
+fn tier_affinity_follows_the_tier_pools() {
+    let configs = [
+        "        tiers: {SIMPLE: small, MEDIUM: middle}\n",
+        "        tiers: {SIMPLE: small, MEDIUM: middle}\n        session_affinity: true\n",
+        "        tiers: {SIMPLE: small, MEDIUM: other}\n",
+    ];
+    let registration = registration(false);
+    for (index, config) in configs.iter().enumerate() {
+        let (mut deployment, facts) = complexity(config);
+        deployment.key = key(&format!("router-{index}"), &[]);
+        register(&registration, &deployment, &facts).unwrap();
+    }
+    let published = registration.published.load_full();
+    let affinity = |name: &str| {
+        published.complexity.entries[name][0]
+            .strategy
+            .tier_affinity_config
+            .clone()
+    };
+    // a setting outside the pools keeps the pin key, an edited pool changes it
+    assert_eq!(affinity("router-0"), affinity("router-1"));
+    assert_ne!(affinity("router-0"), affinity("router-2"));
+    assert_eq!(affinity("router-0").len(), 64);
+}
+
 #[tokio::test]
 async fn upsert_and_release() {
     let Declarations { markers, facts } = load(EVERY_MARKER);
