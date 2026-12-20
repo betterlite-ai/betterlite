@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -329,4 +330,78 @@ fn unknown_model_info_keys_stay_unsupported() {
         panic!("unknown keys are reported as unsupported");
     };
     assert_eq!(paths, ["model_list.0.model_info.vendor_field".to_owned()]);
+}
+
+#[test]
+fn resolve_with_resolves_environment_references() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT\n      cost_per_ptu_per_hour: os.environ/PTU_RATE\n      ptu_effective_from: os.environ/PTU_FROM\n";
+    let settings = load_source(source, &[]).expect("raw references load");
+    let environment = environment_map(&[
+        ("PTU_COUNT", "12"),
+        ("PTU_RATE", "3.25"),
+        ("PTU_FROM", "2026-01-01T00:00:00Z"),
+    ]);
+    let resolved = settings.resolve_with(&SecretLookup::environment_only(), &environment);
+    let [Some(deployment)] = resolved.as_slice() else {
+        panic!("the deployment resolves");
+    };
+    assert_eq!(deployment.ptu_count, Some(12));
+    assert_eq!(
+        deployment.cost_per_ptu_per_hour,
+        Some(Decimal::from_str_exact("3.25").expect("literal decimal"))
+    );
+    assert_eq!(
+        deployment.ptu_effective_from,
+        Some(
+            "2026-01-01T00:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("literal instant")
+        )
+    );
+}
+
+#[test]
+fn resolve_with_returns_none_for_an_invalid_reference() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT\n";
+    let settings = load_source(source, &[]).expect("raw reference loads");
+    let environment = environment_map(&[("PTU_COUNT", "many")]);
+    let resolved = settings.resolve_with(&SecretLookup::environment_only(), &environment);
+    assert_eq!(resolved.len(), 1);
+    assert!(resolved[0].is_none());
+}
+
+#[test]
+fn bounds_valid_checks_the_ptu_limits_and_window() {
+    let deployment = super::Deployment {
+        ptu_count: Some(1_000_000_u32),
+        cost_per_ptu_per_hour: Some(Decimal::from(1_000_000_i64)),
+        ptu_effective_from: Some(
+            "2026-01-01T00:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("literal instant"),
+        ),
+        ptu_effective_to: Some(
+            "2026-06-01T00:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("literal instant"),
+        ),
+        db_model: None,
+    };
+    assert!(deployment.bounds_valid());
+    let mut too_many = deployment.clone();
+    too_many.ptu_count = Some(1_000_001_u32);
+    assert!(!too_many.bounds_valid());
+    let mut zero_count = deployment.clone();
+    zero_count.ptu_count = Some(0_u32);
+    assert!(!zero_count.bounds_valid());
+    let mut negative_rate = deployment.clone();
+    negative_rate.cost_per_ptu_per_hour = Some(Decimal::from(-1_i64));
+    assert!(!negative_rate.bounds_valid());
+    let mut inverted = deployment;
+    inverted.ptu_effective_to = Some(
+        "2026-01-01T00:00:00Z"
+            .parse::<DateTime<Utc>>()
+            .expect("literal instant"),
+    );
+    assert!(!inverted.bounds_valid());
 }

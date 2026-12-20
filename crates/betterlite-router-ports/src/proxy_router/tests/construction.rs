@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::deployment_construction::{
+    LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
+};
 use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -621,4 +623,48 @@ fn from_config_skips_the_ptu_flag_read_for_database_models_and_null_fields() {
     let null_parts = RouterParts::from_shared(&nulls, false, &null_lookup, &BTreeMap::new());
     assert!(!null_parts.construction.ptu_cost_attribution);
     assert!(recorded_reads(&null_reads).is_empty());
+}
+
+#[test]
+fn from_resolved_strips_implicit_ids_and_drops_out_of_bounds_deployments() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT\n  - model_name: invalid\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 1000001\n  - model_name: explicit\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: explicit-id\n";
+    let config = config_from(source);
+    let mut implicit_info = JsonObject::new();
+    implicit_info.insert("id".to_owned(), Json::Text("implicit-id".to_owned()));
+    implicit_info.insert(
+        "ptu_count".to_owned(),
+        Json::Number("10".parse().expect("literal number")),
+    );
+    let mut explicit_info = JsonObject::new();
+    explicit_info.insert("id".to_owned(), Json::Text("explicit-id".to_owned()));
+    let entries = vec![
+        entry("ptu", params("openai/gpt-4o"), implicit_info),
+        entry("invalid", params("openai/gpt-4o"), JsonObject::new()),
+        entry("explicit", params("openai/gpt-4o"), explicit_info),
+        entry("extra", params("openai/gpt-4o"), JsonObject::new()),
+    ];
+    let environment = BTreeMap::from([
+        ("PTU_COUNT".to_owned(), "10".to_owned()),
+        (PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned()),
+        (
+            LITELLM_ENVIRONMENT_ENV_VAR.to_owned(),
+            "production".to_owned(),
+        ),
+    ]);
+    let lookup = SecretLookup::environment_only();
+    let parts = RouterParts::from_resolved(&config, false, &lookup, entries, &environment);
+    assert!(parts.construction.ptu_cost_attribution);
+    assert_eq!(
+        parts.construction.environment.as_deref(),
+        Some("production")
+    );
+    assert_eq!(parts.entries.len(), 3);
+    assert_eq!(parts.entries[0].model_name, "ptu");
+    assert!(!parts.entries[0].model_info.contains_key("id"));
+    assert_eq!(parts.entries[1].model_name, "explicit");
+    assert_eq!(
+        parts.entries[1].model_info.get("id"),
+        Some(&Json::Text("explicit-id".to_owned()))
+    );
+    assert_eq!(parts.entries[2].model_name, "extra");
 }
