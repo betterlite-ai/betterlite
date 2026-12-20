@@ -6,7 +6,6 @@ use crate::daily_activity_contracts::identifiers::DailyActivityTable;
 use crate::daily_activity_contracts::{AggregatedRows, DailyActivityScope, GroupingSetsRow};
 use crate::daily_activity_sql::PTU_SENTINEL_API_KEY;
 use deadpool_postgres::Client;
-use rstest::rstest;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive as _, ToPrimitive as _};
 use std::collections::{BTreeMap, BTreeSet};
@@ -149,19 +148,17 @@ async fn check_entity_column(
     assert_eq!(page.rows[1].entity_id, None, "{relation}");
 }
 
-#[rstest]
-#[case::user(DailyActivityTable::User)]
-#[case::team(DailyActivityTable::Team)]
-#[case::tag(DailyActivityTable::Tag)]
-#[case::organization(DailyActivityTable::Organization)]
-#[case::customer(DailyActivityTable::Customer)]
-#[case::agent(DailyActivityTable::Agent)]
 #[tokio::test]
-async fn postgres_daily_rows_carry_the_entity_column(#[case] table: DailyActivityTable) {
+async fn postgres_daily_rows_carry_the_entity_column() {
     run(|pool| async move {
         let client = pool.get().await.unwrap();
         let repository = repository(&client, None);
-        check_entity_column(&client, &repository, table).await;
+        check_entity_column(&client, &repository, DailyActivityTable::User).await;
+        check_entity_column(&client, &repository, DailyActivityTable::Team).await;
+        check_entity_column(&client, &repository, DailyActivityTable::Tag).await;
+        check_entity_column(&client, &repository, DailyActivityTable::Organization).await;
+        check_entity_column(&client, &repository, DailyActivityTable::Customer).await;
+        check_entity_column(&client, &repository, DailyActivityTable::Agent).await;
     })
     .await;
 }
