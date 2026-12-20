@@ -21,7 +21,6 @@ use betterlite_core::cost::special::replicate::ReplicateStamps;
 use betterlite_core::cost::special::request::{ImageParts, LoggingView, TranscriptionDuration};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::routes::CallType;
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
 use betterlite_models::decisions::Json;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
@@ -58,14 +57,11 @@ impl StreamCost {
                 .request_data
                 .as_ref()
                 .zip(counter)
-                .and_then(|(_data, token_counter)| {
-                    let cache = empty_cache().ok()?;
-                    Some(StreamTokenization {
-                        counter: TokenizerCounter {
-                            counter: token_counter,
-                        },
-                        cache,
-                    })
+                .map(|(_data, token_counter)| StreamTokenization {
+                    counter: TokenizerCounter {
+                        counter: token_counter,
+                    },
+                    cache: Arc::clone(&server.shared.tool_calls),
                 });
         Self {
             server: Arc::clone(server),
