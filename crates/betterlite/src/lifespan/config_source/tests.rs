@@ -12,13 +12,16 @@ use betterlite_config::tls::VerifySetting;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
+use betterlite_secret_managers::google_secret_manager::GoogleSecretManagerError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
 };
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::protocols::{
+    GoogleSecretManagerClient, SyncSecretReader,
+};
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -67,23 +70,47 @@ fn reader(values: &[(&str, &str)]) -> Arc<MapReader> {
     })
 }
 
+fn lookup_with(
+    client: SecretManagerClient,
+    system: KeyManagementSystem,
+    access_mode: SecretAccessMode,
+    hosted_keys: Option<Vec<String>>,
+) -> SecretLookup {
+    secret_lookup(Some(ManagerState {
+        client,
+        settings: Some(SecretManagerSettings {
+            primary_secret_name: None,
+            optional_params: CustomParams::new(),
+        }),
+        system: Some(system),
+        access_mode,
+        hosted_keys,
+    }))
+}
+
 fn lookup_for(
     reader: &Arc<MapReader>,
     access_mode: SecretAccessMode,
     hosted_keys: Option<Vec<String>>,
 ) -> SecretLookup {
     let client: Arc<dyn SyncSecretReader> = Arc::clone(reader);
-    let state = ManagerState {
-        client: SecretManagerClient::Vault(client),
-        settings: Some(SecretManagerSettings {
-            primary_secret_name: None,
-            optional_params: CustomParams::new(),
-        }),
-        system: Some(KeyManagementSystem::HashicorpVault),
+    lookup_with(
+        SecretManagerClient::Vault(client),
+        KeyManagementSystem::HashicorpVault,
         access_mode,
         hosted_keys,
-    };
-    secret_lookup(Some(state))
+    )
+}
+
+struct MissingGoogleSecret;
+
+impl GoogleSecretManagerClient for MissingGoogleSecret {
+    fn get_secret_from_google_secret_manager(
+        &self,
+        _secret_name: &str,
+    ) -> Result<Option<SecretString>, GoogleSecretManagerError> {
+        Ok(None)
+    }
 }
 
 fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -203,6 +230,40 @@ async fn manager_reference_missing_from_fake_fails_even_when_environment_holds_i
         Some("sk-from-env")
     );
     assert_eq!(fake.reads(), vec!["OPENAI_KEY".to_owned()]);
+}
+
+#[tokio::test]
+async fn manager_reference_cyberark_missing_fails_even_when_environment_holds_it() {
+    let fake = reader(&[]);
+    let client: Arc<dyn SyncSecretReader> = Arc::clone(&fake);
+    let lookup = lookup_with(
+        SecretManagerClient::CyberArk(client),
+        KeyManagementSystem::Cyberark,
+        SecretAccessMode::ReadOnly,
+        None,
+    );
+    let env = environment(&[("OPENAI_KEY", "sk-from-env")]);
+    let error = load_source(model_key_source(), &env, &lookup)
+        .await
+        .err()
+        .expect("the loader refuses the missing reference");
+    assert!(missing_environment(&error, "OPENAI_KEY"), "{error}");
+    assert_eq!(fake.reads(), vec!["OPENAI_KEY".to_owned()]);
+}
+
+#[tokio::test]
+async fn manager_reference_google_secret_manager_missing_falls_back_to_environment() {
+    let lookup = lookup_with(
+        SecretManagerClient::GoogleSecretManager(Arc::new(MissingGoogleSecret)),
+        KeyManagementSystem::GoogleSecretManager,
+        SecretAccessMode::ReadOnly,
+        None,
+    );
+    let env = environment(&[("OPENAI_KEY", "sk-from-env")]);
+    let config = load_source(model_key_source(), &env, &lookup)
+        .await
+        .unwrap();
+    assert_eq!(model_api_key(&config).as_deref(), Some("sk-from-env"));
 }
 
 #[tokio::test]
