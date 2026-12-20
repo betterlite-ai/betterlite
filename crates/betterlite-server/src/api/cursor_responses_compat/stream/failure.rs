@@ -112,9 +112,10 @@ pub(super) fn record(
     slot: &Mutex<Option<StreamFailure>>,
     mut error: StreamFailure,
 ) -> EventFailure {
-    if let (FailureKind::Other, FailureType::Missing, FailureParam::Null) =
-        (&error.kind, &error.error_type, &error.param)
-    {
+    if matches!(
+        (&error.kind, &error.error_type, &error.param),
+        (FailureKind::Other, FailureType::Missing, FailureParam::Null)
+    ) {
         error.error_type = FailureType::Null;
     }
     let report = EventFailure::Reported {

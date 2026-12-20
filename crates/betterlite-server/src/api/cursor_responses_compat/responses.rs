@@ -61,7 +61,7 @@ impl PreCall<UserAPIKeyAuth> for Capture {
             seed: seed(&output),
             details: output.logging.model_call_details.clone(),
         };
-        self.call.get_or_init(|| ready(call)).await;
+        Box::pin(self.call.get_or_init(|| ready(call))).await;
         self.admitted.notify_one();
         Ok(output)
     }

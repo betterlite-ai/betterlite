@@ -239,8 +239,8 @@ async fn pre_auth() {
     request.extensions_mut().insert(Arc::clone(&state));
     let resolved = before_auth(request).await.unwrap();
     let visible = resolved.extensions().get::<ParsedBody>().unwrap().visible();
-    assert_eq!(visible.get("model").unwrap(), "claude-opus-5");
-    assert_eq!(visible.get("reasoning_effort").unwrap(), "high");
+    assert_eq!(&visible["model"], "claude-opus-5");
+    assert_eq!(&visible["reasoning_effort"], "high");
     let bytes = to_bytes(resolved.into_body(), 4096).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<JsonValue>(&bytes).unwrap(),
@@ -732,8 +732,8 @@ async fn budget_fallback() {
     let (dialect, prepared) = prepare(resolved, &state).await.unwrap();
     assert_eq!(dialect, Dialect::Chat);
     let data = prepared.extensions().get::<ParsedBody>().unwrap().visible();
-    assert_eq!(data.get("model").unwrap(), "backup");
-    assert_eq!(data.get("reasoning_effort").unwrap(), "high");
+    assert_eq!(&data["model"], "backup");
+    assert_eq!(&data["reasoning_effort"], "high");
 }
 
 #[tokio::test]

@@ -40,20 +40,20 @@ pub(super) async fn admit(
         max_recurse_depth: DEFAULT_RECURSE_DEPTH,
         path_params: None,
     };
-    let stage = ModelBudgetStageInput {
+    let budget = ModelBudgetStageInput {
         context: context.clone(),
         rule: Arc::new(rule),
         settings: Arc::clone(&slot.settings),
         body: Some(bytes.clone()),
         views: SharedViews::default(),
     };
-    if let Err(mut error) = Box::pin(prefetch(&stage)).await {
+    if let Err(mut error) = Box::pin(prefetch(&budget)).await {
         if error.error_type == "budget_exceeded" {
             error.message = format!("exceeded budget for model={model}");
         }
         return Err(Box::new(denial_response(&error)));
     }
-    apply_fallback(&stage.views, input);
+    apply_fallback(&budget.views, input);
     Ok(())
 }
 
