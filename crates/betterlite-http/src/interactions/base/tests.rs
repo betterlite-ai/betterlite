@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use betterlite_config::tls::Verification;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use indexmap::IndexMap;
 use reqwest::blocking::ClientBuilder as BlockingClientBuilder;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use rstest::rstest;
@@ -17,7 +19,7 @@ use super::clients::{HttpClients, async_client, client_policy};
 use super::transport::response::{read_body, response_headers};
 use super::transport::{query_pairs, refuse_unusable_proxy, request_headers, request_url};
 use super::{
-    CallFailure, ClientError, DEFAULT_PROVIDER, ErrorClasses, Params, PreparedRequest,
+    CallFailure, ClientError, DEFAULT_PROVIDER, ErrorClasses, Logging, Params, PreparedRequest,
     RequestFailure, RequestHeaders, ResponseHeaders, api_base, handle_error, take_api_key,
 };
 use crate::proxy::base_builder;
@@ -688,4 +690,52 @@ fn reading_a_body_over_the_limit_is_refused() {
     let failure = read_body(b"abcde".as_slice(), 4).unwrap_err();
 
     assert!(matches!(failure, RequestFailure::BodyTooLarge { limit } if limit == 4));
+}
+
+#[test]
+fn record_post_call_writes_the_original_response_as_text_and_the_additional_args() {
+    let mut additional_args = Params::new();
+    additional_args.insert(
+        "complete_input_dict".to_owned(),
+        JsonValue::Object(IndexMap::new()),
+    );
+    let mut logging = Logging::default();
+    logging
+        .model_call_details
+        .insert("kept".to_owned(), JsonValue::Bool(true));
+
+    logging.record_post_call("{\"id\":\"int_1\"}", additional_args.clone());
+
+    assert_eq!(
+        logging.model_call_details.get("original_response"),
+        Some(&JsonValue::Text("{\"id\":\"int_1\"}".to_owned()))
+    );
+    assert_eq!(
+        logging.model_call_details.get("additional_args"),
+        Some(&JsonValue::Object(
+            additional_args
+                .into_iter()
+                .collect::<IndexMap<String, JsonValue>>()
+        ))
+    );
+    assert_eq!(
+        logging.model_call_details.get("kept"),
+        Some(&JsonValue::Bool(true))
+    );
+}
+
+#[test]
+fn record_post_call_carries_an_empty_additional_args_as_an_empty_object() {
+    let mut logging = Logging::default();
+
+    logging.record_post_call("plain text", Params::new());
+
+    assert_eq!(
+        logging.model_call_details.get("original_response"),
+        Some(&JsonValue::Text("plain text".to_owned()))
+    );
+    assert_eq!(
+        logging.model_call_details.get("additional_args"),
+        Some(&JsonValue::Object(IndexMap::new()))
+    );
 }

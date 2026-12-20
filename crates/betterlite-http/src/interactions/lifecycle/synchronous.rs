@@ -10,6 +10,7 @@ use super::{
     LifecycleError, LifecycleRequest as Request, Operation, Outbound, check_status, handle_failure,
     prepare,
 };
+use crate::interactions::base::access::ProviderAccess;
 use crate::interactions::base::transport::response::{read_body, response_headers};
 use crate::interactions::base::transport::{refuse_unusable_proxy, request_headers};
 use crate::interactions::base::{
@@ -22,7 +23,11 @@ where
 {
     pub fn delete_interaction(&mut self, request: &Request<'_>) -> DeleteResult<C> {
         let outbound = self.connect(request)?;
-        let response = self.exchange(&outbound, request, Operation::Delete)?;
+        let access = self
+            .config
+            .access_blocking(request.litellm_params)
+            .map_err(LifecycleError::Provider)?;
+        let response = self.exchange(&outbound, request, Operation::Delete, access.as_ref())?;
         self.config
             .transform_delete_response(&response, &mut self.logging, request.interaction_id)
             .map_err(LifecycleError::Provider)
@@ -30,7 +35,11 @@ where
 
     pub fn cancel_interaction(&mut self, request: &Request<'_>) -> CancelResult<C> {
         let outbound = self.connect(request)?;
-        let response = self.exchange(&outbound, request, Operation::Cancel)?;
+        let access = self
+            .config
+            .access_blocking(request.litellm_params)
+            .map_err(LifecycleError::Provider)?;
+        let response = self.exchange(&outbound, request, Operation::Cancel, access.as_ref())?;
         self.config
             .transform_cancel_response(&response, &mut self.logging)
             .map_err(LifecycleError::Provider)
@@ -51,8 +60,10 @@ where
         outbound: &Outbound<BlockingClient>,
         request: &Request<'_>,
         operation: Operation,
+        access: Option<&ProviderAccess>,
     ) -> Result<UpstreamResponse, Fault<C>> {
-        let (headers, prepared) = prepare(self.config, &mut self.logging, request, operation)?;
+        let (headers, prepared) =
+            prepare(self.config, &mut self.logging, request, operation, access)?;
         send_blocking(
             outbound,
             &prepared,

@@ -9,6 +9,7 @@ use super::{
     LifecycleError, LifecycleRequest as Request, Operation, Outbound, check_status, handle_failure,
     prepare,
 };
+use crate::interactions::base::access::ProviderAccess;
 use crate::interactions::base::clients::asynchronous::async_client_for;
 use crate::interactions::base::transport::response::response_headers;
 use crate::interactions::base::transport::{refuse_unusable_proxy, request_headers};
@@ -23,7 +24,14 @@ where
 {
     pub async fn async_delete_interaction(&mut self, request: &Request<'_>) -> DeleteResult<C> {
         let outbound = self.connect(request)?;
-        let response = self.exchange(&outbound, request, Operation::Delete).await?;
+        let access = self
+            .config
+            .access(request.litellm_params)
+            .await
+            .map_err(LifecycleError::Provider)?;
+        let response = self
+            .exchange(&outbound, request, Operation::Delete, access.as_ref())
+            .await?;
         self.config
             .transform_delete_response(&response, &mut self.logging, request.interaction_id)
             .map_err(LifecycleError::Provider)
@@ -31,7 +39,14 @@ where
 
     pub async fn async_cancel_interaction(&mut self, request: &Request<'_>) -> CancelResult<C> {
         let outbound = self.connect(request)?;
-        let response = self.exchange(&outbound, request, Operation::Cancel).await?;
+        let access = self
+            .config
+            .access(request.litellm_params)
+            .await
+            .map_err(LifecycleError::Provider)?;
+        let response = self
+            .exchange(&outbound, request, Operation::Cancel, access.as_ref())
+            .await?;
         self.config
             .transform_cancel_response(&response, &mut self.logging)
             .map_err(LifecycleError::Provider)
@@ -55,8 +70,10 @@ where
         outbound: &Outbound<Client>,
         request: &Request<'_>,
         operation: Operation,
+        access: Option<&ProviderAccess>,
     ) -> Result<UpstreamResponse, Fault<C>> {
-        let (headers, prepared) = prepare(self.config, &mut self.logging, request, operation)?;
+        let (headers, prepared) =
+            prepare(self.config, &mut self.logging, request, operation, access)?;
         send_async(
             outbound,
             &prepared,

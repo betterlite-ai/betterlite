@@ -20,6 +20,7 @@ use super::{
     EnvironmentRequest, GetInteractionConfig, GetInteractionError, GetInteractionRequest,
     InteractionIdRequest,
 };
+use crate::interactions::base::access::{AccessFuture, InteractionAccess, ProviderAccess};
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::tests::support;
 use crate::interactions::base::{
@@ -28,18 +29,29 @@ use crate::interactions::base::{
 };
 use crate::proxy::base_builder;
 
+mod access;
+
 #[derive(Debug, thiserror::Error)]
 enum FixtureError {
     #[error("refused with status {0}")]
     Refused(u16),
     #[error("the body is not text")]
     Body(#[source] Utf8Error),
+    #[error("access refused")]
+    Access,
 }
 
 #[derive(Clone, Debug)]
 struct SeenKey {
     api_key: Option<String>,
     litellm_params: Params,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SeenAccess {
+    target: &'static str,
+    token: Option<String>,
+    project: Option<String>,
 }
 
 #[derive(Default)]
@@ -50,9 +62,40 @@ struct Fixture {
     refuse_status: Option<u16>,
     seen_environments: Mutex<Vec<SeenKey>>,
     seen_requests: Mutex<Vec<SeenKey>>,
+    access_answer: Option<ProviderAccess>,
+    fail_access: bool,
+    seen_accesses: Mutex<Vec<SeenAccess>>,
 }
 
 impl Fixture {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn note_access(&self, target: &'static str, access: Option<&ProviderAccess>) {
+        if let Ok(mut seen) = self.seen_accesses.lock() {
+            seen.push(SeenAccess {
+                target,
+                token: access.map(|access| access.token.expose_secret().to_owned()),
+                project: access.map(|access| access.project.clone()),
+            });
+        }
+    }
+
+    fn seen_accesses(&self) -> Vec<SeenAccess> {
+        match self.seen_accesses.lock() {
+            Ok(seen) => seen.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn answer_access(&self) -> Result<Option<ProviderAccess>, FixtureError> {
+        if self.fail_access {
+            return Err(FixtureError::Access);
+        }
+        Ok(self.access_answer.clone())
+    }
+
     fn record(&self, call: String) {
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(call);
@@ -108,6 +151,24 @@ impl ErrorClasses for Fixture {
     }
 }
 
+impl InteractionAccess for Fixture {
+    fn access<'call>(
+        &'call self,
+        litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        self.record(format!("access|{}", litellm_params.len()));
+        Box::pin(async move { self.answer_access() })
+    }
+
+    fn access_blocking(
+        &self,
+        litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        self.record(format!("access_blocking|{}", litellm_params.len()));
+        self.answer_access()
+    }
+}
+
 impl GetInteractionConfig for Fixture {
     type Output = String;
 
@@ -126,9 +187,16 @@ impl GetInteractionConfig for Fixture {
             request.api_key,
             request.litellm_params,
         );
+        self.note_access("environment", request.access);
         let mut headers = self.headers.clone();
         if let Some(api_key) = request.api_key {
             headers.insert("x-goog-api-key".to_owned(), api_key.clone());
+        }
+        if let Some(access) = request.access {
+            headers.insert(
+                "authorization".to_owned(),
+                SecretString::from(format!("Bearer {}", access.token.expose_secret())),
+            );
         }
         Ok(headers)
     }
@@ -148,11 +216,19 @@ impl GetInteractionConfig for Fixture {
             request.api_key,
             Some(request.litellm_params),
         );
-        Ok(PreparedRequest {
-            url: format!(
+        self.note_access("request", request.access);
+        let url = match request.access {
+            Some(access) => format!(
+                "{}/projects/{}/interactions/{}",
+                request.api_base, access.project, request.interaction_id
+            ),
+            None => format!(
                 "{}/v1beta/interactions/{}",
                 request.api_base, request.interaction_id
             ),
+        };
+        Ok(PreparedRequest {
+            url,
             params: self.params.clone(),
         })
     }
@@ -270,6 +346,7 @@ fn get_interaction_retrieves_the_interaction_through_the_config() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|2".to_owned(),
             "environment||1|2".to_owned(),
             "request|int_1|2|2".to_owned(),
             "response|200|int_1|r1".to_owned(),
@@ -369,12 +446,8 @@ fn get_interaction_sends_no_deadline_of_its_own() {
 fn get_interaction_sends_the_transformed_query_params() {
     let serving = serve(support::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
     let fixture = Fixture {
-        calls: Mutex::new(Vec::new()),
         params: support::params(r#"{"alt": "sse"}"#),
-        headers: RequestHeaders::default(),
-        refuse_status: None,
-        seen_environments: Mutex::new(Vec::new()),
-        seen_requests: Mutex::new(Vec::new()),
+        ..Fixture::new()
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -414,7 +487,8 @@ fn get_interaction_sends_the_caller_headers_to_validate_environment(
     get_interaction(&fixture, &mut clients, &mut logging, None, &call.request()).unwrap();
 
     let calls = fixture.calls();
-    assert_eq!(calls.first().map(String::as_str), Some(expected));
+    let environment = calls.iter().find(|call| call.starts_with("environment|"));
+    assert_eq!(environment.map(String::as_str), Some(expected));
     serving.finish().unwrap();
 }
 
@@ -426,12 +500,8 @@ fn get_interaction_passes_a_failing_status_to_the_response_transform() {
     )
     .unwrap();
     let fixture = Fixture {
-        calls: Mutex::new(Vec::new()),
-        params: Params::default(),
-        headers: RequestHeaders::default(),
         refuse_status: Some(404),
-        seen_environments: Mutex::new(Vec::new()),
-        seen_requests: Mutex::new(Vec::new()),
+        ..Fixture::new()
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -675,12 +745,8 @@ async fn async_get_interaction_passes_a_failing_status_to_the_response_transform
     )
     .unwrap();
     let fixture = Fixture {
-        calls: Mutex::new(Vec::new()),
-        params: Params::default(),
-        headers: RequestHeaders::default(),
         refuse_status: Some(500),
-        seen_environments: Mutex::new(Vec::new()),
-        seen_requests: Mutex::new(Vec::new()),
+        ..Fixture::new()
     };
     let mut clients = clients();
     let mut logging = Logging::default();

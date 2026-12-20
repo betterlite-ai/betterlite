@@ -9,6 +9,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use reqwest::blocking::Client as BlockingClient;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::interactions::base::access::{AccessFuture, InteractionAccess, ProviderAccess};
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::tests::support as base;
 use crate::interactions::base::{
@@ -26,12 +27,21 @@ pub(super) enum FixtureError {
     Refused(u16),
     #[error("the body is not text")]
     Body(#[source] Utf8Error),
+    #[error("access refused")]
+    Access,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct SeenKey {
     pub(super) api_key: Option<String>,
     pub(super) litellm_params: Params,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SeenAccess {
+    pub(super) target: &'static str,
+    pub(super) token: Option<String>,
+    pub(super) project: Option<String>,
 }
 
 #[derive(Default)]
@@ -43,12 +53,39 @@ pub(super) struct Fixture {
     pub(super) fail_transform_status: Option<u16>,
     pub(super) seen_environments: Mutex<Vec<SeenKey>>,
     pub(super) seen_requests: Mutex<Vec<SeenKey>>,
+    pub(super) access_answer: Option<ProviderAccess>,
+    pub(super) fail_access: bool,
+    pub(super) seen_accesses: Mutex<Vec<SeenAccess>>,
 }
 
 impl Fixture {
     // the base a test names one field on, since a struct update over Default::default() is banned
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    fn note_access(&self, target: &'static str, access: Option<&ProviderAccess>) {
+        if let Ok(mut seen) = self.seen_accesses.lock() {
+            seen.push(SeenAccess {
+                target,
+                token: access.map(|access| access.token.expose_secret().to_owned()),
+                project: access.map(|access| access.project.clone()),
+            });
+        }
+    }
+
+    pub(super) fn seen_accesses(&self) -> Vec<SeenAccess> {
+        match self.seen_accesses.lock() {
+            Ok(seen) => seen.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn answer_access(&self) -> Result<Option<ProviderAccess>, FixtureError> {
+        if self.fail_access {
+            return Err(FixtureError::Access);
+        }
+        Ok(self.access_answer.clone())
     }
 
     fn record(&self, call: String) {
@@ -103,6 +140,7 @@ impl Fixture {
             request.api_key,
             Some(request.litellm_params),
         );
+        self.note_access(tag, request.access);
     }
 
     fn prepared(
@@ -110,11 +148,18 @@ impl Fixture {
         params: &Params,
         suffix: &str,
     ) -> PreparedRequest {
-        PreparedRequest {
-            url: format!(
+        let url = match request.access {
+            Some(access) => format!(
+                "{}/projects/{}/interactions/{}{suffix}",
+                request.api_base, access.project, request.interaction_id
+            ),
+            None => format!(
                 "{}/v1beta/interactions/{}{suffix}",
                 request.api_base, request.interaction_id
             ),
+        };
+        PreparedRequest {
+            url,
             params: params.clone(),
         }
     }
@@ -163,6 +208,24 @@ impl ErrorClasses for Fixture {
     }
 }
 
+impl InteractionAccess for Fixture {
+    fn access<'call>(
+        &'call self,
+        litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        self.record(format!("access|{}", litellm_params.len()));
+        Box::pin(async move { self.answer_access() })
+    }
+
+    fn access_blocking(
+        &self,
+        litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        self.record(format!("access_blocking|{}", litellm_params.len()));
+        self.answer_access()
+    }
+}
+
 impl InteractionLifecycleConfig for Fixture {
     type DeleteOutput = String;
 
@@ -183,9 +246,16 @@ impl InteractionLifecycleConfig for Fixture {
             request.api_key,
             request.litellm_params,
         );
+        self.note_access("environment", request.access);
         let mut headers = self.headers.clone();
         if let Some(api_key) = request.api_key {
             headers.insert("x-goog-api-key".to_owned(), api_key.clone());
+        }
+        if let Some(access) = request.access {
+            headers.insert(
+                "authorization".to_owned(),
+                SecretString::from(format!("Bearer {}", access.token.expose_secret())),
+            );
         }
         Ok(headers)
     }
