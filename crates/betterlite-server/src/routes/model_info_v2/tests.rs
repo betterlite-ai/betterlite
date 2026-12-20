@@ -12,15 +12,19 @@ use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
 };
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
@@ -31,7 +35,10 @@ use super::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
+use crate::routes::model_info_shared::{build_router, lay_over, prepare_management};
 use crate::routes::tests::state_for;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -630,4 +637,85 @@ fn world_reads_the_shared_secret_lookup() {
     let state = state_of(CONFIG);
     let world = World::new(&state);
     assert!(Arc::ptr_eq(&world.secrets, &state.shared.secrets));
+}
+
+const RESERVED_ROWS: &str = "
+model_list:
+  - model_name: complete
+    litellm_params: {model: openai/gpt-4o}
+    model_info:
+      id: complete-id
+      ptu_count: 2
+      cost_per_ptu_per_hour: 3
+      ptu_effective_from: '2026-01-01T00:00:00Z'
+      team_id: os.environ/TEAM
+  - model_name: unpaired
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {id: unpaired-id, ptu_count: 2, team_id: team-a}
+  - model_name: undeclared
+    litellm_params: {model: openai/gpt-4o-mini}
+    model_info:
+      ptu_count: 2
+      cost_per_ptu_per_hour: 3
+      ptu_effective_from: '2026-01-01T00:00:00Z'
+      team_id: team-a
+";
+
+type Prepare = fn(&Config, &mut [ModelEntry]);
+
+#[rstest]
+#[case::management_attributed(prepare_management as Prepare, "true", &["complete"][..], true)]
+#[case::management_unattributed(
+    prepare_management as Prepare,
+    "false",
+    &["complete", "unpaired", "undeclared"][..],
+    false
+)]
+#[case::model_info_attributed(lay_over as Prepare, "true", &["complete"][..], true)]
+#[case::model_info_unattributed(
+    lay_over as Prepare,
+    "false",
+    &["complete", "unpaired", "undeclared"][..],
+    false
+)]
+fn route_routers_register_only_complete_attributed_reservations(
+    #[case] prepare: Prepare,
+    #[case] flag: &str,
+    #[case] registered: &[&str],
+    #[case] zeroed: bool,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("TEAM".to_owned(), "team-a".to_owned())]),
+    }
+    .load(RESERVED_ROWS)
+    .expect("the reserved rows load");
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let environment = BTreeMap::from([(
+        "LITELLM_ENABLE_PTU_COST_ATTRIBUTION".to_owned(),
+        flag.to_owned(),
+    )]);
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        environment,
+    )
+    .unwrap();
+    let router = build_router(&config, prepare, &shared).expect("the route router builds");
+    let snapshot = router.catalog_snapshot();
+    let names: Vec<&str> = snapshot
+        .models
+        .iter()
+        .map(|deployment| deployment.model_name.as_str())
+        .collect();
+    assert_eq!(names, registered);
+    assert_eq!(
+        snapshot.models[0]
+            .litellm_params
+            .contains_key("input_cost_per_token"),
+        zeroed
+    );
+    assert_eq!(
+        snapshot.models[0].model_info.get("team_id"),
+        Some(&text("team-a"))
+    );
 }
