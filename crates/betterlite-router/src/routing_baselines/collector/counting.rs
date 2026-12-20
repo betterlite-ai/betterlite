@@ -129,7 +129,7 @@ where
             return;
         };
         counts.retain(|existing, (_, expiry)| *expiry > now && existing != key);
-        while counts.len() >= MAX_COUNTS {
+        if counts.len() >= MAX_COUNTS {
             drop(counts.shift_remove_index(0));
         }
         counts.insert(key.to_owned(), (tokens, expires_at));
