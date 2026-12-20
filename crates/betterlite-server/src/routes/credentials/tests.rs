@@ -27,7 +27,7 @@ use tower::ServiceExt as _;
 use super::routes;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::auth::route_match::admit;
-use crate::credentials::encryption::decrypt_credential_values;
+use crate::credentials::encryption::{decrypt_credential_values, encrypt_credential_values};
 use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
@@ -139,6 +139,44 @@ credential_list:
     let (removed, _) = call(&app, Method::GET, path, "").await;
     assert_eq!(removed, StatusCode::NOT_FOUND);
     drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn loads_nested_credentials() {
+    let config = "general_settings: {master_key: fixture-master, store_model_in_db: true}";
+    let (fixture, state) = database_state(&FixtureSeed::default(), config).await;
+    let handlers = state.credentials.handlers();
+    let store = handlers.store.as_ref().unwrap();
+    let expected: CredentialItem = serde_json::from_str(
+        r#"{"credential_name":"vertex","credential_info":{},"credential_values":{
+            "vertex_credentials":{"project_id":"demo-project","private_key":"sk-nested"},
+            "regions":["us-central1",{"name":"east"}]
+        }}"#,
+    )
+    .unwrap();
+    let sealed = encrypt_credential_values(&handlers.cipher, &expected, None).unwrap();
+    store.create(&sealed, Some("creator")).await.unwrap();
+    let legacy = serde_json::from_str(
+        r#"{"credential_name":"legacy","credential_info":{},"credential_values":{
+            "settings":{"endpoint":"plain-endpoint"}
+        }}"#,
+    )
+    .unwrap();
+    store.create(&legacy, Some("creator")).await.unwrap();
+    drop(handlers);
+    let (status, body) = call(&routes(&state), Method::GET, "/credentials", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        state.shared.credentials.find_credential("vertex"),
+        Some(expected)
+    );
+    assert!(body.contains("demo-project"));
+    assert!(body.contains("us-central1"));
+    assert!(body.contains("plain-endpoint"));
+    assert!(body.contains("sk****ed"));
+    assert!(!body.contains("sk-nested"));
     drop(state);
     fixture.close_async().await.unwrap();
 }

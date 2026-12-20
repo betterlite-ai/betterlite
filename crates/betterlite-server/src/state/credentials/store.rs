@@ -14,7 +14,8 @@ use betterlite_db::resource_rows::credential::CredentialItem;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::PublishChange;
 use betterlite_server_management::credential_store::{CredentialStore, CredentialStoreError};
-use betterlite_server_management::db_row_decrypt::credentials::decrypt_credential;
+
+use crate::credentials::encryption::decrypt_credential_values;
 
 pub(super) struct Store {
     pub(super) db: Arc<PostgresStore>,
@@ -37,10 +38,10 @@ impl Store {
         cipher: &DbCipher,
     ) -> Result<Vec<ConfigCredential>, CredentialError> {
         let table = self.repository().table()?;
-        let rows: Vec<ConfigCredential> = table.as_ref().find(KeyFilter::All).await?;
+        let rows: Vec<CredentialItem> = table.as_ref().find(KeyFilter::All).await?;
         Ok(rows
             .iter()
-            .map(|row| decrypt_credential(row, cipher))
+            .map(|row| decrypt_credential_values(cipher, row))
             .collect())
     }
 }
