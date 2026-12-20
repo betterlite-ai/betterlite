@@ -75,21 +75,22 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         // Only the names the flag reads go into its map, since the loader's lookup answers one name at a time.
-        let flag_environment = [LITELLM_ENVIRONMENT_ENV_VAR, PTU_COST_ATTRIBUTION_ENV_VAR]
-            .into_iter()
-            .filter_map(|name| lookup.lookup(name).map(|value| (name.to_owned(), value)))
-            .collect::<BTreeMap<_, _>>();
-        let environment = flag_environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned();
-        let env = |name: &str| lookup.lookup(name);
+        let mut environment = BTreeMap::new();
+        for name in [LITELLM_ENVIRONMENT_ENV_VAR, PTU_COST_ATTRIBUTION_ENV_VAR] {
+            if let Some(value) = lookup.lookup(name) {
+                environment.insert(name.to_owned(), value);
+            }
+        }
+        let environment_name = environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned();
         let deployments = self
             .model_list
             .iter()
             .enumerate()
-            .map(|(index, deployment)| deployment.resolve(index, &env))
+            .map(|(index, deployment)| deployment.resolve(index, &|name| lookup.lookup(name)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Settings {
-            environment,
-            flag_environment,
+            environment: environment_name,
+            flag_environment: environment,
             deployments,
             raw: self.model_list,
         })
@@ -181,32 +182,30 @@ fn field<T: Clone>(
             .ok_or_else(|| invalid_scalar(path))?,
         Some(RawField::Other(_)) => return Err(invalid_scalar(path)),
     };
-    match env(variable) {
-        None => Ok(None),
-        Some(resolved) => Ok(parse(variable, &resolved)?),
-    }
+    env(variable).map_or(Ok(None), |resolved| {
+        parse(variable, &resolved).map_err(ConfigError::from)
+    })
 }
 fn instant(
     value: &Option<RawField<String>>,
     path: &str,
     env: EnvLookup<'_>,
 ) -> Result<Option<DateTime<Utc>>, ConfigError> {
-    let parse = |text: &str| {
-        decode_billed_at(text)
-            .map(Some)
-            .ok_or_else(|| invalid_scalar(path))
-    };
     let text = match value {
         None => return Ok(None),
         Some(RawField::Text(text)) => text,
         Some(RawField::Value(_) | RawField::Other(_)) => return Err(invalid_scalar(path)),
     };
     match text.strip_prefix("os.environ/") {
-        None => parse(text),
+        None => decode_billed_at(text)
+            .map(Some)
+            .ok_or_else(|| invalid_scalar(path)),
         Some(variable) => match env(variable) {
             None => Ok(None),
-            Some(resolved) if resolved.trim().is_empty() => Ok(None),
-            Some(resolved) => parse(resolved.trim()),
+            Some(value) if value.trim().is_empty() => Ok(None),
+            Some(value) => decode_billed_at(value.trim())
+                .map(Some)
+                .ok_or_else(|| invalid_scalar(path)),
         },
     }
 }

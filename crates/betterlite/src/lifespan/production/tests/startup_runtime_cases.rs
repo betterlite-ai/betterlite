@@ -747,58 +747,6 @@ async fn ptu_flag_reads_the_production_vault_transport_off_tokio() {
     );
 }
 
-struct CountingManager {
-    reads: Arc<Mutex<Vec<String>>>,
-    answer: Option<&'static str>,
-}
-
-impl CustomSecretManager for CountingManager {
-    fn secret_manager_name(&self) -> &'static str {
-        "counting"
-    }
-
-    fn async_read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-        optional_params: Option<&'borrowed CustomParams>,
-    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let result = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { result })
-    }
-
-    fn sync_read_secret(
-        &self,
-        secret_name: &str,
-        _optional_params: Option<&CustomParams>,
-    ) -> Result<Option<SecretString>, CustomSecretError> {
-        self.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
-            Ok(self.answer.map(SecretString::from))
-        } else {
-            Ok(None)
-        }
-    }
-}
-
-fn counting_lookup(answer: Option<&'static str>) -> (SecretLookup, Arc<Mutex<Vec<String>>>) {
-    let reads = Arc::new(Mutex::new(Vec::new()));
-    let handle: Arc<dyn CustomSecretManager> = Arc::new(CountingManager {
-        reads: Arc::clone(&reads),
-        answer,
-    });
-    let state = ManagerState {
-        client: SecretManagerClient::Custom(handle),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::Custom),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-    };
-    (secret_lookup(Some(state)), reads)
-}
-
 fn recorded_reads(reads: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
@@ -860,7 +808,7 @@ fn map_lookup(
 #[test]
 fn ptu_absent_environment_reference_skips_the_flag_read() {
     let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT_UNSET\n";
-    let (lookup, reads) = counting_lookup(Some("true"));
+    let (lookup, reads) = map_lookup(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]);
     let env = BootEnv::new(environment(&[])).with_secrets(lookup);
     let mut config = config_from(source);
     run_without_cache(&env, &mut config).expect("the router installs");
@@ -879,7 +827,7 @@ fn ptu_absent_environment_reference_skips_the_flag_read() {
 #[test]
 fn ptu_database_model_skips_the_flag_read() {
     let source = "model_list:\n  - model_name: db-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      db_model: true\n      ptu_count: 10\n";
-    let (lookup, reads) = counting_lookup(Some("true"));
+    let (lookup, reads) = map_lookup(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]);
     let env = BootEnv::new(environment(&[])).with_secrets(lookup);
     let mut config = config_from(source);
     run_without_cache(&env, &mut config).expect("the router installs");

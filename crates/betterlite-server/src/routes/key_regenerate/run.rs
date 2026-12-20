@@ -170,7 +170,6 @@ async fn with_database(
     };
     regenerate_key(early, Some(&database), call.key, call.data).await
 }
-
 #[cfg_attr(test, mutants::skip)]
 const fn prisma_client<'deps>(
     store: &'deps PostgresStore,

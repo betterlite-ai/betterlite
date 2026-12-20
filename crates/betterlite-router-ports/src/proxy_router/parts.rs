@@ -35,11 +35,9 @@ impl RouterParts {
     #[must_use]
     pub fn from_config(config: &Config, cache_enabled: bool) -> Self {
         let settings = &config.sections.deployment_construction;
-        let resolved = settings.deployments.iter().cloned().map(Some);
-        let deployments = resolved.collect::<Vec<_>>();
-        let entries = config_entries(config, &deployments);
+        let deployments: Vec<_> = settings.deployments.iter().cloned().map(Some).collect();
         Self {
-            entries,
+            entries: config_entries(config, &deployments),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),
@@ -65,10 +63,12 @@ impl RouterParts {
         let deployments = off_runtime(|| settings.resolve_with(secrets, environment))
             .unwrap_or_else(|| settings.deployments.iter().cloned().map(Some).collect());
         let entries = config_entries(config, &deployments);
-        let mut parts = Self::from_config(config, cache_enabled);
-        parts.entries = entries;
-        parts.construction = router_construction(secrets, environment, &parts.entries);
-        parts
+        let construction = router_construction(secrets, environment, &entries);
+        Self {
+            entries,
+            construction,
+            ..Self::from_config(config, cache_enabled)
+        }
     }
 
     #[must_use]
