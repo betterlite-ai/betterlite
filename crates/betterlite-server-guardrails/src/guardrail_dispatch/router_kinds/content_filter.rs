@@ -111,6 +111,7 @@ async fn apply_filter(
 ) -> Result<GuardrailApiInputs, GuardrailFailure> {
     let routerless = hook
         .slot
+        .0
         .get()
         .is_some_and(|completion| !completion.has_router());
     if !routerless {

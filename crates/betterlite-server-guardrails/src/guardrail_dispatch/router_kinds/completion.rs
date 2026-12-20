@@ -1,4 +1,3 @@
-use std::ops::Deref;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -30,7 +29,7 @@ pub trait GuardCompletion: Send + Sync {
 
 // guardrails build at boot before B8790 fills the slot, so every clone shares one cell and reads it per call
 #[derive(Clone)]
-pub struct CompletionSlot(Arc<OnceCell<Arc<dyn GuardCompletion>>>);
+pub struct CompletionSlot(pub Arc<OnceCell<Arc<dyn GuardCompletion>>>);
 
 impl CompletionSlot {
     #[must_use]
@@ -46,14 +45,6 @@ impl Default for CompletionSlot {
     }
 }
 
-impl Deref for CompletionSlot {
-    type Target = OnceCell<Arc<dyn GuardCompletion>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
 pub struct RouterJudge(pub CompletionSlot);
 
 #[async_trait]
@@ -64,7 +55,7 @@ impl JudgeCompletion for RouterJudge {
         &self,
         request: &JudgeCompletionRequest,
     ) -> Result<JudgeCompletionResponse, Self::Error> {
-        let completion = self.0.get().ok_or(GuardCompletionError::EmptySlot)?;
+        let completion = self.0.0.get().ok_or(GuardCompletionError::EmptySlot)?;
         completion.judge(request).await
     }
 }
@@ -79,7 +70,7 @@ impl ImageDescriptionCompletion for RouterImages {
         &self,
         request: &ImageDescriptionRequest,
     ) -> Result<ImageDescriptionResponse, Self::Error> {
-        let completion = self.0.get().ok_or(GuardCompletionError::EmptySlot)?;
+        let completion = self.0.0.get().ok_or(GuardCompletionError::EmptySlot)?;
         completion.describe_image(request).await
     }
 }

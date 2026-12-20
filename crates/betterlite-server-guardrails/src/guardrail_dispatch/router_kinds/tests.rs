@@ -563,7 +563,8 @@ async fn slotted_later(params: &str) -> (Arc<LiveGuardrail>, CompletionSlot) {
 
 fn fill(slot: &CompletionSlot, router: &Arc<FakeRouter>) {
     let shared: Arc<dyn GuardCompletion> = Arc::<FakeRouter>::clone(router);
-    slot.set(shared)
+    slot.0
+        .set(shared)
         .unwrap_or_else(|_occupied| panic!("a fresh completion slot was occupied"));
 }
 
@@ -717,7 +718,7 @@ fn router_judge_hands_its_guard_to_the_collector() {
 async fn router_completion_slot_starts_empty_and_fills_through_the_classes() {
     let (registry, store) = runtime(ports());
     let classes = GuardrailClasses::new(Arc::clone(&registry), store);
-    assert!(classes.completion().get().is_none());
+    assert!(classes.completion().0.get().is_none());
     let router = fake(true, Ok(verdict(100)));
     fill(classes.completion(), &router);
     install(&registry, "router", &format!("{JUDGE}}}")).await;
