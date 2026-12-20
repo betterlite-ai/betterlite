@@ -2,7 +2,7 @@ id: B10412
 milestone: M8 platform
 title: Route, auth, budget and completion state read the live cost map, and the provider model sets grow on a swap
 status: todo
-depends_on: [B10410, B10411, B10372, B10407]
+depends_on: [B10410, B10372, B10407]
 file: tasks/B10412-live-catalog-holders.yaml
 covers: []
 parent: null

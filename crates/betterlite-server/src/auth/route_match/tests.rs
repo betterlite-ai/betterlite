@@ -515,3 +515,13 @@ fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: Path
         assert!(decoded.len() <= encoded.len());
     }
 }
+
+#[rstest]
+#[case::list("/scim/v2/placeholders", "GET", true)]
+#[case::merge("/scim/v2/placeholders/person@example.org/merge", "POST", true)]
+#[case::empty("/scim/v2/placeholders//merge", "POST", false)]
+#[case::nested("/scim/v2/placeholders/a/b/merge", "POST", false)]
+#[case::extra("/scim/v2/placeholders/a", "GET", false)]
+fn placeholder_admission(#[case] path: &str, #[case] method: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}

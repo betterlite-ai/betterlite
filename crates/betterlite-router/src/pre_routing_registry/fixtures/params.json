@@ -1,0 +1,5 @@
+{
+  "model":"auto_router/semantic", "api_base":"base", "api_key":"secret", "api_version":"v",
+  "input_cost_per_token":0, "tiered_pricing":[], "empty":null,
+  "region":"west", "timeout":5, "rpm":3, "use_xai_oauth":true, "flag":true, "tags":["first","tier"]
+}

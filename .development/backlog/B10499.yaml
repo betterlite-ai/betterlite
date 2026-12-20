@@ -2,7 +2,7 @@ id: B10499
 milestone: M8 platform
 title: The guardrail registry's os.environ/ references and Lakera's LAKERA_API_BASE read through LiveSecrets when the guardrail is built
 status: todo
-depends_on: [B10474, B10470, B8667]
+depends_on: [B10474, B10470, B8667, B10441]
 file: tasks/B10499-guardrail-references-live-secrets.yaml
 covers: []
 parent: null

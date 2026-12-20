@@ -38,6 +38,9 @@ description: >-
   `install_from_config`, crates/betterlite/src/lifespan/router_boot.rs L145, deployment_sync/router_port/build.rs L54,
   routes/model_info_shared.rs L40 and api/file_content_route/catalog.rs L52, each with Shared's or the lifespan's
   store.
+  B10574 lands first and gives the two live builders (router_boot.rs and deployment_sync's build_router)
+  ProxyRouter::build_live(parts, lookups) with the self-hosted metadata lookups; build_over keeps those lookups next to
+  the store there, and the config copies stay without them.
 
 
   Router crate holders. betterlite-router's prompt_affinity CountingGate and PromptAffinityDependencies
@@ -148,7 +151,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The store, its seeding and CatalogDerived: B10410 and B10411. Every other reader: B10412, B10413, B10426, B10427."
+  - "The store, its seeding and CatalogDerived: B10410. The live CatalogLookup: B10411. Every other reader: B10412, B10413, B10426, B10427."
   - "Wiring the prompt affinity and JEV classifier services into production: the task that builds them passes Shared.model_cost."
 pitfalls:
   - "reapply runs inside CatalogService::reload after the store; take no async lock there and never await while holding the registry lock."

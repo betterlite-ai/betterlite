@@ -1,0 +1,13 @@
+id: B10570
+milestone: M8 platform
+title: The Responses tool-call cache keeps each caller's tool calls apart
+status: todo
+depends_on: [B10395]
+file: tasks/B10570-tool-calls-per-caller.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
