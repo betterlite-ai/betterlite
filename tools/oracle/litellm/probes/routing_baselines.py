@@ -6,14 +6,15 @@ from typing import Final, Literal
 
 import httpx
 import litellm
-from litellm import Router
 from litellm.litellm_core_utils.litellm_logging import Logging
+from litellm.llms.anthropic.prompt_cache_prediction import TokenCounter
 from litellm.proxy.hooks.autorouter_baseline_cache import (
     AutoRouterBaselineCache,
     CapturedBaselineObservation,
     finalize_baseline_cache,
     invalidate_baseline_cache,
 )
+from litellm.router import Router
 from litellm.router_strategy.complexity_router.complexity_router import ComplexityRouter
 from litellm.types.router import BaselineRouteStamp
 from litellm.types.utils import CallTypes, ModelResponse, Usage
@@ -116,10 +117,11 @@ class ProbeClock:
         return self.now
 
 
-class ProbeCounter:
+class ProbeCounter(TokenCounter):
     calls: int = 0
 
-    async def __call__(self, _model: str, _api_key: str, _body: Mapping[str, JsonValue]) -> int | None:
+    @override
+    async def __call__(self, model: str, api_key: str, body: Mapping[str, JsonValue]) -> int | None:
         index = self.calls
         self.calls += 1
         batch, offset = divmod(index, len(COUNT_BATCHES[0]))
