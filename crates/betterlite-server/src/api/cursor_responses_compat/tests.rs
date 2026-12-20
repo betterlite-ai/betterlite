@@ -12,7 +12,7 @@ use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     http::{Request, StatusCode},
     response::Response,
 };
@@ -40,7 +40,7 @@ use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput};
-use crate::sse_data_generator::types::StreamSource;
+use crate::sse_data_generator::types::{ItemStream, StreamSource};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
@@ -48,10 +48,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as Hidden;
 use futures_util::{
     StreamExt as _,
-    stream::{iter, pending},
+    stream::{BoxStream, iter, pending},
 };
-use std::str;
 use std::time::SystemTime;
+use std::{io, str};
 use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
@@ -559,7 +559,7 @@ async fn full_result() {
     assert!(translated.next().await.is_none());
 }
 
-pub(super) async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
+async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
     let capture = Arc::new(Capture {
         step: pre_call_step(state),
         call: OnceCell::new(),
@@ -581,13 +581,10 @@ pub(super) async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Captur
     capture
 }
 
-#[tokio::test(start_paused = true)]
-async fn keepalive() {
-    let state = server(
-        "gpt-4o",
-        "http://127.0.0.1:1",
-        "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 5\n",
-    );
+pub(super) async fn generated_frames(
+    state: Arc<ServerState>,
+    items: ItemStream,
+) -> BoxStream<'static, Result<Bytes, io::Error>> {
     let body = r#"{"model":"gpt-4o","input":"hello","stream":true}"#;
     let capture = captured(&state, body).await;
     let generator = CursorGenerator {
@@ -598,9 +595,9 @@ async fn keepalive() {
         factory: |server, cleanup| Box::pin(stream_generator(server, cleanup, None)),
         now: SystemTime::now,
     };
-    let mut frames = generator.generate(GeneratorInput {
+    generator.generate(GeneratorInput {
         response: StreamSource {
-            items: pending().boxed(),
+            items,
             hidden: JsonObject::new(),
             snapshot: None,
         },
@@ -608,7 +605,17 @@ async fn keepalive() {
         request_data: serde_json::from_str(body).unwrap(),
         request: None,
         responses_stream_errors: true,
-    });
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn keepalive() {
+    let state = server(
+        "gpt-4o",
+        "http://127.0.0.1:1",
+        "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 5\n",
+    );
+    let mut frames = generated_frames(state, pending().boxed()).await;
     let frame = timeout(Duration::from_secs(6), frames.next())
         .await
         .unwrap()

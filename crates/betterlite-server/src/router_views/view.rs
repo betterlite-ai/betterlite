@@ -146,11 +146,10 @@ impl ServedModelLookup for RouterView {
     }
 
     fn matches_model_pattern(&self, model: &str) -> bool {
-        let snapshot = self.router.catalog_snapshot();
-        let provider = (self.router.inferred)(model);
-        snapshot
+        self.router
+            .catalog_snapshot()
             .pattern_router
-            .get_pattern_rows(model, provider.as_deref())
+            .get_pattern_rows(model, (self.router.inferred)(model).as_deref())
             .is_some()
     }
 }
