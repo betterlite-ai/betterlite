@@ -13,7 +13,10 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::rollover::RolloverPolicy;
 use betterlite_db::budget_sweep::phase::ResetPhase;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::spend_retention::batches::settings::DurationParser;
+use betterlite_db::spend_retention::runner::clock::SystemCleanupClock;
 use betterlite_db::team_window_reset::cache::WindowCounterCache as _;
+use betterlite_db::team_window_reset::window_cache_roll::WindowDurationSeconds;
 use betterlite_error::normalize::Normalizer;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_logging::logging_service_events::clock::SystemClock;
@@ -40,6 +43,7 @@ use super::{ResetPhaseBuild, ResetPhaseInputs, RolloverReader, reset_phases};
 use crate::background_jobs::adapters::reset_caches::ResetCaches;
 use crate::background_jobs::adapters::reset_caches::tests::memory_caches;
 use crate::background_jobs::adapters::spend_flush::tests::support::{Database, redis_cache};
+use crate::background_jobs::bodies::adapters::DurationAdapter;
 use crate::background_jobs::bodies::ports::ResetPhasePort as _;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::BoxFuture;
@@ -280,6 +284,23 @@ async fn reset_phases_report_to_the_pipeline() {
     drop(build);
     drop(events);
     harness.close().await;
+}
+
+#[test]
+fn reset_phases_durations_share_the_cleanup_parser() {
+    let adapter = DurationAdapter {
+        timezone: None,
+        database: TimeZoneDatabase::from_env(),
+        clock: Arc::new(SystemCleanupClock),
+    };
+    assert_eq!(
+        DurationParser::duration_seconds(&adapter, "1d").unwrap(),
+        86_400_i64
+    );
+    assert_eq!(
+        WindowDurationSeconds::duration_seconds(&adapter, "2h").unwrap(),
+        7_200_i64
+    );
 }
 
 #[tokio::test]
