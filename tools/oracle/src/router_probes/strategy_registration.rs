@@ -176,15 +176,15 @@ fn apply(
         Some(row) => load(slice::from_ref(row))?.markers.pop(),
         None => None,
     };
-    if let Some(deployment) = incoming {
-        if registration
-            .upsert(release.as_ref(), &deployment, &declared.facts)
-            .is_err()
-        {
-            return Ok(());
+    match (incoming, release) {
+        (Some(deployment), slot) => {
+            let result = registration.upsert(slot.as_ref(), &deployment, &declared.facts);
+            if result.is_err() {
+                return Ok(());
+            }
         }
-    } else if let Some(slot) = release {
-        drop(registration.release(&slot));
+        (None, Some(slot)) => drop(registration.release(&slot)),
+        (None, None) => {}
     }
     registration
         .finalize_adaptive(&declared.markers, &declared.facts)
@@ -193,7 +193,10 @@ fn apply(
     Ok(())
 }
 
-fn invalid<E: Display>(error: E) -> OperationError {
+fn invalid<E>(error: E) -> OperationError
+where
+    E: Display,
+{
     OperationError::InvalidRequest {
         message: error.to_string(),
     }
