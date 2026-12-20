@@ -1,0 +1,21 @@
+task: B10543
+deviations:
+- what: >-
+    A declared max_input_tokens that is a JSON boolean, a negative integer, or an integer above
+    usize::MAX is no window in betterlite; LiteLLM's isinstance(max_input_tokens, int) returns
+    True, the negative integer, or the oversized integer as it stands, because bool subclasses
+    int in Python.
+  why: >-
+    TokenLimits holds a context window as a non-negative usize. A boolean or negative count is a
+    configuration mistake no working setup relies on, and a count past usize::MAX cannot be
+    represented.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12399-L12400
+- what: >-
+    supported_openai_params answers None for a provider other than OpenAI, where LiteLLM asks
+    that provider's chat config and gets its parameter list.
+  why: >-
+    OpenAiParameters is the only parameter source betterlite has; B10542 widens it to every
+    provider's chat config, and RouterParams then needs no change. Both router callers keep a
+    deployment whose supported list is None.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_supported_openai_params.py#L42-L62
+kept_bugs: []
