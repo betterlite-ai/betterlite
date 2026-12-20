@@ -96,10 +96,22 @@ async fn denied_alias_keeps_the_model() {
     assert_eq!(model(&denied.data), Some("alias"));
 }
 
+// the live case serves the grouped deployment only from shared.router, as the DB sync installs it
+#[rstest]
+#[case::config(false)]
+#[case::live_router(true)]
 #[tokio::test]
-async fn access_group_alias_allowed() {
-    let yaml = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {access_groups: [beta]}}\n";
-    let state = server_state(yaml);
+async fn access_group_alias_allowed(#[case] live: bool) {
+    let grouped = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {access_groups: [beta]}}\n";
+    let state = server_state(if live { TWO_MODELS } else { grouped });
+    if live {
+        let installed = state
+            .shared
+            .router
+            .install_from_config(&server_state(grouped).config, false)
+            .expect("the live router installs");
+        assert!(installed, "the grouped router replaces the empty handle");
+    }
     let caller = key(
         r#"{"api_key":"key-1","models":["beta"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
     );

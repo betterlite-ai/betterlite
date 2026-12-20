@@ -9,13 +9,19 @@ use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
+use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::deployment_credentials::selection::credential_deployment;
 use betterlite_router::fallback_plans::chains::{ProviderNames, get_fallback_model_group};
+use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use super::key::StepKey;
-use crate::api::file_content_route::catalog::ConfigCatalog;
+use crate::api::file_content_route::catalog::failed;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::ports::RouterView;
 use crate::proxy_router::router::ProxyRouter;
@@ -27,20 +33,13 @@ pub(super) struct ProxyRouterView {
     pub(super) state: Arc<ServerState>,
     pub(super) standby: Option<Arc<ProxyRouter>>,
     pub(super) tables: Arc<CatalogTables>,
-    pub(super) catalog: Arc<ConfigCatalog>,
     pub(super) tasks: TaskTracker,
 }
 
 #[async_trait]
 impl RouterView<StepKey> for ProxyRouterView {
     fn resolved_models(&self, model: &str, team_id: Option<&str>) -> Vec<String> {
-        let Some(router) = self
-            .state
-            .shared
-            .router
-            .get()
-            .or_else(|| self.standby.clone())
-        else {
+        let Some(router) = self.router() else {
             return Vec::new();
         };
         let snapshot = router.catalog_snapshot();
@@ -55,12 +54,7 @@ impl RouterView<StepKey> for ProxyRouterView {
     fn arm_prefetch(&self, _model: &str, _data: &JsonMap) {}
 
     async fn fallbacks(&self) -> Option<Vec<JsonValue>> {
-        let router = self
-            .state
-            .shared
-            .router
-            .get()
-            .or_else(|| self.standby.clone())?;
+        let router = self.router()?;
         let mut listed = Vec::with_capacity(router.settings.fallbacks.len());
         for entry in &router.settings.fallbacks {
             listed.push(serde_json::to_value(entry).ok()?);
@@ -74,12 +68,7 @@ impl RouterView<StepKey> for ProxyRouterView {
             .iter()
             .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
             .collect();
-        let router = self
-            .state
-            .shared
-            .router
-            .get()
-            .or_else(|| self.standby.clone());
+        let router = self.router();
         let resolution = router
             .as_ref()
             .map_or_else(|| self.tables.context(), |held| held.lookup.resolution());
@@ -98,10 +87,12 @@ impl RouterView<StepKey> for ProxyRouterView {
         Some(models.collect())
     }
 
-    // can_key_call_resolved_model over the config's deployments and group aliases, before the alias target is written
+    // can_key_call_resolved_model over the serving router's deployments and the group aliases, before the alias target is written
     async fn authorize_alias(&self, target: &str, key: &StepKey) -> Result<(), PreCallFailure> {
-        let catalog = Some(self.catalog.as_ref());
-        let rule = production_rule(&self.state, &key.auth, &self.tasks, catalog)
+        let rows = RouterRows {
+            router: self.router(),
+        };
+        let rule = production_rule(&self.state, &key.auth, &self.tasks, Some(&rows))
             .map_err(PreCallFailure::Proxy)?;
         let context = ModelAccessContext {
             view: rule.view.as_deref(),
@@ -134,5 +125,81 @@ impl RouterView<StepKey> for ProxyRouterView {
                     }
                 }))
             })
+    }
+}
+
+impl ProxyRouterView {
+    // shared.router once B8611 installs it, else the config's standby router
+    fn router(&self) -> Option<Arc<ProxyRouter>> {
+        self.state
+            .shared
+            .router
+            .get()
+            .or_else(|| self.standby.clone())
+    }
+}
+
+// the serving router's model list, read on each check, as production_rule's access view walks it
+struct RouterRows {
+    router: Option<Arc<ProxyRouter>>,
+}
+
+impl CredentialSource for RouterRows {
+    type Error = ProxyException;
+
+    // the alias check reads deployments and access groups only, never a deployment's credentials
+    fn credentials_with_provider(
+        &self,
+        _model_id: &str,
+        _team_id: Option<&str>,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        Ok(None)
+    }
+}
+
+impl CredentialCatalog for RouterRows {
+    fn model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
+        let Some(router) = &self.router else {
+            return Ok(Vec::new());
+        };
+        let snapshot = router.catalog_snapshot();
+        let queries = router.catalog_queries(&snapshot);
+        queries
+            .lookup
+            .get_model_names(team_id)
+            .map_err(|error| failed(&error))
+    }
+
+    fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
+        let Some(router) = &self.router else {
+            return Ok(IndexMap::new());
+        };
+        let snapshot = router.catalog_snapshot();
+        let queries = router.catalog_queries(&snapshot);
+        queries
+            .access_groups
+            .get_model_access_groups(&queries.lookup, None, None, None)
+            .map_err(|error| failed(&error))
+    }
+
+    fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
+        let Some(router) = &self.router else {
+            return Ok(Vec::new());
+        };
+        let snapshot = router.catalog_snapshot();
+        let rows = snapshot.models.iter().map(|deployment| DeploymentRow {
+            model_name: deployment.model_name.clone(),
+            model_info: deployment.model_info.clone(),
+        });
+        Ok(rows.collect())
+    }
+
+    fn resolved_model_info(&self, model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
+        let Some(router) = &self.router else {
+            return Ok(None);
+        };
+        credential_deployment(&router.catalog_snapshot(), model_id, None)
+            .map(|selected| selected.map(|entry| entry.deployment.model_info))
+            .map_err(|error| failed(&error))
     }
 }

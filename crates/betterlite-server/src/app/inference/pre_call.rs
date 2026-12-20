@@ -23,7 +23,6 @@ use self::adapters::{HierarchicalSettings, ManagedStores, StreamOptions};
 use self::key::StepKey;
 use self::preparer::Preparation;
 use self::router_view::ProxyRouterView;
-use crate::api::file_content_route::catalog::ConfigCatalog;
 use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
@@ -42,7 +41,6 @@ struct ProductionStep {
     state: Arc<ServerState>,
     standby: Option<Arc<ProxyRouter>>,
     tables: Arc<CatalogTables>,
-    catalog: Arc<ConfigCatalog>,
     preparer: Arc<dyn RequestPreparer<StepKey>>,
     vector_stores: Arc<dyn VectorStoreAccess<StepKey>>,
     stream_options: Arc<dyn StreamOptionsCheck>,
@@ -61,7 +59,6 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
         tables: Arc::new(CatalogTables::new(Arc::clone(
             &state.shared.bundled_catalog,
         ))),
-        catalog: Arc::new(ConfigCatalog::from_config(&state.config)),
         preparer: Arc::new(Preparation {
             state: Arc::clone(state),
         }),
@@ -153,7 +150,6 @@ impl ProductionStep {
                 state: Arc::clone(&self.state),
                 standby: self.standby.clone(),
                 tables: Arc::clone(&self.tables),
-                catalog: Arc::clone(&self.catalog),
                 tasks: tasks.clone(),
             })),
             stream_options: Arc::clone(&self.stream_options),
