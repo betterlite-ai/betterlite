@@ -242,6 +242,21 @@ fn the_reference_environment_keeps_only_the_referenced_process_values() {
     );
 }
 
+#[test]
+fn debug_names_the_captured_variables_without_their_values() {
+    let settings = load(
+        PTU_YAML,
+        &[
+            ("TEAM", "team-secret-value"),
+            ("PTU_TO", "token-secret-value"),
+        ],
+    );
+    let shown = format!("{settings:?}");
+    assert!(shown.contains("\"PTU_TO\""), "{shown}");
+    assert!(!shown.contains("team-secret-value"), "{shown}");
+    assert!(!shown.contains("token-secret-value"), "{shown}");
+}
+
 // An oidc/env reference reads the variable it names, so the process value of PTU_TO is kept for it.
 #[rstest]
 #[case::process_value(&[("TEAM", "team-a"), ("PTU_TO", "2027-01-01T00:00:00Z")], Json::Text("2027-01-01T00:00:00Z".to_owned()))]

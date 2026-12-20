@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
@@ -40,12 +41,25 @@ pub struct DeferredInfo {
 }
 
 // The router reads the PTU flag and resolves model_info references when it is built, so convert reads no lookup.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Settings {
     pub environment: Option<String>,
     pub flag_environment: BTreeMap<String, String>,
     pub deployments: Vec<DeferredInfo>,
     pub reference_environment: BTreeMap<String, String>,
+}
+
+// A referenced variable can hold a token, so Debug names the captured variables and never their values.
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&String> = self.reference_environment.keys().collect();
+        f.debug_struct("Settings")
+            .field("environment", &self.environment)
+            .field("flag_environment", &self.flag_environment)
+            .field("deployments", &self.deployments)
+            .field("reference_names", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 // What Router(...) reads while it registers deployments: the LITELLM_ENVIRONMENT name and the PTU attribution flag.
