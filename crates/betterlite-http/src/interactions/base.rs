@@ -89,6 +89,24 @@ pub(crate) fn api_base(litellm_params: &Params) -> Result<&str, ClientError> {
     }
 }
 
+// LiteLLM keeps the key as plain text in litellm_params; betterlite lifts it into a SecretString so no Params a provider sees holds it
+pub fn take_api_key(litellm_params: &mut Params) -> Result<Option<SecretString>, ClientError> {
+    let entry = litellm_params.remove("api_key");
+    let Some(value) = entry else {
+        return Ok(None);
+    };
+    match value {
+        JsonValue::Null => Ok(None),
+        JsonValue::Text(text) => Ok(Some(SecretString::from(text))),
+        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            Err(ClientError::FieldType {
+                field: "api_key",
+                expected: "a string",
+            })
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error(transparent)]
