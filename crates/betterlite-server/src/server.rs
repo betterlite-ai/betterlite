@@ -1,7 +1,7 @@
 pub mod chat_setup;
 
+use crate::app;
 use crate::middleware::request_stack;
-use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
@@ -13,77 +13,30 @@ use crate::server::connections::{
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::shutdown::build_shutdown_signal;
 use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
-use crate::{alerting::bindings::AlertBindingError, app};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
-use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
+use betterlite_error::envelope::error_body_call_id;
 use betterlite_logging::logging_service_events::middleware::service_events;
-use betterlite_logging::logging_service_events::{pipeline::PipelineError, wiring::LoggingWiring};
+use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use chat_setup::vertex_embedding::VertexEmbeddingSetupError;
-use error::ChatCallsError;
 use inputs::ServerInputs;
-use logging_start::{SuccessInputsError, start_logging};
-use parallel_limiter::error::ParallelLimiterError;
-use shared_state::{SharedStateError, shared_from_startup};
-use std::io;
+use logging_start::start_logging;
+use shared_state::shared_from_startup;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use thiserror::Error;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
+
+pub type ServerError = startup_error::ServerError;
+
 const MAX_CONNECTIONS: usize = 1024;
 const OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Error)]
-pub enum ServerError {
-    #[error(transparent)]
-    ErrorLayer {
-        #[from]
-        source: EnvelopeError,
-    },
-    #[error("failed to register {signal} handler: {source}")]
-    SignalRegistration {
-        signal: &'static str,
-        #[source]
-        source: io::Error,
-    },
-    #[error("failed to bind {address}: {source}")]
-    Bind {
-        address: String,
-        #[source]
-        source: io::Error,
-    },
-    #[error("failed to read the listening address: {source}")]
-    ListenerAddress {
-        #[source]
-        source: io::Error,
-    },
-    #[error(transparent)]
-    ChatCalls {
-        #[from]
-        source: ChatCallsError,
-    },
-    #[error(transparent)]
-    VertexEmbedding(#[from] VertexEmbeddingSetupError),
-    #[error(transparent)]
-    SharedState(#[from] SharedStateError),
-    #[error(transparent)]
-    Logging(#[from] PipelineError),
-    #[error(transparent)]
-    SuccessInputs(#[from] SuccessInputsError),
-    #[error(transparent)]
-    ParallelLimiter(#[from] ParallelLimiterError),
-    #[error(transparent)]
-    Translations(#[from] TranslationsError),
-    #[error(transparent)]
-    AlertBindings(#[from] AlertBindingError),
-}
 // what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
 struct Prepared {
     config: Config,
@@ -305,6 +258,7 @@ pub mod logging_start;
 pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
+pub mod startup_error;
 mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
