@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::RedisCache;
@@ -141,8 +142,8 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     let entries = models::run(config, secrets, environment, timezones)?;
     let search_tools = search::entries(config, secrets, environment)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let mut parts = RouterParts::from_shared(config, cache_enabled, secrets, environment);
-    parts.entries = entries;
+    let construction = RouterConstruction::read(secrets, environment);
+    let mut parts = RouterParts::with_entries(config, cache_enabled, entries, construction);
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
     let mut router = ProxyRouter::build(parts)?;

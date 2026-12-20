@@ -1,11 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
-use betterlite_config::sections::deployment_construction::{
-    LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
-};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
 use betterlite_models::decisions::Json;
@@ -42,7 +39,7 @@ impl RouterParts {
         )
     }
 
-    // load_config's own values: cache_responses follows the response cache, and the PTU flag reads the startup lookup and environment.
+    // The PTU flag reads the startup lookup and the environment after get_config's YAML overlay.
     #[must_use]
     pub fn from_shared(
         config: &Config,
@@ -50,17 +47,30 @@ impl RouterParts {
         secrets: &SecretLookup,
         environment: &BTreeMap<String, String>,
     ) -> Self {
+        Self::with_entries(
+            config,
+            cache_enabled,
+            config.model_list.iter().map(model_entry).collect(),
+            RouterConstruction::read(secrets, environment),
+        )
+    }
+
+    // load_config's own values: cache_responses follows the response cache, not router_settings.
+    #[must_use]
+    pub fn with_entries(
+        config: &Config,
+        cache_enabled: bool,
+        entries: Vec<ModelEntry>,
+        construction: RouterConstruction,
+    ) -> Self {
         Self {
-            entries: config.model_list.iter().map(model_entry).collect(),
+            entries,
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),
             search_tools: Vec::new(),
             cache_responses: cache_enabled,
-            construction: RouterConstruction {
-                environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-                ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
-            },
+            construction,
             timezones: TimeZoneDatabase::from_env(),
         }
     }

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use serde::{Deserialize, de::IgnoredAny};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use crate::ptu_pricing::{PTU_COST_ATTRIBUTION_ENV_VAR, load_ptu_cost_flag};
 use crate::sections::Section;
 
 pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
@@ -27,6 +28,17 @@ pub struct Settings {
 pub struct RouterConstruction {
     pub environment: Option<String>,
     pub ptu_cost_attribution: bool,
+}
+
+impl RouterConstruction {
+    // Router(...) reads both after get_config selected the manager and applied environment_variables.
+    #[must_use]
+    pub fn read(secrets: &SecretLookup, environment: &BTreeMap<String, String>) -> Self {
+        Self {
+            environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
+            ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
+        }
+    }
 }
 
 impl Section for Raw {
