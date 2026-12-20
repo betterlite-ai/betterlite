@@ -791,7 +791,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 Thinking(true),
                 Minimum(1024),
             ));
-            let mut tasks = spawn_counts(&collector, &target());
+            let tasks = spawn_counts(&collector, &target());
             assert!(counter.wait_for(8).await);
             assert_eq!(counter.entered(), 8);
             assert!(!counter.wait_for(9).await);
