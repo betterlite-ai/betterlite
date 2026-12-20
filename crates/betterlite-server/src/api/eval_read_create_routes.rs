@@ -140,7 +140,7 @@ async fn handle(
         view,
         operation,
     };
-    Box::pin(call.process(data)).await
+    Box::pin(process(&call, data)).await
 }
 
 fn input(
@@ -158,19 +158,21 @@ fn input(
                 error.line(),
                 error.column()
             );
-            bad_request(&message)
+            Box::new(bad_request(&message))
         })?
     };
     // Only the deployment or proxy configuration may direct a request carrying the proxy's credentials.
     if data.contains_key("api_base") {
-        return Err(bad_request("api_base is reserved for server configuration"));
+        return Err(Box::new(bad_request(
+            "api_base is reserved for server configuration",
+        )));
     }
     if let Some(JsonValue::Object(headers)) = data.get("extra_headers")
         && headers.keys().any(|name| name.eq_ignore_ascii_case("host"))
     {
-        return Err(bad_request(
+        return Err(Box::new(bad_request(
             "extra_headers.Host is reserved for server configuration",
-        ));
+        )));
     }
     let operation = if let Some(Path(id)) = path {
         data.insert("eval_id".to_owned(), JsonValue::String(id));
@@ -185,13 +187,13 @@ fn input(
     Ok((operation, data))
 }
 
-fn bad_request(message: &str) -> Box<Response> {
-    Box::new(json_error(
+fn bad_request(message: &str) -> Response {
+    json_error(
         StatusCode::BAD_REQUEST,
         message,
         "invalid_request_error",
         "400",
-    ))
+    )
 }
 
 fn pagination(data: &mut Object, query: &mut BTreeMap<String, String>) -> Result<(), QueryError> {
@@ -239,50 +241,48 @@ fn routing_fields(parts: &Parts, data: &mut Object, query: &mut BTreeMap<String,
     }
 }
 
-impl Call<'_> {
-    async fn process(&self, data: Object) -> Response {
-        let model = data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let input = PreCallInput {
-            data,
-            request: self.parts,
-            key: &self.key,
-            route_type: self.operation.kind().route_type(),
-            version: Some(VERSION),
-            model: model.as_deref(),
-            skip_guardrails: false,
-        };
-        let mut prepared = match self.routes.step.pre_call(input).await {
-            Ok(output) => output,
-            Err(error) => {
-                return self
-                    .handle_exception(CallError::Admission(error.failure), error.data)
-                    .await;
-            }
-        };
-        match Box::pin(self.execute(&mut prepared)).await {
-            Ok(response) => response,
-            Err(error) => self.handle_exception(error, prepared.data).await,
+async fn process(call: &Call<'_>, data: Object) -> Response {
+    let model = data
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let input = PreCallInput {
+        data,
+        request: call.parts,
+        key: &call.key,
+        route_type: call.operation.kind().route_type(),
+        version: Some(VERSION),
+        model: model.as_deref(),
+        skip_guardrails: false,
+    };
+    let mut prepared = match call.routes.step.pre_call(input).await {
+        Ok(output) => output,
+        Err(error) => {
+            return call
+                .handle_exception(CallError::Admission(error.failure), error.data)
+                .await;
         }
+    };
+    match Box::pin(execute(call, &mut prepared)).await {
+        Ok(response) => response,
+        Err(error) => call.handle_exception(error, prepared.data).await,
     }
+}
 
-    async fn execute(&self, prepared: &mut PreCallOutput) -> Result<Response, CallError> {
-        let logging = &self.routes.server.shared.proxy_logging;
-        let kind = self.operation.kind();
-        let route = HookCallType::Unlisted(<&str>::from(kind.route_type()));
-        during_call_hook(logging, &mut prepared.data, &self.key, route).await?;
-        let data = self
-            .routes
-            .routing
-            .prepare(kind, prepared.data.clone(), self.view.team_id())?;
-        let response = Box::pin(
-            self.routes
-                .invoke(self.operation, data, &mut prepared.logging),
-        )
-        .await?;
-        let body = post_call_success_hook(logging, &mut prepared.data, &self.key, response).await?;
-        self.success(prepared, body).await
-    }
+async fn execute(call: &Call<'_>, prepared: &mut PreCallOutput) -> Result<Response, CallError> {
+    let logging = &call.routes.server.shared.proxy_logging;
+    let kind = call.operation.kind();
+    let route = HookCallType::Unlisted(<&str>::from(kind.route_type()));
+    during_call_hook(logging, &mut prepared.data, &call.key, route).await?;
+    let data = call
+        .routes
+        .routing
+        .prepare(kind, prepared.data.clone(), call.view.team_id())?;
+    let response = Box::pin(
+        call.routes
+            .invoke(call.operation, data, &mut prepared.logging),
+    )
+    .await?;
+    let body = post_call_success_hook(logging, &mut prepared.data, &call.key, response).await?;
+    call.success(prepared, body).await
 }

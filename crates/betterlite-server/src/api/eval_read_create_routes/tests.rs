@@ -36,6 +36,7 @@ use crate::routes::tests::{empty_config, state_for};
 
 mod error_handling;
 
+const MAX_RESPONSE_BYTES: usize = 0x0001_0000;
 const COLLECTION: &str = "/v1/evals";
 const ITEM: &str = "/v1/evals/ev-1";
 const CREATE: &str =
@@ -177,7 +178,9 @@ fn request(method: Method, uri: &str, body: &str) -> Request<Body> {
 }
 
 async fn read(response: Response) -> JsonValue {
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
+        .await
+        .unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -538,7 +541,9 @@ async fn response_contracts(
             "aget_eval"
         };
         assert_eq!(seen.route, route);
-        let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+        let bytes = to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
+            .await
+            .unwrap();
         assert!(bytes.is_empty());
     } else {
         assert_eq!(read(response).await, expected_body(result));
