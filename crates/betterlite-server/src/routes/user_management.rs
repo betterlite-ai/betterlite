@@ -100,7 +100,7 @@ fn install_defaults(state: &Arc<ServerState>, adder: Arc<dyn TeamMemberAdder>) {
         .unwrap_or_else(PoisonError::into_inner) = Installed::Ready(Arc::new(lookup));
 }
 
-async fn create(
+pub(crate) async fn create(
     State(engine): State<Arc<Engine>>,
     authenticated: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,
