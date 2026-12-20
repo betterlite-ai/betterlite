@@ -173,6 +173,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: 'test(/^text_completion_execution::/) | test(/^text_completion_transport::/) | test(/^fireworks_ai_text_completion::/) | test(/^together_ai_completion::/) | test(/^groq_stt::/) | test(/^api::transcription_call::/) | test(/^routes::completions::/)'
   commands:
   - id: text-routes
     why: A together_ai or fireworks_ai deployment still routes to the chat bridge, or groq leaves it.
