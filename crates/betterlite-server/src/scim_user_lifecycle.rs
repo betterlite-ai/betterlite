@@ -173,13 +173,11 @@ async fn write_user(
     service.respond(result, status)
 }
 
-async fn delete_user(
-    State(service): State<Arc<Service>>,
-    Path(user_id): Path<String>,
-) -> Result<StatusCode, Response> {
-    let session = service
-        .session(Some(&user_id))
-        .map_err(|error| error.response(&service.state, StatusCode::NO_CONTENT))?;
+async fn delete_user(State(service): State<Arc<Service>>, Path(user_id): Path<String>) -> Response {
+    let session = match service.session(Some(&user_id)) {
+        Ok(session) => session,
+        Err(error) => return error.response(&service.state, StatusCode::NO_CONTENT),
+    };
     let store = session.store;
     let deletion = ScimUserDeletion {
         lookups: ScimLookups { store },
@@ -193,8 +191,8 @@ async fn delete_user(
         tasks: &service.publish,
         endpoint: session.endpoint.as_ref(),
     };
-    Box::pin(deletion.delete_user(&user_id))
-        .await
-        .map_err(|error| error::proxy_response(&service.state, error::deletion(&error.caught())))?;
-    Ok(StatusCode::NO_CONTENT)
+    if let Err(error) = Box::pin(deletion.delete_user(&user_id)).await {
+        return error::proxy_response(&service.state, error::deletion(&error.caught()));
+    }
+    StatusCode::NO_CONTENT.into_response()
 }

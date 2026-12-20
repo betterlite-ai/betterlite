@@ -64,7 +64,7 @@ struct Refusal {
 }
 
 impl LifecycleError {
-    fn http_status(&self) -> Option<StatusCode> {
+    const fn http_status(&self) -> Option<StatusCode> {
         if let Self::Conflict(_) = self {
             Some(StatusCode::CONFLICT)
         } else if let Self::Projection(

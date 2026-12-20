@@ -181,7 +181,7 @@ async fn send(app: &Router, method: &str, path: &str, body: &str, status: Status
             "application/scim+json"
         );
     }
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert_eq!(actual, status, "{bytes:?}");
     bytes
 }

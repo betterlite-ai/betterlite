@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice::from_ref;
 
 use crate::proxy_config_state::state::ProxyConfigState;
 use betterlite_auth::auth_pubsub::publish::evict_and_broadcast;
@@ -29,6 +30,7 @@ use tokio_postgres::types::Json;
 use tokio_util::task::TaskTracker;
 
 use super::Session;
+use super::create::{NewUser, create_user};
 use super::error::LifecycleError;
 
 // The general user repository deliberately folds email case. SCIM matches the exact stored address.
@@ -80,8 +82,13 @@ impl Session<'_> {
             let updated = self.update(&existing, &teams, changes).await?;
             return self.project(&updated).await;
         }
-        self.create(id, data, metadata, role.unwrap_or(fallback), tasks)
-            .await
+        create_user(
+            self,
+            NewUser { id, data, metadata },
+            role.unwrap_or(fallback),
+            tasks,
+        )
+        .await
     }
 
     async fn requested_id(&self, name: Option<&str>) -> Result<String, LifecycleError> {
@@ -150,7 +157,7 @@ impl Session<'_> {
         sent: Option<bool>,
     ) -> Result<(), LifecycleError> {
         evict_and_broadcast(
-            std::slice::from_ref(&user_id),
+            from_ref(&user_id),
             self.invalidation,
             &self.service.publish,
             self.endpoint.as_ref(),
