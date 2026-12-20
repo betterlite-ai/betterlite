@@ -29,6 +29,7 @@ use crate::api::vector_file_routes::tests::support::context;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::tests::{empty_config, state_for};
@@ -118,6 +119,7 @@ struct Fixture {
     router: Router,
     probe: Arc<Probe>,
     hooks: Arc<RecordingProxyHooks>,
+    logging: Arc<ProxyLogging>,
 }
 
 impl Fixture {
@@ -139,6 +141,7 @@ impl Fixture {
             router,
             probe,
             hooks,
+            logging: Arc::clone(&state.shared.proxy_logging),
         }
     }
 
@@ -184,7 +187,8 @@ async fn read(response: Response) -> JsonValue {
 #[case::get(Method::GET, ITEM, StatusCode::FORBIDDEN)]
 #[case::update(Method::POST, ITEM, StatusCode::METHOD_NOT_ALLOWED)]
 #[case::delete(Method::DELETE, COLLECTION, StatusCode::METHOD_NOT_ALLOWED)]
-#[case::head(Method::HEAD, ITEM, StatusCode::METHOD_NOT_ALLOWED)]
+#[case::head(Method::HEAD, ITEM, StatusCode::FORBIDDEN)]
+#[case::head_list(Method::HEAD, COLLECTION, StatusCode::FORBIDDEN)]
 #[case::unversioned(Method::GET, "/evals", StatusCode::NOT_FOUND)]
 #[case::runs(Method::GET, "/v1/evals/ev-1/runs", StatusCode::NOT_FOUND)]
 #[tokio::test]
@@ -481,6 +485,14 @@ async fn path_id_override() {
     PAGE,
     "GET /account/v1/evals?limit=5 HTTP/1.1"
 )]
+#[case::head_item(Method::HEAD, ITEM, "", RESULT, "GET /account/v1/evals/ev-1 HTTP/1.1")]
+#[case::head_list(
+    Method::HEAD,
+    COLLECTION,
+    "",
+    PAGE,
+    "GET /account/v1/evals?limit=20 HTTP/1.1"
+)]
 #[tokio::test]
 async fn response_contracts(
     #[case] method: Method,
@@ -490,6 +502,7 @@ async fn response_contracts(
     #[case] line: &str,
 ) {
     let (app, server) = provider("200 OK", result);
+    let head = method == Method::HEAD;
     app.hooks.set_headers(BTreeMap::from([(
         "x-eval-hook".to_owned(),
         "ok".to_owned(),
@@ -501,18 +514,33 @@ async fn response_contracts(
     assert_eq!(headers["x-litellm-call-id"], "eval-call");
     assert_eq!(headers["x-litellm-version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(headers["x-eval-hook"], "ok");
-    let body = read(response).await;
-    let expected = if result == PAGE {
-        serde_json::to_value(serde_json::from_str::<ListEvalsResponse>(PAGE).unwrap()).unwrap()
+    assert!(!headers.contains_key("x-litellm-response-cost"));
+    let seen = app.take();
+    if head {
+        let route = if uri == COLLECTION {
+            "alist_evals"
+        } else {
+            "aget_eval"
+        };
+        assert_eq!(seen.route, route);
+        let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+        assert!(bytes.is_empty());
     } else {
-        serde_json::to_value(serde_json::from_str::<Eval>(RESULT).unwrap()).unwrap()
-    };
-    assert_eq!(body, expected);
+        assert_eq!(read(response).await, expected_body(result));
+    }
     assert_eq!(finish(server).await.line, line);
     let recorded = app.hooks.calls();
     assert_eq!(recorded.successes, 1);
     assert_eq!(recorded.headers, 1);
     assert_eq!(recorded.failures, 0);
     assert_eq!(recorded.during.len(), 1);
-    assert_eq!(recorded.during.first().unwrap().name(), app.take().route);
+    assert_eq!(recorded.during.first().unwrap().name(), seen.route);
+}
+
+fn expected_body(result: &str) -> JsonValue {
+    if result == PAGE {
+        serde_json::to_value(serde_json::from_str::<ListEvalsResponse>(PAGE).unwrap()).unwrap()
+    } else {
+        serde_json::to_value(serde_json::from_str::<Eval>(RESULT).unwrap()).unwrap()
+    }
 }

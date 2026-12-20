@@ -10,6 +10,8 @@ use crate::api::vector_file_routes::tests::support::{proxy_failure, rate_limited
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::pre_call::failure::PreCallFailure;
 
+mod headers;
+
 #[tokio::test]
 async fn invalid_query_precedes_body() {
     let app = Fixture::refusing();
@@ -149,7 +151,8 @@ async fn sdk_error_calls_failure_hook() {
         response.headers()["llm_provider-x-request-id"],
         "ev-upstream"
     );
-    assert_eq!(response.headers()["retry-after"], "7");
+    assert_eq!(response.headers()["llm_provider-retry-after"], "7");
+    assert!(!response.headers().contains_key("retry-after"));
     assert!(!response.headers().contains_key("llm_provider-set-cookie"));
     assert_failure(
         &read(response).await,
@@ -189,6 +192,25 @@ async fn destination_is_server_owned(#[case] payload: &str) {
     ITEM,
     r#"{"custom_llm_provider":1}"#,
     "custom_llm_provider"
+)]
+#[case::criteria_missing(
+    Method::POST,
+    COLLECTION,
+    r#"{"data_source_config":{"type":"logs"}}"#,
+    "testing_criteria"
+)]
+#[case::nested_grader(
+    Method::POST,
+    COLLECTION,
+    r#"{"data_source_config":{"type":"logs"},"testing_criteria":[{"type":"custom"}]}"#,
+    "testing_criteria"
+)]
+#[case::list_order(Method::GET, COLLECTION, r#"{"order":"sideways"}"#, "order")]
+#[case::get_headers(
+    Method::GET,
+    ITEM,
+    r#"{"extra_headers":{"x-test":7}}"#,
+    "extra_headers"
 )]
 #[tokio::test]
 async fn invalid_arguments(
