@@ -437,7 +437,7 @@ fn reservation() -> MetadataMap {
     serde_json::from_str(RESERVATION).unwrap()
 }
 
-// the reservation with one top-level field replaced by the given JSON text, or removed
+// malformed reservation cases change one field of this valid record so validation reaches the field under test
 fn patched(key: &str, value: Option<&str>) -> MetadataMap {
     let mut map = reservation();
     match value {
