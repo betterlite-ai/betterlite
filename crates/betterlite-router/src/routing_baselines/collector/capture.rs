@@ -3,17 +3,21 @@ use std::sync::atomic::Ordering;
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_anthropic::cache_prediction_targets::target::{
-    resolve_baseline_target, supported_baseline_recipient,
+    NativePredictionTarget, resolve_baseline_target, supported_baseline_recipient,
 };
+use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::{BaselineObservation, Outcome};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::ResolutionContext;
+
+use crate::deployment_identity::spec::DeploymentSpec;
 
 use super::{
     BaselineContext, BaselineLog, BaselineRouter, CapturedObservation, Clock, Collector,
-    CompletionEvent, MAX_SESSION_LENGTH, PreCallRequest, PredictionTarget, SCOPE_PREFIX,
-    TokenCounter,
+    CompletionEvent, MAX_SESSION_LENGTH, PreCallRequest, PredictionTarget, RouteStamp,
+    SCOPE_PREFIX, TokenCounter,
 };
 use crate::routing_baselines::digest::canonical_sha256;
 
@@ -25,8 +29,16 @@ fn session<'request>(request: &PreCallRequest<'request>) -> Option<&'request str
     ]
     .into_iter()
     .flatten()
-    .find(|session| !session.is_empty())?;
+    .find(|candidate| !candidate.is_empty())?;
     (found.chars().count() <= MAX_SESSION_LENGTH).then_some(found)
+}
+
+fn eligible<'request>(
+    request: &PreCallRequest<'request>,
+) -> Option<(&'request RouteStamp, &'request str)> {
+    let route = request.route?;
+    let session_id = session(request)?;
+    (!request.caller_hash.is_empty()).then_some((route, session_id))
 }
 
 fn uncertain(
@@ -40,6 +52,71 @@ fn uncertain(
     updated
 }
 
+fn response_cache_capture(context: &BaselineContext) -> CapturedObservation {
+    let mut result = context.capture.clone();
+    result.observation.outcome = Outcome::ResponseCache;
+    result.observation.reason = Some("response_cache_hit".to_owned());
+    result
+}
+
+fn scope_digest(
+    request: &PreCallRequest<'_>,
+    route: &RouteStamp,
+    session_id: &str,
+    params: &JsonObject,
+    prices: Option<&JsonObject>,
+) -> String {
+    let scope_value = vec![
+        Json::Text(request.caller_hash.to_owned()),
+        Json::Text(session_id.to_owned()),
+        Json::Text(route.router_name.clone()),
+        Json::Text(route.baseline_deployment_id.clone()),
+        Json::Object(params.clone()),
+        prices.cloned().map_or(Json::Null, Json::Object),
+    ];
+    format!(
+        "{SCOPE_PREFIX}{}",
+        canonical_sha256(&Json::List(scope_value))
+    )
+}
+
+fn model_for(target: &PredictionTarget, baseline_model: &str) -> String {
+    match target {
+        PredictionTarget::Native(native) => native.model.clone(),
+        PredictionTarget::Unsupported(_) => baseline_model.to_owned(),
+    }
+}
+
+fn initial_observation(request: &PreCallRequest<'_>) -> BaselineObservation {
+    BaselineObservation {
+        request_id: request.request_id.to_owned(),
+        started_at: request.started_at,
+        available_at: request.started_at,
+        outcome: Outcome::Uncertain,
+        baseline_equivalent: false,
+        usage: None,
+        plan: None,
+        minimum_cache_tokens: 0,
+        reason: Some("incomplete_response".to_owned()),
+    }
+}
+
+enum CheckedTarget<'target> {
+    Native(&'target NativePredictionTarget),
+    Rejected(&'static str),
+}
+
+fn prediction_target(
+    deployment: &DeploymentSpec,
+    anthropic: &AnthropicSettings,
+    resolution: &ResolutionContext<'_>,
+) -> PredictionTarget {
+    match resolve_baseline_target(&deployment.litellm_params, anthropic, resolution) {
+        Ok(target) => PredictionTarget::Native(target),
+        Err(reason) => PredictionTarget::Unsupported(reason),
+    }
+}
+
 impl<C, R, T, S, M> Collector<C, R, T, S, M>
 where
     C: Clock,
@@ -48,6 +125,47 @@ where
     S: ThinkingCacheSupport,
     M: MinimumCacheTokens,
 {
+    async fn context(
+        &self,
+        request: &PreCallRequest<'_>,
+        resolution: &ResolutionContext<'_>,
+    ) -> Option<BaselineContext> {
+        let (route, session_id) = eligible(request)?;
+        let deployment = self.router.deployment(&route.baseline_deployment_id)?;
+        let target = prediction_target(&deployment, &self.anthropic, resolution);
+        let prices = self
+            .router
+            .prices(Some(&route.baseline_deployment_id), &route.baseline_model)
+            .await;
+        let capture = CapturedObservation {
+            scope: scope_digest(
+                request,
+                route,
+                session_id,
+                &deployment.litellm_params,
+                prices.as_ref(),
+            ),
+            api_key_hash: request.caller_hash.to_owned(),
+            session_id: session_id.to_owned(),
+            router_name: route.router_name.clone(),
+            baseline_model: route.baseline_model.clone(),
+            model: model_for(&target, &route.baseline_model),
+            prices,
+            observation: initial_observation(request),
+        };
+        let generation = self
+            .generation
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        Some(BaselineContext {
+            capture,
+            target,
+            baseline_deployment_id: route.baseline_deployment_id.clone(),
+            invalidated: None,
+            generation,
+        })
+    }
+
     // async_pre_call_deployment_hook: attach a pending capture, or retire a retried attempt.
     pub async fn pre_call(
         &self,
@@ -62,72 +180,7 @@ where
             self.invalidate(log, "retried_request");
             return;
         }
-        let (Some(route), session_id) = (request.route, session(request)) else {
-            return;
-        };
-        if request.caller_hash.is_empty() {
-            return;
-        }
-        let Some(deployment) = self.router.deployment(&route.baseline_deployment_id) else {
-            return;
-        };
-        let target = match resolve_baseline_target(
-            &deployment.litellm_params,
-            &self.anthropic,
-            resolution,
-        ) {
-            Ok(target) => PredictionTarget::Native(target),
-            Err(reason) => PredictionTarget::Unsupported(reason),
-        };
-        let prices = self
-            .router
-            .prices(Some(&route.baseline_deployment_id), &route.baseline_model)
-            .await;
-        let scope_value = vec![
-            Json::Text(request.caller_hash.to_owned()),
-            Json::Text(session_id.to_owned()),
-            Json::Text(route.router_name.clone()),
-            Json::Text(route.baseline_deployment_id.clone()),
-            Json::Object(deployment.litellm_params.clone()),
-            prices.clone().map_or(Json::Null, Json::Object),
-        ];
-        let capture = CapturedObservation {
-            scope: format!(
-                "{SCOPE_PREFIX}{}",
-                canonical_sha256(&Json::List(scope_value))
-            ),
-            api_key_hash: request.caller_hash.to_owned(),
-            session_id: session_id.to_owned(),
-            router_name: route.router_name.clone(),
-            baseline_model: route.baseline_model.clone(),
-            model: match &target {
-                PredictionTarget::Native(target) => target.model.clone(),
-                PredictionTarget::Unsupported(_) => route.baseline_model.clone(),
-            },
-            prices,
-            observation: BaselineObservation {
-                request_id: request.request_id.to_owned(),
-                started_at: request.started_at,
-                available_at: request.started_at,
-                outcome: Outcome::Uncertain,
-                baseline_equivalent: false,
-                usage: None,
-                plan: None,
-                minimum_cache_tokens: 0,
-                reason: Some("incomplete_response".to_owned()),
-            },
-        };
-        let generation = self
-            .generation
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        log.context = Some(BaselineContext {
-            capture,
-            target,
-            baseline_deployment_id: route.baseline_deployment_id.clone(),
-            invalidated: None,
-            generation,
-        });
+        log.context = self.context(request, resolution).await;
     }
 
     // invalidate_baseline_cache: an attempt that can no longer be compared publishes an uncertain observation.
@@ -147,11 +200,11 @@ where
         };
         match self.capture(&context, event).await {
             Some(capture) => {
-                let current = log
+                let active = log
                     .context
                     .as_ref()
-                    .is_some_and(|current| current.generation == context.generation);
-                if current {
+                    .is_some_and(|active| active.generation == context.generation);
+                if active {
                     log.observation = Some(capture);
                 }
             }
@@ -159,44 +212,29 @@ where
         }
     }
 
-    async fn capture(
+    fn checked_target<'target>(
+        &self,
+        context: &'target BaselineContext,
+        event: &CompletionEvent<'_>,
+    ) -> CheckedTarget<'target> {
+        match &context.target {
+            PredictionTarget::Unsupported(reason) => CheckedTarget::Rejected(reason.reason()),
+            PredictionTarget::Native(target) => {
+                if supported_baseline_recipient(target, &event.wire, &self.anthropic) {
+                    CheckedTarget::Native(target)
+                } else {
+                    CheckedTarget::Rejected("unsupported_baseline_recipient")
+                }
+            }
+        }
+    }
+
+    async fn complete_capture(
         &self,
         context: &BaselineContext,
         event: &CompletionEvent<'_>,
+        target: &NativePredictionTarget,
     ) -> Option<CapturedObservation> {
-        let original = &context.capture.observation;
-        if event.cache_hit {
-            let mut result = context.capture.clone();
-            result.observation.outcome = Outcome::ResponseCache;
-            result.observation.reason = Some("response_cache_hit".to_owned());
-            return Some(result);
-        }
-        let complete = event.provider == "anthropic"
-            && event.status_code == 200
-            && (!event.stream || event.prompt_cache_response_complete);
-        let started = original.started_at;
-        let available = event.completion_start_time;
-        let now = self.clock.now();
-        let invalidated = context.invalidated.as_deref();
-        if invalidated.is_some() || !complete || !(started <= available && available <= now) {
-            let reason = invalidated.unwrap_or("incomplete_response");
-            return Some(uncertain(&context.capture, started.max(now), reason));
-        }
-        let target = match &context.target {
-            PredictionTarget::Unsupported(reason) => {
-                return Some(uncertain(&context.capture, available, reason.reason()));
-            }
-            PredictionTarget::Native(target) => {
-                if !supported_baseline_recipient(target, &event.wire, &self.anthropic) {
-                    return Some(uncertain(
-                        &context.capture,
-                        available,
-                        "unsupported_baseline_recipient",
-                    ));
-                }
-                target
-            }
-        };
         let body: Json = serde_json::from_str(event.body).ok()?;
         let Json::Object(fields) = &body else {
             return None;
@@ -210,11 +248,12 @@ where
             .plan(target, &event.wire, event.body, event.usage)
             .await;
         let minimum = self.minimum.minimum_tokens(&target.model);
-        let mut result = context.capture.clone();
-        result.observation = BaselineObservation {
+        let original = &context.capture.observation;
+        let mut updated = context.capture.clone();
+        updated.observation = BaselineObservation {
             request_id: original.request_id.clone(),
-            started_at: started,
-            available_at: available,
+            started_at: original.started_at,
+            available_at: event.completion_start_time,
             outcome: Outcome::Complete,
             baseline_equivalent: same,
             usage: event.usage.cloned(),
@@ -222,6 +261,38 @@ where
             minimum_cache_tokens: minimum,
             reason,
         };
-        Some(result)
+        Some(updated)
+    }
+
+    async fn capture(
+        &self,
+        context: &BaselineContext,
+        event: &CompletionEvent<'_>,
+    ) -> Option<CapturedObservation> {
+        let original = &context.capture.observation;
+        if event.cache_hit.0 {
+            return Some(response_cache_capture(context));
+        }
+        let started = original.started_at;
+        let available = event.completion_start_time;
+        let now = self.clock.now();
+        let complete = event.provider == "anthropic"
+            && event.status_code == 200
+            && (!event.stream || event.prompt_cache_response_complete);
+        let within_window = (started..=now).contains(&available);
+        if context.invalidated.is_some() || !complete || !within_window {
+            let reason = context
+                .invalidated
+                .as_deref()
+                .unwrap_or("incomplete_response");
+            return Some(uncertain(&context.capture, started.max(now), reason));
+        }
+        let target = match self.checked_target(context, event) {
+            CheckedTarget::Native(target) => target,
+            CheckedTarget::Rejected(reason) => {
+                return Some(uncertain(&context.capture, available, reason));
+            }
+        };
+        self.complete_capture(context, event, target).await
     }
 }

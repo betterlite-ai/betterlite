@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use crate::complexity_scoring::tier::tier_severity_order;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_baselines::pricing::{deployment_model_info, reference_cost};
-use crate::tier_definitions::model::TierSet;
+use crate::tier_definitions::model::{TierPool, TierSet};
 
 // Baseline: what the counterfactual is called, and which deployment it was; the id only ranks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,14 +19,15 @@ pub struct Baseline {
     pub deployment_id: Option<String>,
 }
 
-fn text_field(map: &JsonObject, field: &str) -> Option<&str> {
-    match map.get(field) {
-        Some(Json::Text(text)) if !text.is_empty() => Some(text),
-        _ => None,
-    }
+fn text_field<'map>(map: &'map JsonObject, field: &str) -> Option<&'map str> {
+    let Some(Json::Text(text)) = map.get(field) else {
+        return None;
+    };
+    (!text.is_empty()).then_some(text.as_str())
 }
 
 // canonical_model: provider/model, or None when the pair names no known provider.
+#[must_use]
 pub fn canonical_model(
     model: &str,
     custom_llm_provider: Option<&str>,
@@ -55,6 +56,7 @@ fn candidate(deployment: &DeploymentSpec, resolution: &ResolutionContext<'_>) ->
 }
 
 // _models_in: a group's deployments as priced candidates; an unknown group is a model name itself.
+#[must_use]
 pub fn models_in(
     deployments: &[DeploymentSpec],
     group: &str,
@@ -62,9 +64,9 @@ pub fn models_in(
 ) -> Vec<Baseline> {
     let mut candidates = Vec::new();
     let mut grouped = false;
-    for deployment in deployments.iter().filter(|entry| entry.model_name == group) {
+    for spec in deployments.iter().filter(|entry| entry.model_name == group) {
         grouped = true;
-        candidates.extend(candidate(deployment, resolution));
+        candidates.extend(candidate(spec, resolution));
     }
     if grouped {
         return candidates;
@@ -79,32 +81,33 @@ pub fn models_in(
 }
 
 // _hardest_tier_models: the hardest configured built-in tier's pool, or every defined tier of a custom set.
+#[must_use]
 pub fn hardest_tier_models(set: &TierSet) -> Vec<String> {
-    if set.definitions.is_some() {
-        let mut names: Vec<String> = Vec::new();
-        for tier in set.tier_names() {
-            let Some(pool) = set.pools.get(tier) else {
-                continue;
-            };
-            for entry in pool.models() {
-                if !names.contains(&entry.model_name) {
-                    names.push(entry.model_name.clone());
-                }
-            }
-        }
-        return names;
+    if set.definitions.is_none() {
+        return tier_severity_order(set.non_reasoning)
+            .into_iter()
+            .rev()
+            .filter_map(|tier| set.pools.get(tier.name()))
+            .find(|pool| !pool.is_empty())
+            .map_or_else(Vec::new, |pool| {
+                pool.models()
+                    .iter()
+                    .map(|entry| entry.model_name.clone())
+                    .collect()
+            });
     }
-    tier_severity_order(set.non_reasoning)
+    let mut names: Vec<String> = Vec::new();
+    let configured = set
+        .tier_names()
         .into_iter()
-        .rev()
-        .filter_map(|tier| set.pools.get(tier.name()))
-        .find(|pool| !pool.is_empty())
-        .map_or_else(Vec::new, |pool| {
-            pool.models()
-                .iter()
-                .map(|entry| entry.model_name.clone())
-                .collect()
-        })
+        .filter_map(|tier| set.pools.get(tier))
+        .flat_map(TierPool::models);
+    for entry in configured {
+        if !names.contains(&entry.model_name) {
+            names.push(entry.model_name.clone());
+        }
+    }
+    names
 }
 
 fn pricier(candidate: &(Decimal, Baseline), best: &(Decimal, Baseline)) -> bool {
@@ -135,7 +138,6 @@ where
         moment: DateTime<Utc>,
         resolution: &ResolutionContext<'_>,
     ) -> Option<Decimal> {
-        let (provider, model_name) = baseline.model.split_once('/')?;
         let info = deployment_model_info(
             baseline.deployment_id.as_deref(),
             &baseline.model,
@@ -144,47 +146,43 @@ where
             resolution,
         )
         .await?;
-        reference_cost(
-            &info,
-            model_name,
-            provider,
-            self.prices,
-            self.database,
-            moment,
-        )
+        reference_cost(&info, &baseline.model, self.prices, self.database, moment)
     }
 
     // resolve_baseline: the candidate the reference request would have cost the most on, or None.
+    #[must_use]
     pub async fn resolve(
         &mut self,
         groups: &[&str],
         resolution: &ResolutionContext<'_>,
         moment: DateTime<Utc>,
     ) -> Option<Baseline> {
+        let candidates: Vec<Baseline> = groups
+            .iter()
+            .flat_map(|group| models_in(self.deployments, group, resolution))
+            .collect();
         let mut best: Option<(Decimal, Baseline)> = None;
-        for group in groups {
-            for baseline in models_in(self.deployments, group, resolution) {
-                let Some(cost) = self.cost(&baseline, moment, resolution).await else {
-                    continue;
-                };
-                let priced = (cost, baseline);
-                if best
-                    .as_ref()
-                    .is_none_or(|current| pricier(&priced, current))
-                {
-                    best = Some(priced);
-                }
+        for baseline in candidates {
+            let Some(cost) = self.cost(&baseline, moment, resolution).await else {
+                continue;
+            };
+            let ranked = (cost, baseline);
+            if best.as_ref().is_none_or(|leader| pricier(&ranked, leader)) {
+                best = Some(ranked);
             }
         }
         best.map(|(_, baseline)| baseline)
     }
 }
 
+// None is unresolved, Some(None) opted out and Some(Some(baseline)) pinned; the alias keeps option_option off.
+type PinnedBaseline = Option<Option<Baseline>>;
+
 // savings_baseline: derived once on first use and pinned, or absent when the router opted out.
 #[derive(Debug, Default)]
 pub struct PinnedSavingsBaseline {
     derive: bool,
-    value: Option<Option<Baseline>>,
+    value: PinnedBaseline,
 }
 
 impl PinnedSavingsBaseline {
@@ -196,6 +194,7 @@ impl PinnedSavingsBaseline {
         }
     }
 
+    #[must_use]
     pub async fn value<Derive>(&mut self, derive: Derive) -> Option<Baseline>
     where
         Derive: Future<Output = Option<Baseline>>,

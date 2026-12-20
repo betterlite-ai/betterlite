@@ -12,7 +12,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_baselines::baseline::{
     Baseline, PinnedSavingsBaseline, canonical_model, hardest_tier_models, models_in,
 };
-use crate::routing_baselines::collector::{BaselineLog, PreCallRequest, RouteStamp};
+use crate::routing_baselines::collector::{BaselineLog, CacheHit, PreCallRequest, RouteStamp};
 use crate::routing_baselines::digest::canonical_sha256;
 use crate::tier_definitions::model::{TierDefinition, TierModelEntry, TierPool, TierSet};
 use indexmap::IndexMap;
@@ -425,7 +425,7 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
                 &usage,
                 BODY,
             );
-            event.cache_hit = true;
+            event.cache_hit = CacheHit(true);
             collector.finalize(&mut log, &event).await;
             let observed = log.observation.expect("the cache hit publishes");
             assert_eq!(observed.observation.outcome, Outcome::ResponseCache);
@@ -574,12 +574,12 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
                 ScriptedCounter::fixed(5000),
             );
             let target = target();
-            let first = collector.count(&target, &object(r#"{"a": 1}"#)).await;
-            let second = collector.count(&target, &object(r#"{"a": 1}"#)).await;
+            let first = collector.count(&target, &json(r#"{"a": 1}"#)).await;
+            let second = collector.count(&target, &json(r#"{"a": 1}"#)).await;
             assert_eq!(first, Some(5000));
             assert_eq!(second, Some(5000));
             assert_eq!(collector.counts_len(), 1);
-            let other = collector.count(&target, &object(r#"{"a": 2}"#)).await;
+            let other = collector.count(&target, &json(r#"{"a": 2}"#)).await;
             assert_eq!(other, Some(5000));
             assert_eq!(collector.counts_len(), 2);
         }

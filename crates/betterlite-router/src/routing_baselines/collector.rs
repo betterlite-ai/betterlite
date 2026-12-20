@@ -77,6 +77,10 @@ pub struct PreCallRequest<'request> {
     pub started_at: f64,
 }
 
+// A bool on the completion event; the newtype keeps clippy::struct_excessive_bools off the event record
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CacheHit(pub bool);
+
 // Everything a completed response tells the capture, read from the request's logging details.
 pub struct CompletionEvent<'event> {
     pub status_code: u16,
@@ -85,7 +89,7 @@ pub struct CompletionEvent<'event> {
     pub provider: &'event str,
     pub stream: bool,
     pub prompt_cache_response_complete: bool,
-    pub cache_hit: bool,
+    pub cache_hit: CacheHit,
     pub completion_start_time: f64,
     pub usage: Option<&'event Usage>,
     pub router_model_id: Option<&'event str>,

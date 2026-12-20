@@ -80,11 +80,12 @@ where
     info
 }
 
-// Keeps the tiered and off-peak tables a PriceRecord cannot carry, the way the catalog lookup reads them.
+// Decodes the tables a PriceRecord cannot carry; the core builder is pub(super) in betterlite-core.
+#[must_use]
 pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<PricedModel> {
     let mut record: PriceRecord = serde_json::from_value(serde_json::to_value(info).ok()?).ok()?;
-    if let Some(public_pricing) = public {
-        for (key, value) in &public_pricing.record {
+    if let Some(overrides) = public {
+        for (key, value) in &overrides.record {
             record.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
@@ -95,7 +96,7 @@ pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<P
             .unwrap_or_default(),
         None => public.map_or_else(Vec::new, |priced| priced.tiered_pricing.clone()),
     };
-    let (off_peak_pricing, off_peak_cache_read_present) = match info.get("off_peak_pricing") {
+    let (off_peak_pricing, cache_read_present) = match info.get("off_peak_pricing") {
         Some(value) => {
             let block = serde_json::to_string(value)
                 .ok()
@@ -116,22 +117,13 @@ pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<P
         record,
         tiered_pricing,
         off_peak_pricing,
-        off_peak_cache_read_present,
+        off_peak_cache_read_present: cache_read_present,
     })
 }
 
-// _priced: the reference request costed through the shared engine, or None when it prices to nothing.
-pub fn reference_cost(
-    info: &JsonObject,
-    model: &str,
-    provider: &str,
-    lookup: &dyn PriceLookup,
-    database: &jiff::tz::TimeZoneDatabase,
-    moment: DateTime<Utc>,
-) -> Option<Decimal> {
-    let priced = priced_model(info, None)?;
-    // The fixed reference request every baseline candidate is ranked on, never the incoming request.
-    let usage = CostUsage {
+// The fixed reference request every baseline candidate is ranked on, never the incoming request.
+const fn reference_usage() -> CostUsage {
+    CostUsage {
         prompt_tokens: REFERENCE_PROMPT_TOKENS,
         completion_tokens: REFERENCE_COMPLETION_TOKENS,
         total_tokens: 21_000,
@@ -145,8 +137,11 @@ pub fn reference_cost(
         completion_details: None,
         cache_read_tokens: Some(REFERENCE_CACHED_TOKENS),
         numeric_extras: BTreeMap::new(),
-    };
-    let extras = PromptExtras {
+    }
+}
+
+const fn reference_extras() -> PromptExtras {
+    PromptExtras {
         cache_write_tokens: None,
         cache_creation_tokens: Some(REFERENCE_CREATION_TOKENS),
         cache_creation_token_details: None,
@@ -156,7 +151,22 @@ pub fn reference_cost(
         video_length_seconds: None,
         audio_length_seconds: None,
         query_count: None,
-    };
+    }
+}
+
+// _priced: the reference request costed through the shared engine, or None when it prices to nothing.
+#[must_use]
+pub fn reference_cost(
+    info: &JsonObject,
+    qualified: &str,
+    lookup: &dyn PriceLookup,
+    database: &jiff::tz::TimeZoneDatabase,
+    moment: DateTime<Utc>,
+) -> Option<Decimal> {
+    let (provider, model) = qualified.split_once('/')?;
+    let priced = priced_model(info, None)?;
+    let usage = reference_usage();
+    let extras = reference_extras();
     let request = GenericCostRequest {
         model,
         custom_llm_provider: Some(provider),
@@ -168,7 +178,9 @@ pub fn reference_cost(
         vertex_location: None,
         moment,
     };
-    let costs = generic_cost_per_token(&request, lookup, database).ok()?;
-    let cost = costs.prompt_cost.checked_add(costs.completion_cost)?;
-    (cost > Decimal::ZERO).then_some(cost)
+    let breakdown = generic_cost_per_token(&request, lookup, database).ok()?;
+    let total = breakdown
+        .prompt_cost
+        .checked_add(breakdown.completion_cost)?;
+    (total > Decimal::ZERO).then_some(total)
 }

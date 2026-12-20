@@ -9,7 +9,7 @@ use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::{BaselineObservation, Outcome};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
+use betterlite_models::model_registration::{JsonObject, ModelInfoLookup};
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::task::JoinSet;
@@ -180,12 +180,12 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             assert_eq!(observed.observation.available_at, 100.0);
         }
         Boundary::StatusNotOk => {
-            let observed = finished_with(500, false, false).await;
+            let observed = finished_with(FinishReply::Failed).await;
             assert_eq!(observed.outcome, Outcome::Uncertain);
             assert_eq!(observed.reason.as_deref(), Some("incomplete_response"));
         }
         Boundary::StreamComplete => {
-            let observed = finished_with(200, true, true).await;
+            let observed = finished_with(FinishReply::Streamed).await;
             assert_eq!(observed.outcome, Outcome::Complete);
             let plan = observed.plan.expect("the finished stream counts");
             assert_eq!(plan.total_tokens, 5000);
@@ -198,7 +198,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 ScriptedCounter::new([Some(5000), Some(7000)]),
             );
             let target = target();
-            let body = object(r#"{"a": 1}"#);
+            let body = json(r#"{"a": 1}"#);
             assert_eq!(collector.count(&target, &body).await, Some(5000));
             clock.set(3699.999);
             assert_eq!(collector.count(&target, &body).await, Some(5000));
@@ -214,9 +214,9 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             let target = target();
             fill_counts(&collector, &target).await;
             assert_eq!(collector.counts_len(), 4096);
-            let newest = object(r#"{"a": 4096}"#);
+            let newest = json(r#"{"a": 4096}"#);
             assert_eq!(collector.count(&target, &newest).await, Some(1));
-            let oldest = object(r#"{"a": 0}"#);
+            let oldest = json(r#"{"a": 0}"#);
             assert_eq!(collector.count(&target, &oldest).await, None);
         }
         Boundary::NegativeCount => {
@@ -225,10 +225,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 Router::default(),
                 ScriptedCounter::new([Some(-1)]),
             );
-            assert_eq!(
-                collector.count(&target(), &object(r#"{"a": 1}"#)).await,
-                None
-            );
+            assert_eq!(collector.count(&target(), &json(r#"{"a": 1}"#)).await, None);
             assert_eq!(collector.counts_len(), 0);
         }
         Boundary::ZeroCount => {
@@ -238,11 +235,11 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 ScriptedCounter::new([Some(0), Some(9)]),
             );
             assert_eq!(
-                collector.count(&target(), &object(r#"{"a": 1}"#)).await,
+                collector.count(&target(), &json(r#"{"a": 1}"#)).await,
                 Some(0)
             );
             assert_eq!(
-                collector.count(&target(), &object(r#"{"a": 1}"#)).await,
+                collector.count(&target(), &json(r#"{"a": 1}"#)).await,
                 Some(0)
             );
             assert_eq!(collector.counts_len(), 1);
@@ -277,9 +274,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             finish(
                 &collector,
                 &mut log,
-                200,
-                false,
-                false,
+                FinishReply::Ok,
                 TWO_PREFIXES,
                 "baseline",
             )
@@ -308,9 +303,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             finish(
                 &collector,
                 &mut log,
-                200,
-                false,
-                false,
+                FinishReply::Ok,
                 THINKING_BODY,
                 "baseline",
             )
@@ -524,10 +517,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
         }
         Boundary::BodyNotObject => {
             let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
-            finish(
-                &collector, &mut log, 200, false, false, "[1, 2]", "baseline",
-            )
-            .await;
+            finish(&collector, &mut log, FinishReply::Ok, "[1, 2]", "baseline").await;
             let observed = log.observation.expect("the attempt publishes");
             assert_eq!(observed.observation.outcome, Outcome::Uncertain);
             assert_eq!(
@@ -540,9 +530,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             finish(
                 &invalidated_collector,
                 &mut invalidated_log,
-                200,
-                false,
-                false,
+                FinishReply::Ok,
                 "[1, 2]",
                 "baseline",
             )
@@ -557,9 +545,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             finish(
                 &failed_collector,
                 &mut failed_log,
-                500,
-                false,
-                false,
+                FinishReply::Failed,
                 "[1, 2]",
                 "baseline",
             )
@@ -577,9 +563,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             finish(
                 &collector,
                 &mut log,
-                200,
-                false,
-                false,
+                FinishReply::Ok,
                 TWO_PREFIXES,
                 "baseline",
             )
@@ -602,7 +586,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 api_key: SecretString::from("another-key"),
                 api_base: first.api_base.clone(),
             };
-            let body = object(r#"{"a": 1}"#);
+            let body = json(r#"{"a": 1}"#);
             assert_eq!(collector.count(&first, &body).await, Some(5000));
             assert_eq!(collector.count(&second, &body).await, Some(5000));
             assert_eq!(collector.counts_len(), 2);
@@ -615,10 +599,10 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 ScriptedCounter::new([Some(5000), Some(7000)]),
             );
             let target = target();
-            let first = object(r#"{"a": 1}"#);
+            let first = json(r#"{"a": 1}"#);
             assert_eq!(collector.count(&target, &first).await, Some(5000));
             clock.set(3700.0);
-            let second = object(r#"{"a": 2}"#);
+            let second = json(r#"{"a": 2}"#);
             assert_eq!(collector.count(&target, &second).await, Some(7000));
             assert_eq!(collector.counts_len(), 1);
         }
@@ -633,7 +617,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
         Boundary::InvalidatedAttemptStaysUncertain => {
             let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
             collector.invalidate(&mut log, "canceled_by_client");
-            finish(&collector, &mut log, 200, false, false, BODY, "baseline").await;
+            finish(&collector, &mut log, FinishReply::Ok, BODY, "baseline").await;
             let observed = log.observation.expect("the attempt publishes");
             assert_eq!(observed.observation.outcome, Outcome::Uncertain);
             assert_eq!(
@@ -706,8 +690,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             );
             let cost = reference_cost(
                 &info,
-                "claude-opus-5",
-                "anthropic",
+                "anthropic/claude-opus-5",
                 &Prices::new(),
                 &database(),
                 moment(),
@@ -816,11 +799,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             assert!(counter.wait_for(9).await);
             counter.release(8);
             let results = tasks.join_all().await;
-            assert!(
-                results
-                    .into_iter()
-                    .all(|result| result.expect("the count task finishes") == Some(1))
-            );
+            assert!(results.into_iter().all(|result| result == Some(1)));
         }
     }
 }
@@ -834,7 +813,7 @@ fn spawn_counts(
         let task_collector = Arc::clone(collector);
         let task_target = target.clone();
         let _task = tasks.spawn(async move {
-            let body = object(&format!(r#"{{"a": {index}}}"#));
+            let body = json(&format!(r#"{{"a": {index}}}"#));
             task_collector.count(&task_target, &body).await
         });
     }
@@ -872,8 +851,8 @@ fn target() -> NativePredictionTarget {
 
 // The retention bound is read after 4097 distinct bodies have each been counted once.
 async fn fill_counts(collector: &TestCollector, target: &NativePredictionTarget) {
-    for index in 0..4097 {
-        let body = object(&format!(r#"{{"a": {index}}}"#));
+    for index in 0..4097_u32 {
+        let body = json(&format!(r#"{{"a": {index}}}"#));
         assert_eq!(collector.count(target, &body).await, Some(1));
     }
 }
@@ -915,12 +894,17 @@ async fn attached(counter: ScriptedCounter) -> (TestCollector, BaselineLog) {
     (collector, log)
 }
 
+#[derive(Clone, Copy)]
+enum FinishReply {
+    Ok,
+    Streamed,
+    Failed,
+}
+
 async fn finish<C, R, T, S, M>(
     collector: &Collector<C, R, T, S, M>,
     log: &mut BaselineLog,
-    status_code: u16,
-    stream: bool,
-    prompt_cache_response_complete: bool,
+    reply: FinishReply,
     body: &str,
     router_model_id: &str,
 ) where
@@ -941,9 +925,15 @@ async fn finish<C, R, T, S, M>(
         &usage,
         body,
     );
-    event.status_code = status_code;
-    event.stream = stream;
-    event.prompt_cache_response_complete = prompt_cache_response_complete;
+    match reply {
+        FinishReply::Ok => event.status_code = 200,
+        FinishReply::Streamed => {
+            event.status_code = 200;
+            event.stream = true;
+            event.prompt_cache_response_complete = true;
+        }
+        FinishReply::Failed => event.status_code = 500,
+    }
     event.router_model_id = Some(router_model_id);
     collector.finalize(log, &event).await;
 }
@@ -966,21 +956,8 @@ async fn finalized(completion_start_time: f64) -> BaselineLog {
     log
 }
 
-async fn finished_with(
-    status_code: u16,
-    stream: bool,
-    prompt_cache_response_complete: bool,
-) -> BaselineObservation {
+async fn finished_with(reply: FinishReply) -> BaselineObservation {
     let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
-    finish(
-        &collector,
-        &mut log,
-        status_code,
-        stream,
-        prompt_cache_response_complete,
-        BODY,
-        "baseline",
-    )
-    .await;
+    finish(&collector, &mut log, reply, BODY, "baseline").await;
     log.observation.expect("the attempt publishes").observation
 }

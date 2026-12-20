@@ -63,10 +63,16 @@ where
 }
 
 fn reason_name(plan: UnsupportedCachePlan) -> String {
-    match serde_json::to_value(plan) {
-        Ok(serde_json::Value::String(text)) => text,
-        _ => "token_count_unavailable".to_owned(),
-    }
+    let reason = match plan {
+        UnsupportedCachePlan::UnsupportedPromptShape => "unsupported_prompt_shape",
+        UnsupportedCachePlan::ConflictingCacheTtl => "conflicting_cache_ttl",
+        UnsupportedCachePlan::TooManyCacheBreakpoints => "too_many_cache_breakpoints",
+        UnsupportedCachePlan::InvalidCacheTtlOrder => "invalid_cache_ttl_order",
+        UnsupportedCachePlan::UnsupportedThinkingCache => "unsupported_thinking_cache_semantics",
+        UnsupportedCachePlan::TokenCountUnavailable => "token_count_unavailable",
+        UnsupportedCachePlan::InconsistentPrefixTokenCount => "inconsistent_prefix_token_count",
+    };
+    reason.to_owned()
 }
 
 impl<C, R, T, S, M> Collector<C, R, T, S, M>
@@ -87,48 +93,52 @@ where
         if !supported_prediction_headers(wire.headers) {
             return (None, Some("unsupported_request_headers".to_owned()));
         }
-        let plan = match parse_cache_plan(body) {
-            Ok(plan) => plan,
+        let cache_plan = match parse_cache_plan(body) {
+            Ok(parsed) => parsed,
             Err(reason) => return (None, Some(reason_name(reason))),
         };
-        let details = usage.and_then(|usage| usage.prompt_tokens_details.as_ref());
-        let implicit = details.is_some_and(|details| {
-            details.cached_tokens.unwrap_or(0) + details.cache_creation_tokens.unwrap_or(0) != 0
+        let details = usage.and_then(|metrics| metrics.prompt_tokens_details.as_ref());
+        let implicit = details.is_some_and(|prompt| {
+            prompt
+                .cached_tokens
+                .unwrap_or(0)
+                .saturating_add(prompt.cache_creation_tokens.unwrap_or(0))
+                != 0
         });
-        if plan.breakpoints.is_empty() && implicit {
+        if cache_plan.breakpoints.is_empty() && implicit {
             return (None, Some("implicit_cache_without_breakpoints".to_owned()));
         }
         let counter = PlanCounter {
             collector: self,
             target,
         };
-        let counted = timeout(
+        let outcome = timeout(
             COUNT_TIMEOUT,
             count_cache_plan(
                 &target.model,
                 &target.api_key,
-                &plan,
+                &cache_plan,
                 &counter,
                 &self.thinking,
             ),
         )
         .await;
-        match counted {
-            Ok(Ok(counted)) => (Some(counted), None),
+        match outcome {
+            Ok(Ok(tokens)) => (Some(tokens), None),
             Ok(Err(reason)) => (None, Some(reason_name(reason))),
             Err(_elapsed) => (None, Some("token_count_timeout".to_owned())),
         }
     }
 
     // _count: one memoized count per provider recipient and body, bounded in age and in size.
+    #[must_use]
     pub async fn count(&self, target: &NativePredictionTarget, body: &Json) -> Option<i64> {
-        let key_value = Json::List(vec![
+        let key = canonical_sha256(&Json::List(vec![
             Json::Text(target.model.clone()),
             Json::Text(target.api_key.expose_secret().to_owned()),
             Json::Text(target.api_base.clone()),
             body.clone(),
-        ]);
-        let key = canonical_sha256(&key_value);
+        ]));
         let now = self.clock.now();
         if let Some(tokens) = self.cached(&key, now) {
             return Some(tokens);
@@ -139,8 +149,8 @@ where
             .count(&target.model, &target.api_key, body, &target.api_base)
             .await;
         drop(permit);
-        let tokens = counted.filter(|tokens| *tokens >= 0)?;
-        self.retain(&key, tokens, now + COUNT_TTL_SECONDS, now);
+        let tokens = counted.filter(|value| *value >= 0)?;
+        self.retain(&key, tokens, COUNT_TTL_SECONDS.mul_add(1.0, now), now);
         Some(tokens)
     }
 
@@ -154,7 +164,7 @@ where
         let Ok(mut counts) = self.counts.lock() else {
             return;
         };
-        counts.retain(|existing, (_, expiry)| *expiry > now && existing != key);
+        counts.retain(|existing, (_, deadline)| *deadline > now && existing != key);
         if counts.len() >= MAX_COUNTS {
             drop(counts.shift_remove_index(0));
         }

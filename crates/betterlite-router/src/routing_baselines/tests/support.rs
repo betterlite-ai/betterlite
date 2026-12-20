@@ -29,8 +29,8 @@ use url::Url;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_baselines::baseline::{Baseline, BaselineResolver};
 use crate::routing_baselines::collector::{
-    BaselineLog, BaselineRouter, Clock, Collector, CompletionEvent, PreCallRequest, RouteStamp,
-    TokenCounter,
+    BaselineLog, BaselineRouter, CacheHit, Clock, Collector, CompletionEvent, PreCallRequest,
+    RouteStamp, TokenCounter,
 };
 
 pub(crate) const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -134,12 +134,12 @@ impl ModelInfoLookup for CostMapInfo {
         let bare = model
             .split_once('/')
             .map_or(model, |(_provider, rest)| rest);
-        let found = [model, bare]
-            .into_iter()
-            .find_map(|key| match model_cost.get(key) {
-                Some(Json::Object(entry)) => Some((key, entry)),
-                _ => None,
-            });
+        let found = [model, bare].into_iter().find_map(|key| {
+            let Some(Json::Object(entry)) = model_cost.get(key) else {
+                return None;
+            };
+            Some((key, entry))
+        });
         ready(found.map(|(key, entry)| {
             let mut info = entry.clone();
             info.insert("key".to_owned(), Json::Text(key.to_owned()));
@@ -240,7 +240,7 @@ impl ScriptedCounter {
 
     pub(crate) fn fixed(tokens: i64) -> Self {
         let mut values = VecDeque::new();
-        for _ in 0..16 {
+        for _ in 0..16_u32 {
             values.push_back(Some(tokens));
         }
         Self::new(values)
@@ -390,7 +390,7 @@ impl BaselineRouter for Router {
     fn deployment(&self, deployment_id: &str) -> Option<DeploymentSpec> {
         self.deployments
             .iter()
-            .find(|deployment| deployment.id() == Some(deployment_id))
+            .find(|spec| spec.id() == Some(deployment_id))
             .cloned()
     }
 
@@ -487,7 +487,7 @@ pub(crate) fn event<'event>(
         provider: "anthropic",
         stream: false,
         prompt_cache_response_complete: false,
-        cache_hit: false,
+        cache_hit: CacheHit(false),
         completion_start_time: 95.0,
         usage: Some(usage),
         router_model_id: Some("baseline"),
