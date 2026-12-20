@@ -164,19 +164,15 @@ impl RotatedDelivery for KeyEventDispatch {
         caller: KeyEventCaller,
         changed_by: Option<String>,
     ) {
-        let event = Box::new(event);
-        let lifecycle_event = KeyEvent::Rotated(event);
-        let caller = &caller;
-        let changed_by = changed_by.as_deref();
-        tracing::debug!(event_type = "rotated", "dispatching key event");
-        let dispatch_result = self
-            .dispatch_event(&lifecycle_event, caller, changed_by)
-            .await;
-        match dispatch_result {
-            Ok(()) => (),
-            Err(error) => {
-                tracing::warn!(rotation_error = %error, "rotated key event dispatch failed");
-            }
+        if let Err(error) = self
+            .dispatch_event(
+                &KeyEvent::Rotated(Box::new(event)),
+                &caller,
+                changed_by.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(error = %error, "rotated key event dispatch failed");
         }
     }
 }

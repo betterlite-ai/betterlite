@@ -75,7 +75,7 @@ pub(super) async fn generate(
     };
     let hooks = match route_hooks(&state, service).await {
         Ok(hooks) => hooks,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let settings = route_settings(&state, hooks.hooks.generate.as_ref());
     let call = Call {
@@ -99,14 +99,16 @@ async fn respond_generation(
     changed_by: Option<String>,
     service: bool,
 ) -> Response {
-    let function_name = service
-        .then_some(SERVICE_FUNCTION)
-        .unwrap_or(NORMAL_FUNCTION);
-    wrap(
+    let function_name = if service {
+        SERVICE_FUNCTION
+    } else {
+        NORMAL_FUNCTION
+    };
+    Box::pin(wrap(
         call,
         function_name,
         run_flow(call, hooks, data, changed_by.as_deref(), service),
-    )
+    ))
     .await
     .map_or_else(|error| render(*error), |json| Json(json).into_response())
 }
@@ -114,7 +116,7 @@ async fn respond_generation(
 async fn route_hooks(
     state: &KeyManagementState,
     service: bool,
-) -> Result<Arc<LoadedHooks>, Response> {
+) -> Result<Arc<LoadedHooks>, Box<Response>> {
     let hooks = state.loaded_hooks().await;
     let Some(error) = hooks.error.as_ref() else {
         return Ok(hooks);
@@ -124,7 +126,7 @@ async fn route_hooks(
     } else {
         RouteError::Normal(caught_proxy(&state.server, error))
     };
-    Err(render(route))
+    Err(Box::new(render(route)))
 }
 
 // B865's wrapper around one handler: no alert, no parent span and no cached key, as both generate routes pass.
