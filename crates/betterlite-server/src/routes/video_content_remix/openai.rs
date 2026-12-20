@@ -32,7 +32,7 @@ pub(super) struct OpenAi {
 }
 
 #[derive(Debug, Error)]
-pub(super) enum TransformError {
+pub(super) enum Failure {
     #[error(transparent)]
     Video(#[from] VideoError),
     #[error(transparent)]
@@ -41,8 +41,8 @@ pub(super) enum TransformError {
     Operation,
 }
 
-impl From<TransformError> for ConfigFailure {
-    fn from(error: TransformError) -> Self {
+impl From<Failure> for ConfigFailure {
+    fn from(error: Failure) -> Self {
         Self {
             source: Box::new(error),
         }
@@ -96,23 +96,23 @@ impl VideoConfigLookup for OpenAi {
     }
 }
 
-type Transformed<T> = Result<T, TransformError>;
-
 // Both OpenAI request transforms return a provider URL and JSON fields.
-fn render(request: Result<(String, VideoOptions), VideoError>) -> Transformed<(String, Params)> {
+fn render(
+    request: Result<(String, VideoOptions), VideoError>,
+) -> Result<(String, Params), Failure> {
     let (url, data) = request?;
     Ok((url, transcode(&data)?))
 }
 
 impl VideoHttpConfig for OpenAi {
-    type Error = TransformError;
+    type Error = Failure;
 
     fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
         self.headers(request.api_key, request.litellm_params)
     }
 
-    fn get_complete_url(&self, _: &str, api_base: Option<&str>, _: &Params) -> Transformed<String> {
-        Ok(complete_url(api_base))
+    fn get_complete_url(&self, _: &str, base: Option<&str>, _: &Params) -> Result<String, Failure> {
+        Ok(complete_url(base))
     }
 
     fn transform_video_create_request(
@@ -121,8 +121,8 @@ impl VideoHttpConfig for OpenAi {
         _prompt: &str,
         _params: &Params,
         _context: VideoRequestContext<'_>,
-    ) -> Transformed<(Params, RequestFiles, String)> {
-        Err(TransformError::Operation)
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        Err(Failure::Operation)
     }
 
     // ast-grep-ignore: no-long-names
@@ -131,8 +131,8 @@ impl VideoHttpConfig for OpenAi {
         _model: &str,
         _reply: VideoReply<'_>,
         _data: Option<&Params>,
-    ) -> Transformed<VideoObject> {
-        Err(TransformError::Operation)
+    ) -> Result<VideoObject, Failure> {
+        Err(Failure::Operation)
     }
 
     // ast-grep-ignore: no-long-names
@@ -141,7 +141,7 @@ impl VideoHttpConfig for OpenAi {
         id: &str,
         variant: Option<&str>,
         context: VideoRequestContext<'_>,
-    ) -> Transformed<(String, Params)> {
+    ) -> Result<(String, Params), Failure> {
         render(content_request(id, context.api_base, variant))
     }
 
@@ -150,7 +150,7 @@ impl VideoHttpConfig for OpenAi {
         &self,
         reply: &UpstreamResponse,
         _log: &mut VideoLogging,
-    ) -> Transformed<Vec<u8>> {
+    ) -> Result<Vec<u8>, Failure> {
         // OpenAI's content GET hands every response body to the download route.
         Ok(reply.body.clone())
     }
@@ -181,7 +181,7 @@ impl VideoRemixListConfig for OpenAi {
         let body: VideoOptions = extra
             .map(transcode)
             .transpose()
-            .map_err(TransformError::from)?
+            .map_err(Failure::from)?
             .unwrap_or_default();
         render(remix_request(id, prompt, context.api_base, &body)).map_err(ConfigFailure::from)
     }
@@ -191,8 +191,8 @@ impl VideoRemixListConfig for OpenAi {
         reply: remix::VideoReply<'_>,
     ) -> Result<VideoObject, ConfigFailure> {
         let video = remix_response(&reply.raw_response.body, reply.custom_llm_provider)
-            .map_err(TransformError::from)?;
-        Ok(transcode(&video).map_err(TransformError::from)?)
+            .map_err(Failure::from)?;
+        Ok(transcode(&video).map_err(Failure::from)?)
     }
 
     fn transform_video_list_request(
@@ -200,14 +200,14 @@ impl VideoRemixListConfig for OpenAi {
         _query: remix::VideoListQuery<'_>,
         _context: remix::VideoRequestContext<'_>,
     ) -> Result<(String, Params), ConfigFailure> {
-        Err(ConfigFailure::from(TransformError::Operation))
+        Err(ConfigFailure::from(Failure::Operation))
     }
 
     fn transform_video_list_response(
         &self,
         _reply: remix::VideoReply<'_>,
     ) -> Result<Params, ConfigFailure> {
-        Err(ConfigFailure::from(TransformError::Operation))
+        Err(ConfigFailure::from(Failure::Operation))
     }
 
     fn get_error_class(&self, message: &str, status: u16, headers: ErrorHeaders) -> ProviderError {

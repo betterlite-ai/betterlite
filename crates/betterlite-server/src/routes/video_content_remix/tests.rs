@@ -14,7 +14,8 @@ use betterlite_core::api::video_remix_list_transport::{
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, VideoHttpConfig as _, VideoRequestContext,
+    Headers, Params, VideoHttpConfig as _, VideoLogging, VideoReply as HttpReply,
+    VideoRequestContext,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_http::proxy::UpstreamResponse;
@@ -171,11 +172,25 @@ async fn unsupported_transforms() {
     provider
         .transform_video_list_request(remix::VideoListQuery::default(), list_context)
         .unwrap_err();
+}
+
+#[tokio::test]
+async fn unsupported_responses() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
     let reply = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),
         body: Vec::new(),
     };
+    let created = HttpReply {
+        raw_response: &reply,
+        logging_obj: &mut VideoLogging::default(),
+        custom_llm_provider: Some("openai"),
+    };
+    provider
+        .transform_video_create_response("m", created, None)
+        .unwrap_err();
     let input = remix::VideoReply {
         raw_response: &reply,
         logging_obj: &mut remix::VideoLogging::default(),

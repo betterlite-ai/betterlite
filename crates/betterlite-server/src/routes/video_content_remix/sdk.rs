@@ -37,7 +37,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::openai::{OpenAi, TransformError};
+use super::openai::{Failure as TransformError, OpenAi};
 
 impl ClientSource for OpenAi {
     type Client = ProxiedClient;
