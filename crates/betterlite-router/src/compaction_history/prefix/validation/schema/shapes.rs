@@ -36,7 +36,7 @@ fn text_field(object: &Object, name: &str, message: &str) -> Result<String, serd
     let Some(Json::Text(value)) = object.0.get(name) else {
         return Err(serde_json::Error::custom(message));
     };
-    Ok(value.to_owned())
+    Ok(value.clone())
 }
 
 #[derive(Deserialize)]
