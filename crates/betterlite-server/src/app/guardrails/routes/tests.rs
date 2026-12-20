@@ -16,7 +16,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_guardrails::guardrails::admin_mutations::review_rows::ReviewRows as _;
-use chrono::Utc;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
@@ -28,7 +27,9 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use super::GuardrailRouteState;
+use super::validation::public_errors;
 use crate::app::guardrails;
+use crate::auth::route_match::admit;
 use crate::auth_context::testing::master_caller;
 use crate::routes::router;
 use crate::routes::tests::state_for;
@@ -134,44 +135,29 @@ struct Validation {
 }
 
 #[rstest]
-#[case::missing(
-    Method::POST,
-    "/guardrails",
-    r#"{"api_key":"private"}"#,
-    "guardrail",
-    "missing",
-    "Field required"
-)]
-#[case::bad_name(
-    Method::PATCH,
-    "/guardrails/fixed",
-    r#"{"guardrail_name":42}"#,
-    "guardrail_name",
-    "string_type",
-    "Input should be a valid string"
-)]
-#[case::nested_name(
-    Method::PUT,
-    "/guardrails/fixed",
-    r#"{"guardrail":{"guardrail_name":{},"litellm_params":{}}}"#,
-    "guardrail_name",
-    "string_type",
-    "Input should be a valid string"
-)]
+#[case::missing(Method::POST, "/guardrails", r#"{"api_key":"private"}"#,
+    ("guardrail", "missing", "Field required"))]
+#[case::missing_name(Method::POST, "/guardrails", r#"{"guardrail":{"litellm_params":{"api_key":"private"}}}"#,
+    ("guardrail_name", "missing", "Field required"))]
+#[case::bad_name(Method::PATCH, "/guardrails/fixed", r#"{"guardrail_name":42}"#,
+    ("guardrail_name", "string_type", "Input should be a valid string"))]
+#[case::nested_name(Method::PUT, "/guardrails/fixed", r#"{"guardrail":{"guardrail_name":{},"litellm_params":{}}}"#,
+    ("guardrail_name", "string_type", "Input should be a valid string"))]
+#[case::bad_params(Method::PATCH, "/guardrails/fixed", r#"{"litellm_params":5}"#,
+    ("litellm_params", "value_error", "invalid field litellm_params"))]
 #[tokio::test]
 async fn mount_validation_hides_input(
     #[case] method: Method,
     #[case] path: &str,
     #[case] body: &'static str,
-    #[case] field: &str,
-    #[case] kind: &str,
-    #[case] message: &str,
+    #[case] expected: (&str, &str, &str),
 ) {
     let app = router(state_for(&config("")), Router::new(), Router::new());
     let response = authorized(&app, method, path, body).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let Validation { detail: [issue] } = serde_json::from_slice(&bytes).unwrap();
+    let (field, kind, message) = expected;
     assert_eq!(issue.r#type, kind);
     assert_eq!(issue.loc.last().unwrap(), field);
     assert_eq!(issue.msg, message);
@@ -208,7 +194,7 @@ async fn mount_reads_live_state_and_raw_config() {
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let raw = authorized(&app, Method::GET, "/guardrails/list", "").await;
     assert_eq!(raw.status(), StatusCode::OK);
-    let bytes = to_bytes(raw.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(raw.into_body(), 65_536).await.unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(text.contains(r#""api_key":"ab****gh""#));
     assert!(text.contains(r#""labels":[false,17,null]"#));
@@ -235,7 +221,7 @@ async fn mount_reads_live_state_and_raw_config() {
         .unwrap();
     let after = authorized(&app, Method::GET, path, "").await;
     assert_eq!(after.status(), StatusCode::OK);
-    let bytes = to_bytes(after.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(after.into_body(), 65_536).await.unwrap();
     assert!(
         std::str::from_utf8(&bytes)
             .unwrap()
@@ -252,9 +238,9 @@ async fn mount_keeps_unrelated_paths_out() {
     assert_eq!(read.status(), StatusCode::NOT_FOUND);
     assert_eq!(write.status(), StatusCode::NOT_FOUND);
     let app = router(state, Router::new(), Router::new());
-    let unknown = Request::get("/guardrails/fixed/extra")
-        .body(Body::empty())
-        .unwrap();
+    let path = "/guardrails/fixed/extra";
+    admit(path, "GET").unwrap_err();
+    let unknown = Request::get(path).body(Body::empty()).unwrap();
     assert_eq!(
         app.oneshot(unknown).await.unwrap().status(),
         StatusCode::NOT_FOUND
@@ -294,17 +280,14 @@ async fn database() -> (PostgresFixture, Arc<ServerState>) {
     (fixture, Arc::new(state))
 }
 
-#[tokio::test]
-async fn mount_database_and_registries() {
-    let (fixture, state) = database().await;
-    let routes = GuardrailRouteState::new(&state);
-    let database = routes.mutation.database.as_ref().unwrap();
+async fn assert_persistence(state: &ServerState, routes: &GuardrailRouteState) {
+    let mutation = routes.mutation.database.as_ref().unwrap();
     let persistence = routes.policies.as_ref().unwrap();
     assert!(Arc::ptr_eq(
-        &database.runtime,
+        &mutation.runtime,
         &state.shared.guardrails.runtime
     ));
-    assert!(Arc::ptr_eq(&database.review_rows, &persistence.client));
+    assert!(Arc::ptr_eq(&mutation.review_rows, &persistence.client));
     assert!(Arc::ptr_eq(
         &persistence.client.store,
         state.shared.db.as_ref().unwrap()
@@ -317,20 +300,28 @@ async fn mount_database_and_registries() {
         &persistence.attachments,
         &state.shared.attachment_registry
     ));
-    let (policies, attachments) = persistence.stores();
+    let stores = persistence.stores();
     assert!(
-        get_all_policies_from_db(&policies, None)
+        get_all_policies_from_db(&stores.policies, None)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
-        get_all_attachments_from_db(&attachments)
+        get_all_attachments_from_db(&stores.attachments)
             .await
             .unwrap()
             .is_empty()
     );
-    let rows = &database.review_rows;
+}
+
+#[tokio::test]
+async fn mount_database_and_registries() {
+    let (fixture, state) = database().await;
+    let routes = GuardrailRouteState::new(&state);
+    assert_persistence(&state, &routes).await;
+    let mutation = routes.mutation.database.as_ref().unwrap();
+    let rows = &mutation.review_rows;
     let pool = rows.store.pool.as_ref().unwrap();
     pool.get()
         .await
@@ -347,14 +338,64 @@ async fn mount_database_and_registries() {
         .await
         .unwrap();
     assert_eq!(routes.teams.team_ids("reader").await.unwrap(), ["team-one"]);
-    rows.set_status("fixed", "rejected", Utc::now())
-        .await
-        .unwrap();
+    let app = guardrails::mount(Router::new(), &state).layer(Extension(master_caller()));
+    let response = authorized(&app, Method::POST, REJECT, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
     let found = rows.find_unique("fixed").await.unwrap().unwrap();
     assert_eq!(found.status, "rejected");
-    let app = guardrails::mount(Router::new(), &state).layer(Extension(master_caller()));
-    let response = authorized(&app, Method::GET, PARAMS, "").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let params = authorized(&app, Method::GET, PARAMS, "").await;
+    assert_eq!(params.status(), StatusCode::BAD_REQUEST);
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn mount_retains_config_rejections() {
+    let rejected = r#"{"detail":"Invalid guardrail configuration"}"#;
+    let response = Response::builder()
+        .status(StatusCode::UNPROCESSABLE_ENTITY)
+        .body(Body::from(rejected))
+        .unwrap();
+    let result = public_errors(response).await;
+    assert_eq!(result.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = to_bytes(result.into_body(), 4096).await.unwrap();
+    assert_eq!(bytes.as_ref(), rejected.as_bytes());
+}
+
+#[tokio::test]
+async fn mount_drops_invalid_error_documents() {
+    let response = Response::builder()
+        .status(StatusCode::UNPROCESSABLE_ENTITY)
+        .body(Body::from("invalid private response"))
+        .unwrap();
+    let result = public_errors(response).await;
+    assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(to_bytes(result.into_body(), 0).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mount_start_without_database() {
+    let state = state_for(&config(""));
+    guardrails::start(&state).await;
+    assert!(state.shared.db.is_none());
+    let app = guardrails::mount(Router::new(), &state).layer(Extension(master_caller()));
+    let response = authorized(&app, Method::GET, "/guardrails/list", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(bytes.as_ref(), br#"{"guardrails":[]}"#);
+}
+
+#[rstest]
+#[case::at_limit(4_194_304, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::above_limit(4_194_305, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn mount_bounds_validation_errors(#[case] size: usize, #[case] status: StatusCode) {
+    let mut payload = br#"{"detail":"Invalid configuration"}"#.to_vec();
+    payload.resize(size, b' ');
+    let response = Response::builder()
+        .status(StatusCode::UNPROCESSABLE_ENTITY)
+        .body(Body::from(payload))
+        .unwrap();
+    let result = public_errors(response).await;
+    assert_eq!(result.status(), status);
 }
