@@ -1,3 +1,6 @@
+use std::error::Error as StdError;
+use std::sync::Arc;
+
 use betterlite_interactions::types::response::InteractionsStreamChunk;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_streaming::stream_chunk_shaping::extras::strip_sse_data_from_chunk;
@@ -6,7 +9,18 @@ use indexmap::IndexMap;
 
 use super::logging::InteractionsStreamLogging;
 use super::records::InteractionsStreamHiddenParams;
-use crate::api::interactions::contract::config::BaseInteractionsAPIConfig;
+use crate::api::interactions::contract::records::InteractionsLogging;
+
+pub trait ChunkTransform {
+    type Error: StdError + Send + Sync + 'static;
+
+    fn transform_streaming_response(
+        &self,
+        model: Option<&str>,
+        parsed_chunk: &JsonValue,
+        logging: &mut InteractionsLogging,
+    ) -> Result<InteractionsStreamChunk, Self::Error>;
+}
 
 pub const SSE_DONE: &str = "[DONE]";
 
@@ -55,20 +69,20 @@ impl ChunkOutcome {
     };
 }
 
-pub struct InteractionsStreamBase<'base, Config, Logging> {
+pub struct InteractionsStreamBase<Config, Logging> {
     pub model: Option<String>,
     pub custom_llm_provider: Option<String>,
-    pub config: &'base Config,
-    pub logging: &'base mut Logging,
+    pub config: Arc<Config>,
+    pub logging: Logging,
     pub hidden_params: InteractionsStreamHiddenParams,
     pub start_time: DateTime<FixedOffset>,
     pub completed_response: Option<InteractionsStreamChunk>,
     pub finished: bool,
 }
 
-impl<Config, Logging> InteractionsStreamBase<'_, Config, Logging>
+impl<Config, Logging> InteractionsStreamBase<Config, Logging>
 where
-    Config: BaseInteractionsAPIConfig,
+    Config: ChunkTransform,
     Logging: InteractionsStreamLogging,
 {
     pub fn process_chunk(&mut self, chunk: &str) -> Result<ChunkOutcome, Config::Error> {
