@@ -45,6 +45,7 @@ scope:
   - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
   - crates/betterlite-router/src/static_eligibility/tokens.rs
   - crates/betterlite-router/src/static_eligibility/tests/token_counts.rs
+  - tools/oracle/src/router_probes/static_eligibility.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2779-L2830
