@@ -32,6 +32,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -77,7 +78,7 @@ impl CustomSecretManager for FlagManager {
         secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        if secret_name == FLAG {
+        if secret_name == FLAG && Handle::try_current().is_err() {
             Ok(Some(SecretString::from("True")))
         } else {
             Ok(None)
@@ -291,6 +292,12 @@ async fn environment_attribution_reads_the_flag_through_the_lookup() {
         secrets: Arc::new(lookup_answering_flag()),
     };
     assert!(attribution.enabled().await);
+    *attribution.secrets.manager.write().unwrap() = None;
+    let disabled = EnvironmentAttribution {
+        configured: BTreeMap::from([(FLAG.to_owned(), None)]),
+        secrets: Arc::clone(&attribution.secrets),
+    };
+    assert!(!disabled.enabled().await);
 }
 
 #[tokio::test]

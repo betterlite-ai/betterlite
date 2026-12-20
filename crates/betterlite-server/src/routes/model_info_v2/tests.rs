@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -12,13 +12,22 @@ use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::types::Config;
+use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
@@ -26,17 +35,21 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use secrecy::SecretString;
 use serde_json::Number;
+use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::routes;
 use super::world::{RequestWorld, World};
+use crate::api::file_content_route::catalog::ConfigCatalog;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
 use crate::routes::model_info_shared::{build_router, lay_over, prepare_management};
 use crate::routes::tests::state_for;
+use crate::routes::tool_policy;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -664,16 +677,16 @@ model_list:
 type Prepare = fn(&Config, &mut [ModelEntry]);
 
 #[rstest]
-#[case::management_attributed(prepare_management as Prepare, "true", &["complete"][..], true)]
+#[case::management_attributed(prepare_management, "true", &["complete"][..], true)]
 #[case::management_unattributed(
-    prepare_management as Prepare,
+    prepare_management,
     "false",
     &["complete", "unpaired", "undeclared"][..],
     false
 )]
-#[case::model_info_attributed(lay_over as Prepare, "true", &["complete"][..], true)]
+#[case::model_info_attributed(lay_over, "true", &["complete"][..], true)]
 #[case::model_info_unattributed(
-    lay_over as Prepare,
+    lay_over,
     "false",
     &["complete", "unpaired", "undeclared"][..],
     false
@@ -718,4 +731,81 @@ fn route_routers_register_only_complete_attributed_reservations(
         snapshot.models[0].model_info.get("team_id"),
         Some(&text("team-a"))
     );
+}
+
+#[test]
+fn failed_secret_reads_leave_the_model_router_unavailable() {
+    let state = state_of(
+        "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {ptu_count: os.environ/oidc/env/COUNT}\n",
+    );
+    assert!(World::new(&state).router.is_none());
+}
+
+#[derive(Default)]
+struct RouteManager(Mutex<Vec<String>>);
+
+impl CustomSecretManager for RouteManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "routes"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        assert!(Handle::try_current().is_err());
+        self.0.lock().unwrap().push(secret_name.to_owned());
+        Ok(match secret_name {
+            "WRITER" => Some(SecretString::from("postgresql://localhost/db")),
+            "TEAM" => Some(SecretString::from("managed")),
+            PTU_COST_ATTRIBUTION_ENV_VAR => Some(SecretString::from("true")),
+            _ => None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn model_info_and_tool_policy_read_the_installed_manager() {
+    let mut config = ConfigLoader {
+        lookup: BTreeMap::from([("TEAM".to_owned(), "local".to_owned())]),
+    }
+    .load(RESERVED_ROWS)
+    .unwrap();
+    config.sections.database_urls.config_url = Some(SecretString::from("os.environ/WRITER"));
+    let state = state_for(&config);
+    let recorder = Arc::new(RouteManager::default());
+    let manager = Arc::clone(&recorder);
+    *state.shared.secrets.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(manager),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }));
+    let rows = World::new(&state).rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        object_field(&rows[0], "model_info").get("team_id"),
+        Some(&text("managed"))
+    );
+    let catalog =
+        ConfigCatalog::from_config(&config, &state.shared.secrets, &state.shared.environment);
+    let deployments = catalog.deployments().unwrap();
+    assert_eq!(deployments.len(), 1);
+    assert_eq!(
+        deployments[0].model_info.get("team_id"),
+        Some(&text("managed"))
+    );
+    let _routes = tool_policy::routes(&state);
+    assert!(recorder.0.lock().unwrap().iter().any(|key| key == "WRITER"));
 }
