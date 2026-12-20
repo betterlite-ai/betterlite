@@ -348,7 +348,7 @@ async fn reservations_enabled_without_a_backend_builds_and_settles_nothing() {
         .filter(|event| event.message.contains(NO_BACKEND_WARNING))
         .map(|event| event.level)
         .collect();
-    assert_eq!(warning_levels, vec![Level::WARN]);
+    assert_eq!(warning_levels, [Level::WARN]);
     let counters = services
         .spend_counters()
         .expect("the limiter cache reader is present without settlement");
