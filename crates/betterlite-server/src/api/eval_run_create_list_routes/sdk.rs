@@ -4,14 +4,10 @@ use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::skills_evals::EvalsConfigTag;
-use betterlite_core::api::eval_http::exchange::{EvalConfig, EvalConnection};
+use betterlite_core::api::eval_http::exchange::EvalConfig;
 use betterlite_core::api::eval_run_create_list::EvalRunCreateList;
 use betterlite_core::api::eval_run_create_list::args::{CreateRunArgs, ListRunsArgs};
-use betterlite_core::api::eval_run_create_list::error::EvalRunCallError;
-use betterlite_core::api::eval_run_create_list::providers::{
-    CreateRunCall, EvalRunProviders, ListRunsCall, PendingCreateRun, PendingListRuns, RunTransport,
-};
-use betterlite_core::api::eval_run_http::{create_run_handler, list_runs_handler};
+use betterlite_core::api::eval_run_create_list::providers::EvalRunProviders;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
@@ -30,10 +26,9 @@ use super::Operation;
 use super::reply::Failure;
 use crate::state::ServerState;
 
-pub(super) type Service = EvalRunCreateList<Configs, Transport>;
+pub(super) type Service = EvalRunCreateList<Configs, ProxiedClient>;
 
 pub(super) struct Configs(OpenAiEvalsConfig);
-pub(super) struct Transport(ProxiedClient);
 
 pub(super) fn service(server: &ServerState) -> Result<Service, RedactionError> {
     let settings = &server.config.sections.resource_sdk_settings;
@@ -44,7 +39,7 @@ pub(super) fn service(server: &ServerState) -> Result<Service, RedactionError> {
     };
     Ok(EvalRunCreateList {
         providers: Configs(openai),
-        transport: Transport(server.shared.client.clone()),
+        transport: server.shared.client.clone(),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         request_timeout: server.shared.client.limits.read_timeout,
     })
@@ -56,43 +51,6 @@ impl EvalRunProviders for Configs {
             EvalsConfigTag::OpenAI => Some(&self.0),
         }
     }
-}
-
-// The SDK requires separate future types for POST and GET. Only POST sends a timeout.
-macro_rules! run_method {
-    ($method:ident($input:ident) -> $pending:ident, $handler:ident, $payload:ident $(, with $timeout:ident)?) => {
-        fn $method<'call>(
-            &'call self,
-            mut log: LogContext<'call, '_>,
-            call: $input<'call>,
-        ) -> $pending<'call> {
-            Box::pin(async move {
-                let connection = EvalConnection {
-                    config: call.config,
-                    client: &self.0,
-                    url: &call.url,
-                    headers: &call.headers,
-                };
-                $handler(&connection, &mut log, $(Some(call.$timeout),)? &call.$payload)
-                    .await
-                    .map_err(EvalRunCallError::Transport)
-            })
-        }
-    };
-}
-
-impl RunTransport for Transport {
-    run_method!(
-        create_run(CreateRunCall) -> PendingCreateRun,
-        create_run_handler,
-        body,
-        with timeout
-    );
-    run_method!(
-        list_runs(ListRunsCall) -> PendingListRuns,
-        list_runs_handler,
-        query
-    );
 }
 
 #[derive(Deserialize)]
