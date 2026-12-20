@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::slice::Iter;
 
 use betterlite_server_spend::daily_activity_router::registered_paths;
 
@@ -38,10 +39,7 @@ pub(super) fn check_inventory(entries: &[Entry]) {
     assert_eq!(remaining.next(), None);
 }
 
-fn assert_group<'a>(
-    entries: &mut impl Iterator<Item = &'a Entry>,
-    registrations: &[(&str, &str, &str)],
-) {
+fn assert_group(entries: &mut Iter<'_, Entry>, registrations: &[(&str, &str, &str)]) {
     for &(method, path, endpoint) in registrations {
         if path == "/memory-usage" {
             continue;

@@ -10,12 +10,8 @@ use std::collections::BTreeMap;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use crate::auth::failures::stage_failure_response;
-use crate::virtual_key_auth::authenticate;
-use axum::extract::{Request, State};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
-use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_openapi::docs_settings::{DocsEnv, DocsUrls};
 use betterlite_server_base::middleware::billable_request_metrics::record_billable_request;
@@ -29,19 +25,9 @@ use crate::public_endpoints::providers::providers_routes;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let mut directory = route_directory::router();
-    let additional = &state.config.sections.auth_route_patterns.public_routes;
-    // The outer auth stage skips configured public paths entirely, but get_routes always has the dependency.
-    if check_configured_public_routes(route_directory::PATH, Ok(additional)) {
-        directory = directory.route_layer(from_fn_with_state(
-            Arc::clone(state),
-            |State(server): State<Arc<ServerState>>, request: Request, next: Next| async move {
-                let key = server.config.general_settings.master_key.clone();
-                authenticate(server, key, request, next, stage_failure_response).await
-            },
-        ));
-    }
-    router.merge(directory)
+    let directory = route_directory::router();
+    let guarded = route_directory::with_public_auth(directory, state);
+    router.merge(guarded)
 }
 
 fn docs_urls(environment: &BTreeMap<String, String>) -> DocsUrls {
