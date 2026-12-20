@@ -159,7 +159,7 @@ deviations: []
 out_of_scope:
   - "The hook loops themselves and their error rules: B5367. The chat loop: B8294. The Messages entry pipeline: B1118. The continuation: B2415, B2419."
   - "The list and the interception builders: B9821, then B9822, B9823 and B9824, which add the HTTP oracle cases through these seams."
-  - "RouterCompletion's assembly: B8630. Its router target: B9946. Moving the chat route onto it: B10418. This task moves no route; it adds the chat seams inside B9946's target."
+  - "RouterCompletion's assembly: B10548. Its router target: B9946. Moving the chat route onto it: B10418. This task moves no route; it adds the chat seams inside B9946's target."
   - "The chat-only legacy hooks that B024's OpenAI provider calls (_call_agentic_completion_hooks_openai, openai.py L561-L620): B119."
 pitfalls:
   - "Take one snapshot per Messages or Responses request, where a fallback hop must see the same callbacks as the first attempt, and one per chat attempt inside the router target; an agentic follow-up always reuses the snapshot of the attempt that started it."

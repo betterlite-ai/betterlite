@@ -1,0 +1,180 @@
+id: B10574
+title: The live router asks Ollama and Lemonade servers for model metadata at registration and on /model/info, as often as LiteLLM's one Router does
+description: >-
+  LiteLLM reaches a provider's get_model_info through its one Router twice. Adding a deployment registers its cost-map
+  entries: _register_deployment_in_model_cost hands each key to register_model (router.py L10083-L10155), which looks
+  the key up with get_model_info and stores the answer under the answer's own key (utils.py L3238-L3250,
+  L3360-L3375). So ollama/test-runtime registers under test-runtime with the /api/show limits, and from then on the
+  Ollama static check finds it and asks no server. /model/info, /v1/model/info and /v2/model/info enrich each row with
+  get_model_info on litellm_params.model (proxy_server.py L10108-L10119, L14540-L14610). Neither call passes the
+  deployment's api_base or key, so both read OLLAMA_API_BASE and LEMONADE_API_BASE. get_model_info is lru-cached per
+  (model, custom_llm_provider, api_base), and every register_model clears that cache (utils.py L6407-L6500,
+  L5576-L5588): after startup the first /model/info read of a Lemonade model asks its server and the next one does
+  not. betterlite's router passes NoDynamicMetadata to every read (crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  L121) and reads through zero-capacity caches (L138-L142), so these rows come back with null limits and the prefixed
+  key. This task hands B10573's SelfHostedMetadata to the live router.
+
+
+  One router asks. betterlite builds ProxyRouter more than once from the same config: the lifespan's live router
+  (crates/betterlite/src/lifespan/router_boot.rs, and deployment_sync/router_port/build.rs when only database models
+  exist), and config copies that routes build for their rows (routes/model_info_shared.rs build_router for the
+  model_info_v1 and v2 worlds and model_management state, api/file_content_route/catalog.rs). Each build registers
+  every deployment, so a live source in every build would send one /api/show per build where LiteLLM sends one.
+  `ProxyRouter::build(parts)` stays the config copies' and tests' builder and keeps reading the cost map only. A new
+  `ProxyRouter::build_live(parts, lookups: SelfHostedLookups)` builds the live router, where SelfHostedLookups (in
+  proxy_router/model_info.rs) owns the outbound ProxiedClient and B10573's SelfHostedCredentials. ProxyRouter keeps the choice in a
+  `metadata: RouterMetadata` field, an enum of `SelfHosted(SelfHostedLookups)` for build_live and `CostMapOnly` for
+  build. boot_router and deployment_sync's build_router call build_live: RouterBootInputs gains the outbound client
+  that lifespan/startup/loading.rs already holds, and HandleRouter gets it through DeploymentInputs from
+  lifespan/startup/model_sync/deployment.rs. betterlite-router-ports gains a betterlite-http dependency.
+
+
+  Registration and reads. RouterModelInfo, the registration lookup, builds SelfHostedMetadata with the model_cost
+  argument it ignores today as its known names, so a key an earlier deployment registered is static, as it is in
+  LiteLLM's live map; router_model_info builds it over router.cost_map.entries. Registration lookups keep their own
+  empty caches. Reads go through a MetadataCaches the router owns, LiteLLM's _cached_get_model_info and
+  _cached_get_model_info_helper, keyed by CacheKey::for_request as now, and cleared wherever RouterModelInfo::clear_caches
+  and deployment_sync's LiveLookup (deployment_sync/router_port/catalog.rs) clear model_info_cache, so no record looked
+  up before a registration is served after it.
+
+
+  The routes ask the live router. The enrichment's model info lookups, model_info_v1's RouterPorts ModelInfoCatalog
+  (routes/model_info_v1/ports.rs, built in effects.rs) and model_info_v2's RequestWorld ModelInfoCatalog
+  (routes/model_info_v2/effects.rs), answer from state.shared.router's current router, LiteLLM's llm_router, read per
+  request and not once in World::new, so the registered test-runtime key and the live source answer there. Everything
+  keyed by deployment id stays on the world's config router: the rows, the EnrichContext registry and the RouterSource
+  discovered info, since the live router's generated ids need not match the copy's for a deployment without
+  model_info.id. With an empty handle (a proxy with no models, the existing route tests) the lookups read the world's
+  router as they do today.
+
+
+  HTTP cases, written by B9200 in tools/oracle/cases/self-hosted-native/metadata: ollama-metadata (startup sends one
+  /api/show; /model/info and /v1/model/info read the registered limits and supports_function_calling and send nothing
+  more), lemonade-metadata (startup reads ctx_size 2048, the first /model/info read asks again and gets 8192, the
+  /v1/model/info step reads the cache) and metadata-fallback (startup asks each backend once, only Lemonade is asked
+  again, the Ollama row's key is test-runtime and B849's null prices hold). Their reply scripts are LiteLLM's request
+  counts, and the oracle compares counts as well as bodies.
+  Every other HTTP case that boots an Ollama deployment runs too, since startup now asks: B9200's chat cases use catalog
+  names, its embedding cases register a bare model id or a wildcard first so no /api/show reaches their transcripts,
+  and B10234's self-hosted-route cases must keep their request counts.
+
+
+  Tests. router-ports proxy_router/model_info/tests.rs, names starting `live_`, against a local TCP server on the
+  multi-thread runtime: build_live with an ollama/test-runtime deployment POSTs /api/show once and registers
+  test-runtime with the server's context length; a later model_info read of ollama/test-runtime sends nothing; two
+  reads of a lemonade/team/test-runtime deployment's model send one GET; clearing the caches as a registration does
+  makes the next read ask again; build over the same parts sends nothing. betterlite-server routes::model_info_v1::tests
+  and routes::model_info_v2::tests, names starting `live_router_`: the enrichment reads the installed live router's
+  registry and model info, not the world's config copy. Roughly 500 changed lines.
+scope:
+  paths:
+  - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  - crates/betterlite-router-ports/src/proxy_router/model_info/tests.rs
+  - crates/betterlite-router-ports/src/proxy_router/router.rs
+  - crates/betterlite-router-ports/src/proxy_router/construction.rs
+  - crates/betterlite-router-ports/Cargo.toml
+  - Cargo.lock
+  - crates/betterlite/src/lifespan/router_boot.rs
+  - crates/betterlite/src/lifespan/router_boot/tests/support.rs
+  - crates/betterlite/src/lifespan/startup/loading.rs
+  - crates/betterlite/src/lifespan/startup/model_sync/deployment.rs
+  - crates/betterlite/src/lifespan/sync_wiring/deployment.rs
+  - crates/betterlite/src/lifespan/sync_wiring/tests.rs
+  - crates/betterlite/src/deployment_sync/router_port.rs
+  - crates/betterlite/src/deployment_sync/router_port/build.rs
+  - crates/betterlite/src/deployment_sync/router_port/catalog.rs
+  - crates/betterlite/src/deployment_sync/router_port/tests.rs
+  - crates/betterlite-server/src/routes/model_info_v1/world.rs
+  - crates/betterlite-server/src/routes/model_info_v1/ports.rs
+  - crates/betterlite-server/src/routes/model_info_v1/effects.rs
+  - crates/betterlite-server/src/routes/model_info_v1/tests.rs
+  - crates/betterlite-server/src/routes/model_info_v2/world.rs
+  - crates/betterlite-server/src/routes/model_info_v2/effects.rs
+  - crates/betterlite-server/src/routes/model_info_v2/tests.rs
+  - tools/oracle/cases/self-hosted-native/metadata/ollama-metadata.yaml
+  - tools/oracle/cases/self-hosted-native/metadata/lemonade-metadata.yaml
+  - tools/oracle/cases/self-hosted-native/metadata/metadata-fallback.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10083-L10155
+  why: _register_deployment_in_model_cost registers the model id and the backend keys.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3238-L3250
+  why: _get_builtin_model_info_for_registration, the get_model_info call a registration makes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3360-L3375
+  why: register_model seeds from the looked-up record and stores it under the record's key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6407-L6500
+  why: get_model_info's lru cache, keyed by model, provider and api_base, bypassed for an explicit key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5576-L5588
+  why: Every cost-map change clears both model info caches.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10108-L10119
+  why: get_litellm_model_info, the first enrichment lookup, with no api_base or key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14540-L14610
+  why: _enrich_model_info_with_litellm_data, the passes and the unpriced stamp the rows show.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16051-L16061
+  why: The /model/info and /v1/model/info decorators the cases call.
+dod:
+- text: >-
+    The live router's registration asks an Ollama or Lemonade server once per registered key and stores the answer
+    under its own key, and the config copies of the router ask nothing.
+  proof: [live-tests, oracle]
+- text: >-
+    Reads of the live router's model info use the self-hosted source over its registered cost map and a cache that
+    every registration clears, so a repeated read asks no server.
+  proof: [live-tests, oracle]
+- text: >-
+    /model/info, /v1/model/info and /v2/model/info ask the live router for model info, and ollama-metadata, lemonade-metadata
+    and metadata-fallback match LiteLLM's bodies and request counts.
+  proof: [enrich-tests, wired, oracle]
+- text: The lifespan, database sync and model info route tests keep passing with the live builder.
+  proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: live-tests
+    why: the live router does not ask, asks more than LiteLLM does, or a config copy asks too
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::model_info::tests::live_/)'
+  - id: enrich-tests
+    why: the model info routes still enrich from their own config router
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v1::tests::live_router_/) | test(/^routes::model_info_v2::tests::live_router_/)'
+  - id: wired
+    why: a production builder of the live router still builds it without the self-hosted source
+    run: >-
+      grep -q 'build_live' crates/betterlite/src/lifespan/router_boot.rs
+      && grep -q 'build_live' crates/betterlite/src/deployment_sync/router_port/build.rs
+  - id: regressions
+    why: the new builder, the router caches or the live router read broke the lifespan, sync or model info tests
+    run: >-
+      grep -q 'build_live' crates/betterlite-router-ports/src/proxy_router/router.rs
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/)'
+      && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/) | test(/^lifespan::sync_wiring::/) | test(/^deployment_sync::/)'
+oracle_cases:
+- tools/oracle/cases/self-hosted-native/metadata/ollama-metadata.yaml
+- tools/oracle/cases/self-hosted-native/metadata/lemonade-metadata.yaml
+- tools/oracle/cases/self-hosted-native/metadata/metadata-fallback.yaml
+- tools/oracle/cases/self-hosted-native/auth-required.yaml
+- tools/oracle/cases/self-hosted-native/chat/ollama-chat.yaml
+- tools/oracle/cases/self-hosted-native/chat/ollama-chat-stream.yaml
+- tools/oracle/cases/self-hosted-native/chat/ollama-generate.yaml
+- tools/oracle/cases/self-hosted-native/chat/ollama-generate-stream.yaml
+- tools/oracle/cases/self-hosted-native/embedding/embeddings.yaml
+- tools/oracle/cases/self-hosted-native/embedding/ollama-token-input.yaml
+- tools/oracle/cases/providers/self-hosted-route/ollama-embedding-env-base.yaml
+- tools/oracle/cases/providers/self-hosted-route/ollama-chat-openai-key.yaml
+deviations: []
+out_of_scope:
+- "SelfHostedHttp, SelfHostedCredentials, SelfHostedMetadata and the KnownModelNames view: B10573, before this task."
+- "/utils/model_info: B10575. The /models listing, its rows and the wildcard deployment rows: B10491 and B10576."
+- "The config copies' rows (model_info_shared.rs build_router, model_management state, file_content_route catalog) keep their own router; moving them onto the live router is outside this task, and they read the cost map only."
+- "Swapping the cost map under a running router: B10428, which edits the same builders and model_info.rs."
+pitfalls:
+- "B10411 moves the cost-map read in router_model_info (model_info.rs L107) to a per-call load and B10428 makes the builders take the live store; whichever lands first, keep its read and add the self-hosted source and the read cache beside it."
+- "A startup read of the live router's model info that LiteLLM does not make (a warm-up, a group info fill, a health read) becomes an extra Lemonade request and fails the request count; find it in the oracle's provider request list before changing a case."
+- "The model id key (runtime-ollama) resolves no provider, so its registration lookup sends nothing; only the backend key asks."
+- "Lemonade has no static check, so the lookup after registration asks again; only the read cache stops the /v1/model/info step from asking a third time."
+- "RouterModelInfo is built in ProxyRouter::build before the router exists; give it the lookups from build_live's argument, not from a router field."
+- "The model_info_v1 and v2 tests build states with no installed router; the live_router_ tests install one through state.shared.router."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
