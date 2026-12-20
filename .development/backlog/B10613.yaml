@@ -1,0 +1,13 @@
+id: B10613
+milestone: M8 platform
+title: The management and ops crates answer their detail bodies through the shared DetailBody
+status: todo
+depends_on: [B10612]
+file: tasks/B10613-management-ops-detail-bodies.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

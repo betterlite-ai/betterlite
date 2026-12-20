@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use super::config::GenerationConfig;
 use super::content::Content;
@@ -56,9 +57,65 @@ pub struct DeepResearchAgentConfig {
 pub enum InteractionInput {
     Text(String),
     Content(Content),
+    // a step carries the type tag a turn lacks, so it is tried before the turn
+    Step(InteractionStep),
     Turn(Turn),
     ContentList(Vec<Content>),
+    ItemList(InteractionItemList),
     TurnList(Vec<Turn>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionStepKind {
+    UserInput,
+    ModelOutput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InteractionStep {
+    #[serde(rename = "type")]
+    pub kind: InteractionStepKind,
+    pub content: Option<InteractionStepContent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum InteractionStepContent {
+    Text(String),
+    Content(Content),
+    ContentList(Vec<Content>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum InteractionInputItem {
+    Content(Content),
+    Step(InteractionStep),
+    Turn(Turn),
+}
+
+// a list of only turns stays a TurnList, so this form takes the lists that mix in content or steps
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "Vec<InteractionInputItem>")]
+pub struct InteractionItemList(pub Vec<InteractionInputItem>);
+
+#[derive(Debug, Error)]
+#[error("an input list of only turns is a turn list")]
+pub struct TurnOnlyList;
+
+impl TryFrom<Vec<InteractionInputItem>> for InteractionItemList {
+    type Error = TurnOnlyList;
+
+    fn try_from(items: Vec<InteractionInputItem>) -> Result<Self, Self::Error> {
+        if items
+            .iter()
+            .all(|item| matches!(item, InteractionInputItem::Turn(_)))
+        {
+            return Err(TurnOnlyList);
+        }
+        Ok(Self(items))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

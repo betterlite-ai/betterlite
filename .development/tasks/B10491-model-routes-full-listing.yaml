@@ -54,7 +54,8 @@ description: >-
   The private map. routes/model_management/state.rs builds its own internal-to-public map
   (internal_to_public_names) without use_team_public_model_name; build it with B10490's team_names::internal_to_public
   and the flag from config.sections.model_visibility, and delete the private copy, as LiteLLM's model_group_info reads
-  the same translator (proxy_server.py L16567).
+  the same translator (proxy_server.py L16567). If B10607 lands first, the map is built per request over the live
+  router in routes/model_management/ports.rs (RoutePorts::internal_to_public); change that call there.
 
 
   Tests in model_list/tests.rs, names starting `full_listing_`, over a ServerState whose router holds config and
@@ -80,6 +81,7 @@ scope:
   - crates/betterlite-server-management/src/model_listing/listing_view.rs
   - crates/betterlite-server-management/src/model_listing/listing_view/**
   - crates/betterlite-server/src/routes/model_management/state.rs
+  - crates/betterlite-server/src/routes/model_management/ports.rs
   - crates/betterlite-server/src/routes/model_management/tests.rs
   - crates/betterlite-server/src/routes/model_management/tests/**
   - tools/oracle/cases/models/blocked-hidden-from-list.yaml

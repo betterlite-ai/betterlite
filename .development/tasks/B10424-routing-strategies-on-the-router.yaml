@@ -21,7 +21,7 @@ description: >-
 
 
   The services. In the server, build each service once over the routing value store
-  (routing/routing_value_store.rs local_store and shared_store, the router cache's memory and Redis tiers): the
+  (betterlite-router's routing_value_store::local_store, which B10616 moves there from the server, and routing/routing_value_store.rs shared_store: the router cache's memory and Redis tiers): the
   least-busy one with least_busy::build, the latency one with latency_observations::latency_settings, usage v1 over
   the same store, v2 with usage_v2_accounting::resolve, cost with CostRouter::new over the stored windows. Build a
   service for the configured routing_strategy and for each routing group whose strategy needs one (B323's groups,

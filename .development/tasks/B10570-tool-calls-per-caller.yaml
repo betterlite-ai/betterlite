@@ -235,8 +235,8 @@ out_of_scope:
   - "The writer, the reader and the one cache this task scopes: B10395. Its HTTP cases stay as they are."
   - "betterlite-python's Responses bridge, guardrail cache and NativeToolCalls (B10445): an SDK process has one caller, so it keeps LiteLLM's one process cache with bare keys."
   - "The router's pre-call token count and context compaction: B8630's pre-call adapter with the router assembly that builds it, and B336. They take the caller's view per request from caller_tool_calls, never a cache held from startup."
-  - "The guardrail classes' tool_cache: B8613 builds it as its own cache, so no guardrail reads Shared's entries and nothing leaks there; that guardrails miss the replayed call LiteLLM's see is a parity gap, not this fix."
-  - "SessionHistory's input_cache and its ToolCallCache repair reader (responses_session_history, responses_tool_repair): no production code builds a SessionHistory at main, only tests and the oracle."
+  - "The guardrail readers: B8613 builds ClassPorts.tool_cache as its own cache and the translation registry keeps another, so no guardrail reads Shared's entries and nothing leaks there. B10604 moves the store to the lifespan and puts the semantic guard and the Bedrock guardrail on the caller's view, and B10605 does the same for the unified Responses translation and Purview."
+  - "SessionHistory's input_cache and its ToolCallCache repair reader (responses_session_history, responses_tool_repair): B10592 builds the SessionHistory per bridged call over Provider.tool_calls, the caller's view this task adds, and B10594 makes DualLocalCache the repair reader."
   - "routing/classifier_context.rs responses_messages takes a cache but has no production caller at main."
   - "One tenant can still evict another's entries by filling the shared 200 items, as in LiteLLM; that is capacity, not a read."
 pitfalls:
