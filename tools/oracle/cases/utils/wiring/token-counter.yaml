@@ -1,7 +1,5 @@
 name: utils-wiring-token-counter
 config: |
-  general_settings:
-    disable_budget_reservation: true
   model_list:
     - model_name: gpt-4o
       litellm_params:
