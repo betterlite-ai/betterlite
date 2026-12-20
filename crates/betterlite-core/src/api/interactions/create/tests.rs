@@ -14,11 +14,14 @@ use betterlite_logging::logging_state::LoggingState;
 use rstest::rstest;
 use serde_json::Number;
 use tokio::sync::Notify;
+use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::native::provider_id;
 use super::params::json_to_value;
+use super::polling::{PollSchedule, schedule};
 use super::prepare::{PreparedConfig, prepare};
+use super::request::PollingDeps;
 use super::{CreateAnswer, InteractionCreateError, acreate, create};
 use crate::api::interactions::create::tests::fakes::{Operation, Plan, RESPONSES_POLLABLE_BODY};
 use crate::api::interactions::create::tests::support::{
@@ -29,6 +32,7 @@ use crate::api::interactions::utils::selection::InteractionsProvider;
 use betterlite_error::error::ErrorClass;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::interaction::InteractionInput;
+use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -476,6 +480,49 @@ async fn async_create_schedules_polling_for_a_pollable_response() {
     assert_eq!(response.status.as_deref(), Some("in_progress"));
     assert_pollable_operation(&operation);
     assert_async_poll(&harness, &harness.release.notify).await;
+}
+
+fn interaction_with_status(status: &str) -> InteractionsApiResponse {
+    let body = format!(r#"{{"id":"poll_1","status":"{status}"}}"#);
+    serde_json::from_str(&body).expect("the interaction parses")
+}
+
+#[tokio::test]
+async fn schedule_reports_whether_it_registered_a_poll() {
+    let mut harness = AsyncHarness::new();
+    let logging = Arc::clone(&harness.logging);
+    let callbacks = Arc::clone(&harness.callbacks);
+    let kwargs: IndexMap<String, Json> = IndexMap::new();
+    let mut polling = PollingDeps {
+        registry: &mut harness.registry,
+        fetch: fetch_terminal(),
+        settings: long_poll_settings(),
+    };
+    let registered = schedule(
+        &mut polling,
+        PollSchedule {
+            logging: &logging,
+            callbacks: &callbacks,
+            release: harness.release.clone(),
+            provider: "openai",
+            kwargs: &kwargs,
+        },
+        &interaction_with_status("in_progress"),
+    );
+    assert!(registered);
+    yield_now().await;
+    let disabled = schedule(
+        &mut polling,
+        PollSchedule {
+            logging: &logging,
+            callbacks: &callbacks,
+            release: harness.release.clone(),
+            provider: "openai",
+            kwargs: &kwargs,
+        },
+        &interaction_with_status("completed"),
+    );
+    assert!(!disabled);
 }
 
 #[test]
