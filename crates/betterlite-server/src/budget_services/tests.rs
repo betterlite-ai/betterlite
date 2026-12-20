@@ -28,6 +28,8 @@ use betterlite_router::budget_increment::window::WindowCache as _;
 use rust_decimal::Decimal;
 use serde_json::Number;
 use tempfile::NamedTempFile;
+use tracing::Level;
+use tracing::subscriber::with_default;
 
 use self::support::{
     CAP_THREE, CAP_TWO, END_USER_ID, FALLBACK_CAPS, FALLBACK_MODEL, FakeRows, KEY_TOKEN, MODEL,
@@ -51,10 +53,10 @@ fn captured_log<F: FnOnce()>(run: F) -> String {
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(Level::WARN)
         .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
-    tracing::subscriber::with_default(subscriber, run);
+    with_default(subscriber, run);
     read_to_string(log.path()).unwrap()
 }
 
