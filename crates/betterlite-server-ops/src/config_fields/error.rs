@@ -35,7 +35,6 @@ struct DetailText<'text> {
     error: &'text str,
 }
 
-// FastAPI's 422 answer when the request itself doesn't parse: {"detail": "<sentence>"}
 impl IntoResponse for ConfigFieldError {
     fn into_response(self) -> Response {
         match self {

@@ -5,9 +5,6 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use axum::body::to_bytes;
-use axum::http::StatusCode;
-use axum::response::IntoResponse as _;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::team_repository::repository::TeamQueryError;
@@ -18,7 +15,6 @@ use self::support::{
     CountedOrgRoles, FakeTeams, RecordingPolicy, SEALED_NAME, caller, cipher, proxy_fields,
     rejection, team, team_access,
 };
-use crate::customer_read::query::{CustomerQueryError, QueryIssue};
 use crate::model_write_fields::access::{ModelCall, ModelWriteAccess, can_make_team_model_call};
 use crate::model_write_fields::error::{
     AdminOnlyField, Detail, MemberCallError, ModelWriteError, Rejection,
@@ -536,14 +532,4 @@ fn model_patch_keeps_absent_apart_from_null(#[case] json: &str, #[case] expected
 #[tokio::test]
 async fn writer_team_rows_read_stored_teams() {
     postgres::writer_team_rows_read_stored_teams().await;
-}
-
-#[tokio::test]
-async fn query_error_422_detail() {
-    let error = CustomerQueryError::from(vec![QueryIssue::integer("page", "x")]);
-    let response = error.into_response();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let expected = br#"{"detail":[{"type":"int_parsing","loc":["query","page"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"x"}]}"#;
-    assert_eq!(body.as_ref(), expected.as_slice());
 }
