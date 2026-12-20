@@ -191,3 +191,26 @@ pub(crate) fn failure_response(failure: &CallbackFailure) -> Response {
         ),
     }
 }
+
+#[cfg(test)]
+mod validation_tests {
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+    use betterlite_server_management::member_request_contracts::MemberContractError;
+
+    use super::validation_response;
+
+    #[tokio::test]
+    async fn validation_response_answers_the_value_error_422() {
+        let error = MemberContractError::Validation {
+            message: "callback body is invalid".to_owned(),
+        };
+        let response = validation_response(&error);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            body.as_ref(),
+            br#"{"detail":[{"type":"value_error","loc":["body"],"msg":"callback body is invalid"}]}"#
+        );
+    }
+}

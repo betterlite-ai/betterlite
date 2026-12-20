@@ -148,3 +148,22 @@ fn validation(message: &'static str) -> Response {
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
+
+#[cfg(test)]
+mod validation_tests {
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+
+    use super::{INTEGER_MESSAGE, validation};
+
+    #[tokio::test]
+    async fn validation_answers_the_int_parsing_422() {
+        let response = validation(INTEGER_MESSAGE);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            body.as_ref(),
+            br#"{"detail":[{"type":"int_parsing","loc":["query","warn_within_days"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#
+        );
+    }
+}
