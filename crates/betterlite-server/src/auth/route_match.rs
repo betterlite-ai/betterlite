@@ -84,6 +84,14 @@ pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/drain",
 ];
 
+// LiteLLM mounts evals separately from its OpenAI permission table.
+const EVAL_ROUTES: [&str; 4] = [
+    "/v1/evals",
+    "/v1/evals/{eval_id}",
+    "/v1/evals/{eval_id}/cancel",
+    "/v1/evals/{eval_id}/runs",
+];
+
 // B813's UI team search is registered by its own router and absent from the shared route tables
 const TEAM_FILTER_UI_PATH: &str = "/team/filter/ui";
 
@@ -131,6 +139,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
+        || check_route_access(route, &EVAL_ROUTES)
         || vector_route(route, method)
         || KEYED_PATHS.contains(&route)
         || is_registered_path(route)
