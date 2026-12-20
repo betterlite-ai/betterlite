@@ -295,6 +295,13 @@ async fn async_create_schedules_polling_for_a_pollable_response() {
     assert_eq!(operation.calls()[0].context, "poll context");
     assert!(operation.calls()[0].asynchronous);
     assert_eq!(operation.calls()[0].request.stream, Some(false));
+    assert_eq!(
+        operation.calls()[0]
+            .request
+            .passthrough
+            .get("custom_llm_provider"),
+        Some(&JsonValue::Text(String::from("openai")))
+    );
     let poll = harness
         .registry
         .active_poll("resp_poll")
@@ -424,13 +431,20 @@ fn agent_with_a_different_model_keeps_the_model() {
 }
 
 #[rstest]
-#[case::named(FixtureRequest::default().agent("agent-name").provider("vertex_ai"))]
-#[case::from_kwargs(
-    FixtureRequest::default()
-        .agent("agent-name")
-        .kwarg("custom_llm_provider", text("vertex_ai"))
-)]
-fn agent_without_a_model_routes_to_the_requested_provider(#[case] request: FixtureRequest) {
+#[case::named(Some("vertex_ai"), None)]
+#[case::from_kwargs(None, Some("vertex_ai"))]
+fn agent_without_a_model_routes_to_the_requested_provider(
+    #[case] named: Option<&str>,
+    #[case] from_kwargs: Option<&str>,
+) {
+    let mut request = FixtureRequest::default().agent("agent-name");
+    if let Some(provider) = named {
+        request = request.provider(provider);
+    }
+    if let Some(provider) = from_kwargs {
+        request = request.kwarg("custom_llm_provider", text(provider));
+    }
+
     let prepared = prepared_config(&request, &Lookup::new(None));
 
     assert_eq!(prepared.prepared.routed.model, None);
