@@ -2,15 +2,21 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::includes::load_file;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::sections::includes::{
+    ConfigMap, IncludeError, LoadError, read_config, resolve_includes,
+};
 use betterlite_config::types::Config;
 use betterlite_redact::setting_redaction::dump_redacted_config;
 use betterlite_redact::structured::Payload;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
 use super::error::LifespanError;
+
+mod manager;
+mod tests;
 
 const CONFIG_FILE_PATH_VARIABLE: &str = "CONFIG_FILE_PATH";
 pub(crate) const WORKER_CONFIG_VARIABLE: &str = "WORKER_CONFIG";
@@ -85,14 +91,101 @@ pub fn resolve(environment: &BTreeMap<String, String>) -> Result<ConfigSource, C
     worker_object(raw)
 }
 
-pub fn load(path: &str, environment: &BTreeMap<String, String>) -> Result<Config, LifespanError> {
+pub async fn load(
+    path: &str,
+    environment: &BTreeMap<String, String>,
+    secrets: &SecretLookup,
+) -> Result<Config, LifespanError> {
+    let location = Path::new(path);
+    let resolved =
+        read_resolved(location).map_err(|source| config_file_error(path, location, source))?;
+    let source_text = serialize_resolved(&resolved)
+        .map_err(|serialize_error| config_file_error(path, location, serialize_error))?;
+    let prepared = manager::prepare(resolved, location, environment, secrets).await?;
+    let manager::PreparedLoad {
+        environment: loader_environment,
+        answers,
+    } = prepared;
     let loader = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: loader_environment,
     };
-    load_file(&loader, path).map_err(|source| LifespanError::ConfigFile {
+    let mut config = loader
+        .load(&source_text)
+        .map_err(|source| config_file_error(path, location, LoadError::Config { source }))?;
+    manager::apply_document_answers(&mut config, &answers);
+    Ok(config)
+}
+
+fn read_resolved(location: &Path) -> Result<ConfigMap, LoadError> {
+    let config = read_config(location).map_err(|source| LoadError::Includes { source })?;
+    resolve_includes(config, location).map_err(|source| LoadError::Includes { source })
+}
+
+fn serialize_resolved(config: &ConfigMap) -> Result<String, LoadError> {
+    serde_json::to_string(config).map_err(|source| LoadError::Serialize { source })
+}
+
+fn config_file_error(path: &str, location: &Path, source: LoadError) -> LifespanError {
+    log_load_error(&source, location);
+    LifespanError::ConfigFile {
         path: path.to_owned(),
         source: Box::new(source),
-    })
+    }
+}
+
+fn log_load_error(error: &LoadError, location: &Path) {
+    match error {
+        LoadError::Config { source } => log_config_error(source, location),
+        LoadError::Includes { source } => {
+            if let IncludeError::Yaml { path, .. } = source {
+                tracing::error!(category = "yaml", include = %path.display(), location = %location.display(), "failed to read or resolve configuration");
+            } else {
+                tracing::error!(path = %location.display(), error = %source, "failed to read or resolve configuration");
+            }
+        }
+        LoadError::Serialize { source } => {
+            tracing::error!(
+                path = %location.display(),
+                error = %source,
+                "failed to serialize resolved configuration"
+            );
+        }
+    }
+}
+
+fn log_config_error(error: &ConfigError, location: &Path) {
+    match error {
+        ConfigError::Unsupported { paths } => {
+            tracing::error!(
+                category = "unsupported_key",
+                paths = ?paths,
+                location = %location.display(),
+                "failed to load configuration"
+            );
+        }
+        ConfigError::MissingEnvironment { variable, path } => {
+            tracing::error!(
+                category = "missing_environment",
+                variable,
+                path,
+                location = %location.display(),
+                "failed to load configuration"
+            );
+        }
+        ConfigError::CustomDimensions(_)
+        | ConfigError::Yaml { .. }
+        | ConfigError::InvalidFloat { .. }
+        | ConfigError::InvalidInteger { .. }
+        | ConfigError::InvalidScalar { .. }
+        | ConfigError::Environment { .. }
+        | ConfigError::LoadThread { .. } => {
+            tracing::error!(
+                category = error.category(),
+                location = %location.display(),
+                "failed to load configuration"
+            );
+        }
+    }
 }
 
 #[must_use]
