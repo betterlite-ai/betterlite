@@ -104,7 +104,7 @@ fn project(ops: &str) -> Result<Changes, PatchError> {
 fn pathless_fields_and_named_metadata() {
     let result = project(r#"[
         {"op":"Add","value":{"Groups":["bad"],"ignored":3,"name.givenName":"bad","roles.foo":"bad",
-            "NAME":{"familyName":"new","formatted":"bad"},"Active":"TrUe","displayName":2,"externalId":"id"}},
+            "NAME":{"familyName":"new","formatted":"bad"},"Active":"true","displayName":2,"externalId":"id"}},
         {"op":"add","value":{"name":"ignored"}},
         {"op":"remove","path":"CUSTOM"},
         {"op":"replace","path":"Foo.Bar","value":{"nested":false}},

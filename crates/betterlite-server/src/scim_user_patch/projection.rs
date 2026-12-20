@@ -98,32 +98,18 @@ impl Working {
         let lower = path.to_lowercase();
         let raw = operation.value.as_deref().map_or("null", RawValue::get);
         if path.is_empty() && raw.trim_start().starts_with('{') {
-            return self.pathless(operation.op, raw);
+            return pathless(self, operation.op, raw);
         }
         let value: JsonData = serde_json::from_str(raw)?;
         let base = lower.split(['[', '.']).next().unwrap_or_default();
         let op = operation.op;
         match base {
             "entitlements" | "roles" if lower != base => Err(PatchError::Partial(base.to_owned())),
-            _ if lower.starts_with("groups") => self.groups(op, path, &value),
+            _ if lower.starts_with("groups") => {
+                update_groups(&mut self.teams, &mut self.replacement, op, path, &value)
+            }
             _ => self.field(&lower, op, value),
         }
-    }
-
-    fn pathless(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
-        let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
-        for (key, entry) in fields {
-            let lower = key.to_lowercase();
-            if matches!(
-                lower.as_str(),
-                "active" | "displayname" | "externalid" | "roles" | "entitlements"
-            ) {
-                self.field(&lower, op, serde_json::from_str(entry.get())?)?;
-            } else if lower == "name" && entry.get().trim_start().starts_with('{') {
-                self.nested_names(op, entry.get())?;
-            }
-        }
-        Ok(())
     }
 
     fn nested_names(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
@@ -150,9 +136,11 @@ impl Working {
                 *column = Some(Column(text));
             }
             "name.givenname" | "name.familyname" => {
-                self.name(path, remove, &value)?;
+                update_name(&mut self.names, path, remove, &value)?;
             }
-            "entitlements" | "roles" => self.directory(path, op, value)?,
+            "entitlements" | "roles" => {
+                update_directory(&mut self.metadata, path, op, value)?;
+            }
             "active" if remove => {
                 self.metadata.0.remove(SCIM_ACTIVE_METADATA_KEY);
             }
@@ -171,18 +159,22 @@ impl Working {
         }
         Ok(())
     }
+}
 
-    fn name(&mut self, path: &str, remove: bool, value: &JsonData) -> Result<(), PatchError> {
-        update_name(&mut self.names, path, remove, value)
+fn pathless(working: &mut Working, op: PatchOp, raw: &str) -> Result<(), PatchError> {
+    let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
+    for (key, entry) in fields {
+        let lower = key.to_lowercase();
+        if matches!(
+            lower.as_str(),
+            "active" | "displayname" | "externalid" | "roles" | "entitlements"
+        ) {
+            working.field(&lower, op, serde_json::from_str(entry.get())?)?;
+        } else if lower == "name" && entry.get().trim_start().starts_with('{') {
+            working.nested_names(op, entry.get())?;
+        }
     }
-
-    fn directory(&mut self, path: &str, op: PatchOp, value: JsonData) -> Result<(), PatchError> {
-        update_directory(&mut self.metadata, path, op, value)
-    }
-
-    fn groups(&mut self, op: PatchOp, path: &str, value: &JsonData) -> Result<(), PatchError> {
-        update_groups(&mut self.teams, &mut self.replacement, op, path, value)
-    }
+    Ok(())
 }
 
 fn update_name(
