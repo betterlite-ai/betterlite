@@ -25,6 +25,7 @@ use tower::ServiceExt as _;
 
 use super::{ServerInputs, StartupOutputs};
 use crate::budget_services::error::BudgetServicesError;
+use crate::budget_services::production::counter_cache;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::{SharedStateError, shared_from_startup};
 use crate::server::tests::run_with_listener;
@@ -234,23 +235,28 @@ fn database_less_inputs(config: Config, port: u16) -> ServerInputs {
     }
 }
 
-fn assert_missing_settlement(error: ServerError) {
+fn failing_budget_inputs(config: Config, port: u16) -> ServerInputs {
+    let mut inputs = database_less_inputs(config, port);
+    // a spend clock that is not finite makes the spend cache unreadable when the budget services build
+    inputs.startup.spend_counter_cache =
+        counter_cache(Arc::new(|| f64::NAN)).expect("the broken spend cache");
+    inputs
+}
+
+fn assert_budget_cache_failure(error: ServerError) {
     let ServerError::SharedState(SharedStateError::Budget(source)) = error else {
         panic!("the budget build did not stop the server");
     };
-    assert!(matches!(
-        *source,
-        BudgetServicesError::MissingSettlementBackend
-    ));
+    assert!(matches!(*source, BudgetServicesError::Cache(_)));
 }
 
 #[tokio::test]
 async fn inputs_failing_budget_stops_run_with_listener_before_it_accepts() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let inputs = database_less_inputs(empty_config(), address.port());
+    let inputs = failing_budget_inputs(empty_config(), address.port());
     let error = run_with_listener(inputs, listener).await.unwrap_err();
-    assert_missing_settlement(error);
+    assert_budget_cache_failure(error);
     TcpStream::connect(address).await.unwrap_err();
 }
 
@@ -259,10 +265,10 @@ async fn inputs_failing_budget_stops_run_with_listener_before_it_accepts() {
 async fn inputs_failing_budget_stops_run_before_it_binds() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = taken.local_addr().unwrap().port();
-    let error = run(database_less_inputs(empty_config(), port))
+    let error = run(failing_budget_inputs(empty_config(), port))
         .await
         .unwrap_err();
-    assert_missing_settlement(error);
+    assert_budget_cache_failure(error);
 }
 
 #[tokio::test]
