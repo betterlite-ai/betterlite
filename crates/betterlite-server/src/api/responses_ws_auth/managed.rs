@@ -29,12 +29,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::stream::{SseError, SseParser};
-use chrono::Utc;
 use futures_util::StreamExt as _;
 use http::{Request, StatusCode, header};
 use thiserror::Error;
 use tower::ServiceExt as _;
-use uuid::Uuid;
 
 use super::{Call, PATH, Socket, SocketError};
 use crate::auth::auth_identity::AuthContext;
@@ -109,10 +107,12 @@ pub(super) async fn serve(
         quota_callbacks: None,
         kwargs: JsonObject::new(),
     };
+    let clock = state.executor.clock;
+    let next_id = state.executor.next_id;
     let deps = WsDeps {
         resolver: Arc::new(Selected(deployment.litellm_model.clone())),
-        clock: Arc::new(|| Utc::now().timestamp()),
-        ids: Arc::new(|| Uuid::new_v4().simple().to_string()),
+        clock: Arc::new(move || i64::try_from(clock()).unwrap_or(i64::MAX)),
+        ids: Arc::new(move || next_id().simple().to_string()),
         serializer: Arc::new(serialize_chunk),
     };
     let mut handler = ManagedResponsesWebSocket::new(connection, deps);

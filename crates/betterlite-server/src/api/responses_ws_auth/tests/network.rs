@@ -16,6 +16,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_async};
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use crate::routes::{router, tests::state_for};
 use crate::state::ServerState;
@@ -65,8 +66,13 @@ pub(super) async fn denied(path: &str, auth: Option<&str>, expected: &str) {
     );
 }
 
-async fn connect(path: &str, base: &str, tasks: &mut JoinSet<()>, protocol: &str) -> Client {
-    let app = router(server(base), Router::new(), Router::new());
+async fn connect(
+    path: &str,
+    state: Arc<ServerState>,
+    tasks: &mut JoinSet<()>,
+    protocol: &str,
+) -> Client {
+    let app = router(state, Router::new(), Router::new());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}{path}", listener.local_addr().unwrap());
     tasks.spawn(async move {
@@ -96,7 +102,7 @@ pub(super) async fn routed(path: &str) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", upstream.local_addr().unwrap());
     let mut tasks = JoinSet::new();
-    let mut client = connect(path, &base, &mut tasks, "beta").await;
+    let mut client = connect(path, server(&base), &mut tasks, "beta").await;
     client.send(Message::text(FLAT)).await.unwrap();
     let (tcp, _address) = timeout(Duration::from_secs(10), upstream.accept())
         .await
@@ -137,7 +143,7 @@ pub(super) async fn accepted(path: &str) {
     let mut tasks = JoinSet::new();
     let mut client = connect(
         path,
-        "http://127.0.0.1:1",
+        server("http://127.0.0.1:1"),
         &mut tasks,
         "openai-insecure-api-key.sk-fixed",
     )
@@ -169,13 +175,12 @@ pub(super) async fn accepted(path: &str) {
 #[tokio::test]
 async fn managed_warmup() {
     let mut tasks = JoinSet::new();
-    let mut client = connect(
-        "/responses?model=managed",
-        "http://127.0.0.1:1",
-        &mut tasks,
-        "beta",
-    )
-    .await;
+    let mut state = server("http://127.0.0.1:1");
+    let instance = Arc::get_mut(&mut state).unwrap();
+    let executor = Arc::get_mut(&mut instance.executor).unwrap();
+    executor.clock = || 1_706_745_600;
+    executor.next_id = || Uuid::from_u128(0x1a);
+    let mut client = connect("/responses?model=managed", state, &mut tasks, "beta").await;
     client
         .send(Message::text(
             r#"{"type":"response.create","generate":false}"#,
@@ -203,9 +208,15 @@ async fn warmup_event(client: &mut Client, kind: &str) {
         .unwrap();
     let data: Object = serde_json::from_str(reply.to_text().unwrap()).unwrap();
     assert_eq!(data.get("type").unwrap(), kind);
+    let response = data.get("response").unwrap();
+    assert_eq!(response.get("model").unwrap(), "managed");
     assert_eq!(
-        data.get("response").unwrap().get("model").unwrap(),
-        "managed"
+        response.get("created_at").unwrap().as_i64(),
+        Some(1_706_745_600)
+    );
+    assert_eq!(
+        response.get("id").unwrap(),
+        "resp_warmup_0000000000000000000000000000001a"
     );
 }
 
@@ -214,7 +225,7 @@ async fn rewritten_first_text() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", upstream.local_addr().unwrap());
     let mut tasks = JoinSet::new();
-    let mut client = connect("/responses?model=gpt-4o", &base, &mut tasks, "beta").await;
+    let mut client = connect("/responses?model=gpt-4o", server(&base), &mut tasks, "beta").await;
     client
         .send(Message::text(r#"{"type":"response.create"}"#))
         .await
@@ -278,7 +289,7 @@ async fn upstream_rate_limit() {
         let refusal = Router::new().fallback(|| async { StatusCode::TOO_MANY_REQUESTS });
         axum::serve(upstream, refusal).await.unwrap();
     });
-    let mut client = connect("/responses?model=gpt-4o", &base, &mut tasks, "beta").await;
+    let mut client = connect("/responses?model=gpt-4o", server(&base), &mut tasks, "beta").await;
     client.send(Message::text(FLAT)).await.unwrap();
     let error = timeout(Duration::from_secs(10), client.next())
         .await

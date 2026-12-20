@@ -25,7 +25,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_shapes::websocket::PresidioGuardrailCallback as _;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
-use chrono::Utc;
+use chrono::DateTime;
 use futures_util::future::BoxFuture;
 use http::{Request, header};
 use std::collections::BTreeMap;
@@ -220,7 +220,10 @@ async fn managed_events() {
 
 #[derive(Clone, Default)]
 struct Records(Arc<Mutex<Vec<String>>>);
-impl<S: Subscriber> Layer<S> for Records {
+impl<S> Layer<S> for Records
+where
+    S: Subscriber,
+{
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
         event.record(&mut |field: &Field, value: &dyn Debug| {
             if field.name() == "message" {
@@ -314,7 +317,7 @@ async fn turn_logging() {
     let mut output = step.pre_call(input).await.unwrap();
     let record = Records::default();
     let _guard = subscriber::set_default(Registry::default().with(record.clone()));
-    let now = Utc::now().fixed_offset();
+    let now = DateTime::UNIX_EPOCH.fixed_offset();
     TurnLogging
         .dispatch_success(StreamSuccessCall {
             state: &mut output.logging,
