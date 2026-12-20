@@ -799,7 +799,7 @@ fn digest_matches_python() {
         "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
     );
     assert_eq!(
-        canonical_sha256(&json(r#"{"b":1,"a":"é"}"#)),
+        canonical_sha256(&json(r#"{"b":1,"a":"\u00e9"}"#)),
         "6d9eb45284090145dc16661b06abe01185a16a7dabba07c992a131bffa6b8114"
     );
     assert_eq!(

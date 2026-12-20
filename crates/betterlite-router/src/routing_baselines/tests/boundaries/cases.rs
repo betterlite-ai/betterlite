@@ -125,45 +125,24 @@ async fn assert_recipient_rejected(headers: &HeaderMap, url_text: &str) {
 }
 
 pub(super) async fn body_not_object() {
-    let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
-    finish(&collector, &mut log, FinishReply::Ok, "[1, 2]", "baseline").await;
-    let observed = log.observation.expect("the attempt publishes");
-    assert_eq!(observed.observation.outcome, Outcome::Uncertain);
-    assert_eq!(
-        observed.observation.reason.as_deref(),
-        Some("observation_unavailable")
-    );
-    let (invalidated_collector, mut invalidated_log) = attached(ScriptedCounter::fixed(5000)).await;
-    invalidated_collector.invalidate(&mut invalidated_log, "canceled_by_client");
-    finish(
-        &invalidated_collector,
-        &mut invalidated_log,
-        FinishReply::Ok,
-        "[1, 2]",
-        "baseline",
-    )
-    .await;
-    let canceled = invalidated_log.observation.expect("the attempt publishes");
-    assert_eq!(canceled.observation.outcome, Outcome::Uncertain);
-    assert_eq!(
-        canceled.observation.reason.as_deref(),
-        Some("canceled_by_client")
-    );
-    let (failed_collector, mut failed_log) = attached(ScriptedCounter::fixed(5000)).await;
-    finish(
-        &failed_collector,
-        &mut failed_log,
-        FinishReply::Failed,
-        "[1, 2]",
-        "baseline",
-    )
-    .await;
-    let incomplete = failed_log.observation.expect("the attempt publishes");
-    assert_eq!(incomplete.observation.outcome, Outcome::Uncertain);
-    assert_eq!(
-        incomplete.observation.reason.as_deref(),
-        Some("incomplete_response")
-    );
+    for (reply, invalidation, reason) in [
+        (FinishReply::Ok, None, "observation_unavailable"),
+        (
+            FinishReply::Ok,
+            Some("canceled_by_client"),
+            "canceled_by_client",
+        ),
+        (FinishReply::Failed, None, "incomplete_response"),
+    ] {
+        let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+        if let Some(cause) = invalidation {
+            collector.invalidate(&mut log, cause);
+        }
+        finish(&collector, &mut log, reply, "[1, 2]", "baseline").await;
+        let observed = log.observation.expect("the attempt publishes");
+        assert_eq!(observed.observation.outcome, Outcome::Uncertain);
+        assert_eq!(observed.observation.reason.as_deref(), Some(reason));
+    }
 }
 
 pub(super) async fn two_breakpoints() {
@@ -331,11 +310,11 @@ pub(super) async fn implicit_cache_creation() {
 }
 
 pub(super) async fn session_unicode_at_limit() {
-    assert!(with_session(&"é".repeat(256)).await.context.is_some());
+    assert!(with_session(&"\u{e9}".repeat(256)).await.context.is_some());
 }
 
 pub(super) async fn session_unicode_too_long() {
-    assert!(with_session(&"é".repeat(257)).await.context.is_none());
+    assert!(with_session(&"\u{e9}".repeat(257)).await.context.is_none());
 }
 
 pub(super) async fn count_below_timeout() {

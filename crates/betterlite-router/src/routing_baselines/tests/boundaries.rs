@@ -65,7 +65,7 @@ enum Boundary {
     AvailableAfterNow,
     StatusNotOk,
     StreamComplete,
-    TtlBoundary,
+    TtlEdge,
     RetentionBound,
     NegativeCount,
     ZeroCount,
@@ -106,7 +106,7 @@ enum Boundary {
 #[case::available_after_now(Boundary::AvailableAfterNow)]
 #[case::status_not_ok(Boundary::StatusNotOk)]
 #[case::stream_complete(Boundary::StreamComplete)]
-#[case::ttl_boundary(Boundary::TtlBoundary)]
+#[case::ttl_boundary(Boundary::TtlEdge)]
 #[case::retention_bound(Boundary::RetentionBound)]
 #[case::negative_count(Boundary::NegativeCount)]
 #[case::zero_count(Boundary::ZeroCount)]
@@ -143,11 +143,11 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
         Boundary::SessionTooLong => session_too_long().await,
         Boundary::EmptyCallerHash => empty_caller_hash().await,
         Boundary::AvailableAtStart => available_at_start().await,
-        Boundary::AvailableBeforeStart => available_before_start().await,
-        Boundary::AvailableAfterNow => available_after_now().await,
+        Boundary::AvailableBeforeStart => uncertain_outside_window(89.9).await,
+        Boundary::AvailableAfterNow => uncertain_outside_window(100.1).await,
         Boundary::StatusNotOk => status_not_ok().await,
         Boundary::StreamComplete => stream_complete().await,
-        Boundary::TtlBoundary => ttl_boundary().await,
+        Boundary::TtlEdge => ttl_boundary().await,
         Boundary::RetentionBound => retention_bound().await,
         Boundary::NegativeCount => negative_count().await,
         Boundary::ZeroCount => zero_count().await,
@@ -373,22 +373,16 @@ async fn available_at_start() {
     );
 }
 
-async fn available_before_start() {
-    let observed = finalized(89.9)
+async fn uncertain_outside_window(completion_start_time: f64) {
+    let observed = finalized(completion_start_time)
         .await
         .observation
         .expect("the attempt publishes");
     assert_eq!(observed.observation.outcome, Outcome::Uncertain);
-    assert_eq!(observed.observation.available_at, 100.0);
-}
-
-async fn available_after_now() {
-    let observed = finalized(100.1)
-        .await
-        .observation
-        .expect("the attempt publishes");
-    assert_eq!(observed.observation.outcome, Outcome::Uncertain);
-    assert_eq!(observed.observation.available_at, 100.0);
+    assert_eq!(
+        observed.observation.available_at.to_bits(),
+        100.0_f64.to_bits()
+    );
 }
 
 async fn status_not_ok() {

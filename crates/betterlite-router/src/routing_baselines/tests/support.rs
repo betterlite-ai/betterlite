@@ -224,7 +224,6 @@ impl Clock for TestClock {
 
 #[derive(Clone)]
 pub(crate) struct ScriptedCounter {
-    calls: Arc<Mutex<Vec<String>>>,
     bases: Arc<Mutex<Vec<String>>>,
     values: Arc<Mutex<VecDeque<Option<i64>>>>,
 }
@@ -235,7 +234,6 @@ impl ScriptedCounter {
         Values: IntoIterator<Item = Option<i64>>,
     {
         Self {
-            calls: Arc::new(Mutex::new(Vec::new())),
             bases: Arc::new(Mutex::new(Vec::new())),
             values: Arc::new(Mutex::new(values.into_iter().collect())),
         }
@@ -249,13 +247,6 @@ impl ScriptedCounter {
         Self::new(values)
     }
 
-    pub(crate) fn calls(&self) -> usize {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
     pub(crate) fn api_bases(&self) -> Vec<String> {
         self.bases
             .lock()
@@ -265,26 +256,24 @@ impl ScriptedCounter {
 }
 
 impl TokenCounter for ScriptedCounter {
-    async fn count(
+    fn count(
         &self,
-        model: &str,
+        _model: &str,
         _api_key: &SecretString,
         _body: &Json,
         api_base: &str,
-    ) -> Option<i64> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(model.to_owned());
+    ) -> impl Future<Output = Option<i64>> + Send {
         self.bases
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(api_base.to_owned());
-        self.values
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-            .unwrap_or(None)
+        ready(
+            self.values
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or(None),
+        )
     }
 }
 
@@ -444,7 +433,7 @@ pub(crate) fn route() -> RouteStamp {
     }
 }
 
-pub(crate) const fn request<'request>(route: &'request RouteStamp) -> PreCallRequest<'request> {
+pub(crate) const fn request(route: &RouteStamp) -> PreCallRequest<'_> {
     PreCallRequest {
         route: Some(route),
         call_type: CallType::AnthropicMessages,

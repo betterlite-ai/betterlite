@@ -1,3 +1,4 @@
+use std::future::{Future, ready};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -13,17 +14,20 @@ use http::HeaderMap;
 use secrecy::SecretString;
 
 use super::support::{PLAIN_BODY, json};
-use crate::routing_baselines::collector::TokenCounter;
+use crate::routing_baselines::collector::TokenCounter as _;
 
 struct FixedCountTransport;
 
 impl CountTokensTransport for FixedCountTransport {
-    async fn send(&self, _request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        Ok(UpstreamResponse {
+    fn send(
+        &self,
+        _request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        ready(Ok(UpstreamResponse {
             status: 200,
             headers: HeaderMap::new(),
             body: br#"{"input_tokens":7}"#.to_vec(),
-        })
+        }))
     }
 }
 

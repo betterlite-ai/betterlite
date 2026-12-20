@@ -126,6 +126,7 @@ pub(super) async fn context<C, R, T, S, M>(
 ) -> Option<BaselineContext>
 where
     R: BaselineRouter,
+    Collector<C, R, T, S, M>: Sync,
 {
     let (route, session_id) = eligible(request)?;
     let deployment = collector.router.deployment(&route.baseline_deployment_id)?;
@@ -228,11 +229,14 @@ where
     Some(updated)
 }
 
-fn admitted<'context, C: Clock, R, T, S, M>(
+fn admitted<'context, C, R, T, S, M>(
     collector: &Collector<C, R, T, S, M>,
     context: &'context BaselineContext,
     event: &CompletionEvent<'_>,
-) -> Admission<'context> {
+) -> Admission<'context>
+where
+    C: Clock,
+{
     let started = context.capture.observation.started_at;
     let now = collector.clock.now();
     let complete = event.provider == "anthropic"
