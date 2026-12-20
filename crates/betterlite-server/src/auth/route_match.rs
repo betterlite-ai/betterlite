@@ -1,10 +1,7 @@
 use crate::api::vector_store_routes::{Operation, search_method_error};
-use axum::Json;
-use axum::body::Body;
 use axum::extract::{MatchedPath, Request};
-use axum::http::StatusCode;
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::{Json, body::Body, http::StatusCode, middleware::Next};
 use betterlite_auth::auxiliary_routes;
 use betterlite_auth::management_routes;
 use betterlite_auth::organization_route_policy::role_check::ORGANIZATION_CREATE_ROUTE;

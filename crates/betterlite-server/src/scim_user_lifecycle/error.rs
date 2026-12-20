@@ -1,0 +1,151 @@
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_config::loader::ConfigError;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::user_repository::projection::UserRecordError;
+use betterlite_server_management::scim_access_reconciliation::key_blocks::error::ScimKeyBlockError;
+use betterlite_server_management::scim_access_reconciliation::membership::error::ScimRosterSyncError;
+use betterlite_server_management::scim_projections::error::ProjectionError;
+use betterlite_server_management::scim_role_settings::metadata::MetadataError;
+use betterlite_server_management::scim_user_delete::error::ScimUserDeleteCaught;
+use serde::Serialize;
+use std::panic::Location;
+
+use crate::api::proxy_endpoint_support::{
+    CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
+};
+use crate::error_body::denial_response;
+use crate::state::ServerState;
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum LifecycleError {
+    #[error("User already exists with username: {0}")]
+    Conflict(String),
+    #[error("the SCIM user cache is unavailable")]
+    Cache,
+    #[error("the SCIM user update returned no row")]
+    MissingRow,
+    #[error("the SCIM store is unavailable")]
+    Session(#[from] DbError),
+    #[error("SCIM user query failed")]
+    Query(#[from] tokio_postgres::Error),
+    #[error(transparent)]
+    Row(#[from] UserRecordError),
+    #[error(transparent)]
+    Projection(#[from] ProjectionError),
+    #[error(transparent)]
+    Metadata(#[from] MetadataError),
+    #[error(transparent)]
+    Keys(#[from] ScimKeyBlockError),
+    #[error("{}", .0.message())]
+    Roster(ScimRosterSyncError),
+    #[error("invalid SCIM account fields")]
+    Json(#[from] serde_json::Error),
+    #[error("the user creation failed")]
+    Create(Box<Response>),
+    #[error("the created user could not be read")]
+    Body(#[from] axum::Error),
+    #[error(transparent)]
+    Principal(#[from] AuthError),
+    #[error(transparent)]
+    Settings(Box<ConfigError>),
+}
+
+#[derive(Serialize)]
+struct Detail {
+    error: String,
+}
+
+#[derive(Serialize)]
+struct Refusal {
+    detail: Detail,
+}
+
+impl LifecycleError {
+    const fn http_status(&self) -> Option<StatusCode> {
+        if let Self::Conflict(_) = self {
+            Some(StatusCode::CONFLICT)
+        } else if let Self::Projection(
+            problem @ (ProjectionError::UserNotFound { .. } | ProjectionError::NoDatabase),
+        ) = self
+        {
+            Some(problem.status_code())
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn response(self, state: &ServerState, success: StatusCode) -> Response {
+        if let Self::Create(response) = self {
+            return *response;
+        }
+        let message = self.to_string();
+        let caught = if let Some(status) = self.http_status() {
+            if success == StatusCode::CREATED {
+                return (
+                    status,
+                    Json(Refusal {
+                        detail: Detail { error: message },
+                    }),
+                )
+                    .into_response();
+            }
+            CaughtException::Http(HttpFailure {
+                status_code: status.as_u16(),
+                detail: message,
+            })
+        } else {
+            let status_code = if let Self::Roster(sync) = &self {
+                Some(sync.status_code())
+            } else {
+                None
+            };
+            CaughtException::Failure(FailureFacts {
+                message: &message,
+                exception_type: "ScimUserError",
+                status_code,
+                param: None,
+                database_error: None,
+                location: Location::caller(),
+            })
+        };
+        proxy_response(state, caught)
+    }
+}
+
+pub(super) fn deletion(failure: &ScimUserDeleteCaught) -> CaughtException<'_> {
+    match failure {
+        ScimUserDeleteCaught::Http {
+            status_code,
+            detail,
+        } => CaughtException::Http(HttpFailure {
+            status_code: *status_code,
+            detail: detail.clone(),
+        }),
+        ScimUserDeleteCaught::Proxy(exception) => CaughtException::Proxy(exception.clone()),
+        ScimUserDeleteCaught::Failure {
+            message,
+            status_code,
+            database_error,
+            location,
+        } => CaughtException::Failure(FailureFacts {
+            message,
+            exception_type: "ScimUserDeleteError",
+            status_code: *status_code,
+            param: None,
+            database_error: database_error.as_ref(),
+            location,
+        }),
+    }
+}
+
+pub(super) fn proxy_response(state: &ServerState, caught: CaughtException<'_>) -> Response {
+    denial_response(&handle_exception_on_proxy(
+        caught,
+        None,
+        &*state.proxy_diagnostics.notices,
+        None,
+    ))
+}

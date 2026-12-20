@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -19,6 +21,9 @@ pub struct BodyError {
     issue_type: &'static str,
     loc: Vec<Location>,
     msg: String,
+    // where JSON syntax failed, in characters as Python counts them, for routes that report it
+    #[serde(skip)]
+    offset: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,28 +48,52 @@ where
             issue_type: "missing",
             loc: vec![Location::Field(BODY.to_owned())],
             msg: FIELD_REQUIRED.to_owned(),
+            offset: None,
         });
     }
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let decoded =
-        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| issue(&error))?;
-    deserializer.end().map_err(|_trailing| BodyError {
-        issue_type: "json_invalid",
-        loc: vec![Location::Field(BODY.to_owned())],
-        msg: JSON_DECODE_ERROR.to_owned(),
-    })?;
+    let decoded = serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|error| issue(bytes, &error))?;
+    deserializer
+        .end()
+        .map_err(|trailing| invalid_json(bytes, &trailing))?;
     Ok(decoded)
 }
 
-fn issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
-    let mut loc = vec![Location::Field(BODY.to_owned())];
-    if matches!(error.inner().classify(), Category::Syntax | Category::Eof) {
-        return BodyError {
-            issue_type: "json_invalid",
-            loc,
-            msg: JSON_DECODE_ERROR.to_owned(),
-        };
+fn invalid_json(bytes: &[u8], error: &serde_json::Error) -> BodyError {
+    BodyError {
+        issue_type: "json_invalid",
+        loc: vec![Location::Field(BODY.to_owned())],
+        msg: JSON_DECODE_ERROR.to_owned(),
+        offset: Some(json_error_position(bytes, error)),
     }
+}
+
+// Python's JSONDecodeError.pos: an EOF points at the end of the input, an offending byte at itself.
+#[must_use]
+pub fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
+    let offset = match error.classify() {
+        Category::Eof => error.column(),
+        Category::Syntax | Category::Data | Category::Io => error.column().saturating_sub(1),
+    };
+    let Ok(text) = from_utf8(bytes) else {
+        return offset;
+    };
+    let line_start = bytes
+        .split(|byte| *byte == b'\n')
+        .take(error.line().saturating_sub(1))
+        .map(|line| line.len().saturating_add(1))
+        .sum::<usize>();
+    let target = line_start.saturating_add(offset).min(bytes.len());
+    text.get(..target)
+        .map_or(offset, |prefix| prefix.chars().count())
+}
+
+fn issue(bytes: &[u8], error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
+    if matches!(error.inner().classify(), Category::Syntax | Category::Eof) {
+        return invalid_json(bytes, error.inner());
+    }
+    let mut loc = vec![Location::Field(BODY.to_owned())];
     for segment in error.path() {
         match segment {
             Segment::Seq { index } => loc.push(Location::Position(*index)),
@@ -83,12 +112,14 @@ fn issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
             issue_type: "missing",
             loc,
             msg: FIELD_REQUIRED.to_owned(),
+            offset: None,
         };
     }
     BodyError {
         issue_type: "value_error",
         loc,
         msg: message,
+        offset: None,
     }
 }
 
@@ -103,7 +134,38 @@ impl BodyError {
                 .map(|part| Location::Field(String::from(*part)))
                 .collect(),
             msg: message,
+            offset: None,
         }
+    }
+
+    // pydantic's syntax offset and type names; `booleans` names lax boolean fields with custom errors
+    #[must_use]
+    pub fn typed(mut self, booleans: &[&str]) -> Self {
+        if let Some(offset) = self.offset.take() {
+            self.loc.push(Location::Position(offset));
+            return self;
+        }
+        let boolean = matches!(
+            self.loc.last(),
+            Some(Location::Field(name)) if booleans.contains(&name.as_str())
+        );
+        let expected = if boolean {
+            Some((
+                "bool_parsing",
+                "Input should be a valid boolean, unable to interpret input",
+            ))
+        } else if self.msg.contains("expected a sequence") {
+            Some(("list_type", "Input should be a valid list"))
+        } else if self.msg.contains("expected a string") {
+            Some(("string_type", "Input should be a valid string"))
+        } else {
+            None
+        };
+        if let Some((issue_type, message)) = expected {
+            self.issue_type = issue_type;
+            message.clone_into(&mut self.msg);
+        }
+        self
     }
 }
 
