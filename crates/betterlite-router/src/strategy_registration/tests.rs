@@ -159,8 +159,7 @@ pub(super) fn quality_default(
     let messages: Vec<Message> =
         serde_json::from_str(r#"[{"role": "system", "content": "be brief"}]"#).unwrap();
     let published = registration.published.load_full();
-    let tagged = published.quality.entries.get(model_name).unwrap();
-    let router = &tagged.first().unwrap().strategy;
+    let router = &published.quality.entries[model_name][0].strategy;
     let mut metadata = None;
     router
         .pre_route(Some(&messages), &mut metadata)

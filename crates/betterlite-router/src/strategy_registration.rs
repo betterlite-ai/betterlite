@@ -139,21 +139,20 @@ where
             next.adaptive
                 .insert(&deployment.key, Arc::new(entry), "Adaptive-router")?;
         }
-        for (model_name, tagged) in &next.complexity.entries {
-            for entry in tagged
-                .iter()
-                .filter(|entry| entry.strategy.adaptive.is_some())
-            {
-                let key = StrategyKey {
-                    model_name: model_name.clone(),
-                    tags: entry.tags.clone(),
-                };
-                if !next.adaptive.contains(&key) {
-                    let joined = AdaptiveEntry::Complexity(Arc::clone(&entry.strategy));
-                    next.adaptive
-                        .insert(&key, Arc::new(joined), "Adaptive-router")?;
-                }
+        for entry in next.complexity.entries.values().flatten() {
+            if entry.strategy.adaptive.is_none() {
+                continue;
             }
+            let key = StrategyKey {
+                model_name: entry.strategy.model_name.clone(),
+                tags: entry.tags.clone(),
+            };
+            if next.adaptive.contains(&key) {
+                continue;
+            }
+            let joined = AdaptiveEntry::Complexity(Arc::clone(&entry.strategy));
+            next.adaptive
+                .insert(&key, Arc::new(joined), "Adaptive-router")?;
         }
         Ok(())
     }

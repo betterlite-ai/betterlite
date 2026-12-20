@@ -52,7 +52,7 @@ pub(super) fn quality(
     let default_model = declared
         .default_model
         .as_deref()
-        .or_else(|| configured.and_then(|config| config.default_model.as_deref()))
+        .or_else(|| configured?.default_model.as_deref())
         .ok_or(RegistrationError::MissingQualityDefault)?;
     QualityRouter::new(model_name, configured, Some(default_model), &facts.quality)
         .map_err(RegistrationError::from)

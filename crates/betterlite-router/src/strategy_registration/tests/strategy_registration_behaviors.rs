@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -210,17 +211,21 @@ fn adaptive_complexity_and_pins() {
     assert!(registration.published.load_full().deployment_affinity);
     register(&registration, &adaptive, &facts).unwrap();
     registration.finalize_adaptive(&[], &facts).unwrap();
+    let first = registration.published.load_full();
+    let original = &first.adaptive.entries["adaptive"][0].strategy;
+    registration.finalize_adaptive(&[], &facts).unwrap();
     let published = registration.published.load_full();
     assert!(published.deployment_affinity);
     assert_eq!(slots(&published.adaptive), [key("adaptive", &["blue"])]);
     let shared = &published.complexity.entries["adaptive"][0].strategy;
+    let joined = &published.adaptive.entries["adaptive"][0].strategy;
+    assert!(Arc::ptr_eq(joined, original));
+    assert_eq!(shared.model_name, "adaptive");
     let placement = shared.adaptive.as_ref().unwrap();
     let state = placement.lock().unwrap().snapshot().unwrap();
     assert_eq!(state.available_models, ["small", "middle"]);
-    assert!(matches!(
-        &*published.adaptive.entries["adaptive"][0].strategy,
-        AdaptiveEntry::Complexity(strategy) if strategy.model_name == "adaptive"
-    ));
+    let linked = joined.as_ref();
+    assert!(matches!(linked, AdaptiveEntry::Complexity(router) if Arc::ptr_eq(router, shared)));
     drop(registration.release(&Release {
         model: &adaptive.model,
         key: &adaptive.key,
