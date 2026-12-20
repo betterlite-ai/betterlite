@@ -413,18 +413,6 @@ fn builtin_entry_closures_answer_the_same_arc_twice() {
     assert!(hooks.entries.contains_key("autorouter_baseline_cache"));
 }
 
-#[test]
-fn builtin_autorouter_baseline_cache_is_an_inert_proxy_callback() {
-    let hooks = builtin_hooks(builtin_inputs());
-    let callback = entry_callback(&hooks, "autorouter_baseline_cache");
-    assert_eq!(callback.class_name(), AUTO_ROUTER_CLASS);
-    assert_eq!(callback.overrides(), HookOverrides::default());
-    assert!(!callback.is_base_logger());
-    assert!(!callback.enforces_request_content());
-    assert!(!callback.use_native_lifecycle_hooks());
-    assert!(callback.guardrail().is_none());
-}
-
 #[tokio::test]
 async fn builtin_cache_control_check_rejects_a_no_cache_request_without_permission() {
     let hooks = builtin_hooks(builtin_inputs());

@@ -82,6 +82,7 @@ enum Boundary {
     EmptyBaseModelFallsBack,
     BaseModelPricing,
     ReferenceRequestCacheCreation,
+    ImplicitCacheCreationDetails,
 }
 
 #[rstest]
@@ -117,6 +118,7 @@ enum Boundary {
 #[case::empty_base_model_falls_back(Boundary::EmptyBaseModelFallsBack)]
 #[case::base_model_pricing(Boundary::BaseModelPricing)]
 #[case::reference_request_cache_creation(Boundary::ReferenceRequestCacheCreation)]
+#[case::implicit_cache_creation_details(Boundary::ImplicitCacheCreationDetails)]
 #[tokio::test]
 async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
     match boundary {
@@ -607,15 +609,12 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             assert_eq!(collector.counts_len(), 1);
         }
         Boundary::ImplicitCacheDetails => {
-            for details in [
-                r#"{"cached_tokens": 100, "cache_creation_tokens": 0}"#,
-                r#"{"cached_tokens": 100, "cache_creation_tokens": 100}"#,
-            ] {
-                assert_eq!(
-                    implicit_reason(details).await.as_deref(),
-                    Some("implicit_cache_without_breakpoints")
-                );
-            }
+            assert_eq!(
+                implicit_reason(r#"{"cached_tokens": 100, "cache_creation_tokens": 0}"#)
+                    .await
+                    .as_deref(),
+                Some("implicit_cache_without_breakpoints")
+            );
         }
         Boundary::InvalidatedAttemptStaysUncertain => {
             let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
@@ -696,6 +695,14 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 moment(),
             );
             assert!(cost.is_some());
+        }
+        Boundary::ImplicitCacheCreationDetails => {
+            assert_eq!(
+                implicit_reason(r#"{"cached_tokens": 100, "cache_creation_tokens": 100}"#)
+                    .await
+                    .as_deref(),
+                Some("implicit_cache_without_breakpoints")
+            );
         }
     }
 }

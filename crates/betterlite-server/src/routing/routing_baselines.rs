@@ -87,3 +87,5 @@ fn now_seconds() -> f64 {
         .unwrap_or_default()
         .as_secs_f64()
 }
+
+mod tests;

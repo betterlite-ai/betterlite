@@ -328,34 +328,27 @@ async fn malformed_baseline_context_is_ignored_without_an_observation() {
     );
 }
 
+#[rstest]
+#[case::scope_without_observation(r#"{"scope":"scope"}"#)]
+#[case::observation_without_started_number(r#"{"observation":{"started_at":"soon"}}"#)]
 #[tokio::test]
-async fn baseline_context_without_observation_or_number_publishes_nothing() {
-    for capture in [
-        JsonObject::from([("scope".to_owned(), Json::Text(String::from("scope")))]),
-        JsonObject::from([(
-            "observation".to_owned(),
-            Json::Object(JsonObject::from([(
-                "started_at".to_owned(),
-                Json::Text(String::from("soon")),
-            )])),
-        )]),
-    ] {
-        let server = booted(&config("127.0.0.1:1", "")).await.1;
-        let (logging, parking) = parked_logging(&server, None, false);
-        let context = JsonObject::from([
-            ("capture".to_owned(), Json::Object(capture)),
-            ("invalidated".to_owned(), Json::Null),
-        ]);
-        parking.state.lock().unwrap().model_call_details.insert(
-            routing_baselines::CONTEXT_KEY.to_owned(),
-            Json::Object(context),
-        );
-        logging
-            .invalidate_baseline(&JsonObject::new(), "retried_request", false)
-            .await
-            .unwrap();
-        assert!(observation_of(&parking).is_none());
-    }
+async fn baseline_context_without_observation_or_number_publishes_nothing(#[case] capture: &str) {
+    let server = booted(&config("127.0.0.1:1", "")).await.1;
+    let (logging, parking) = parked_logging(&server, None, false);
+    let parsed_capture: JsonObject = serde_json::from_str(capture).expect("the capture object");
+    let context = JsonObject::from([
+        ("capture".to_owned(), Json::Object(parsed_capture)),
+        ("invalidated".to_owned(), Json::Null),
+    ]);
+    parking.state.lock().unwrap().model_call_details.insert(
+        routing_baselines::CONTEXT_KEY.to_owned(),
+        Json::Object(context),
+    );
+    logging
+        .invalidate_baseline(&JsonObject::new(), "retried_request", false)
+        .await
+        .unwrap();
+    assert!(observation_of(&parking).is_none());
 }
 
 #[tokio::test]
