@@ -935,3 +935,17 @@ fn compactor_input_reads_the_cache() {
     .unwrap();
     assert_eq!(summary.messages, expected);
 }
+
+#[test]
+fn prefix_tools_limit_ignores_non_namespace_tools_field() {
+    let prefix = prefix_with_limits(ApiLimits {
+        max_json_bytes: 16 * 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
+        max_items: 1,
+    });
+    let tools: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function","name":"lookup","tools":[{"type":"function","name":"member"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.tools(&tools).unwrap().len(), 1);
+}
