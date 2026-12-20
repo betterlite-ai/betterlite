@@ -178,7 +178,7 @@ async fn attempt_arguments(
         .compaction
         .compact(&deployment, arguments, CHAT_SURFACE)
         .await?;
-    let slot = parts.clients.slot(&deployment, &context.request);
+    let slot = parts.clients.slot(&deployment, &context.request)?;
     Ok((compacted, slot))
 }
 

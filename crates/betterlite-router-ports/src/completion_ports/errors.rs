@@ -6,6 +6,8 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use crate::router_source::NoRouter;
 
 pub(crate) const RETRY_SKIPPED: &str = "__b8630_retry_skipped";
+// LiteLLM's attempted_targets kwarg, which the fallback walk stamps on each hop it starts
+pub(crate) const ATTEMPTED_TARGETS: &str = "__b8630_attempted_targets";
 
 pub(crate) fn text<'value>(fields: &'value JsonObject, key: &str) -> Option<&'value str> {
     if let Some(Json::Text(value)) = fields.get(key) {

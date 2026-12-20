@@ -122,7 +122,8 @@ async fn run_with_deployment(
         .completion
         .parts
         .clients
-        .slot(&call.deployment, request);
+        .slot(&call.deployment, request)
+        .map_err(|error| GenericError::from(error.class))?;
     if let Err(error) = call
         .parts
         .completion

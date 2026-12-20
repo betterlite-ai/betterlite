@@ -12,7 +12,8 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
-use super::errors::{RETRY_SKIPPED, integer, list, object, text};
+use super::error_classes::parallel_limit_error;
+use super::errors::{ATTEMPTED_TARGETS, RETRY_SKIPPED, integer, list, object, text};
 use crate::router_source::RouterSource;
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -104,11 +105,14 @@ impl ClientsAdapter {
         client_object(&client, deployment, kind)
     }
 
-    fn acquire_slot(&self, deployment: &Deployment) -> Option<Box<dyn DeploymentSlot>> {
-        if self.source.current().is_err() {
-            return None;
-        }
-        let model_id = text(&deployment.model_info, "id")?;
+    fn acquire_slot(
+        &self,
+        deployment: &Deployment,
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
+        let _router = self.source.current()?;
+        let Some(model_id) = text(&deployment.model_info, "id") else {
+            return Ok(None);
+        };
         let source = LimitSource {
             max_parallel_requests: deployment
                 .litellm_params
@@ -122,13 +126,12 @@ impl ClientsAdapter {
             self.config
                 .clients
                 .max_parallel_requests(model_id, &deployment.model_name, source);
-        let limit = found.limit?;
+        let Some(limit) = found.limit else {
+            return Ok(None);
+        };
         match limit.acquire() {
-            Ok(slot) => Some(Box::new(HeldSlot(Some(slot)))),
-            Err(error) => {
-                tracing::warn!("the deployment slot could not be acquired: {error}");
-                None
-            }
+            Ok(slot) => Ok(Some(Box::new(HeldSlot(Some(slot))))),
+            Err(error) => Err(parallel_limit_error(&error)),
         }
     }
 }
@@ -169,6 +172,7 @@ impl DeploymentClients for ClientsAdapter {
             request.insert(String::from("tool_choice"), choice);
         }
         request.shift_remove(RETRY_SKIPPED);
+        request.shift_remove(ATTEMPTED_TARGETS);
         Ok(())
     }
 
@@ -184,7 +188,7 @@ impl DeploymentClients for ClientsAdapter {
         &self,
         deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         self.acquire_slot(deployment)
     }
 }

@@ -1,33 +1,28 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
-use betterlite_router::fallback_attempts::engine::{ChainHop, FailedHop, FallbackSuccessors, Walk};
-use betterlite_router::fallback_attempts::error::FallbackError;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource};
-use betterlite_router::fallback_attempts::metadata::request_metadata;
-use betterlite_router::fallback_plans::chains::resolve_for_lookup_groups;
-use betterlite_router::fallback_plans::groups::{
-    fallback_lookup_groups, fallbacks_disabled_for_request,
-};
 use betterlite_router::retry_policy::eligibility::Availability;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::headers::Response;
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_retries::attempt::{
-    AttemptDispatch, AttemptFailure, AttemptRequest, ProviderFailure,
+    AttemptDispatch, AttemptFailure, AttemptRequest,
 };
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, SyncAnswer, SyncAttempt,
 };
 use rand::Rng;
 
+use super::chains::ParsedChains;
 use super::errors::RETRY_SKIPPED;
 use super::fallback_support::provider_failure;
+use crate::proxy_router::router::ProxyRouter;
 
 #[derive(Clone)]
 pub(super) enum AttemptKind {
@@ -40,29 +35,28 @@ pub(super) enum Answer {
     Sync(SyncAnswer),
 }
 
-pub(super) struct Source {
+pub(super) struct Source<'run> {
     pub(super) kind: AttemptKind,
-    pub(super) snapshot: Arc<DeploymentCatalog>,
+    pub(super) snapshot: &'run DeploymentCatalog,
     pub(super) stash: Mutex<Option<Answer>>,
+    pub(super) router: &'run ProxyRouter,
+    pub(super) services: &'run dyn RouteServices,
+    pub(super) chains: &'run ParsedChains,
 }
 
 pub(super) struct Dispatch<'hop> {
-    kind: &'hop AttemptKind,
+    source: &'hop Source<'hop>,
     hop: &'hop HopRequest,
-    snapshot: &'hop DeploymentCatalog,
-    stash: &'hop Mutex<Option<Answer>>,
 }
 
-impl HopSource for Source {
-    type Dispatch<'hop> = Dispatch<'hop>;
+impl HopSource for Source<'_> {
+    type Dispatch<'hop>
+        = Dispatch<'hop>
+    where
+        Self: 'hop;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
-        Dispatch {
-            kind: &self.kind,
-            hop,
-            snapshot: self.snapshot.as_ref(),
-            stash: &self.stash,
-        }
+        Dispatch { source: self, hop }
     }
 
     fn model_group_size(&self, model_group: &str) -> usize {
@@ -88,7 +82,11 @@ impl Dispatch<'_> {
             &answer,
             Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_))
         );
-        let mut held = self.stash.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self
+            .source
+            .stash
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *held = Some(answer);
         if streaming {
             Ok(Response::Stream)
@@ -122,7 +120,7 @@ impl AttemptDispatch for Dispatch<'_> {
                 .collect();
             attempts.insert(RETRY_SKIPPED.to_owned(), Json::List(skipped));
         }
-        match self.kind {
+        match &self.source.kind {
             AttemptKind::Async(attempt) => match attempt.call(attempts).await {
                 Ok(answer) => self.finish(Answer::Async(answer)),
                 Err(error) => Err(AttemptFailure::Provider(Box::new(provider_failure(error)))),
@@ -134,18 +132,29 @@ impl AttemptDispatch for Dispatch<'_> {
         }
     }
 
+    // _async_get_healthy_deployments, whose lookup failure leaves no deployments, then the three chains as given
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
-        let count = self
-            .snapshot
-            .name_index
-            .get(&self.hop.model_group)
-            .map_or(0, Vec::len);
+        let source = self.source;
+        let queries = source.router.catalog_queries(source.snapshot);
+        let group = Some(self.hop.model_group.as_str());
+        let all = queries
+            .lookup
+            .get_model_list(group, None)
+            .unwrap_or_default();
+        let ids: Vec<String> = all
+            .iter()
+            .filter_map(DeploymentSpec::id)
+            .map(str::to_owned)
+            .collect();
+        let cooling = source.services.cooling_deployments(&ids).await;
+        let healthy = ids.iter().filter(|id| !cooling.contains(*id)).count();
+        let chains = source.chains;
         Ok(Availability {
-            healthy_deployments: count,
-            all_deployments: count,
-            context_window_fallbacks: None,
-            content_policy_fallbacks: None,
-            regular_fallbacks: None,
+            healthy_deployments: healthy,
+            all_deployments: all.len(),
+            context_window_fallbacks: chains.context_window.as_ref().map(Vec::len),
+            content_policy_fallbacks: chains.content_policy.as_ref().map(Vec::len),
+            regular_fallbacks: chains.fallbacks.as_ref().map(Vec::len),
         })
     }
 
@@ -159,55 +168,5 @@ fn object_fields(body: &Json) -> Option<JsonObject> {
         Some(fields.clone())
     } else {
         None
-    }
-}
-
-pub(super) struct Successors;
-
-#[async_trait]
-impl FallbackSuccessors for Successors {
-    async fn fallback_after_failure<S, R>(
-        &mut self,
-        source: &mut S,
-        walk: &mut Walk<'_, '_>,
-        failed: FailedHop<'_>,
-        random: &mut R,
-    ) -> Result<Response, FallbackError>
-    where
-        S: HopSource + Send,
-        R: Rng + Send,
-    {
-        let class = failed.error.class();
-        let disabled = {
-            let state = request_metadata(failed.request);
-            fallbacks_disabled_for_request(&state, false)
-        };
-        if disabled {
-            return Err(failed.error);
-        }
-        let settings = walk.run.settings;
-        let chain = if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
-            &settings.context_window_fallbacks
-        } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
-            &settings.content_policy_fallbacks
-        } else {
-            &settings.fallbacks
-        };
-        let found = {
-            let state = request_metadata(failed.request);
-            let lookup = fallback_lookup_groups(&state, failed.group.as_deref());
-            resolve_for_lookup_groups(chain, &lookup, walk.run.names)
-        };
-        let Some(found) = found else {
-            return Err(failed.error);
-        };
-        // the successor borrows the walk mutably, so the chain it resolved is owned first
-        let chain: Vec<FallbackTarget> = found.targets.into_iter().cloned().collect();
-        let targets: Vec<&FallbackTarget> = chain.iter().collect();
-        let hop = ChainHop {
-            failed,
-            chain: &targets,
-        };
-        run_async_fallback(source, self, hop, walk, random).await
     }
 }

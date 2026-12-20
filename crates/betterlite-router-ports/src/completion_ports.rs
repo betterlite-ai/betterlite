@@ -1,6 +1,8 @@
 pub mod api_base;
+mod chains;
 pub mod clients;
 pub mod compaction;
+mod error_classes;
 mod errors;
 mod fallback_helpers;
 mod fallback_support;
@@ -15,6 +17,7 @@ pub mod stamps;
 mod stream_codec;
 mod stream_wrapper;
 pub mod streams;
+mod successors;
 pub mod sync_bridge;
 
 mod tests;

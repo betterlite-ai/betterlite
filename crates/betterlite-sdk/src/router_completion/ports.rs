@@ -117,7 +117,7 @@ pub trait DeploymentClients: Send + Sync {
         &self,
         deployment: &Deployment,
         request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>>;
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError>;
 }
 
 // B8466's Router._is_prompt_management_model and Router._prompt_management_factory.

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,9 +11,11 @@ use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::ContentPolicyResponse;
 use betterlite_router::fallback_categories::gates::raises_content_policy_error;
-use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_router::fallback_plans::attempts::AttemptedTargets;
+use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
@@ -24,7 +26,7 @@ use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallChecks};
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
-use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
+use betterlite_router::strategy_dispatch::groups::RoutingScope;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
@@ -34,7 +36,10 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selectio
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use super::errors::{deployment_spec, sdk_deployment};
+use super::chains::{parse_chain, resolve};
+use super::error_classes::{pre_call_error, routing_error};
+use super::errors::{deployment_spec, sdk_deployment, text};
+use super::fallback_support::NameTables;
 use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -91,9 +96,9 @@ impl RoutingAdapter {
             policy: self.policy(),
             clients: None,
         };
-        let aliases = routing_helpers::resolved_aliases(&router.aliases);
+        let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let model_alias = BTreeMap::new();
-        let view = RoutingView { router };
+        let view = RoutingView { router, snapshot };
         let resolver = CatalogResolver {
             catalog: snapshot,
             model_group_alias: &aliases,
@@ -102,8 +107,8 @@ impl RoutingAdapter {
         };
         let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
             .map_err(|error| RouterError::from(error.to_string()))?;
-        let groups = RoutingGroups::default();
-        let shadowing = BTreeSet::new();
+        let (groups, shadowing) =
+            routing_helpers::routing_scope(router, snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,
@@ -112,8 +117,8 @@ impl RoutingAdapter {
                 shadowing: &shadowing,
             },
         };
-        let resolved = pipeline::prepare(&resolver, &context, &mut strategy_route)
-            .map_err(|error| RouterError::from(error.to_string()))?;
+        let resolved =
+            pipeline::prepare(&resolver, &context, &mut strategy_route).map_err(routing_error)?;
         Ok((dispatch, resolved))
     }
 
@@ -136,7 +141,7 @@ impl RoutingAdapter {
         let mut random = StdRng::from_os_rng();
         pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
-            .map_err(|error| RouterError::from(error.to_string()))
+            .map_err(routing_error)
     }
 
     async fn route_facts(
@@ -165,35 +170,32 @@ impl RoutingAdapter {
         let router = self.source.current()?;
         let (spec, checks) = self.pre_call_parts(deployment)?;
         let snapshot = router.catalog_snapshot();
-        let lookup = CatalogLookup {
-            catalog: &snapshot,
-            model_group_alias: &router.aliases,
-            routing_groups: &router.routing_groups,
-            inferred_provider: router.inferred.as_ref(),
-        };
+        let queries = router.catalog_queries(&snapshot);
         let pre_call = PreCallChecks {
             deployment: &spec,
             checks: &checks,
         };
+        let model = text(&deployment.litellm_params, "model").unwrap_or_default();
         pre_call
             .run_async(
                 self.config.cooldown.as_ref(),
-                &lookup,
+                &queries.lookup,
                 self.config.cooldown_time,
             )
             .await
-            .map_err(|error| RouterError::from(error.to_string()))
+            .map_err(|error| pre_call_error(error, model))
     }
 
     fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
         let _router = self.source.current()?;
         let (spec, checks) = self.pre_call_parts(deployment)?;
+        let model = text(&deployment.litellm_params, "model").unwrap_or_default();
         PreCallChecks {
             deployment: &spec,
             checks: &checks,
         }
         .run()
-        .map_err(|error| RouterError::from(error.to_string()))
+        .map_err(|error| pre_call_error(error, model))
     }
 }
 
@@ -251,27 +253,37 @@ impl Routing for RoutingAdapter {
         self.run_sync_check(deployment)
     }
 
+    // _has_content_policy_fallback over the chain the request or the router sets, keyed as common_utils keys it
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool {
-        if self.source.current().is_err() {
+        let Ok(router) = self.source.current() else {
             return false;
-        }
+        };
+        let configured = &self.config.content_policy_fallbacks;
+        let selected = request
+            .get("content_policy_fallbacks")
+            .unwrap_or(configured);
+        let Ok(entries) = parse_chain("content_policy_fallbacks", selected) else {
+            return false;
+        };
+        let snapshot = router.catalog_snapshot();
+        let tables = NameTables::new(&snapshot);
+        let metadata = request_metadata(request);
+        let lookup = fallback_lookup_groups(&metadata, Some(model));
+        let attempted = routing_helpers::stamped_attempts(request, model);
+        let none = AttemptedTargets::default();
+        let state = resolve(entries.as_deref(), &lookup, &tables.names(), &none);
+        let chain = state.attempted_by(attempted.as_ref());
         let (has_choices, first_finish_reason) = routing_helpers::first_choice(response);
-        let state =
-            routing_helpers::chain_state(model, request, &self.config.content_policy_fallbacks);
-        let chain = routing_helpers::fallback_chain(&state);
         let groups: Vec<&str> = self
             .config
             .fallback_groups
             .iter()
             .map(String::as_str)
             .collect();
-        raises_content_policy_error(
-            &ContentPolicyResponse {
-                has_choices,
-                first_finish_reason,
-            },
-            &chain,
-            &groups,
-        )
+        let shown = ContentPolicyResponse {
+            has_choices,
+            first_finish_reason,
+        };
+        raises_content_policy_error(&shown, &chain.chain(), &groups)
     }
 }

@@ -358,6 +358,7 @@ pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
             max_fallbacks: 5,
             access: None,
             budget: None,
+            services: Arc::new(Services),
         }),
     }
 }

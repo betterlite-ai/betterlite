@@ -403,14 +403,14 @@ impl DeploymentClients for FakeClients {
         &self,
         deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         if !self.give_slot.load(Ordering::SeqCst) {
-            return None;
+            return Ok(None);
         }
         lock(&self.slot_requests).push(deployment.model_name.clone());
-        Some(Box::new(FakeSlot {
+        Ok(Some(Box::new(FakeSlot {
             released: Arc::clone(&self.released),
-        }))
+        })))
     }
 }
 
