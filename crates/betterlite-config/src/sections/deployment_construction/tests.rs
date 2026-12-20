@@ -279,7 +279,11 @@ fn an_oidc_env_reference_reads_the_named_process_value(
     Json::Number(Number::from(7_i64)),
     Json::Text("team-m".to_owned())
 )]
-#[case::manager_boolean(Some(&[("PTU_COUNT", "True")][..]), Json::Text("true".to_owned()), Json::Null)]
+#[case::manager_boolean_and_a_missing_team(
+    Some(&[("PTU_COUNT", "True")][..]),
+    Json::Text("true".to_owned()),
+    Json::Text("team-p".to_owned())
+)]
 #[case::process_without_a_manager(
     None,
     Json::Text("not-a-number".to_owned()),
@@ -323,6 +327,22 @@ fn a_long_fractional_rate_keeps_every_digit(
         resolved,
         vec![("cost_per_ptu_per_hour", Json::Number(digits))]
     );
+}
+
+#[rstest]
+#[case::lower("true", true)]
+#[case::capitalized("True", true)]
+#[case::upper("FALSE", false)]
+fn a_yaml_boolean_reads_in_each_spelling(#[case] written: &str, #[case] expected: bool) {
+    let source = format!(
+        "model_list:\n  - model_name: reserved\n    model_info:\n      db_model: {written}\n"
+    );
+    let settings = load(&source, &[]);
+    let resolved = settings.deployments[0].resolve(
+        &SecretLookup::environment_only(),
+        &settings.reference_environment,
+    );
+    assert_eq!(resolved, vec![("db_model", Json::Bool(expected))]);
 }
 
 #[rstest]

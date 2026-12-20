@@ -17,7 +17,6 @@ pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
 
 const REFERENCE_PREFIX: &str = "os.environ/";
 
-// The variables an oidc/ reference reads beside the name it carries.
 const OIDC_CONTEXT: [&str; 6] = [
     "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     "ACTIONS_ID_TOKEN_REQUEST_URL",
@@ -53,7 +52,7 @@ pub struct DeferredInfo {
     team_public_model_name: Option<Declared<String>>,
 }
 
-// One model_info value: an os.environ reference, or a literal of the field's type read from the scalar's YAML text, so a long fractional rate reaches Decimal without passing through f64.
+// One model_info value: an os.environ reference, or a literal of the field's type read from the scalar's YAML text, so a long fractional rate reaches Decimal without passing through f64 and YAML's True and TRUE read as booleans.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Declared<T: FromStr<Err: Display>> {
@@ -68,7 +67,9 @@ impl<T: FromStr<Err: Display>> TryFrom<String> for Declared<T> {
         if text.starts_with(REFERENCE_PREFIX) {
             return Ok(Self::Reference(text));
         }
-        text.parse().map(Self::Literal)
+        text.parse()
+            .or_else(|_unparsed| text.to_ascii_lowercase().parse())
+            .map(Self::Literal)
     }
 }
 
@@ -140,7 +141,6 @@ impl DeferredInfo {
         ]
     }
 
-    // Each declared field with its references read through the manager, then the captured process values; an unresolved one is null.
     #[must_use]
     pub fn resolve(
         &self,
