@@ -202,7 +202,6 @@ pub(super) fn usage(
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
 
 // Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
-// A provider chunk that carries choices already has usage shaped for the client and keeps it without the typed fill.
 #[derive(Clone, Copy, Debug)]
 pub enum UsageMode {
     Typed,
