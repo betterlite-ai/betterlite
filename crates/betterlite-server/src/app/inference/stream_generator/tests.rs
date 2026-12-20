@@ -357,12 +357,7 @@ async fn stream_generator_passes_the_router_view_as_the_keepalive_router() {
         state
             .shared
             .router
-            .install_from_config(
-                &config,
-                false,
-                &state.shared.secrets,
-                &state.shared.environment
-            )
+            .install_from_config(&config, false)
             .unwrap()
     );
     let generator = built(&state).await;

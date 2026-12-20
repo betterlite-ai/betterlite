@@ -136,9 +136,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
         || MODEL_DEPRECATION_ROUTES.contains(&route)
-        || [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
-        || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
-        || route_matches_pattern(&RouteValue::Text(route), ORGANIZATION_V2_PATCH_PATTERN)
+        || organization_route(route)
         || route == CALLBACK_LOGS_PATH
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
@@ -151,6 +149,13 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     recognized
         .then_some(())
         .ok_or(RouteMatchError::Unrecognized)
+}
+
+// The organization paths the dashboard pages request, including the v2 PATCH template
+fn organization_route(route: &str) -> bool {
+    [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
+        || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
+        || route_matches_pattern(&RouteValue::Text(route), ORGANIZATION_V2_PATCH_PATTERN)
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {

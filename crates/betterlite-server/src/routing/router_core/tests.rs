@@ -37,7 +37,6 @@ use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
@@ -442,16 +441,7 @@ fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>,
     let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
     if install {
-        assert!(
-            handle
-                .install_from_config(
-                    &loaded,
-                    false,
-                    &SecretLookup::environment_only(),
-                    &BTreeMap::new()
-                )
-                .unwrap()
-        );
+        assert!(handle.install_from_config(&loaded, false).unwrap());
     }
     let services = RouterServices::from_config(&loaded, prompt_inputs())
         .unwrap()
@@ -516,16 +506,7 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     loaded.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
     let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
-    assert!(
-        handle
-            .install_from_config(
-                &loaded,
-                false,
-                &SecretLookup::environment_only(),
-                &BTreeMap::new()
-            )
-            .unwrap()
-    );
+    assert!(handle.install_from_config(&loaded, false).unwrap());
     assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(runtime.counters.failures_for_minute("dep-1"), 1);
     let replica = Runtime::new(&loaded).unwrap();

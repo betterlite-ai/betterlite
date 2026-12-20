@@ -42,7 +42,6 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 };
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::VerboseConsole;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -436,12 +435,7 @@ pub(super) fn install_default_router(handle: &RouterHandle) -> bool {
     .load(MODEL_CONFIG)
     .expect("the router config loads");
     handle
-        .install_from_config(
-            &config,
-            false,
-            &SecretLookup::environment_only(),
-            &BTreeMap::new(),
-        )
+        .install_from_config(&config, false)
         .expect("the router builds")
 }
 

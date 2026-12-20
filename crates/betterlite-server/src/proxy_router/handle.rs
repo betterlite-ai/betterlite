@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 
 use super::router::ProxyRouter;
 
@@ -46,10 +44,8 @@ impl RouterHandle {
         &self,
         config: &Config,
         cache_enabled: bool,
-        secrets: &SecretLookup,
-        environment: &BTreeMap<String, String>,
     ) -> Result<bool, ProxyRouterError> {
-        let mut parts = RouterParts::from_shared(config, cache_enabled, secrets, environment);
+        let mut parts = RouterParts::from_config(config, cache_enabled);
         let limits = &config.sections.auth_limit_inputs.deployments;
         for (entry, declared) in parts.entries.iter_mut().zip(limits) {
             if let Some(value) = &declared.default_api_key_rpm_limit {
