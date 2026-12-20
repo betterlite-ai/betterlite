@@ -59,7 +59,13 @@ impl Direct for Trace {
     }
 }
 
-fn routed(trace: &Trace, model: &str, args: &VideoCallArgs) -> Result<(), VideoRouterError> {
+type Answer = Result<VideoReply, VideoRouterError>;
+
+fn routed(trace: &Trace, model: &str, args: &VideoCallArgs, reply: VideoReply) -> Answer {
+    trace.push(match &reply {
+        VideoReply::Bytes(_) => "router-content",
+        VideoReply::Json(_) => "router-remix",
+    });
     assert_eq!(args.fields.get("video_id").unwrap(), "video_123");
     assert_eq!(args.specific_deployment, model == "sora");
     assert!(args.uploads.is_empty());
@@ -74,86 +80,47 @@ fn routed(trace: &Trace, model: &str, args: &VideoCallArgs) -> Result<(), VideoR
             message: "gone".to_owned(),
         });
     }
-    Ok(())
+    Ok(reply)
 }
 
 #[async_trait]
 impl VideoRouterCalls for Trace {
-    async fn avideo_content(
-        &self,
-        model: &str,
-        args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
-        self.push("router-content");
-        routed(self, model, &args)?;
-        Ok(VideoReply::Bytes(vec![0, 255]))
+    async fn avideo_content(&self, model: &str, args: VideoCallArgs) -> Answer {
+        routed(self, model, &args, VideoReply::Bytes(vec![0, 255]))
     }
 
-    async fn avideo_remix(
-        &self,
-        model: &str,
-        args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
-        self.push("router-remix");
-        routed(self, model, &args)?;
-        Ok(VideoReply::Json(JsonValue::from("new")))
+    async fn avideo_remix(&self, model: &str, args: VideoCallArgs) -> Answer {
+        let video = JsonValue::from("new");
+        routed(self, model, &args, VideoReply::Json(video))
     }
-    async fn avideo_generation(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_generation(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(
             VideoCallKind::Generation,
             model,
         ))
     }
-    async fn avideo_list(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_list(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(VideoCallKind::List, model))
     }
-    async fn avideo_status(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_status(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(VideoCallKind::Status, model))
     }
-    async fn avideo_create_character(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_create_character(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(
             VideoCallKind::CreateCharacter,
             model,
         ))
     }
-    async fn avideo_get_character(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_get_character(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(
             VideoCallKind::GetCharacter,
             model,
         ))
     }
-    async fn avideo_edit(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_edit(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(VideoCallKind::Edit, model))
     }
-    async fn avideo_extension(
-        &self,
-        model: &str,
-        _args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+    async fn avideo_extension(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(VideoCallKind::Extension, model))
     }
 }
