@@ -7,7 +7,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
+use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::scim_role_settings::{ScimUserRole, Settings, load_scim_role_settings};
