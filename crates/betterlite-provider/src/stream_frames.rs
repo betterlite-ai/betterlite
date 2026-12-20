@@ -134,16 +134,14 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
 
 fn ending<S>(frames: &mut Frames<S>) -> Step {
     // The wrapper can yield a finish reason and then usage on separate polls.
-    match frames.wrapper.finish() {
-        Some(Ok(chunk)) => {
-            frames.source = Source::Finishing;
-            frame(frames, &chunk, "ended")
-        }
-        Some(Err(error)) => failed(frames, &error, "ended"),
-        None => {
-            frames.source = Source::Done;
-            Step::End
-        }
+    let Some(ended) = frames.wrapper.finish() else {
+        frames.source = Source::Done;
+        return Step::End;
+    };
+    frames.source = Source::Finishing;
+    match ended {
+        Ok(chunk) => frame(frames, &chunk, "ended"),
+        Err(error) => failed(frames, &error, "ended"),
     }
 }
 
