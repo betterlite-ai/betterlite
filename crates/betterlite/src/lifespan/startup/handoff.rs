@@ -85,49 +85,50 @@ pub(super) fn stop_parts(
     (database, stop)
 }
 
-// Values already named by Shared move directly into Started. The remaining fields come from earlier and later steps.
-macro_rules! from_shared {
-    ($shared:ident [$($name:ident),+], $($field:ident: $value:expr,)+) => {
-        Started {
-            $($name: $shared.$name,)+
-            $($field: $value,)+
-        }
-    };
-}
-
 pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started {
-    let guards = booted.loaded.guardrails;
-    from_shared! {
-        shared [
-            redis_factory, auth_cache, secrets, environment, router, callbacks, proxy_logging,
-            plugins, credentials, jwt_signer, python_hooks, gateway_requests, model_reconcile_lock,
-            vantage_loggers, prometheus_registry, shutdown, in_flight
-        ],
-        guardrail_runtime: guards.runtime,
-        router_guardrails: guards.router_list,
-        guardrail_classes: guards.classes,
-        policy_registry: Arc::clone(&guards.policies.policies),
-        attachment_registry: Arc::clone(&guards.policies.attachments),
-        policies: guards.policies,
-        tool_policies: guards.tool_policies,
+    Started {
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
         availability: Arc::clone(&first.availability),
         failure_alerts: Arc::clone(&first.failure_alerts),
         proxy_state: Arc::clone(&first.proxy_state),
         database: booted.database,
+        redis_factory: shared.redis_factory,
         usage_redis: booted.redis.usage,
         buffer_redis: booted.redis.buffer,
+        auth_cache: shared.auth_cache,
         cache: booted.loaded.cache.runtime,
         cache_writes: booted.loaded.cache.cache_writes,
         spend_counter_cache: Arc::clone(&first.spend_counter_cache),
         cli_sso_cache: Arc::clone(&first.cli_sso_cache),
+        secrets: shared.secrets,
+        environment: shared.environment,
+        router: shared.router,
+        callbacks: shared.callbacks,
+        proxy_logging: shared.proxy_logging,
+        guardrail_runtime: booted.loaded.guardrails.runtime,
+        router_guardrails: booted.loaded.guardrails.router_list,
+        guardrail_classes: booted.loaded.guardrails.classes,
+        policy_registry: Arc::clone(&booted.loaded.guardrails.policies.policies),
+        attachment_registry: Arc::clone(&booted.loaded.guardrails.policies.attachments),
+        policies: booted.loaded.guardrails.policies,
+        tool_policies: booted.loaded.guardrails.tool_policies,
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
+        plugins: shared.plugins,
+        credentials: shared.credentials,
+        jwt_signer: shared.jwt_signer,
+        python_hooks: shared.python_hooks,
+        gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
         config_sync: booted.config_sync,
         periodic_reloads: shared.reloads,
         model_sync: booted.model_sync,
+        model_reconcile_lock: shared.model_reconcile_lock,
+        vantage_loggers: shared.vantage_loggers,
+        prometheus_registry: shared.prometheus_registry,
+        shutdown: shared.shutdown,
+        in_flight: shared.in_flight,
         spend_producer: Arc::new(OnceLock::new()),
         spend_runtime: Arc::new(OnceLock::new()),
         stop: booted.stop,
