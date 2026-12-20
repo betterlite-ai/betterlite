@@ -23,7 +23,13 @@ description: >-
   deployment there. Paths without a crate are under crates/betterlite-server/src/.
 
 
-  The handle in the SDK. GenericRequest gains `logging: Option<LoggingHandle>` (call_wrapper/state.rs).
+  The handle in the SDK. GenericRequest gains `logging: Option<LoggingHandle>` (call_wrapper/state.rs). It also gains
+  `caller: Option<UserAPIKeyAuth>` (betterlite-auth resolved_key::auth), the authenticated key the route resolved, and
+  the generic and single-call attempts put it in every Selection they build (B8630's fifth Selection field), so the
+  pre-call count reads that caller's tool-call view through ToolCallViews; a caller on main passes None. Tests
+  router_generic::tests::caller_ and router_single_calls::tests::caller_ check that a first and a fallback attempt
+  select with the caller. Hand the same caller to B10552's generic fallback adapter, which passes it to the hop
+  checks B10555 gave a caller argument.
   RouterSingleCalls::async_call, RouterGeneric::dispatch_generic_call_type and generic_call_with_fallbacks, and
   B8354's call type table entry take `logging: Option<&LoggingHandle>`; generic_call reads it from its GenericRequest.
   The attempt each one builds for the fallback walk (router_single_calls/calls.rs and attempts.rs, the text
@@ -32,8 +38,10 @@ description: >-
   litellm_logging_obj. The blocking calls, router_passthrough and the batch helpers pass None, since no gateway route
   makes them with a request state. Every caller and literal on main passes None or matches the field with `..`: the
   SDK test supports, app/inference/router_routing.rs's arms, and those of B8636's rerank and vector store ports,
-  B10196's Google executors and betterlite-python's router_call when those landed first. A route task that lands
-  later writes its own arm and executors with the field.
+  B10196's Google executors and betterlite-python's router_call when those landed first. When B8636 landed first,
+  its rerank executor (router_calls.rs) and vector store executors (api/vector_search_routes/router_port.rs) hand
+  B10435's AttemptMetadata None for the logging handle; make them pass the GenericRequest's field. A route task that
+  lands later writes its own arm and executors with the field.
 
 
   One attempt step. Move the two halves of B9946's per-attempt logging out of ChatTarget into
@@ -93,6 +101,8 @@ scope:
   - crates/betterlite-server/src/app/inference/route_ports.rs
   - crates/betterlite-server/src/app/inference/route_ports/**
   - crates/betterlite-server/src/app/inference/google_sdk_call/**
+  - crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+  - crates/betterlite-server/src/api/vector_search_routes/router_port/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L2018
@@ -108,6 +118,8 @@ references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
   why: route_request hands the data, logging object included, to the router.
 dod:
+- text: Generic and single-call attempts select with the authenticated caller their request carries.
+  proof: [caller-tests]
 - text: >-
     RouterSingleCalls, RouterGeneric and the call type table hand the request's logging handle to every attempt's
     executor, retries and fallbacks included.
@@ -127,6 +139,9 @@ checks:
       cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_single_calls::tests::logging_handle::/)'
       && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::tests::logging_handle::/)'
       && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_call_types::tests::logging_handle::/)'
+  - id: caller-tests
+    why: A generic or single-call attempt selects without the caller the route handed it.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::tests::caller_/) | test(/^router_single_calls::tests::caller_/)'
   - id: step-tests
     why: The attempt step is missing, logs twice, or ChatTarget keeps its own copy.
     run: >-
@@ -148,7 +163,7 @@ out_of_scope:
 - "Handing each route's request state to the router at its call site, its route_call arm and its end-to-end tests: B10419 (completions and embeddings, with the router-single-call-cooldowns cases), B10420 (image edit), B10421 (Responses create) and B10449 (the Responses reads)."
 - "The routes' success and failure exits: B10350, B10349, B10354 and B10449."
 - "A logging state of its own for each image generation, speech, transcription, moderation, rerank and classifier call, whose LiteLLM handler builds no request logging object: B10450."
-- "The metadata step the executors run: B10435. The executors themselves: B10419, B10420, B10421, B10422, B10429, B10430, B8636 and B10196."
+- "The metadata step the executors run: B10435. The executors themselves: B10419, B10420, B10421, B10429, B10430, B10577, B8636 and B10196."
 - "/v1/messages and the Google routes keep handing route_call None: B10282 and B10355 own the messages state, B10178 the Google pipeline."
 pitfalls:
 - "Take the state's lock only for the synchronous stamp and never across the inner call's await."

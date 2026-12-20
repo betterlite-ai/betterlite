@@ -1,0 +1,13 @@
+id: B10574
+milestone: M8 platform
+title: The live router asks Ollama and Lemonade servers for model metadata at registration and on /model/info, as often as LiteLLM's one Router does
+status: todo
+depends_on: [B10573, B9200]
+file: tasks/B10574-router-self-hosted-metadata.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,38 @@
+name: scim-placeholder-zero-and-multiple-targets
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-b1643-targets
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: alone}
+      - {user_id: many@example.org}
+      - {user_id: by-mail, user_email: MANY@example.org}
+      - {user_id: by-subject}
+    scim:
+      users: [{user_id: by-subject, sso_user_id: many@example.org}]
+steps:
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/alone/merge
+      headers: {authorization: Bearer oracle-b1643-targets}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/many@example.org/merge
+      headers: {authorization: Bearer oracle-b1643-targets}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
