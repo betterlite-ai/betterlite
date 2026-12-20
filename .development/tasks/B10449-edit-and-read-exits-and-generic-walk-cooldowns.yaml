@@ -189,6 +189,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/) | test(/^api::responses_lifecycle_call::/) | test(/^api::responses_lifecycle_write::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^call_ports::/) | test(/^completion_ports::fallback_cooldown::/)'
   commands:
   - id: edit-log-tests
     why: A served or failed image edit logs nothing on the request's state, logs twice, or ignores the deferral.

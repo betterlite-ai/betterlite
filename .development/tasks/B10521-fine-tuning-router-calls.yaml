@@ -149,6 +149,7 @@ dod:
     proof: [router-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::fine_tuning::tests::/) | test(/^app::inference::router_calls::/) | test(/^api::fine_tuning_dispatch::tests::vertex::/) | test(/^tuning_calls::/)'
   commands:
     - id: router-tests
       why: a fine-tuning call type has no executor, the port drops the hidden params or status, or the empty router answers the route's None text
