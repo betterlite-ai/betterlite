@@ -150,21 +150,20 @@ impl RawDeployment {
     }
 }
 
-fn referenced<L, T>(
-    text: &str,
+enum RawValue<T> {
+    Literal(T),
+    Reference(String),
+}
+
+fn raw_value<T>(
+    value: Option<RawField<T>>,
     path: &str,
-    env: &L,
-    parse: fn(&str, &str) -> Result<Option<T>, EnvError>,
-) -> Result<Option<T>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let Some(name) = text.strip_prefix("os.environ/") else {
-        return Err(invalid_scalar(path));
-    };
-    match env.lookup(name) {
+) -> Result<Option<RawValue<T>>, ConfigError> {
+    match value {
         None => Ok(None),
-        Some(value) => Ok(parse(name, &value)?),
+        Some(RawField::Value(inner)) => Ok(Some(RawValue::Literal(inner))),
+        Some(RawField::Text(text)) => Ok(Some(RawValue::Reference(text))),
+        Some(RawField::Other(_)) => Err(invalid_scalar(path)),
     }
 }
 
@@ -179,12 +178,18 @@ where
     L: EnvironmentLookup,
 {
     let path = format!("{base}.{name}");
-    match value {
-        None => Ok(None),
-        Some(RawField::Value(inner)) => Ok(Some(inner)),
-        Some(RawField::Text(text)) => referenced(&text, &path, env, parse),
-        Some(RawField::Other(_)) => Err(invalid_scalar(&path)),
-    }
+    let reference = match raw_value(value, &path)? {
+        None => return Ok(None),
+        Some(RawValue::Literal(inner)) => return Ok(Some(inner)),
+        Some(RawValue::Reference(text)) => text,
+    };
+    let variable = reference
+        .strip_prefix("os.environ/")
+        .ok_or_else(|| invalid_scalar(&path))?;
+    let Some(resolved) = env.lookup(variable) else {
+        return Ok(None);
+    };
+    Ok(parse(variable, &resolved)?)
 }
 
 fn instant<L>(
@@ -197,21 +202,22 @@ where
     L: EnvironmentLookup,
 {
     let path = format!("{base}.{name}");
-    match value {
+    let source = match raw_value(value, &path)? {
+        Some(RawValue::Reference(text)) => text,
+        Some(RawValue::Literal(_)) => return Err(invalid_scalar(&path)),
+        None => return Ok(None),
+    };
+    let Some(variable) = source.strip_prefix("os.environ/") else {
+        return decode_billed_at(&source)
+            .map(Some)
+            .ok_or_else(|| invalid_scalar(&path));
+    };
+    match env.lookup(variable) {
         None => Ok(None),
-        Some(RawField::Text(text)) => match text.strip_prefix("os.environ/") {
-            None => decode_billed_at(&text)
-                .map(Some)
-                .ok_or_else(|| invalid_scalar(&path)),
-            Some(variable) => match env.lookup(variable) {
-                None => Ok(None),
-                Some(resolved) if resolved.trim().is_empty() => Ok(None),
-                Some(resolved) => decode_billed_at(resolved.trim())
-                    .map(Some)
-                    .ok_or_else(|| invalid_scalar(&path)),
-            },
-        },
-        Some(RawField::Value(_) | RawField::Other(_)) => Err(invalid_scalar(&path)),
+        Some(resolved) if resolved.trim().is_empty() => Ok(None),
+        Some(resolved) => decode_billed_at(resolved.trim())
+            .map(Some)
+            .ok_or_else(|| invalid_scalar(&path)),
     }
 }
 
