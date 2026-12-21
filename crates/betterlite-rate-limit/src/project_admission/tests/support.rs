@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::rejection_provider::ProviderResolution;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
@@ -233,6 +234,7 @@ pub(crate) struct Fixture {
     adjustments: TokenAdjustments,
     gauges: ConcurrencyGauges,
     clock: Arc<Clock>,
+    pub(crate) auth: UserAPIKeyAuth,
 }
 
 fn adjustments_over(recorder: &Arc<Recorder>) -> TokenAdjustments {
@@ -288,6 +290,8 @@ impl Fixture {
             },
             slot: RequestStashSlot::default(),
             clock,
+            auth: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+                .expect("the admission auth builds"),
         }
     }
 
@@ -359,6 +363,7 @@ pub(crate) struct StashSnapshot {
 }
 
 pub(crate) fn request<'request>(
+    fixture: &'request Fixture,
     descriptors: &'request [RateLimitDescriptor],
     tpm_scopes: &'request [(String, String)],
     tpm_amount: i64,
@@ -372,6 +377,7 @@ pub(crate) fn request<'request>(
             scopes: tpm_scopes,
             amount: tpm_amount,
         },
+        auth: &fixture.auth,
     }
 }
 

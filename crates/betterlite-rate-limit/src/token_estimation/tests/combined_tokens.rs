@@ -1,13 +1,14 @@
 #![cfg(test)]
 
 use super::estimate::estimate_tokens_for_request;
-use super::support::{estimate, no_translation, request};
+use super::support::{estimate, no_translation, request, test_auth};
 
 fn total(body: &str, call_type: Option<&str>, min_limit: Option<i64>) -> i64 {
+    let auth = test_auth();
     let data = request(body);
     estimate_tokens_for_request(
         &no_translation(),
-        &estimate(&data, call_type, min_limit, None),
+        &estimate(&auth, &data, call_type, min_limit, None),
     )
 }
 
