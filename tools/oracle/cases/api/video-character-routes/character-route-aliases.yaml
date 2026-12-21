@@ -95,10 +95,10 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  - name: no-openai-alias
+  - name: short-post-to-get
     request:
       method: POST
-      path: /openai/v1/videos/characters
+      path: /videos/characters/char_1
       headers: {authorization: Bearer sk-test}
       body_kind: multipart
       body:
