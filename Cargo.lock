@@ -4936,6 +4936,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
+ "betterlite-a2a",
  "betterlite-analytics",
  "betterlite-anthropic",
  "betterlite-auth",
