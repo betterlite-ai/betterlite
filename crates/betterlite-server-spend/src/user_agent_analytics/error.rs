@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use chrono::ParseError;
 use serde::Serialize;
@@ -36,21 +37,6 @@ pub(super) struct QueryIssues {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct TextDetailBody {
-    pub(super) detail: String,
-}
-
-#[derive(Debug, Serialize)]
-struct IssuesBody {
-    detail: Vec<QueryIssue>,
-}
-
-#[derive(Debug, Serialize)]
-struct NestedDetailBody {
-    detail: NestedDetail,
-}
-
-#[derive(Debug, Serialize)]
 struct NestedDetail {
     error: &'static str,
 }
@@ -59,7 +45,7 @@ impl IntoResponse for QueryIssues {
     fn into_response(self) -> Response {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(IssuesBody {
+            Json(DetailBody {
                 detail: self.issues,
             }),
         )
@@ -70,7 +56,7 @@ impl IntoResponse for QueryIssues {
 pub(super) fn db_not_connected() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(NestedDetailBody {
+        Json(DetailBody {
             detail: NestedDetail {
                 error: CommonProxyErrors::DbNotConnectedError.as_str(),
             },
@@ -83,7 +69,7 @@ pub(super) fn query_failed(prefix: &str, source: &AnalyticsError) -> Response {
     tracing::warn!(error = %source, "the user agent analytics query failed");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(TextDetailBody {
+        Json(DetailBody {
             detail: format!("{prefix}: {source}"),
         }),
     )
@@ -93,7 +79,7 @@ pub(super) fn query_failed(prefix: &str, source: &AnalyticsError) -> Response {
 pub(super) fn invalid_date(source: ParseError) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(TextDetailBody {
+        Json(DetailBody {
             detail: format!("Invalid date format. Use YYYY-MM-DD: {source}"),
         }),
     )

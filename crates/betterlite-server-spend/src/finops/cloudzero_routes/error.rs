@@ -3,6 +3,7 @@ use std::fmt::Display;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::error_body::unauthenticated;
 use betterlite_server_base::json_body::BodyError;
@@ -79,11 +80,6 @@ impl CloudZeroRoutesError {
 #[derive(Serialize)]
 struct DetailMessage {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailMessage,
 }
 
 impl IntoResponse for CloudZeroRoutesError {

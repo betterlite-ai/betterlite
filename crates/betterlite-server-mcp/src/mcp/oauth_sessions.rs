@@ -12,6 +12,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::registry::resolution::{AuthorizeError, ResolveError};
 use betterlite_mcp::server_build::BuildError;
 use betterlite_mcp::server_payload::{PayloadError, RequestError};
@@ -108,13 +109,8 @@ struct ValidationIssue {
     msg: String,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
 fn validation_response(status: StatusCode, kind: &'static str, msg: String) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ValidationIssue {
             kind,
             loc: vec!["body"],
@@ -125,11 +121,6 @@ fn validation_response(status: StatusCode, kind: &'static str, msg: String) -> R
 }
 
 // the HTTPException detail LiteLLM raises for everything but a body-validation failure
-#[derive(Serialize)]
-struct DetailBody {
-    detail: BTreeMap<String, String>,
-}
-
 impl<Failure> IntoResponse for SessionError<Failure>
 where
     Failure: StdError + Send + Sync + 'static,

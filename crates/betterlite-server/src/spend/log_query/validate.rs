@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 
 use super::scalars::NumericIssue;
@@ -49,11 +49,6 @@ impl QueryIssue {
 #[derive(Debug, Clone)]
 pub struct QueryIssues {
     pub(super) issues: Vec<QueryIssue>,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Vec<QueryIssue>,
 }
 
 impl IntoResponse for QueryIssues {
