@@ -138,14 +138,14 @@ async fn character_route_aliases(
     #[case] unresolved: Option<&str>,
 ) {
     let mut call = request(method.clone(), path);
-    let (app, server) = match unresolved {
-        Some(model) => {
+    let (app, server) = unresolved.map_or_else(
+        || gateway("200 OK", HERO),
+        |model| {
             call.headers_mut()
                 .insert("custom-llm-provider", "azure".parse().unwrap());
             unresolved_gateway(model)
-        }
-        None => gateway("200 OK", HERO),
-    };
+        },
+    );
     let (headers, body) = send(app, call, StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
     assert!(headers.contains_key("x-litellm-call-id"));

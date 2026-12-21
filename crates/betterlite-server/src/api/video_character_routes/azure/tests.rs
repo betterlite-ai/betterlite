@@ -32,8 +32,8 @@ fn entra_sources(
     };
     let mut credentials = params.deployment_settings(&BTreeMap::new());
     let environment = super::variables(&credentials, &BTreeMap::new());
-    assert_eq!(environment.get("AZURE_CLIENT_ID").unwrap(), "app");
-    assert_eq!(environment.get("AZURE_SCOPE").unwrap(), "scope");
+    assert_eq!(environment["AZURE_CLIENT_ID"], "app");
+    assert_eq!(environment["AZURE_SCOPE"], "scope");
     assert_eq!(
         environment.get("AZURE_TENANT_ID").map(String::as_str),
         tenant
@@ -64,7 +64,7 @@ async fn request_key_wins() {
         ("azure_ad_token".to_owned(), Json::Text("token".to_owned())),
     ]);
     let headers = super::headers(&server, None, Some(&key), &fields).unwrap();
-    assert_eq!(headers.get("api-key").unwrap().expose_secret(), "request");
+    assert_eq!(headers["api-key"].expose_secret(), "request");
     assert!(!headers.contains_key("Authorization"));
 }
 
@@ -74,10 +74,7 @@ async fn direct_token() {
     config.sections.resource_sdk_settings.azure_ad_token = Some(SecretString::from("env"));
     let server = state_for(&config);
     let headers = super::headers(&server, None, None, &Extra::new()).unwrap();
-    assert_eq!(
-        headers.get("Authorization").unwrap().expose_secret(),
-        "Bearer env"
-    );
+    assert_eq!(headers["Authorization"].expose_secret(), "Bearer env");
 }
 
 #[tokio::test]
@@ -121,10 +118,7 @@ fn sovereign_authority_and_proxy() {
         original.get("AZURE_AUTHORITY_HOST")
     );
     assert_eq!(env.get("HTTPS_PROXY"), original.get("HTTPS_PROXY"));
-    assert_eq!(env.get("AZURE_CLIENT_ID").unwrap(), "deployment");
-    assert_eq!(
-        env.get("AZURE_CREDENTIAL").unwrap(),
-        "DefaultAzureCredential"
-    );
-    assert_eq!(original.get("AZURE_CLIENT_ID").unwrap(), "ambient");
+    assert_eq!(env["AZURE_CLIENT_ID"], "deployment");
+    assert_eq!(env["AZURE_CREDENTIAL"], "DefaultAzureCredential");
+    assert_eq!(original["AZURE_CLIENT_ID"], "ambient");
 }
