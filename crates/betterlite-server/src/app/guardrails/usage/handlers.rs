@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{MatchedPath, Path, Query, State};
 use axum::response::{IntoResponse, Response};
+use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{DbError as DatabaseFault, ErrorType};
 use betterlite_db::postgres_store::errors::{DbError, backend};
@@ -73,6 +74,7 @@ impl UsageError {
         if let Some(status) = self.http_status() {
             return (status, Json(DetailBody { detail })).into_response();
         }
+        let settings = &state.server.config.sections.error_body_call_id;
         let request = ErrorRequest {
             method: &parts.method,
             path: parts.uri.path(),
@@ -81,12 +83,7 @@ impl UsageError {
             span_logger: None,
             otel_v2: false,
             notices: state.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: state
-                .server
-                .config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
+            include_call_id_in_error_body: settings.include_call_id_in_error_body,
         };
         let error = if let Self::Query(driver) = self {
             Self::Database(backend(driver))
@@ -106,12 +103,28 @@ impl UsageError {
     }
 
     fn outage(&self) -> Option<DatabaseFault> {
-        let Self::Database(source) = self else {
+        let Self::Database(error) = self else {
             return None;
         };
-        is_native_transport_error(source).then(|| DatabaseFault {
-            error_type: ErrorType::Connect,
-            message: source.to_string(),
+        let (error_type, message) = if is_native_transport_error(error) {
+            (ErrorType::Connect, error.to_string())
+        } else {
+            let (DbError::SqlState { source, .. }
+            | DbError::Backend { source }
+            | DbError::UniqueViolation { source, .. }) = error
+            else {
+                return None;
+            };
+            let text = source.driver.as_db_error()?.message();
+            if !text.to_ascii_lowercase().contains(STALE_PLAN_MARKER) {
+                return None;
+            }
+            // Only the marker is needed for the shared classifier. Keep driver details private.
+            (ErrorType::RawQuery, STALE_PLAN_MARKER.to_owned())
+        };
+        Some(DatabaseFault {
+            error_type,
+            message,
             code: None,
             meta_code: None,
             traceback_modules: Vec::new(),

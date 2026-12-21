@@ -482,32 +482,67 @@ async fn postgres_units_column_error() {
     fixture.close_async().await.unwrap();
 }
 
+const DB_OUTAGE: &str = r#""type":"no_db_connection","param":"None","code":"503""#;
+const DETAIL_FAILURE: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+
 #[tokio::test]
 async fn postgres_detail_errors() {
     let (fixture, pool, app) = database(r#"DROP TABLE "LiteLLM_DailyGuardrailMetrics""#).await;
     let path = format!("/guardrails/usage/detail/fixed{WINDOW}");
     let failure = get(&app, &path, StatusCode::INTERNAL_SERVER_ERROR).await;
-    assert_eq!(
-        failure,
-        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
-    );
-    let sql = r#"
+    assert_eq!(failure, DETAIL_FAILURE);
+    pool.close();
+    let disconnected = get(&app, &path, StatusCode::SERVICE_UNAVAILABLE).await;
+    assert!(disconnected.contains(DB_OUTAGE));
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::connection(
+    "08006",
+    "connection failure",
+    StatusCode::SERVICE_UNAVAILABLE,
+    DB_OUTAGE
+)]
+#[case::stale_plan(
+    "0A000",
+    "Postgres: Cached Plan Must Not Change Result Type",
+    StatusCode::SERVICE_UNAVAILABLE,
+    DB_OUTAGE
+)]
+#[case::other_feature(
+    "0A000",
+    "unsupported operation",
+    StatusCode::INTERNAL_SERVER_ERROR,
+    DETAIL_FAILURE
+)]
+#[tokio::test]
+async fn postgres_detail_query_error(
+    #[case] code: &str,
+    #[case] message: &str,
+    #[case] status: StatusCode,
+    #[case] expected: &str,
+) {
+    let sql = format!(
+        r#"
+        DROP TABLE "LiteLLM_DailyGuardrailMetrics";
         CREATE FUNCTION read_requests() RETURNS bigint AS $$
         BEGIN
-            RAISE EXCEPTION 'connection failure' USING ERRCODE = '08006';
+            RAISE EXCEPTION '{message}' USING ERRCODE = '{code}';
         END;
         $$ LANGUAGE plpgsql;
         CREATE VIEW "LiteLLM_DailyGuardrailMetrics" AS
         SELECT 'fixed'::text AS guardrail_id, '2026-03-08'::text AS date,
                read_requests() AS requests_evaluated, 0::bigint AS passed_count,
                0::bigint AS blocked_count, 0::bigint AS flagged_count;
-    "#;
-    pool.get().await.unwrap().batch_execute(sql).await.unwrap();
-    let outage = get(&app, &path, StatusCode::SERVICE_UNAVAILABLE).await;
-    assert!(outage.contains(r#""type":"no_db_connection","param":"None","code":"503""#));
+    "#
+    );
+    let (fixture, pool, app) = database(&sql).await;
+    let path = format!("/guardrails/usage/detail/fixed{WINDOW}");
+    let body = get(&app, &path, status).await;
+    assert!(body.contains(expected), "{body}");
     pool.close();
-    let disconnected = get(&app, &path, StatusCode::SERVICE_UNAVAILABLE).await;
-    assert_eq!(disconnected, outage);
     fixture.close_async().await.unwrap();
 }
 
