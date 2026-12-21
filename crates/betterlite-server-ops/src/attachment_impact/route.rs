@@ -5,8 +5,8 @@ use axum::{
     response::{IntoResponse as _, Response},
     routing::post,
 };
+use betterlite_error::envelope::DetailBody;
 use http::StatusCode;
-use serde::Serialize;
 
 use super::{estimate::AttachmentImpact, request::decode_impact_request};
 
@@ -14,11 +14,6 @@ pub fn routes(service: Option<AttachmentImpact>) -> Router {
     Router::new()
         .route("/policies/attachments/estimate-impact", post(estimate))
         .with_state(service)
-}
-
-#[derive(Serialize)]
-struct Failure {
-    detail: String,
 }
 
 async fn estimate(State(service): State<Option<AttachmentImpact>>, body: Bytes) -> Response {
@@ -37,5 +32,9 @@ async fn estimate(State(service): State<Option<AttachmentImpact>>, body: Bytes) 
     } else {
         "Database not connected".to_owned()
     };
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(Failure { detail })).into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(DetailBody { detail }),
+    )
+        .into_response()
 }
