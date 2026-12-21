@@ -1,0 +1,34 @@
+name: petals-http
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: remote
+      litellm_params: {model: petals/test-model, api_base: "{{upstream}}/petals"}
+      model_info: {id: remote-petals}
+env: {}
+request:
+  method: POST
+  path: /chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: petals-deltas}
+  body:
+    model: remote
+    messages: [{role: user, content: Add 1 + 1}]
+    max_tokens: 7
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    # The proxy splits a buffered answer every 30 characters.
+    body: {outputs: A remote reply longer than thirty characters.}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: &id Each proxy assigns stream IDs.}
+    - {pointer: /0/created, why: &time Each proxy timestamps its chunks.}
+    - {pointer: /1/id, why: *id}
+    - {pointer: /1/created, why: *time}
+    - {pointer: /2/id, why: *id}
+    - {pointer: /2/created, why: *time}
