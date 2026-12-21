@@ -8,6 +8,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::ui_settings_routes::decode::{PatchBodyError, ValidationIssue};
 use serde::Serialize;
 use thiserror::Error;
@@ -33,10 +34,7 @@ pub enum SearchError {
     #[error("invalid stored search settings: {0}")]
     Stored(#[source] Box<Self>),
 }
-#[derive(Serialize)]
-struct Detail<T> {
-    detail: T,
-}
+
 #[derive(Serialize)]
 struct ErrorDetail {
     error: &'static str,
@@ -47,15 +45,17 @@ impl IntoResponse for SearchError {
             Self::Shared(error) => error.into_response(),
             Self::Forbidden(kind) => (
                 StatusCode::FORBIDDEN,
-                Json(Detail {
+                Json(DetailBody {
                     detail: kind.forbidden(),
                 }),
             )
                 .into_response(),
             Self::MissingDatabase(kind) => missing_database(kind),
-            Self::Validation(detail) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
-            }
+            Self::Validation(detail) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(DetailBody { detail }),
+            )
+                .into_response(),
             Self::Body(error) => invalid_body(&error),
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
             Self::Json(_) | Self::Schema(_) | Self::Stored(_) => {
@@ -71,12 +71,12 @@ fn missing_database(kind: SearchKind) -> Response {
     match kind {
         SearchKind::ToolSearch => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(Detail { detail: message }),
+            Json(DetailBody { detail: message }),
         )
             .into_response(),
         SearchKind::Semantic | SearchKind::WebSearch => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(Detail {
+            Json(DetailBody {
                 detail: ErrorDetail { error: message },
             }),
         )
@@ -92,7 +92,7 @@ fn invalid_body(error: &PatchBodyError) -> Response {
     }
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(Detail {
+        Json(DetailBody {
             detail: vec![issue],
         }),
     )

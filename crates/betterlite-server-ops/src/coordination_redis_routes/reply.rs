@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::coordination_redis_routes::settings::{CoordinationSettings, SettingsDecodeError};
@@ -43,21 +44,6 @@ struct ErrorDetail<'text> {
 }
 
 #[derive(Serialize)]
-struct ObjectDetail<'text> {
-    detail: ErrorDetail<'text>,
-}
-
-#[derive(Serialize)]
-struct TextDetail {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
-#[derive(Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
     kind: &'static str,
@@ -95,7 +81,7 @@ pub fn decode_settings(
 pub fn object_detail(status: StatusCode, message: &str) -> Response {
     (
         status,
-        Json(ObjectDetail {
+        Json(DetailBody {
             detail: ErrorDetail { error: message },
         }),
     )
@@ -106,7 +92,7 @@ pub fn object_detail(status: StatusCode, message: &str) -> Response {
 pub fn text_failure(message: &str) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(TextDetail {
+        Json(DetailBody {
             detail: message.to_owned(),
         }),
     )
@@ -115,7 +101,7 @@ pub fn text_failure(message: &str) -> Response {
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![self.issue()],
         };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
