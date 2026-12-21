@@ -1,0 +1,30 @@
+name: guardrails-admin-list-config-environment
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: os.environ/GUARDRAIL_NAME
+      guardrail_id: os.environ/GUARDRAIL_ID
+      litellm_params:
+        guardrail: tool_policy
+        mode: pre_call
+        api_key: os.environ/GUARDRAIL_API_KEY
+        additional_provider_specific_params: {region: os.environ/GUARDRAIL_REGION}
+      guardrail_info:
+        labels: [os.environ/GUARDRAIL_REGION, {region: os.environ/GUARDRAIL_REGION}]
+env:
+  ORACLE_CASE_GROUP: guardrails-admin-environment
+  GUARDRAIL_NAME: tool-check
+  GUARDRAIL_ID: tools-2
+  GUARDRAIL_API_KEY: sample-credential
+  GUARDRAIL_REGION: west
+upstream: []
+request:
+  method: GET
+  path: /guardrails/list
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

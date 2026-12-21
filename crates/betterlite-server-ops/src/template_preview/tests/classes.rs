@@ -34,6 +34,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
+        decisions::DecisionsSlot,
         ports::{ClassPorts, VertexCredentials, load_stream_parts},
         router_kinds::completion::CompletionSlot,
     },
@@ -153,6 +154,7 @@ fn ports() -> ClassPorts {
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
         completion: CompletionSlot::new(),
+        decisions: Arc::new(DecisionsSlot::new()),
     }
 }
 
