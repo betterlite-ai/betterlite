@@ -40,8 +40,6 @@ impl ApplyVendor for OvalixHook {
         input_type: GuardrailInputType,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move {
-            let had_texts = inputs.texts.is_some();
-            let had_messages = inputs.structured_messages.is_some();
             let guard_inputs: Inputs = convert(&inputs)?;
             let request_data: RequestData = convert(&*data)?;
             let ovalix_type = match input_type {
@@ -54,7 +52,7 @@ impl ApplyVendor for OvalixHook {
                 .await
                 .map_err(ovalix_failure)?;
             let restored: GuardrailApiInputs = convert(&returned)?;
-            Ok(restore_inputs(restored, had_texts, had_messages))
+            Ok(restore_inputs(restored, &inputs))
         })
     }
 }

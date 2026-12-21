@@ -101,13 +101,11 @@ pub(super) fn timeout_param(
     let parsed = serde_json::to_value(raw)
         .ok()
         .and_then(|encoded| serde_json::from_value::<Option<f64>>(encoded).ok());
-    match parsed {
-        Some(seconds) => duration_from_seconds(seconds, field),
-        None => Err(ScanVendorError::InvalidParam {
-            field,
-            detail: serde_json::to_string(raw).unwrap_or_default(),
-        }),
-    }
+    let seconds = parsed.ok_or_else(|| ScanVendorError::InvalidParam {
+        field,
+        detail: serde_json::to_string(raw).unwrap_or_default(),
+    })?;
+    duration_from_seconds(seconds, field)
 }
 pub(super) fn duration_from_seconds(
     seconds: Option<f64>,
@@ -156,13 +154,12 @@ where
 }
 pub(super) fn restore_inputs(
     mut restored: GuardrailApiInputs,
-    had_texts: bool,
-    had_messages: bool,
+    original: &GuardrailApiInputs,
 ) -> GuardrailApiInputs {
-    if !had_texts && restored.texts.as_ref().is_some_and(Vec::is_empty) {
+    if original.texts.is_none() && restored.texts.as_ref().is_some_and(Vec::is_empty) {
         restored.texts = None;
     }
-    if !had_messages
+    if original.structured_messages.is_none()
         && restored
             .structured_messages
             .as_ref()

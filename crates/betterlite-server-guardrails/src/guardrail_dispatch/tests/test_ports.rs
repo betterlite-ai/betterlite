@@ -133,7 +133,6 @@ pub(in crate::guardrail_dispatch) fn clock() -> Arc<dyn InvocationClock> {
 
 pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
     let (client, aws) = outbound();
-    let clock = clock();
     ClassPortInputs {
         client,
         tls: TlsPolicy {
@@ -151,7 +150,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         }),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
-        clock: Arc::clone(&clock),
+        clock: clock(),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
         tool_cache: tool_cache(),

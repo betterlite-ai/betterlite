@@ -52,7 +52,7 @@ fn rubrik_failure(exception: ModifyResponseException) -> GuardrailFailure {
         original_response: None,
     }))
 }
-fn moderation_type(input_type: GuardrailInputType) -> ModerationInputType {
+const fn moderation_type(input_type: GuardrailInputType) -> ModerationInputType {
     match input_type {
         GuardrailInputType::Request => ModerationInputType::Request,
         GuardrailInputType::Response => ModerationInputType::Response,

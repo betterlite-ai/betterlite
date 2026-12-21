@@ -65,75 +65,66 @@ fn api_inputs(
     }
 }
 
-const fn hook_expectations(
-    apply: bool,
-    pre_call: bool,
-    post_call: bool,
-    streaming_chunk: bool,
-) -> (bool, bool, bool, bool) {
-    (apply, pre_call, post_call, streaming_chunk)
-}
-
 #[rstest::rstest]
 #[case::alice(
     wire::ALICE,
     "AliceGuardrail",
     "pre_call",
-    hook_expectations(true, false, false, false)
+    (true, false, false, false)
 )]
 #[case::onyx(
     wire::ONYX,
     "OnyxGuardrail",
     "pre_call",
-    hook_expectations(true, false, false, false)
+    (true, false, false, false)
 )]
 #[case::openai_moderation(
     wire::OPENAI_MODERATION,
     "OpenAIModerationGuardrail",
     "pre_call",
-    hook_expectations(true, false, false, false)
+    (true, false, false, false)
 )]
 #[case::noma_v2(
     wire::NOMA_V2,
     "NomaV2Guardrail",
     "pre_call",
-    hook_expectations(true, false, false, false)
+    (true, false, false, false)
 )]
 #[case::ovalix(
     wire::OVALIX,
     "OvalixGuardrail",
     "pre_call",
-    hook_expectations(true, false, false, false)
+    (true, false, false, false)
 )]
 #[case::mcp_jwt_signer(
     wire::MCP_JWT_SIGNER,
     "MCPJWTSigner",
     "pre_mcp_call",
-    hook_expectations(false, true, false, false)
+    (false, true, false, false)
 )]
 #[case::rubrik(
     wire::RUBRIK,
     "RubrikLogger",
     "pre_call",
-    hook_expectations(true, false, false, false)
+    (true, false, false, false)
 )]
 #[case::azure_prompt_shield(
     wire::AZURE_PROMPT_SHIELD,
     "AzureContentSafetyPromptShieldGuardrail",
     "pre_call",
-    hook_expectations(true, true, false, false)
+    (true, true, false, false)
 )]
 #[case::azure_text_moderations(
     wire::AZURE_TEXT_MODERATIONS,
     "AzureContentSafetyTextModerationGuardrail",
     "pre_call",
-    hook_expectations(true, true, true, true)
+    (true, true, true, true)
 )]
 #[case::agent_365(
     wire::AGENT_365,
     "Agent365Guardrail",
     "pre_mcp_call",
-    hook_expectations(false, true, false, false)
+    (false, true, false, false)
 )]
 #[tokio::test]
 async fn scan_held_vendor_kinds_build_with_litellm_classes_and_overrides(
@@ -185,7 +176,7 @@ async fn scan_mcp_jwt_signer_writes_its_bearer_header_back_to_hook_data() {
         .await
         .unwrap();
 
-    let GuardrailValue::Object(headers) = data.get("extra_headers").unwrap() else {
+    let GuardrailValue::Object(headers) = &data["extra_headers"] else {
         panic!("signer did not keep its extra headers");
     };
     let Some(GuardrailValue::Text(authorization)) = headers.get("Authorization") else {
@@ -283,7 +274,10 @@ fn scan_shared_helpers_preserve_values_and_tagged_modes() {
     assert_eq!(super::object_text(&data, "wrong"), None);
     let restored_data: Object = super::convert(&data).unwrap();
     assert_eq!(restored_data, data);
+}
 
+#[test]
+fn scan_shared_helpers_preserve_tagged_modes_and_empty_input_shapes() {
     assert_eq!(
         super::mode_names(&LitellmParamsMode::One("pre_call".to_owned())),
         ["pre_call"]
@@ -313,15 +307,13 @@ fn scan_shared_helpers_preserve_values_and_tagged_modes() {
 
     let restored = super::restore_inputs(
         api_inputs(Some(Vec::new()), Some(Vec::new()), None),
-        false,
-        false,
+        &api_inputs(None, None, None),
     );
     assert_eq!(restored.texts, None);
     assert_eq!(restored.structured_messages, None);
     let kept = super::restore_inputs(
         api_inputs(Some(Vec::new()), Some(Vec::new()), None),
-        true,
-        true,
+        &api_inputs(Some(Vec::new()), Some(Vec::new()), None),
     );
     assert_eq!(kept.texts, Some(Vec::new()));
     assert_eq!(kept.structured_messages, Some(Vec::new()));

@@ -36,8 +36,6 @@ impl ApplyVendor for ModerationHook {
         _input_type: GuardrailInputType,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move {
-            let had_texts = inputs.texts.is_some();
-            let had_messages = inputs.structured_messages.is_some();
             let guard_inputs: ModerationInputs = convert(&inputs)?;
             let mut request_data: ModerationRequestData = convert(&*data)?;
             let outcome = self
@@ -48,7 +46,7 @@ impl ApplyVendor for ModerationHook {
             *data = updated;
             let returned = outcome.map_err(|error| moderation_failure(&error))?;
             let restored: GuardrailApiInputs = convert(&returned)?;
-            Ok(restore_inputs(restored, had_texts, had_messages))
+            Ok(restore_inputs(restored, &inputs))
         })
     }
 }

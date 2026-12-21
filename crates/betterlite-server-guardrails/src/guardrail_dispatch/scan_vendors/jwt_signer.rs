@@ -4,11 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::mcp_guardrail_translation::mapping_registration::McpCallType;
 use betterlite_guardrails::mcp_jwt_signer::JwtSigner;
 use betterlite_guardrails::mcp_jwt_signer::sign_request::{
@@ -19,7 +17,6 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::super::live::LiveGuardrail;
-use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::{PRE_CALL_ONLY, object_text};
 use crate::guardrails::callback_caps::traits::HookOverrides;
@@ -136,12 +133,8 @@ impl VendorHook for JwtSignerHook {
     }
 }
 
-pub(in crate::guardrail_dispatch) fn build(
-    _ports: &ClassPorts,
-    signer: &Arc<JwtSigner>,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    Ok(LiveGuardrail::Vendor(Box::new(JwtSignerHook {
+pub(in crate::guardrail_dispatch) fn build(signer: &Arc<JwtSigner>) -> LiveGuardrail {
+    LiveGuardrail::Vendor(Box::new(JwtSignerHook {
         signer: Arc::clone(signer),
-    })))
+    }))
 }

@@ -38,7 +38,7 @@ const OPTIONAL_KEYS: [&str; 6] = [
     "outputType",
 ];
 enum AzureHook {
-    PromptShield(AzurePromptShieldGuardrail),
+    PromptShield(Box<AzurePromptShieldGuardrail>),
     TextModeration(AzureTextModerationGuardrail),
 }
 impl AzureHook {
@@ -59,14 +59,11 @@ impl AzureHook {
                     PreCallReturn::None => Ok(PreCallOutcome::Unchanged),
                 }
             }
-            Self::TextModeration(guard) => match guard
+            Self::TextModeration(guard) => Ok(guard
                 .async_pre_call_hook(data, call_type)
                 .await
                 .map_err(text_moderation_failure)?
-            {
-                Some(updated) => Ok(PreCallOutcome::Data(updated)),
-                None => Ok(PreCallOutcome::Unchanged),
-            },
+                .map_or(PreCallOutcome::Unchanged, PreCallOutcome::Data)),
         }
     }
 }
@@ -200,10 +197,10 @@ pub(in crate::guardrail_dispatch) fn build(
                 strict_modes: ports.strict_modes,
                 async_handler: ports.client.client.clone(),
             };
-            AzureHook::PromptShield(
+            AzureHook::PromptShield(Box::new(
                 AzurePromptShieldGuardrail::new(params, &*ports.secrets)
                     .map_err(ScanVendorError::from)?,
-            )
+            ))
         }
         AzureArgs::TextModerations(common) => {
             let params = AzureTextModerationParams {

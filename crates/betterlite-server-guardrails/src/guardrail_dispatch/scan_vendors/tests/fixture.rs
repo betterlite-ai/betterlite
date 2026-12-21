@@ -48,7 +48,7 @@ pub(super) async fn serve(status: u16, reply: &str) -> Fixture {
                     .get("authorization")
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_owned),
-                body: String::from_utf8_lossy(&body).into_owned(),
+                body: String::from_utf8(body.to_vec()).unwrap(),
             });
             (code, [("content-type", "application/json")], text)
         }
