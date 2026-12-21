@@ -75,5 +75,4 @@ impl ToolCallStore {
     }
 }
 
-#[cfg(test)]
 mod tests;

@@ -94,7 +94,7 @@ async fn without_project_io_descriptors_the_stash_is_claimed_and_nothing_is_rese
     let mut body = data(CHAT);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -110,7 +110,7 @@ async fn a_call_id_that_is_not_text_leaves_the_claimed_stash_unowned() {
     let mut body = data(r#"{"messages":[],"litellm_call_id":7}"#);
 
     fixture
-        .admit(&request(&fixture, &[], &[], 0), &mut body)
+        .admit(&request(&[], &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -124,7 +124,7 @@ async fn an_itpm_reservation_stores_its_tokens_scopes_windows_and_response() {
     let mut body = data(CHAT);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -177,7 +177,7 @@ async fn the_smallest_otpm_limit_sets_the_output_estimate_and_the_written_cap() 
     let mut body = data(CHAT);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -210,7 +210,7 @@ async fn an_explicit_output_cap_is_reserved_as_given_and_left_in_place() {
     let mut body = data(text);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -233,7 +233,7 @@ async fn an_explicit_zero_output_cap_reserves_no_output_and_keeps_earlier_otpm_f
     let mut body = data(r#"{"messages":[{"role":"user","content":"hello"}],"max_tokens":0}"#);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -252,7 +252,7 @@ async fn an_otpm_only_reservation_keeps_earlier_itpm_fields() {
     let mut body = data(CHAT);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -270,7 +270,7 @@ async fn empty_estimates_reserve_one_token_in_each_bucket() {
     let mut body = data(r#"{"messages":[]}"#);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -315,10 +315,7 @@ async fn an_over_limit_reservation_refunds_the_tpm_reservation_and_releases_the_
     let mut body = data(CHAT);
 
     let result = fixture
-        .admit(
-            &request(&fixture, &descriptors, &tpm_scopes, 200),
-            &mut body,
-        )
+        .admit(&request(&descriptors, &tpm_scopes, 200), &mut body)
         .await;
 
     assert_eq!(
@@ -363,7 +360,7 @@ async fn an_over_limit_reservation_without_a_tpm_reservation_refunds_nothing() {
     let mut body = data(CHAT);
 
     let result = fixture
-        .admit(&request(&fixture, &descriptors, &tpm_scopes, 0), &mut body)
+        .admit(&request(&descriptors, &tpm_scopes, 0), &mut body)
         .await;
 
     assert!(
@@ -409,7 +406,7 @@ async fn io_statuses_extend_the_stored_rate_limit_response() {
     let mut body = data(CHAT);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 
@@ -432,7 +429,7 @@ async fn a_reservation_logs_the_reserved_amounts_and_the_model() {
     let mut body = data(CHAT);
 
     fixture
-        .admit(&request(&fixture, &descriptors, &[], 0), &mut body)
+        .admit(&request(&descriptors, &[], 0), &mut body)
         .await
         .unwrap();
 

@@ -234,7 +234,6 @@ pub(crate) struct Fixture {
     adjustments: TokenAdjustments,
     gauges: ConcurrencyGauges,
     clock: Arc<Clock>,
-    pub(crate) auth: UserAPIKeyAuth,
 }
 
 fn adjustments_over(recorder: &Arc<Recorder>) -> TokenAdjustments {
@@ -290,8 +289,6 @@ impl Fixture {
             },
             slot: RequestStashSlot::default(),
             clock,
-            auth: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
-                .expect("the admission auth builds"),
         }
     }
 
@@ -315,9 +312,20 @@ impl Fixture {
 
     pub(crate) async fn admit(
         &self,
-        request: &ProjectIoRequest<'_>,
+        request: &AdmissionRequest<'_>,
         data: &mut RequestData,
     ) -> Result<(), ProjectAdmissionError> {
+        let project_request = ProjectIoRequest {
+            descriptors: request.descriptors,
+            requested_model: Some("gpt-4"),
+            call_type: Some("acompletion"),
+            endpoint: CapEndpoint::Generic,
+            tpm_reservation: TpmReservation {
+                scopes: request.tpm_scopes,
+                amount: request.tpm_amount,
+            },
+            auth: &request.auth,
+        };
         let descriptors = ModelDescriptorBuilder {
             window_size: 60,
             resolver: Box::new(NoGroups),
@@ -348,7 +356,7 @@ impl Fixture {
             },
         };
         admission
-            .reserve_project_io_tokens(request, data, &self.slot)
+            .reserve_project_io_tokens(&project_request, data, &self.slot)
             .await
     }
 }
@@ -362,22 +370,24 @@ pub(crate) struct StashSnapshot {
     pub(crate) slot_held: bool,
 }
 
-pub(crate) fn request<'request>(
-    fixture: &'request Fixture,
+pub(crate) struct AdmissionRequest<'request> {
     descriptors: &'request [RateLimitDescriptor],
     tpm_scopes: &'request [(String, String)],
     tpm_amount: i64,
-) -> ProjectIoRequest<'request> {
-    ProjectIoRequest {
+    auth: UserAPIKeyAuth,
+}
+
+pub(crate) fn request<'request>(
+    descriptors: &'request [RateLimitDescriptor],
+    tpm_scopes: &'request [(String, String)],
+    tpm_amount: i64,
+) -> AdmissionRequest<'request> {
+    AdmissionRequest {
         descriptors,
-        requested_model: Some("gpt-4"),
-        call_type: Some("acompletion"),
-        endpoint: CapEndpoint::Generic,
-        tpm_reservation: TpmReservation {
-            scopes: tpm_scopes,
-            amount: tpm_amount,
-        },
-        auth: &fixture.auth,
+        tpm_scopes,
+        tpm_amount,
+        auth: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+            .expect("the admission auth builds"),
     }
 }
 

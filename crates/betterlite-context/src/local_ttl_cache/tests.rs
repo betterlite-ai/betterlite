@@ -609,21 +609,15 @@ fn scoped_root_never_reads_scoped_entries() {
     assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 2);
 }
 
-#[test]
-fn scoped_views_share_one_capacity() {
-    let root = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
-    let alpha = root.scoped(identity("key", "alpha"));
-    let beta = root.scoped(identity("key", "beta"));
+fn fill_scoped_calls(alpha: &DualLocalCache, beta: &DualLocalCache) {
     for index in 0_i64..100_i64 {
         let key = format!("call_{index}");
         alpha.set(&key, CacheValue::Integer(index), Ttl::Absent);
         beta.set(&key, CacheValue::Integer(index), Ttl::Absent);
     }
-    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 200);
-    assert_eq!(alpha.get("call_0"), Some(CacheValue::Integer(0)));
-    assert_eq!(beta.get("call_0"), Some(CacheValue::Integer(0)));
-    alpha.set("call_over", CacheValue::Integer(100), Ttl::Absent);
-    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 200);
+}
+
+fn count_visible_scoped_calls(alpha: &DualLocalCache, beta: &DualLocalCache) -> usize {
     let mut visible = 0_usize;
     for index in 0_i64..100_i64 {
         let key = format!("call_{index}");
@@ -631,5 +625,19 @@ fn scoped_views_share_one_capacity() {
         visible += usize::from(beta.get(&key).is_some());
     }
     visible += usize::from(alpha.get("call_over").is_some());
-    assert_eq!(visible, 200);
+    visible
+}
+
+#[test]
+fn scoped_views_share_one_capacity() {
+    let root = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let alpha = root.scoped(identity("key", "alpha"));
+    let beta = root.scoped(identity("key", "beta"));
+    fill_scoped_calls(&alpha, &beta);
+    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 200);
+    assert_eq!(alpha.get("call_0"), Some(CacheValue::Integer(0)));
+    assert_eq!(beta.get("call_0"), Some(CacheValue::Integer(0)));
+    alpha.set("call_over", CacheValue::Integer(100), Ttl::Absent);
+    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 200);
+    assert_eq!(count_visible_scoped_calls(&alpha, &beta), 200);
 }
