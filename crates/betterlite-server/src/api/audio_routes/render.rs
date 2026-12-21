@@ -5,6 +5,7 @@ use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::request_form::file_size::UploadErrorFacts;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -133,8 +134,4 @@ struct ErrorBody {
 #[derive(Serialize)]
 struct ErrorEnvelope {
     error: ErrorBody,
-}
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }

@@ -102,6 +102,7 @@ fn seed_choice(choice: &Choice) -> ChatChoice {
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
         finish_reason: Some(mapped.reason.as_str().to_owned()),

@@ -98,7 +98,7 @@ dod:
     proof: [config-corpus]
 checks:
   optional: [mutants]
-  mutants_tests: 'test(/^sections::static_eligibility::/) | test(/^static_eligibility::/) | test(/^completion_ports::/)'
+  mutants_tests: 'test(/^sections::static_eligibility::/) | test(/^static_eligibility::/) | test(/^completion_ports::/) | (test(/::router_core_behaviors(::|$)/) - test(/replays_the_.*_corpus/))'
   commands:
     - id: config-tests
       why: the region_name claim or its type check is missing

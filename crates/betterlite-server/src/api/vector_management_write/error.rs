@@ -1,9 +1,9 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::private_json::error::PrivateJsonError;
 use betterlite_models::decisions::Json as DecisionJson;
-use serde::Serialize;
 use thiserror::Error;
 
 use super::cache::CacheError;
@@ -39,11 +39,6 @@ pub enum ManagementWriteError {
     Cache(#[from] CacheError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DecisionJson,
 }
 
 impl ManagementWriteError {

@@ -38,11 +38,14 @@ use crate::key_create::error::KeyCreateError;
 use crate::key_limit_policy::checks::{check_project_key_limits, check_team_key_limits};
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::key_limit_policy::request::KeyLimitRequest;
+use crate::routes::key_update::hooks::LoadedHooks;
 use crate::state::ServerState;
 
 // The production collaborators behind both generate routes: the writer pool, the key's auth, and the team, limit and creation paths.
 pub(super) struct ProductionEffects<'route> {
     pub(super) state: &'route ServerState,
+    pub(super) server: &'route Arc<ServerState>,
+    pub(super) hooks: &'route LoadedHooks,
     pub(super) database: Option<&'route PostgresStore>,
     pub(super) auth: &'route UserAPIKeyAuth,
     pub(super) principal: &'route Principal,
@@ -54,12 +57,15 @@ pub(super) struct ProductionEffects<'route> {
 impl<'route> ProductionEffects<'route> {
     pub(super) fn new(
         route: &'route KeyManagementState,
+        hooks: &'route LoadedHooks,
         auth: &'route UserAPIKeyAuth,
         principal: &'route Principal,
         tasks: &'route TaskTracker,
     ) -> Self {
         Self {
             state: &*route.server,
+            server: &route.server,
+            hooks,
             database: route.database.as_deref(),
             auth,
             principal,
