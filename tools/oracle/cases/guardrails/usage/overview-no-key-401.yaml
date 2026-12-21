@@ -1,0 +1,15 @@
+name: guardrails-usage-overview-no-key-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/usage/overview
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

@@ -1,0 +1,15 @@
+name: guardrails-usage-logs-page-size-101-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/usage/logs?page_size=101
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
