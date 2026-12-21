@@ -10,7 +10,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, Uri};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mode, ModeTarget};
-use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::generic_guardrail_contracts::{GuardrailInputType, GuardrailMessage};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
@@ -40,6 +40,22 @@ impl super::ApplyVendor for EchoApply {
             data.insert("called".to_owned(), GuardrailValue::Boolean(true));
             Ok(inputs)
         })
+    }
+}
+
+fn api_inputs(
+    texts: Option<Vec<String>>,
+    structured_messages: Option<Vec<GuardrailMessage>>,
+    model: Option<String>,
+) -> GuardrailApiInputs {
+    GuardrailApiInputs {
+        texts,
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages,
+        model,
+        stream_holdback_chars: None,
     }
 }
 
@@ -349,28 +365,15 @@ fn scan_shared_helpers_preserve_values_and_tagged_modes() {
         ["pre_call", "post_call", "during_call", "fallback"]
     );
 
-    let original = betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs {
-        texts: None,
-        structured_messages: None,
-        ..Default::default()
-    };
     let restored = super::restore_inputs(
-        betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs {
-            texts: Some(Vec::new()),
-            structured_messages: Some(Vec::new()),
-            ..Default::default()
-        },
-        original.texts.is_some(),
-        original.structured_messages.is_some(),
+        api_inputs(Some(Vec::new()), Some(Vec::new()), None),
+        false,
+        false,
     );
     assert_eq!(restored.texts, None);
     assert_eq!(restored.structured_messages, None);
     let restored = super::restore_inputs(
-        betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs {
-            texts: Some(Vec::new()),
-            structured_messages: Some(Vec::new()),
-            ..Default::default()
-        },
+        api_inputs(Some(Vec::new()), Some(Vec::new()), None),
         true,
         true,
     );
@@ -405,10 +408,7 @@ async fn scan_vendor_apply_wrapper_forwards_and_uses_apply_only_overrides() {
     assert!(!overrides.post_call.success);
     assert!(!overrides.streaming.chunk);
 
-    let inputs = GuardrailApiInputs {
-        texts: Some(vec!["preserve me".to_owned()]),
-        ..Default::default()
-    };
+    let inputs = api_inputs(Some(vec!["preserve me".to_owned()]), None, None);
     let mut data = Object::default();
     let returned = hook
         .apply_guardrail(inputs.clone(), &mut data, GuardrailInputType::Request, None)
@@ -459,37 +459,34 @@ async fn scan_onyx_apply_returns_inputs_through_the_live_vendor_hook() {
     server.shutdown().await;
 }
 
+#[rstest::rstest]
+#[case::ovalix(wire::OVALIX)]
+#[case::rubrik(wire::RUBRIK)]
 #[tokio::test]
-async fn scan_ovalix_and_rubrik_apply_preserve_empty_input_shapes() {
-    for kind in [wire::OVALIX, wire::RUBRIK] {
-        let (held, store) = runtime(ports());
-        let params = format!(
-            r#"{{"guardrail":"{kind}","mode":"pre_call","tracker_api_base":"http://127.0.0.1:1","tracker_api_key":"tracker-key","application_id":"scan-app","api_key":"rubrik-key","api_base":"http://127.0.0.1:1","name":"scan-rubrik"}}"#
-        );
-        let id = format!("scan-{kind}");
-        install(&held, &id, &params).await;
-        let classes = GuardrailClasses::new(held, store);
-        let live = classes.live(&id).await.unwrap();
-        let LiveGuardrail::Vendor(hook) = live.as_ref() else {
-            panic!("{kind} did not build as a vendor hook");
-        };
-        let inputs = GuardrailApiInputs {
-            texts: Some(Vec::new()),
-            model: Some("gpt-4o".to_owned()),
-            ..Default::default()
-        };
-        let returned = hook
-            .apply_guardrail(
-                inputs.clone(),
-                &mut Object::default(),
-                GuardrailInputType::Request,
-                None,
-            )
-            .await
-            .unwrap();
+async fn scan_ovalix_and_rubrik_apply_preserve_empty_input_shapes(#[case] kind: &str) {
+    let (held, store) = runtime(ports());
+    let params = format!(
+        r#"{{"guardrail":"{kind}","mode":"pre_call","tracker_api_base":"http://127.0.0.1:1","tracker_api_key":"tracker-key","application_id":"scan-app","api_key":"rubrik-key","api_base":"http://127.0.0.1:1","name":"scan-rubrik"}}"#
+    );
+    let id = format!("scan-{kind}");
+    install(&held, &id, &params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live(&id).await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("{kind} did not build as a vendor hook");
+    };
+    let inputs = api_inputs(Some(Vec::new()), None, Some("gpt-4o".to_owned()));
+    let returned = hook
+        .apply_guardrail(
+            inputs.clone(),
+            &mut Object::default(),
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap();
 
-        assert_eq!(returned, inputs, "{kind}");
-    }
+    assert_eq!(returned, inputs, "{kind}");
 }
 
 #[tokio::test]
@@ -505,10 +502,7 @@ async fn scan_azure_apply_and_post_call_forward_no_text_inputs() {
     let LiveGuardrail::Vendor(hook) = live.as_ref() else {
         panic!("Azure text moderation did not build as a vendor hook");
     };
-    let inputs = GuardrailApiInputs {
-        model: Some("gpt-4o".to_owned()),
-        ..Default::default()
-    };
+    let inputs = api_inputs(None, None, Some("gpt-4o".to_owned()));
     let returned = hook
         .apply_guardrail(
             inputs.clone(),
