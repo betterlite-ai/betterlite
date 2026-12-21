@@ -322,3 +322,25 @@ async fn upstream_rate_limit() {
     assert_eq!(close.reason.as_str(), "Internal server error");
     tasks.shutdown().await;
 }
+
+// a TLS policy that can't be built fails the session with its own text before any upstream connect
+#[tokio::test]
+async fn tls_policy_failure() {
+    let mut tasks = JoinSet::new();
+    let mut state = server("http://127.0.0.1:1");
+    let instance = Arc::get_mut(&mut state).unwrap();
+    instance.config.litellm_settings.ssl_security_level = Some(String::from("2"));
+    let mut client = connect("/responses?model=gpt-4o", state, &mut tasks, "beta").await;
+    client.send(Message::text(FLAT)).await.unwrap();
+    assert_eq!(
+        receive(&mut client).await,
+        Message::text(
+            r#"{"type": "error", "status": 500, "error": {"type": "server_error", "message": "SSL_SECURITY_LEVEL is not supported by rustls"}}"#
+        )
+    );
+    let Message::Close(Some(close)) = receive(&mut client).await else {
+        panic!("expected close")
+    };
+    assert_eq!(u16::from(close.code), 1011);
+    tasks.shutdown().await;
+}
