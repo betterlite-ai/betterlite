@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,9 +7,10 @@ use betterlite_models::model_registration::JsonObject;
 use rand::rngs::StdRng;
 
 use super::support::{
-    Checked, Counted, Fixture, LastOnly, NoLimits, NoServices, Providers, RequestSetup, body,
-    clock, deployment, group_and_ids, hidden, in_flight_store, metadata, number, object, paused,
-    picked, run_checked, run_healthy, run_route, run_simple, seeded, text, weighted, with_info,
+    Checked, Counted, Fixture, LastOnly, NoLimits, NoServices, Providers, RequestSetup, Windows,
+    body, clock, deployment, group_and_ids, hidden, in_flight_store, metadata, number, object,
+    paused, picked, run_checked, run_healthy, run_route, run_simple, run_windowed, seeded, text,
+    weighted, with_info,
 };
 use crate::deployment_catalog::types::{AliasSource, AliasStep, Candidates};
 use crate::deployment_clients::clients::{CachedClient, CachedClients, ClientCredential};
@@ -277,6 +279,33 @@ pub(super) async fn region_empties_pool() {
         .await
         .unwrap_err();
     assert!(matches!(error, RoutingError::NoDeployment(_)));
+}
+
+async fn route_without_region_check(mut setup: RequestSetup, pre_call: bool) {
+    let fixture = Fixture::plain(vec![
+        deployment("gpt-4o", "eu", &[("region_name", text("eu"))]),
+        deployment("gpt-4o", "us", &[("region_name", text("us"))]),
+    ]);
+    setup.facts.allowed_model_region = Some(String::from("apac"));
+    let windows = Windows {
+        by_id: BTreeMap::new(),
+    };
+    let result = run_windowed(&fixture, &setup, &windows, pre_call)
+        .await
+        .unwrap();
+    assert!(matches!(picked(&result), "eu" | "us"));
+}
+
+// the region check is a pre-call filter, so disabling pre-call checks leaves the whole pool
+pub(super) async fn region_skips_when_pre_call_disabled() {
+    let mut setup = RequestSetup::new("gpt-4o");
+    setup.facts.messages = Some(Vec::new());
+    route_without_region_check(setup, false).await;
+}
+
+// a request without messages or input skips every pre-call filter, the region check included
+pub(super) async fn region_skips_when_uncountable() {
+    route_without_region_check(RequestSetup::new("gpt-4o"), true).await;
 }
 
 // The deployment a simple-shuffle route over the fixture picks.
