@@ -78,11 +78,7 @@ pub fn chat_chunk(
 ) -> Result<Option<Value>, serde_json::Error> {
     let silent = chunk.choices.iter().all(|choice| {
         is_delta_empty(&choice.delta)
-            && choice
-                .delta
-                .reasoning_content
-                .as_deref()
-                .is_none_or(str::is_empty)
+            && choice.delta.reasoning_content.is_none()
             && choice.delta.thinking_blocks.is_none()
             && choice.finish_reason.is_none()
     });

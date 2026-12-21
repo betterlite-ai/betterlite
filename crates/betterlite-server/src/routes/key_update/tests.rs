@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::hooks::load_hooks;
 use super::http::update as update_handler;
 use super::wiring::UpdateState;
 use super::wrapper::UpdateCache;
@@ -19,6 +20,7 @@ use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::auth_key_lookup::cache::KeyCache as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -26,11 +28,13 @@ use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::management_effects::eviction::ManagementCacheEviction as _;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::python_hooks::slots::HookSlot;
 use clap::Parser;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::fs;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
@@ -40,6 +44,58 @@ use tower::ServiceExt as _;
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
     url: Option<String>,
+}
+
+const THREE_HOOKS: &str = "async def on_generate(data):\n    return {}\n\nasync def on_update(data):\n    return {}\n\nasync def on_policy(data):\n    return {}\n";
+
+fn hook_config(settings: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(settings)
+    .unwrap()
+}
+
+#[tokio::test]
+async fn hooks_load_generate_update_and_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("b10439_hooks.py"), THREE_HOOKS).unwrap();
+    let config_path = directory.path().join("config.yaml");
+    fs::write(&config_path, b"model_list: []\n").unwrap();
+    let config = hook_config(
+        "general_settings:\n  custom_key_generate: b10439_hooks.on_generate\n  custom_key_update: b10439_hooks.on_update\n  custom_key_policy: b10439_hooks.on_policy\n",
+    );
+    let state = state_for(&config);
+    let python = PythonHooks::new(Some(config_path));
+    let loaded = load_hooks(state.as_ref(), &python).await;
+    assert!(loaded.error.is_none());
+    let generate = loaded.hooks.generate.as_ref().unwrap();
+    assert_eq!(generate.slot, HookSlot::CustomKeyGenerate);
+    assert_eq!(generate.value, "b10439_hooks.on_generate");
+    let update = loaded.hooks.update.as_ref().unwrap();
+    assert_eq!(update.slot, HookSlot::CustomKeyUpdate);
+    assert_eq!(update.value, "b10439_hooks.on_update");
+    let policy = loaded.hooks.policy.as_ref().unwrap();
+    assert_eq!(policy.slot, HookSlot::CustomKeyPolicy);
+    assert_eq!(policy.value, "b10439_hooks.on_policy");
+}
+
+#[tokio::test]
+async fn hooks_load_failure_discards_partial_hooks() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("b10439_hooks.py"), THREE_HOOKS).unwrap();
+    let config_path = directory.path().join("config.yaml");
+    fs::write(&config_path, b"model_list: []\n").unwrap();
+    let config = hook_config(
+        "general_settings:\n  custom_key_generate: b10439_hooks.on_generate\n  custom_key_policy: b10439_hooks.missing\n",
+    );
+    let state = state_for(&config);
+    let python = PythonHooks::new(Some(config_path));
+    let loaded = load_hooks(state.as_ref(), &python).await;
+    assert!(loaded.error.is_some());
+    assert!(loaded.hooks.generate.is_none());
+    assert!(loaded.hooks.update.is_none());
+    assert!(loaded.hooks.policy.is_none());
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::identity::FailureCode;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 use super::card::AgentCardMergeError;
@@ -39,11 +39,6 @@ pub(crate) enum AgentWriteError {
     EmptyRedaction,
 }
 
-#[derive(Serialize)]
-struct WriteErrorBody {
-    detail: String,
-}
-
 impl AgentWriteError {
     pub(crate) const fn status(&self) -> StatusCode {
         match self {
@@ -73,7 +68,7 @@ impl IntoResponse for AgentWriteError {
     fn into_response(self) -> Response {
         let status = self.status();
         let detail = self.to_string();
-        (status, Json(WriteErrorBody { detail })).into_response()
+        (status, Json(DetailBody { detail })).into_response()
     }
 }
 

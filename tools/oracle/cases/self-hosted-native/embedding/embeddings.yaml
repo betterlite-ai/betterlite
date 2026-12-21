@@ -1,0 +1,51 @@
+name: embeddings
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: ollama/test-embed
+      litellm_params: {model: ollama/test-embed, api_base: "{{upstream}}", api_key: ollama-embed-key}
+      # Register the bare name so /api/show cannot consume the embedding reply.
+      model_info: {id: test-embed}
+    - model_name: vectors
+      litellm_params: {model: triton/test-embed, api_base: "{{upstream}}/v2/models/test-embed/infer"}
+      model_info: {id: native-triton-embed}
+env: {DISABLE_AIOHTTP_TRANSPORT: "True", OLLAMA_API_BASE: "{{upstream}}"}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      embeddings: [[0.125, -0.5]]
+      prompt_eval_count: 9
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model_name: test-embed
+      outputs:
+        - name: embedding
+          datatype: FP32
+          shape: [2, 2]
+          data: [0.25, 0.5, -0.125, 0.75]
+steps:
+  - request:
+      method: POST
+      path: /v1/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: ollama-vector}
+      body:
+        model: ollama/test-embed
+        input: hello
+        dimensions: 2
+        truncate: false
+        keep_alive: 5m
+        num_ctx: 1024
+    compare: &vectors
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: triton-vectors}
+      body: {model: vectors, input: [hello, two words]}
+    compare: *vectors

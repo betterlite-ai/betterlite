@@ -146,7 +146,7 @@ impl AuditCallbackRegistry for NoCallbacks {
 
 // The one audit pipeline, built on first use; the server hands it the tracker its shutdown drains, so audit writes finish before the process does.
 pub struct Slot {
-    tasks: Arc<Mutex<TaskTracker>>,
+    pub(crate) tasks: Arc<Mutex<TaskTracker>>,
     installed: Mutex<Option<Arc<Parts>>>,
 }
 

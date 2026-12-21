@@ -10,12 +10,13 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_core::agents::AgentResponse;
 use betterlite_core::agents::json::AgentJson;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
 use betterlite_server_base::error_body::unauthenticated;
 use betterlite_server_management::management_effects::wrapper::default_management_auth;
 
-use self::error::{DetailBody, LookupRefusal, feature_failure};
+use self::error::{LookupRefusal, feature_failure};
 use crate::agent_credentials::response::redact_sensitive_agent_fields;
 use crate::agent_endpoints::agent_listing::joins::join;
 use crate::agent_endpoints::agent_listing::state::AgentReadState;

@@ -1,0 +1,9 @@
+kind: helper
+name: semantic-filter-startup-enabled-false
+# enabled false skips the step before initialize_from_config
+call:
+  b138:
+    litellm_settings: {mcp_semantic_tool_filter: {enabled: false, embedding_model: embed-small}}
+    router: true
+env: {}
+compare: {ignore: []}
