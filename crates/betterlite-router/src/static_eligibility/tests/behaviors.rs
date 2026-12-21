@@ -94,6 +94,11 @@ enum Behavior {
     ParamsSkipsWithoutResponseFormat,
     ParamsSkipsWithDropParams,
     ParamsKeepsAnUnresolvedProvider,
+    RegionKeepsMatching,
+    RegionDropsWithoutRegionName,
+    RegionSkipsWithChecksOff,
+    RegionSkipsWithoutMessagesOrInput,
+    RegionSkipsWithoutAllowedRegion,
     ContextErrorWhenParamsRemoveTheRest,
     OrderKeepsTheSmallestGroup,
     OrderTakesTheTargetGroup,
@@ -120,6 +125,11 @@ enum Behavior {
 #[case::params_skip_without_response_format(Behavior::ParamsSkipsWithoutResponseFormat)]
 #[case::params_skip_with_drop_params(Behavior::ParamsSkipsWithDropParams)]
 #[case::params_keep_unresolved(Behavior::ParamsKeepsAnUnresolvedProvider)]
+#[case::region_keeps_matching(Behavior::RegionKeepsMatching)]
+#[case::region_drops_without_region_name(Behavior::RegionDropsWithoutRegionName)]
+#[case::region_skips_with_checks_off(Behavior::RegionSkipsWithChecksOff)]
+#[case::region_skips_without_messages_or_input(Behavior::RegionSkipsWithoutMessagesOrInput)]
+#[case::region_skips_without_allowed_region(Behavior::RegionSkipsWithoutAllowedRegion)]
 #[case::context_error_after_params(Behavior::ContextErrorWhenParamsRemoveTheRest)]
 #[case::order_smallest_group(Behavior::OrderKeepsTheSmallestGroup)]
 #[case::order_target_group(Behavior::OrderTakesTheTargetGroup)]
@@ -151,6 +161,11 @@ fn static_eligibility_behaviors(#[case] behavior: Behavior) {
         Behavior::ParamsSkipsWithoutResponseFormat => params_skips_without_response_format(),
         Behavior::ParamsSkipsWithDropParams => params_skips_with_drop_params(),
         Behavior::ParamsKeepsAnUnresolvedProvider => params_keeps_an_unresolved_provider(),
+        Behavior::RegionKeepsMatching => region_keeps_matching(),
+        Behavior::RegionDropsWithoutRegionName => region_drops_without_region_name(),
+        Behavior::RegionSkipsWithChecksOff => region_skips_with_checks_off(),
+        Behavior::RegionSkipsWithoutMessagesOrInput => region_skips_without_messages_or_input(),
+        Behavior::RegionSkipsWithoutAllowedRegion => region_skips_without_allowed_region(),
         Behavior::ContextErrorWhenParamsRemoveTheRest => {
             context_error_when_params_remove_the_rest();
         }
@@ -522,6 +537,102 @@ fn params_keeps_an_unresolved_provider() {
     )
     .unwrap();
     assert_eq!(ids(&result.deployments), ["legacy"]);
+}
+
+fn regional(id: &str, region: Option<&str>) -> DeploymentSpec {
+    let deployment = spec("gpt", id, "openai/gpt-4o", "");
+    match region {
+        Some(name) => with_param(deployment, "region_name", Json::Text(name.to_owned())),
+        None => deployment,
+    }
+}
+
+fn region_facts(region: Option<&str>) -> RequestFacts {
+    let mut facts = message_facts("hi");
+    facts.allowed_model_region = region.map(str::to_owned);
+    facts
+}
+
+fn regional_pool() -> Candidates {
+    pool(vec![
+        regional("eu", Some("eu")),
+        regional("us", Some("us")),
+        regional("none", None),
+        regional("eu-two", Some("eu")),
+    ])
+}
+
+fn region_keeps_matching() {
+    let result = run(regional_pool(), &region_facts(Some("eu")), true, &support()).unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "eu-two"]);
+    assert_eq!(
+        result.causes,
+        [
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+        ]
+    );
+}
+
+fn region_drops_without_region_name() {
+    let null_region = with_param(regional("null", None), "region_name", Json::Null);
+    let inferred = with_param(
+        regional("inferred", None),
+        "aws_region_name",
+        Json::Text("eu".to_owned()),
+    );
+    let result = run(
+        pool(vec![regional("missing", None), null_region, inferred]),
+        &region_facts(Some("eu")),
+        true,
+        &support(),
+    )
+    .unwrap();
+    assert!(result.deployments.is_empty());
+    assert_eq!(
+        result.causes,
+        [
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+        ]
+    );
+}
+
+fn region_skips_with_checks_off() {
+    let result = run(
+        regional_pool(),
+        &region_facts(Some("eu")),
+        false,
+        &support(),
+    )
+    .unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "us", "none", "eu-two"]);
+    assert!(result.causes.is_empty());
+}
+
+fn region_skips_without_messages_or_input() {
+    let mut facts = empty_facts();
+    facts.allowed_model_region = Some("eu".to_owned());
+    let result = run(regional_pool(), &facts, true, &support()).unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "us", "none", "eu-two"]);
+    assert!(result.causes.is_empty());
+}
+
+fn region_skips_without_allowed_region() {
+    let result = run(regional_pool(), &region_facts(None), true, &support()).unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "us", "none", "eu-two"]);
+    assert!(result.causes.is_empty());
 }
 
 // LiteLLM raises the context error when every pre-call candidate is invalid and one left over its window.

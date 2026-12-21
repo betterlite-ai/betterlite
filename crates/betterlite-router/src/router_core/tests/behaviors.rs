@@ -6,9 +6,9 @@ use betterlite_models::model_registration::JsonObject;
 use rand::rngs::StdRng;
 
 use super::support::{
-    Counted, Fixture, LastOnly, NoServices, RequestSetup, body, clock, deployment, group_and_ids,
-    hidden, in_flight_store, metadata, number, object, paused, picked, run_healthy, run_route,
-    run_simple, seeded, text, weighted, with_info,
+    Checked, Counted, Fixture, LastOnly, NoLimits, NoServices, Providers, RequestSetup, body,
+    clock, deployment, group_and_ids, hidden, in_flight_store, metadata, number, object, paused,
+    picked, run_checked, run_healthy, run_route, run_simple, seeded, text, weighted, with_info,
 };
 use crate::deployment_catalog::types::{AliasSource, AliasStep, Candidates};
 use crate::deployment_clients::clients::{CachedClient, CachedClients, ClientCredential};
@@ -16,6 +16,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::least_busy::identity::request_count_key;
 use crate::least_busy::{IN_FLIGHT_COUNT_TTL_SECONDS, LeastBusy};
 use crate::router_core::attempt::AttemptResult;
+use crate::router_core::error::RoutingError;
 use crate::router_core::headers::{
     apply_response_model_id, ensure_additional_headers, prepare_response,
     response_has_hidden_params, response_total_token_count, write_hidden_params,
@@ -256,6 +257,26 @@ pub(super) async fn healthy_blocked_pool() {
     let pool = healthy_pool_of(&found);
     assert_eq!(pool.len(), 1);
     assert_eq!(pool[0].id(), Some("live"));
+}
+
+// the region check empties a pool without a window rejection, so the caller gets the no-deployment answer
+pub(super) async fn region_empties_pool() {
+    let fixture = Fixture::plain(vec![
+        deployment("gpt-4o", "eu", &[("region_name", text("eu"))]),
+        deployment("gpt-4o", "us", &[("region_name", text("us"))]),
+    ]);
+    let mut setup = RequestSetup::new("gpt-4o");
+    setup.facts.messages = Some(Vec::new());
+    setup.facts.allowed_model_region = Some(String::from("apac"));
+    let checks = Checked {
+        limits: &NoLimits,
+        params: &Providers::Unknown,
+        pre_call: true,
+    };
+    let error = run_checked(&fixture, &setup, &NoServices, &checks)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RoutingError::NoDeployment(_)));
 }
 
 // The deployment a simple-shuffle route over the fixture picks.

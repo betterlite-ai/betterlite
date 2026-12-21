@@ -190,6 +190,7 @@ fn caller_arguments() -> Object {
 #[case::healthy_pool(behaviors::healthy_pool())]
 #[case::healthy_single(behaviors::healthy_single())]
 #[case::healthy_blocked_pool(behaviors::healthy_blocked_pool())]
+#[case::region_empties_pool(behaviors::region_empties_pool())]
 #[case::order_lowest_wins(behaviors::order_lowest_wins())]
 #[case::order_after_blocked(behaviors::order_after_blocked())]
 #[case::headers_attach_to_object(settled(behaviors::headers_attach_to_object))]
