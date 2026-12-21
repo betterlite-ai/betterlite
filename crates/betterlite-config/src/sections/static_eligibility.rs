@@ -64,11 +64,14 @@ impl Section for Raw {
         let mut deployment_regions = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let path = format!("model_list.{index}.litellm_params.region_name");
-            deployment_regions.push(configured_region(
-                deployment.litellm_params.region_name,
-                &path,
-                lookup,
-            )?);
+            let region = match deployment.litellm_params.region_name {
+                None => None,
+                Some(RawText::Text(text)) => Some(resolve_string(text, &path, lookup)?),
+                Some(RawText::Other(_)) => {
+                    return Err(ConfigError::InvalidScalar { path, value: false });
+                }
+            };
+            deployment_regions.push(region);
         }
         Ok(Settings {
             enable_pre_call_checks: configured_flag(
@@ -94,23 +97,5 @@ where
             let resolved = resolve_string(text, path, lookup)?;
             Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
         }
-    }
-}
-
-fn configured_region<L>(
-    value: Option<RawText>,
-    path: &str,
-    lookup: &L,
-) -> Result<Option<String>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    match value {
-        None => Ok(None),
-        Some(RawText::Text(text)) => resolve_string(text, path, lookup).map(Some),
-        Some(RawText::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
     }
 }
