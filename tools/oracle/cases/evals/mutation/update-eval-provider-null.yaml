@@ -1,0 +1,26 @@
+name: update-eval-provider-null
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+request:
+  method: POST
+  path: /v1/evals/ev_42?model=judge&custom_llm_provider=azure
+  headers: {authorization: Bearer sk-master, content-type: application/json}
+  body:
+    custom_llm_provider: null
+    name: revised
+    extra_body: {metadata: null}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: ev_42, created_at: 1700000000, name: revised, data_source_config: {type: logs},
+      testing_criteria: [{type: ground_truth, metric: exact_match}]}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id, x-litellm-version]
+  upstream_headers: [authorization]
+  ignore: []
