@@ -5,12 +5,13 @@ pub mod failure;
 mod monitor;
 mod partition_switch;
 pub mod policy;
-pub mod queue;
+mod queue;
 pub mod retention;
 mod tests;
 mod writer;
 use self::cold_storage::custom_logger;
-use self::queue::max_bytes;
+use self::partition_switch::partition_interval;
+use self::queue::{ENV_SPEND_LOGS_URL, max_bytes};
 use self::retention::RetentionView;
 use self::writer::{SpendLogSwitch, disable_spend_logs, max_budget};
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view, unknown_paths};
@@ -29,14 +30,25 @@ pub fn load_spend_storage_policy<L>(source: &str, lookup: &L) -> Result<Settings
 where
     L: EnvironmentLookup,
 {
-    policy::load_spend_storage_policy(source, lookup)
+    let (raw, _ignored) = <Raw as Section>::parse(source)?;
+    Section::convert(raw, lookup)
 }
 pub fn decode_spend_storage_policy(bytes: &[u8]) -> Result<Settings, SpendStorageError> {
-    policy::decode_spend_storage_policy(bytes)
+    let input: policy::PolicyInput = serde_json::from_slice(bytes)?;
+    let view: RetentionView = serde_json::from_slice(bytes)?;
+    let raw = Raw {
+        general_settings: input.general_settings,
+        litellm_settings: input.litellm_settings,
+        retention: view.general_settings,
+    };
+    Ok(Section::convert(raw, &input.environment)?)
 }
+// SPEND_LOGS_URL: an empty value counts as unset, so the database branch runs instead
 #[must_use]
 pub fn logs_url(lookup: &dyn EnvironmentLookup) -> Option<String> {
-    queue::logs_url(lookup)
+    lookup
+        .lookup(ENV_SPEND_LOGS_URL)
+        .filter(|url| !url.is_empty())
 }
 pub const ENV_STORE_PROMPTS: &str = "STORE_PROMPTS_IN_SPEND_LOGS";
 pub const ENV_MAX_PROMPT_LENGTH: &str = "MAX_STRING_LENGTH_PROMPT_IN_DB";
@@ -273,18 +285,4 @@ fn optional_flag(configured: &JsonValue, path: &str) -> Result<Option<bool>, Con
             value: false,
         }),
     }
-}
-
-// an unrecognized SPEND_LOG_PARTITION_INTERVAL warns and uses day, as SpendLogsPartitionManager.__init__ does
-fn partition_interval(value: Option<&str>) -> PartitionInterval {
-    let Some(text) = value.filter(|text| !text.is_empty()) else {
-        return PartitionInterval::Day;
-    };
-    let Some(interval) = PartitionInterval::from_name(text) else {
-        tracing::warn!(
-            "Invalid SPEND_LOG_PARTITION_INTERVAL {text:?}, falling back to 'day'; supported values are day, week and month"
-        );
-        return PartitionInterval::Day;
-    };
-    interval
 }
