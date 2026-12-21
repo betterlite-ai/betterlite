@@ -237,7 +237,7 @@ fn expose_router_debug_in_errors_loads() {
 fn expose_router_debug_in_errors_reads_environment() {
     let environment = BTreeMap::from([(String::from("DEBUG_ERRORS"), String::from("true"))]);
     let from_env = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: environment,
     }
     .load("router_settings:\n  expose_router_debug_in_errors: os.environ/DEBUG_ERRORS\n")
     .unwrap();
