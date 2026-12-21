@@ -34,6 +34,8 @@ description: >-
   answers the block; unified_hooks errors before B10342's registry is installed.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/translations/registry.rs"
+    - "crates/betterlite-server/src/proxy_logging/tests/unmapped_call_types.rs"
     - crates/betterlite-server/src/proxy_logging/unified_hooks.rs
     - crates/betterlite-server/src/proxy_logging/unified_hooks/**
     - crates/betterlite-server/src/proxy_logging.rs
