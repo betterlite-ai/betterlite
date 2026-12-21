@@ -98,6 +98,7 @@ description: >-
   cases; B10418 and B10419 prove it over HTTP.
 scope:
   paths:
+  - "crates/betterlite-server/src/routing/routing_timeouts/tests.rs"
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   - crates/betterlite-server/src/state/shared.rs
