@@ -221,6 +221,20 @@ fn expose_router_debug_in_errors_loads() {
             .routing_timeouts
             .expose_router_debug_in_errors
     );
+    let text = debug_flag("maybe").unwrap_err();
+    assert!(
+        text.contains("router_settings.expose_router_debug_in_errors"),
+        "{text}"
+    );
+    let number = debug_flag("3").unwrap_err();
+    assert!(
+        number.contains("router_settings.expose_router_debug_in_errors"),
+        "{number}"
+    );
+}
+
+#[test]
+fn expose_router_debug_in_errors_reads_environment() {
     let environment = BTreeMap::from([(String::from("DEBUG_ERRORS"), String::from("true"))]);
     let from_env = ConfigLoader {
         lookup: environment.clone(),
@@ -232,15 +246,5 @@ fn expose_router_debug_in_errors_loads() {
             .sections
             .routing_timeouts
             .expose_router_debug_in_errors
-    );
-    let text = debug_flag("maybe").unwrap_err();
-    assert!(
-        text.contains("router_settings.expose_router_debug_in_errors"),
-        "{text}"
-    );
-    let number = debug_flag("3").unwrap_err();
-    assert!(
-        number.contains("router_settings.expose_router_debug_in_errors"),
-        "{number}"
     );
 }
