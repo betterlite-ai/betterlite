@@ -19,8 +19,8 @@ use pyo3::{Py, PyAny, PyResult, Python};
 use secrecy::SecretString;
 
 use self::calls::{
-    call_error, decode_secret_answer, load_manager_class, operation_failure, optional_params_json,
-    prepare_async_call, sync_read_in_hooks,
+    call_error, decode_secret_answer, instantiate_manager, load_manager_class, operation_failure,
+    optional_params_json, prepare_async_call, sync_read_in_hooks,
 };
 use super::deadline::HOOK_DEADLINE;
 use super::{HooksError, HooksRuntime, PythonHooks, StartClaim, runtime_starting_error};
@@ -91,16 +91,7 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .class
             .as_ref()
             .ok_or(PythonManagerRuntimeError::ClassNotLoaded)?;
-        let object = self.run(|py| {
-            let instance = class.bind(py).call0()?;
-            Ok(instance.unbind())
-        })?;
-        let name = self.run(|py| {
-            object
-                .bind(py)
-                .getattr("secret_manager_name")?
-                .extract::<String>()
-        })?;
+        let (object, name) = self.run(|py| instantiate_manager(py, class))?;
         Ok(PythonSecretManager {
             object,
             name,

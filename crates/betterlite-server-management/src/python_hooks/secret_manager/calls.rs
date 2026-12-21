@@ -33,6 +33,18 @@ pub(super) fn load_manager_class(
     Ok((class.unbind(), is_subclass))
 }
 
+pub(super) fn instantiate_manager(
+    py: Python<'_>,
+    class: &Py<PyAny>,
+) -> PyResult<(Py<PyAny>, String)> {
+    let object = class.bind(py).call0()?.unbind();
+    let name = object
+        .bind(py)
+        .getattr("secret_manager_name")?
+        .extract::<String>()?;
+    Ok((object, name))
+}
+
 pub(super) fn prepare_async_call(
     py: Python<'_>,
     object: &Py<PyAny>,
