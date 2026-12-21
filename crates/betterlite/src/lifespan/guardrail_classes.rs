@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_config::sections::local_ttl_cache;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
@@ -75,17 +76,7 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     let sections = &inputs.config.sections;
     let chat = inputs.chat;
     let (clock, executor) = credential_parts(inputs.config, &chat.client, inputs.aws);
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
-        emit: Arc::new(|event| tracing::debug!("{}", event.message)),
-    };
-    let cache = DualLocalCache::new(
-        None,
-        None,
-        &sections.local_ttl_cache,
-        wall_clock(),
-        diagnostics,
-    );
+    let cache = tool_cache(&sections.local_ttl_cache)?;
     Ok(ClassPortInputs {
         client: chat.client.clone(),
         tls: TlsPolicy::resolve(inputs.config, inputs.environment, None)?,
@@ -115,6 +106,20 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         add_function_to_prompt: inputs.worker_prompt
             || sections.legacy_guardrails.add_function_to_prompt,
     })
+}
+
+fn tool_cache(settings: &local_ttl_cache::Settings) -> Result<DualLocalCache, ClassPortsError> {
+    let diagnostics = Diagnostics {
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
+        emit: Arc::new(|event| tracing::debug!("{}", event.message)),
+    };
+    Ok(DualLocalCache::new(
+        None,
+        None,
+        settings,
+        wall_clock(),
+        diagnostics,
+    ))
 }
 
 // Startup builds the shared services once; a missing tokenizer or redactor stops startup with the error returned.
