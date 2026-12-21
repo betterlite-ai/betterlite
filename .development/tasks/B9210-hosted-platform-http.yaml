@@ -173,7 +173,7 @@ dod:
 checks:
   optional:
   - mutants
-  mutants_tests: 'test(/^text_completion_execution::/) | test(/^text_completion_transport::/) | test(/^fireworks_ai_text_completion::/) | test(/^together_ai_completion::/) | test(/^groq_stt::/) | test(/^api::transcription_call::/) | test(/^routes::completions::/)'
+  mutants_tests: 'test(/^text_completion_execution::/) | test(/^text_completion_transport::/) | test(/^fireworks_ai_text_completion::/) | test(/^together_ai_completion::/) | test(/^groq_stt::/) | test(/^api::transcription_call::/) | test(/^routes::completions::/) | (test(/^text_completion_execution::tests::hosted::/) & test(/hosted_text_routes/)) | (test(/^text_completion_execution::tests::hosted::/) & test(/hosted_text_bodies/)) | (test(/^routes::completions::tests::hosted::/) & test(/text_endpoint_platforms_reach_the_text_endpoint/)) | (test(/^api::transcription_call::tests::groq::/) & test(/groq_transcription_params/)) | (test(/^api::transcription_call::tests::groq::/) & test(/no_openai_key_reaches_groq/))'
   commands:
   - id: text-routes
     why: A together_ai or fireworks_ai deployment still routes to the chat bridge, or groq leaves it.
