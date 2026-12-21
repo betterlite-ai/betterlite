@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use betterlite_pyhost::instance_loader::LoadError;
@@ -230,6 +231,7 @@ fn secret_manager_load_answers_the_named_manager() {
     let manager = fixture.load(&module, "Manager").unwrap();
     assert_eq!(manager.secret_manager_name(), "oracle_manager");
     assert_eq!(manager.deadline, HOOK_DEADLINE);
+    assert!(!fixture.service.starting.load(Ordering::Acquire));
 }
 
 #[test]
