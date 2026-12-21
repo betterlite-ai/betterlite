@@ -70,6 +70,7 @@ description: >-
   providers/self-hosted-route/hosted-vllm-stream.yaml (*/* on both sides).
 scope:
   paths:
+    - "crates/betterlite-provider/src/legacy_dispatch/tests.rs"
     - crates/betterlite-provider/src/prepared/body/headers/wire.rs
     - crates/betterlite-provider/src/prepared/body/headers.rs
     - crates/betterlite-provider/src/prepared/tests.rs
