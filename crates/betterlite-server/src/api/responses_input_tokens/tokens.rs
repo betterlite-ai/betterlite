@@ -13,7 +13,6 @@ use super::body::json_body;
 use super::ports::{Authentication, ResponsesInputTokensState};
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::auth::auth_identity::AuthContext;
-use crate::management_effects::wrapper::default_management_auth;
 use crate::passthrough_route_helpers::body::read_failure;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::utility_routes::{TokenCountRequest, error_response};
@@ -43,11 +42,10 @@ pub(super) async fn responses_input_tokens(
     let source_key = caller
         .as_ref()
         .and_then(|Extension(context)| context.principal.source_key.0.as_ref());
-    let auth = default_management_auth(source_key).ok();
     let tool_calls = caller_tool_calls(
         store,
         state.authentication == Authentication::Required,
-        auth.as_ref(),
+        source_key,
     );
     let call = match project(&body, state.limits, tool_calls.as_ref()) {
         Ok(call) => call,

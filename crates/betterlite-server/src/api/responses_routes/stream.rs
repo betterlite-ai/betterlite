@@ -6,7 +6,6 @@ use super::answer::AnswerRequest;
 use super::handler::CreateState;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
-use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::state::ServerState;
 use axum::http::HeaderMap;
@@ -157,11 +156,10 @@ fn events(
     let source_key = context
         .as_ref()
         .and_then(|caller| caller.principal.source_key.0.as_ref());
-    let auth = default_management_auth(source_key).ok();
     let tool_calls = caller_tool_calls(
         &server.shared.tool_calls,
         server.config.general_settings.master_key.is_some(),
-        auth.as_ref(),
+        source_key,
     );
     let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     let mut source = live.source;

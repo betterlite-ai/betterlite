@@ -123,12 +123,12 @@ fn other_keys_never_read_a_call() {
     (None, None, Some("team-2"))
 )]
 fn keyless_callers_scope_by_user_then_team(
-    #[case] caller: Identity<'_>,
+    #[case] caller_identity: Identity<'_>,
     #[case] same_scope: Identity<'_>,
     #[case] other_scope: Identity<'_>,
 ) {
     let store = store();
-    let caller = view(&store, caller);
+    let caller = view(&store, caller_identity);
     store_tool_calls(&caller, vec![write("call_1", "lookup")]);
     let same = view(&store, same_scope);
     assert_eq!(
