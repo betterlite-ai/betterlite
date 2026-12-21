@@ -5,6 +5,8 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
+use betterlite_server::proxy_logging::state::install_semantic_filter;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 use rust_decimal::Decimal;
 
 use super::first::First;
@@ -52,6 +54,15 @@ impl Booting<'_, '_> {
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
+        let port = self.runner.inputs.semantic_filter.as_ref();
+        let sources = BlockSources {
+            secrets: Arc::clone(&shared.secrets),
+            environment: self.runner.inputs.environment.clone(),
+        };
+        if let Some(slot) = port.and_then(|filter| filter.handoff(sources)) {
+            install_semantic_filter(&shared.proxy_logging, slot)
+                .map_err(|error| StepError::new("semantic_filter", error))?;
+        }
         boot::run(self.runner, config_path.as_deref()).await?;
         let startup = StartupConfig {
             path: config_path.as_deref(),
