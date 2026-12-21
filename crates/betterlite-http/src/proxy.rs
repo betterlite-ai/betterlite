@@ -111,17 +111,17 @@ impl ProxiedClient {
     }
 
     pub fn build(
-        builder: ClientBuilder,
-        policy: &Arc<ProxyPolicy>,
-        limits: TransportLimits,
+        client_builder: ClientBuilder,
+        proxy_policy: &Arc<ProxyPolicy>,
+        transport_limits: TransportLimits,
     ) -> Result<Self, HttpError> {
-        let client = policy_builder(builder, policy, limits)
+        let client = policy_builder(client_builder, proxy_policy, transport_limits)
             .build()
             .map_err(HttpError::Client)?;
         Ok(Self {
             client,
-            policy: Arc::clone(policy),
-            limits,
+            policy: Arc::clone(proxy_policy),
+            limits: transport_limits,
             tracker: TaskTracker::new(),
             deployments: Arc::default(),
             network_mock: false,

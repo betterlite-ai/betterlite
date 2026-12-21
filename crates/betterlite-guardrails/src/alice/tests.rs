@@ -28,13 +28,13 @@ use super::{
     AliceGuardrail, AliceGuardrailParams, DEFAULT_API_BASE, DEFAULT_BLOCK_MESSAGE, EVALUATE_PATH,
     GUARDRAIL_NAME,
 };
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use crate::generic_guardrail_contracts::{
     GuardrailInputType, GuardrailMessage, GuardrailToolParam, UnreachableFallback,
 };
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
+use crate::hook_initializers::secret_lookup::SecretLookup;
 
 mod config_section;
 

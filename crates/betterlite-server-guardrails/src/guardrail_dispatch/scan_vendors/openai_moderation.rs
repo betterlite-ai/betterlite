@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment};
-use super::{ApplyVendor, VendorApply, convert, invalid_param, restore_inputs, timeout_param};
+use super::{ApplyVendor, VendorApply, convert, restore_inputs, timeout_param};
 
 struct ModerationHook(OpenAiModerationGuardrail);
 
@@ -94,16 +94,22 @@ fn moderation_model(value: Option<&str>) -> Result<Option<ModerationModel>, Scan
         None => Ok(None),
         Some("omni-moderation-latest") => Ok(Some(ModerationModel::OmniModerationLatest)),
         Some("text-moderation-latest") => Ok(Some(ModerationModel::TextModerationLatest)),
-        Some(other) => Err(invalid_param("model", other.to_owned())),
+        Some(other) => Err(ScanVendorError::InvalidParam {
+            field: "model",
+            detail: other.to_owned(),
+        }),
     }
 }
 fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendorError> {
-    value
-        .map(|rate| {
-            u32::try_from(rate)
-                .map_err(|source| invalid_param("streaming_sampling_rate", source.to_string()))
+    let Some(rate) = value else {
+        return Ok(None);
+    };
+    u32::try_from(rate)
+        .map(Some)
+        .map_err(|source| ScanVendorError::InvalidParam {
+            field: "streaming_sampling_rate",
+            detail: source.to_string(),
         })
-        .transpose()
 }
 
 pub(super) fn build(

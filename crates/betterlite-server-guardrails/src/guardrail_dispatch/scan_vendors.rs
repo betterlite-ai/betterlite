@@ -7,7 +7,6 @@ mod onyx;
 mod openai_moderation;
 mod ovalix;
 mod rubrik;
-#[cfg(test)]
 mod tests;
 
 use std::time::Duration;
@@ -92,12 +91,6 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
         self.0.apply(inputs, data, input_type)
     }
 }
-pub(super) fn invalid_param(field: &'static str, detail: String) -> ScanVendorError {
-    ScanVendorError::InvalidParam { field, detail }
-}
-fn serde_text(value: &GuardrailValue) -> String {
-    serde_json::to_string(value).unwrap_or_default()
-}
 pub(super) fn timeout_param(
     value: Option<&GuardrailValue>,
     field: &'static str,
@@ -110,7 +103,10 @@ pub(super) fn timeout_param(
         .and_then(|encoded| serde_json::from_value::<Option<f64>>(encoded).ok());
     match parsed {
         Some(seconds) => duration_from_seconds(seconds, field),
-        None => Err(invalid_param(field, serde_text(raw))),
+        None => Err(ScanVendorError::InvalidParam {
+            field,
+            detail: serde_json::to_string(raw).unwrap_or_default(),
+        }),
     }
 }
 pub(super) fn duration_from_seconds(
@@ -131,11 +127,11 @@ pub(super) fn extra_text(
     match extra.0.get(field) {
         None | Some(GuardrailValue::Null) => Ok(None),
         Some(GuardrailValue::Text(text)) => Ok(Some(text.clone())),
-        Some(other) => Err(invalid_param(field, serde_text(other))),
+        Some(other) => Err(ScanVendorError::InvalidParam {
+            field,
+            detail: serde_json::to_string(other).unwrap_or_default(),
+        }),
     }
-}
-pub(super) fn api_version_param(extra: &OpaqueParams) -> Result<Option<String>, ScanVendorError> {
-    extra_text(extra, "api_version")
 }
 pub(super) fn extra_value(extra: &OpaqueParams, field: &'static str) -> Option<GuardrailValue> {
     match extra.0.get(field) {

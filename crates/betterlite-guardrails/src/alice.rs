@@ -15,10 +15,10 @@ mod enforcement;
 mod transport;
 
 use crate::generic_guardrail_contracts::{GuardrailInputType, UnreachableFallback};
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use crate::hook_initializers::secret_lookup::SecretLookup;
 use enforcement::{apply_replacements, blocked, has_selectable_input};
 use error::AliceError;
 use json_safe::CREDENTIAL_KEYS_TO_STRIP;

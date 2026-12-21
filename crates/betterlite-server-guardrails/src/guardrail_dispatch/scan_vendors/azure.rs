@@ -1,8 +1,7 @@
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::{APPLY_AND_PRE_CALL, AZURE_TEXT_OVERRIDES, api_version_param, extra_value};
-use super::{invalid_param, timeout_param};
+use super::{APPLY_AND_PRE_CALL, AZURE_TEXT_OVERRIDES, extra_text, extra_value, timeout_param};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -170,41 +169,18 @@ fn optional_params(extras: &OpaqueParams) -> Result<OptionalParams, ScanVendorEr
             map.insert(key.to_owned(), value);
         }
     }
-    let encoded = serde_json::to_value(GuardrailValue::Object(map))
-        .map_err(|source| invalid_param("optional_params", source.to_string()))?;
-    serde_json::from_value::<OptionalParams>(encoded)
-        .map_err(|source| invalid_param("optional_params", source.to_string()))
-}
-fn prompt_shield(
-    ports: &ClassPorts,
-    common: &AzureCommon,
-    base: &GuardrailBase,
-) -> Result<AzureHook, ClassBuildError> {
-    let params = PromptShieldParams {
-        api_key: common.api_key.clone(),
-        api_base: common.api_base.clone(),
-        api_version: api_version_param(&common.extras)?,
-        timeout: timeout_param(common.extras.0.get("timeout"), "timeout")?,
-        cost_tier: extra_value(&common.extras, COST_TIER_KEY),
-        price_per_1000_text_records: extra_value(&common.extras, PRICE_KEY),
-        settings: base.settings.clone(),
-        strict_modes: ports.strict_modes,
-        async_handler: ports.client.client.clone(),
-    };
-    let guard =
-        AzurePromptShieldGuardrail::new(params, &*ports.secrets).map_err(ScanVendorError::from)?;
-    Ok(AzureHook::PromptShield(guard))
-}
-fn text_moderation(ports: &ClassPorts, common: &AzureCommon) -> Result<AzureHook, ClassBuildError> {
-    let params = AzureTextModerationParams {
-        api_key: common.api_key.clone(),
-        api_base: common.api_base.clone(),
-        api_version: api_version_param(&common.extras)?,
-        timeout: timeout_param(common.extras.0.get("timeout"), "timeout")?,
-        optional_params: optional_params(&common.extras)?,
-    };
-    let guard = AzureTextModerationGuardrail::new(params, ports.client.client.clone());
-    Ok(AzureHook::TextModeration(guard))
+    let encoded = serde_json::to_value(GuardrailValue::Object(map)).map_err(|source| {
+        ScanVendorError::InvalidParam {
+            field: "optional_params",
+            detail: source.to_string(),
+        }
+    })?;
+    serde_json::from_value::<OptionalParams>(encoded).map_err(|source| {
+        ScanVendorError::InvalidParam {
+            field: "optional_params",
+            detail: source.to_string(),
+        }
+    })
 }
 pub(super) fn build(
     ports: &ClassPorts,
@@ -212,8 +188,36 @@ pub(super) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let hook = match args {
-        AzureArgs::PromptShield(common) => prompt_shield(ports, common, base)?,
-        AzureArgs::TextModerations(common) => text_moderation(ports, common)?,
+        AzureArgs::PromptShield(common) => {
+            let params = PromptShieldParams {
+                api_key: common.api_key.clone(),
+                api_base: common.api_base.clone(),
+                api_version: extra_text(&common.extras, "api_version")?,
+                timeout: timeout_param(common.extras.0.get("timeout"), "timeout")?,
+                cost_tier: extra_value(&common.extras, COST_TIER_KEY),
+                price_per_1000_text_records: extra_value(&common.extras, PRICE_KEY),
+                settings: base.settings.clone(),
+                strict_modes: ports.strict_modes,
+                async_handler: ports.client.client.clone(),
+            };
+            AzureHook::PromptShield(
+                AzurePromptShieldGuardrail::new(params, &*ports.secrets)
+                    .map_err(ScanVendorError::from)?,
+            )
+        }
+        AzureArgs::TextModerations(common) => {
+            let params = AzureTextModerationParams {
+                api_key: common.api_key.clone(),
+                api_base: common.api_base.clone(),
+                api_version: extra_text(&common.extras, "api_version")?,
+                timeout: timeout_param(common.extras.0.get("timeout"), "timeout")?,
+                optional_params: optional_params(&common.extras)?,
+            };
+            AzureHook::TextModeration(AzureTextModerationGuardrail::new(
+                params,
+                ports.client.client.clone(),
+            ))
+        }
     };
     Ok(LiveGuardrail::Vendor(Box::new(hook)))
 }

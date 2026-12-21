@@ -87,8 +87,3 @@ pub(super) fn build(
         .map_err(ScanVendorError::from)?;
     Ok(LiveGuardrail::Vendor(Box::new(Agent365Hook { guard })))
 }
-
-#[cfg(test)]
-pub(super) fn hook_from_guard(guard: Agent365Guardrail) -> LiveGuardrail {
-    LiveGuardrail::Vendor(Box::new(Agent365Hook { guard }))
-}
