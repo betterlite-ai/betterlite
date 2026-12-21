@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_auth::reservation_cost::error::ModelInfoError;
 use betterlite_auth::reservation_cost::{RouterDeployment, RouterModelInfo};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::cursor_responses_compat::ServedModelLookup;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_policy::response_retrieval::PolicyRouterView;
@@ -132,5 +133,23 @@ impl KeepaliveRouter for RouterView {
 impl DeploymentLookup for RouterView {
     fn deployments_for(&self, model_name: &str) -> Vec<JsonValue> {
         self.group_deployments(Some(model_name))
+    }
+}
+
+impl ServedModelLookup for RouterView {
+    fn is_recognized_model(&self, model: &str) -> bool {
+        RequestedModelCatalog::is_recognized_model(self, model)
+    }
+
+    fn is_team_public_model(&self, model: &str) -> bool {
+        RequestedModelCatalog::is_team_public_model(self, model)
+    }
+
+    fn matches_model_pattern(&self, model: &str) -> bool {
+        self.router
+            .catalog_snapshot()
+            .pattern_router
+            .get_pattern_rows(model, (self.router.inferred)(model).as_deref())
+            .is_some()
     }
 }
