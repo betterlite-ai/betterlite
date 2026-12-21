@@ -8,7 +8,7 @@ use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::resource_repository::config::ConfigError;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -98,11 +98,6 @@ impl IntoResponse for SsoSettingsError {
 }
 
 #[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: DetailError<'body>,
-}
-
-#[derive(Serialize)]
 struct DetailError<'body> {
     error: &'body str,
 }
@@ -115,11 +110,6 @@ fn detail_error(detail: &str) -> Response {
 }
 
 #[derive(Serialize)]
-struct ValidationBody<'body> {
-    detail: [ValidationIssue<'body>; 1],
-}
-
-#[derive(Serialize)]
 struct ValidationIssue<'body> {
     #[serde(rename = "type")]
     error_type: &'static str,
@@ -128,7 +118,7 @@ struct ValidationIssue<'body> {
 }
 
 fn validation_error(message: &str) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: [ValidationIssue {
             error_type: "value_error",
             loc: ["body"],

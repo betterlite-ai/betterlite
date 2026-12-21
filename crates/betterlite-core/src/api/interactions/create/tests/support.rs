@@ -11,6 +11,9 @@ use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::call_context::CallState;
+use betterlite_http::interactions::base::access::{
+    AccessFuture, InteractionAccess, ProviderAccess,
+};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{
     ErrorClasses, Logging, Params, RequestHeaders, ResponseHeaders, UpstreamResponse,
@@ -244,6 +247,23 @@ impl ErrorClasses for Config {
             status: status_code,
             message: message.to_owned(),
         }
+    }
+}
+
+impl InteractionAccess for Config {
+    fn access<'call>(
+        &'call self,
+        _litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        let answer: Result<Option<ProviderAccess>, FixtureError> = Ok(None);
+        Box::pin(ready(answer))
+    }
+
+    fn access_blocking(
+        &self,
+        _litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        Ok(None)
     }
 }
 

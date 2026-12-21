@@ -1,3 +1,4 @@
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use indexmap::IndexMap;
 
 use self::definition::{
@@ -20,6 +21,20 @@ pub trait ToolCallCache {
 impl ToolCallCache for IndexMap<String, Value> {
     fn cached_definition(&self, tool_call_id: &str) -> Option<Value> {
         self.get(tool_call_id).cloned()
+    }
+}
+
+impl ToolCallCache for DualLocalCache {
+    fn cached_definition(&self, tool_call_id: &str) -> Option<Value> {
+        let cached = self.get(tool_call_id)?;
+        let converted = serde_json::to_value(&cached).and_then(serde_json::from_value::<Value>);
+        match converted {
+            Ok(definition) => Some(definition),
+            Err(error) => {
+                tracing::warn!(error = %error, "the cached tool call {tool_call_id} is not JSON");
+                None
+            }
+        }
     }
 }
 

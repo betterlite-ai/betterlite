@@ -1,0 +1,318 @@
+id: B10621
+title: The MCP semantic tool filter embeds through the proxy router and ranks the gateway's MCP tools
+description: >-
+  LiteLLM's MCP semantic tool filter needs two things from the running proxy: its router, which embeds every text
+  through LiteLLMRouterEncoder, and the MCP server manager, which lists the registry's tools for the startup index,
+  expands a litellm_proxy MCP reference for the caller and says which /mcp/<name> paths the gateway serves.
+  betterlite's filter (B4685, crates/betterlite-server-mcp/src/mcp/semantic_filter.rs) and hook (B8201,
+  crates/betterlite-server-ops/src/hooks/mcp_semantic_filter.rs) reach both only through ports that nothing
+  implements outside tests: `RouterEmbedders` (crates/betterlite-server-mcp/src/mcp/search_handlers/ports.rs),
+  `SemanticFilterRuntime` and `SemanticToolIndex` (B8201's module), and `ToolCatalog`, whose one impl is over a
+  ToolListing nobody builds in production (semantic_filter/catalog.rs). crates/betterlite/src/proxy_cli/launch/lifespan.rs
+  passes `semantic_filter_router: None`, so after B138 an enabled filter logs "Cannot initialize semantic filter:
+  llm_router is None" and never filters. This task builds the production runtime once over the live router and the
+  MCP area and hands it to the slot B138 installs.
+
+
+  What LiteLLM embeds, and through which call. Read litellm_encoder.py and semantic-router 0.3.3 (the version
+  tools/oracle/litellm/uv.lock pins; in the oracle venv, semantic_router/routers/base.py _init_index_state L486-L491
+  and _execute_sync_strategy L960-L980, semantic_router/routers/semantic.py _encode L42-L66 and aadd L137-L162). The
+  encoder sends `input` as the list of texts and `model` as the filter's embedding_model, with no metadata, no
+  pre-call hook and no other argument, and its max_input_chars is 0, so no text is cut. SemanticRouter's constructor
+  first embeds ["test"] to learn the index width, then the route utterances (the tool descriptions); a query embeds
+  [query]; all three go through the encoder's blocking call, Router.embedding. Request-time indexing
+  (_ensure_tools_indexed) builds an empty SemanticRouter when none exists (so the ["test"] probe runs first, blocking)
+  and then aadd embeds the missing descriptions through Router.aembedding. B4685 sends neither the probe nor the
+  blocking/async split today; fix both here, onsite. This is not MCP tool search's router_embedder
+  (semantic_text_index.py L75-L98, with the aembedding pre-call hook and spend metadata), which is B8631's
+  RouterEmbedder, and not the semantic cache's EmbeddingCalls (B4381), which takes one string with cache flags.
+
+
+  1. The probe and the two calls in the filter (betterlite-server-mcp semantic_filter.rs and semantic_filter/). Move
+  `DIMENSION_PROBE_TEXT` from crates/betterlite-router/src/semantic_router/build.rs (private there) to a `pub const`
+  in crates/betterlite-router/src/semantic_math.rs and use it from both places, never a second literal.
+  `SemanticMCPToolFilter::new` takes `FilterEncoders { embedding: Arc<dyn RouterEmbedders>, aembedding: Arc<dyn
+  RouterEmbedders> }` instead of one embedders value. install_tools embeds the probe and then the descriptions
+  through `embedding`; matched_names embeds the query through `embedding`; index_missing embeds the probe through
+  `embedding` only when no tool router exists yet and then the descriptions through `aembedding`. The probe's
+  vector is dropped: semantic-router only records its width, and LocalIndex compares widths only when a later add
+  meets earlier rows (semantic_router/index/local.py L57-L66), which B4685's check_width already does. Add `pub async fn
+  indexes_tool(&self, name: &str) -> bool`, true when the name is in the filter's tool names (LiteLLM's `name in
+  self.filter._tool_map`, filled even when a build fails). RouterEmbedders itself does not change, so the MCP search
+  handlers keep their port.
+
+
+  2. The router encoder (betterlite-server, app/inference/router_calls/encoder.rs and encoder/, declared with `pub mod
+  encoder;` in router_calls.rs). `RouterEncoder { single: Arc<RouterSingleCalls>, call: EncoderCall }` with
+  `EncoderCall::{Embedding, Aembedding}` implements RouterEmbedders; `embedder(model)` gives a boxed betterlite-semantic
+  Embedder whose embed(texts) calls B8352's `blocking_call(model, BlockingCall::Embedding(list), RequestMap::new())`
+  or `async_call(model, AsyncCall::Embedding(list), RequestMap::new())` on B8631's `RouterCalls.single`, and returns
+  each data item's embedding in order. The response decode and the error mapping (an HTTP status becomes
+  EmbedError::Http, anything else EmbedError::Other, a stream answer is an error that names the model) are the ones
+  B8631's RouterModelEmbedder in router_calls/embedder.rs already has: move them into one function there that both
+  embedders call. Router.embedding runs B8352's blocking path, which needs a GenericCallExecutor named "embedding",
+  and B10419's text_executors.rs registers only "aembedding". Register "embedding" there over the same provider
+  function B10419 runs for "aembedding", so the blocking call does not answer UnknownCallType.
+
+
+  3. The index (betterlite-server-ops, hooks/mcp_semantic_filter/index.rs, declared with `pub mod index;` in
+  mcp_semantic_filter.rs). `FilterIndex { filter: SemanticMCPToolFilter }` implements SemanticToolIndex:
+  extract_user_query reads each JSON message as a ChatMessage (one that does not decode is skipped) and calls the
+  filter's; filter_tool_names reads each JSON tool as a `JsonTool` (name from "name", description from
+  "description", else the name, as _extract_tool_info does), calls filter_tools and answers the kept names, with a
+  ToolFilterContextWindowError as SemanticFilterError::ContextWindow carrying its text; indexes_tool is the filter's
+  new indexes_tool; is_ready is status().router_built. tools/oracle/src/helpers/mcp/b8201/adapter.rs has a private
+  FilterIndex and JsonTool doing this: delete them and use these, and drop its separate `indexed` set, since
+  indexes_tool now reads the filter itself.
+
+
+  4. The late-bound runtime (betterlite-server-ops, hooks/semantic_filter_proxy/runtime.rs, declared in
+  semantic_filter_proxy.rs). The runtime needs B8631's `router_calls(state)` and `McpState::shared(state)`, and both
+  need the ServerState, which exists only after the lifespan. But the lifespan's semantic filter step (B138, at
+  LiteLLM's place after the mock testing warning) and the startup database sync (B8383's reload) both ask for a build
+  before that, through the `Option<Arc<dyn SemanticFilterRuntime>>` they captured from LifespanInputs. LiteLLM runs
+  its startup build and its first database reload before the server accepts requests (proxy_server.py L1459-L1477
+  and L10745-L10760), so betterlite must end in the same state before the listener opens. `FilterRuntimeCell` holds
+  a std Mutex over `enum CellState { Waiting(Vec<WaitingBuild>), Ready(Arc<dyn SemanticFilterRuntime>),
+  Failed(String) }` and implements SemanticFilterRuntime:
+  - build_index while Waiting stores the settings with a new `WaitingIndex` (a OnceLock of the real
+  Arc<dyn SemanticToolIndex>; before it is filled extract_user_query answers "", filter_tool_names answers every
+  named tool, indexes_tool and is_ready answer false) and returns that index, so the hook registers. While Ready it
+  forwards. While Failed it answers SemanticFilterError::Failed with the kept text.
+  - expand_mcp_tools and served_mcp_names forward while Ready; otherwise they answer SemanticFilterError::Failed and
+  an empty set (no request reaches them before the listener).
+  - `install(&self, runtime, slot: &SemanticFilterSlot)` switches to Ready, then runs every waiting build in the order
+  it was asked (LiteLLM embeds for each, even one whose hook a later reload removed) through the runtime. An Ok fills
+  its WaitingIndex. An error is logged as B8201 logs it ("Failed to initialize MCP semantic tool filter: {error}"),
+  and when the slot's current hook holds that WaitingIndex, remove_all() empties the slot and B138's warning
+  "Semantic tool filter hook was configured but failed to initialize" is logged, as LiteLLM leaves no hook.
+  `fail(&self, reason: String, slot)` switches to Failed and treats every waiting build as failed the same way.
+  Never hold the lock across an await.
+  SemanticFilterSlot (B138) gains one field, `runtime: Arc<FilterRuntimeCell>`, created empty with the slot, and a
+  method answering it as `Arc<dyn SemanticFilterRuntime>`. In launch/lifespan.rs make the slot first and pass
+  `semantic_filter_router: Some(slot's runtime)`, with the SemanticFilterBoot holding the same slot; drop B138's
+  comment about the missing runtime. Shared.semantic_filter is that slot, so the server reaches the same cell. The cell
+  derives Default, so SemanticFilterSlot::default() keeps working for B138's tests and tools/oracle/src/helpers/server/b138.rs.
+  docs/deviations/B138.yaml carries B138's row that the production embedder waits for B10621; delete that row, as
+  B9997 deletes the stub rows of B8614 and B8384.
+
+
+  5. The gateway runtime (betterlite-server, app/mcp/semantic_filter.rs and semantic_filter/, declared with `pub mod
+  semantic_filter;` in app/mcp.rs). `GatewayFilterRuntime` implements SemanticFilterRuntime:
+  - build_index(settings): first, when `state.shared.router` holds no router (RouterHandle::get answers None, as
+  LiteLLM's llm_router is None until a model list or the database builds one), log LiteLLM's warning "Cannot
+  initialize semantic filter: llm_router is None" and answer SemanticFilterError::Failed("llm_router is None")
+  without building, so no hook stays registered (B8201 then logs its failure line too, the one extra log line).
+  Read the handle on every build, so a router the database sync installs later counts. Otherwise a
+  SemanticMCPToolFilter with SemanticFilterSettings { embedding_model, top_k,
+  similarity_threshold, enabled } from the settings and prefix_separator from McpCore's MCP_TOOL_PREFIX_SEPARATOR
+  (B8620 item 2), its FilterEncoders two RouterEncoders over one `router_calls(state)` value, then
+  build_router_from_mcp_registry over B9654's `McpState::shared(state).upstream.listing` (the gateway's one
+  ToolListing; never build a second, its owners map is the manager's tool-to-server map). An error becomes
+  SemanticFilterError::Failed with its text (B4685 already keeps a context window failure inside the filter and
+  answers Ok); otherwise answer a FilterIndex.
+  - expand_mcp_tools(tools, auth) is _expand_mcp_tools: read the tools as McpToolConfig with the reader B8201's
+  hook uses (hooks/mcp_semantic_filter/tools.rs, make it pub), split them with B948's split_mcp_tools over the served
+  names, answer an empty list when no gateway tool is left, otherwise run B949's
+  ResponsesMcpDiscovery::discover_to_openai for the caller over B140's McpLlmTools adapters (its McpToolListing,
+  ToolsetPermissionSource and McpServerRegistry) with the DiscoverySettings and limits B140 builds for the Responses
+  interception, and answer each openai tool as a JSON object without null fields (model_dump(exclude_none=True)).
+  If B140 builds the discovery settings inline, move that into one function in app/mcp/llm_tools that both call.
+  An error becomes SemanticFilterError::Failed.
+  - served_mcp_names(names) is _gateway_served_names: the names the registry serves or that name a toolset. B948's
+  served_mcp_path_names (crates/betterlite-core/src/api/responses_mcp_selection/served.rs) takes tool configs; split
+  its body into `pub async fn served_names(names, registry, catalog, policy) -> ServedNames`, which it calls after
+  proxy_path_names, and call that here over the same McpLlmTools adapters and McpCore's PrefixPolicy.
+  Nothing the runtime keeps may hold an Arc<ServerState>: the cell lives in Shared, so that would be a cycle. Clone
+  out the handles it needs when it is built.
+  `pub(crate) async fn start(state: &Arc<ServerState>)` builds the runtime and calls
+  `state.shared.semantic_filter.runtime.install(...)`; when router_calls fails it logs the error and calls fail with
+  its text. Add one line to app::mcp::start (B8620) that awaits it, so it runs before the listener, as app::start
+  awaits mcp::start first.
+
+
+  Tests. router_calls::encoder tests (`encoder_` names) build RouterCalls from a config with one embedding deployment
+  against a local mock upstream and check that Embedding and Aembedding each reach the upstream with the list input
+  and the model, that vectors come back in order, and that a 500 is EmbedError::Http with that status. Filter tests in
+  semantic_filter/tests/encoders.rs (mount it in tests.rs) record which port each text went through: the probe and the
+  descriptions through embedding at build, the query through embedding, and request-time indexing with no router as
+  probe through embedding then descriptions through aembedding, with only aembedding once a router exists; plus
+  indexes_tool. hooks::mcp_semantic_filter::index tests cover the four index methods; hooks::semantic_filter_proxy::runtime
+  tests cover a waiting build filled at install, a failing waiting build removing its hook, Ready forwarding and Failed
+  answering. app::mcp::semantic_filter tests start a ServerState with one MCP server (a local rmcp test server over
+  streamable HTTP, as B9654's tests use) and an embedding deployment on a local mock: after start the slot's hook is
+  ready and the mock saw ["test"] and then the tool descriptions, expand over a litellm_proxy reference answers the
+  server's tools, served names keep the server's name, and with no router in the handle a waiting build fails and
+  leaves the slot empty. responses_mcp_selection tests named `served_names_` check that a registry server's name is
+  kept, an unknown name without a database is dropped and a toolset name is kept when the catalog has it. Update the fakes in semantic_filter/tests/support.rs,
+  tools/oracle/src/helpers/server/b4685.rs and the b8201 adapter to the two ports (the same replay embedders twice);
+  B4685's helper cases already give LiteLLM a "test" vector.
+
+
+  HTTP oracle cases in tools/oracle/cases/http/semantic-filter-runtime/, through the booted proxy, with an MCP
+  server alpha set up as B140's cases set it (mcp_servers entry with transport http and url
+  "{{upstream}}/__mcp_fixture/alpha", replies carrying B9943's `$mcp_request_id` marker), three tools with distinct
+  descriptions, an embedding deployment filter-embed (openai/text-embedding-3-small on the mock) and
+  litellm_settings.mcp_semantic_tool_filter {enabled: true, embedding_model: filter-embed, top_k: 1}:
+  expand-narrows-reference.yaml (POST /v1/chat/completions with the tool {type: mcp, server_label: alpha, server_url:
+  "litellm_proxy/mcp/alpha"} and a user message; the scripted vectors make one tool win; compare the model call's
+  tools, the x-litellm-semantic-filter and x-litellm-semantic-filter-tools headers and the captured embedding
+  bodies), startup-embedding-error-no-filter.yaml (the startup embedding answers 500, so no hook registers and the
+  request's tools and headers are as without the filter) and context-window-at-build-blocks.yaml (the startup
+  embedding answers a context length error, so the request answers 400; compare status, type, param and code and
+  ignore /error/message with the errors-match-litellm reason). LiteLLM lists each configured server at startup
+  before the filter builds, so run each case with --self-check first and take the order of the scripted replies and
+  the capture indices from that run; an initialize body differs in clientInfo, so ignore it with B9850's whole-body
+  selector and that reason. B138's plain-tools-enabled-no-servers case now runs with a registered hook, so it is in
+  this task's proof too.
+
+
+  Size. About 60 lines in the filter, 80 for the encoder, the shared decode and the executor, 65 for the index, 165
+  for the cell and the slot field, 150 for the gateway runtime and start, 40 for the served-names split, the discovery
+  settings move and the launch line, minus the oracle adapter's copy: about 600 source lines and 500 of tests. Nothing here parses outside bytes, so there is no fuzz target.
+scope:
+  paths:
+    - crates/betterlite-router/src/semantic_math.rs
+    - crates/betterlite-router/src/semantic_router/build.rs
+    - crates/betterlite-server-mcp/src/mcp/semantic_filter.rs
+    - crates/betterlite-server-mcp/src/mcp/semantic_filter/**
+    - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter.rs
+    - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter/**
+    - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy.rs
+    - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy/**
+    - crates/betterlite-core/src/api/responses_mcp_selection/served.rs
+    - crates/betterlite-core/src/api/responses_mcp_selection/tests.rs
+    - crates/betterlite-server/src/app/inference/router_calls.rs
+    - crates/betterlite-server/src/app/inference/router_calls/embedder.rs
+    - crates/betterlite-server/src/app/inference/router_calls/encoder.rs
+    - crates/betterlite-server/src/app/inference/router_calls/encoder/**
+    - crates/betterlite-server/src/app/inference/router_calls/text_executors.rs
+    - crates/betterlite-server/src/app/inference/router_calls/text_executors/**
+    - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+    - crates/betterlite-server/src/app/mcp.rs
+    - crates/betterlite-server/src/app/mcp/semantic_filter.rs
+    - crates/betterlite-server/src/app/mcp/semantic_filter/**
+    - crates/betterlite-server/src/app/mcp/llm_tools.rs
+    - crates/betterlite-server/src/app/mcp/llm_tools/**
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - tools/oracle/src/helpers/mcp/b8201.rs
+    - tools/oracle/src/helpers/mcp/b8201/**
+    - tools/oracle/src/helpers/server/b4685.rs
+    - tools/oracle/src/helpers/server/b4685/**
+    - tools/oracle/cases/http/semantic-filter-runtime/**
+    - docs/deviations/B138.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/auto_router/litellm_encoder.py#L39-L153
+    why: LiteLLMRouterEncoder, the filter's encoder - router.embedding for the blocking calls, router.aembedding for the async ones, list input, no metadata, max_input_chars 0.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L81-L184
+    why: build_router_from_mcp_registry over the manager's registry and get_tools_for_server, and _build_router, whose SemanticRouter constructor probes ["test"] before the routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L198-L258
+    why: _ensure_tools_indexed, the request-time empty router and aadd (the Router.aembedding path).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L91-L147
+    why: _expand_mcp_tools, which expand_mcp_tools ports over the manager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L176-L223
+    why: _narrow_mcp_references (served names) and _is_mcp_tool (the tool map indexes_tool reads).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L476-L536
+    why: initialize_from_config, the build the runtime answers and the error it logs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L115-L190
+    why: _gateway_served_names, _split_mcp_tools and routes_through_gateway with their default served names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L417-L446
+    why: _process_mcp_tools_to_openai_format, B949's discover_to_openai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1459-L1477
+    why: The startup build runs before the server accepts requests.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10745-L10760
+    why: The first database reload (add_deployment, with _init_semantic_filter_settings_in_db) is awaited before startup ends too.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/semantic_text_index.py#L75-L98
+    why: router_embedder, MCP tool search's embedder with the pre-call hook and metadata; the filter does not use it.
+dod:
+  - text: The filter embeds the ["test"] probe and the descriptions through Router.embedding at build, the query through Router.embedding, and request-time additions through Router.aembedding after a blocking probe when no router exists, and indexes_tool reads its tool map.
+    proof: [filter-encoders, filter-tests, oracle]
+  - text: RouterEncoder embeds a list of texts through B8631's single calls with the blocking or async call, returns the vectors in order and maps errors with B8631's mapping, and the embedding executor answers the blocking call.
+    proof: [encoder, router-calls]
+  - text: FilterIndex answers the four SemanticToolIndex methods from the filter, and the b8201 oracle adapter uses it instead of its own copy.
+    proof: [index, hook-tests, helper-corpus, index-home]
+  - text: FilterRuntimeCell registers a hook for a build asked before the server starts, fills or removes it at install in the order asked, forwards once ready and answers errors once failed.
+    proof: [cell, hook-tests]
+  - text: GatewayFilterRuntime builds the index from the gateway's one ToolListing, expands litellm_proxy references for the caller and answers served names, and start installs it before the listener.
+    proof: [runtime, served, oracle, new-oracle-cases]
+  - text: Through the booted proxy an enabled filter narrows a litellm_proxy MCP reference to the selected tool with LiteLLM's headers, a failed startup embedding leaves no filter, and a context window failure at build answers 400, as LiteLLM does.
+    proof: [oracle, new-oracle-cases]
+  - text: Every mutant in the new modules is caught by a test.
+    proof: [mutants]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^app::mcp::semantic_filter::/) | test(/^app::inference::router_calls::encoder::/) | test(/^hooks::semantic_filter_proxy::runtime::/) | test(/^hooks::mcp_semantic_filter::index::/) | test(/^mcp::semantic_filter::tests::encoders::/)'
+  commands:
+    - id: filter-encoders
+      why: the probe, the blocking and async split or indexes_tool is missing or untested
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::semantic_filter::tests::encoders::/)'
+    - id: filter-tests
+      why: the two-port constructor or the shared probe text broke the filter's or the semantic router's tests
+      run: >-
+        cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::semantic_filter::/)' &&
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^semantic_router::/)'
+    - id: encoder
+      why: the router encoder is missing, sends the wrong call or loses the vector order
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::encoder::/)'
+    - id: router-calls
+      why: the shared decode or the embedding executor broke B8631's or B10419's router call tests
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::/)'
+    - id: index
+      why: FilterIndex is missing or answers a method wrong
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::mcp_semantic_filter::index::/)'
+    - id: cell
+      why: the waiting, install, ready or failed rule of the runtime cell is wrong or untested
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::runtime::/)'
+    - id: hook-tests
+      why: the hook's or the slot's existing tests broke with the new index, field or pub reader
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::mcp_semantic_filter::/) | test(/^hooks::semantic_filter_proxy::/)'
+    - id: runtime
+      why: the gateway runtime, its expansion, its served names or the start step is missing or wrong
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::semantic_filter::/) | test(/^app::mcp::llm_tools::/)'
+    - id: served
+      why: the names-only served entry is missing or the Responses selection tests broke
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_selection::tests::served_names_/)' &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_selection::/)'
+    - id: helper-corpus
+      why: the b4685 or b8201 adapter no longer builds against the two ports or replays its corpus wrong
+      run: cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-mcp,betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+    - id: index-home
+      why: the b8201 oracle adapter still carries its own SemanticToolIndex or JsonTool instead of the production one
+      run: >-
+        grep -q 'impl SemanticToolIndex for FilterIndex' crates/betterlite-server-ops/src/hooks/mcp_semantic_filter/index.rs &&
+        test -z "$(grep -rlE 'impl SemanticToolIndex for|struct JsonTool' tools/oracle/src/helpers/mcp/b8201.rs tools/oracle/src/helpers/mcp/b8201)"
+    - id: new-oracle-cases
+      why: no new HTTP case exists on this branch
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/semantic-filter-runtime)"
+oracle_cases:
+  - tools/oracle/cases/http/semantic-filter-runtime/expand-narrows-reference.yaml
+  - tools/oracle/cases/http/semantic-filter-runtime/startup-embedding-error-no-filter.yaml
+  - tools/oracle/cases/http/semantic-filter-runtime/context-window-at-build-blocks.yaml
+  - tools/oracle/cases/server/semantic-filter-startup/plain-tools-enabled-no-servers.yaml
+  - tools/oracle/cases/helpers/semantic-filter/filter-semantic-match.yaml
+  - tools/oracle/cases/helpers/semantic-filter/build-empty-registry.yaml
+  - tools/oracle/cases/helpers/mcp-semantic-hook/plain-filter-keeps-selected.yaml
+  - tools/oracle/cases/helpers/mcp-semantic-hook/expand-narrows-kept-names.yaml
+deviations: []
+out_of_scope:
+  - "SemanticMCPToolFilter's ranking, catalog fetch and error rules: B4685. The hook, initialize_from_config and the pre-call branches: B8201. The slot, the startup step, the proxy callback and the database reload port: B138."
+  - "MCP tool search's router_embedder (semantic_text_index.py L75-L98) and RouterModelEmbedder: B8631. The caller-scoped RouterEmbedders that B4686's SearchSettings answers for the virtual tool dispatch: B8626."
+  - "The gateway's one ToolListing and the UpstreamClients it holds: B9654. McpState, McpCore and its settings: B8620. The McpLlmTools adapters: B140."
+  - "The semantic cache's EmbeddingCalls (crates/betterlite-router/src/semantic_embeddings.rs, B4381): the filter does not use it. B8651 consumes it, and its production router and direct embedding calls are reported to the architect as unowned."
+  - "The aembedding executor and the embeddings route on the router: B10419. RouterSingleCalls' blocking and async calls: B8352."
+pitfalls:
+  - "The probe embeds the literal text test through the blocking call before any description; an index built without it sends one embedding request fewer than LiteLLM, which the HTTP cases' upstream captures show."
+  - "LiteLLMRouterEncoder's max_input_chars defaults to 0 here, so the filter never cuts a text; the auto router's clamp does not apply."
+  - "RouterSingleCalls::blocking_call for an embedding looks up an executor named embedding, and B10419 registers only aembedding; without the new one every startup build fails with UnknownCallType and the filter never registers."
+  - "A waiting build whose hook a later database reload removed still runs at install, since LiteLLM embeds once for the startup build and once for the reload."
+  - "Remove the hook only when the slot's current hook holds the failed WaitingIndex (compare the Arcs); a hook a reload added since must stay."
+  - "app::start awaits mcp::start before every other area, so router_calls(state) must need only what application() installs (the logging wiring slot is set in server/steps.rs build_logging first); if a part it reads is filled by a later area start, the cell ends Failed for good, so check that before relying on the order."
+  - "Holding Arc<ServerState> in the runtime makes a cycle through Shared.semantic_filter; clone the RouterCalls, the listing and the adapters out at start."
+  - "expand_mcp_tools answers dicts without null fields, as model_dump(exclude_none=True) does; a null description would reach the filter as a description."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
