@@ -6,7 +6,7 @@ use betterlite_core::api::claude_plugin_policy::{
 };
 use betterlite_core::api::claude_plugin_read::error::ClaudePluginReadFailure;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 use super::ClaudePluginReadDecodeError;
@@ -41,11 +41,6 @@ impl IntoResponse for ClaudePluginReadError {
             Self::Decode(_) | Self::Table(_) => detail_response(self.to_string()),
         }
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: PluginErrorDetail,
 }
 
 fn fields_response(fields: PluginErrorFields) -> Response {

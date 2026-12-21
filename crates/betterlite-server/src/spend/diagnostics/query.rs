@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
@@ -92,11 +93,6 @@ pub struct BodyError {
     msg: String,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [BodyError; 1],
-}
-
 fn body_issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
     if matches!(error.inner().classify(), Category::Syntax | Category::Eof) {
         return BodyError {
@@ -122,7 +118,7 @@ fn body_issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyErro
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody { detail: [self] };
+        let body = DetailBody { detail: [self] };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }

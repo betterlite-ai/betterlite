@@ -164,7 +164,7 @@ dod:
   - text: The bad partition look-ahead startup test reaches the spend_storage_policy step through environment_variables.
     proof: [startup-test]
 checks:
-  mutants_tests: 'test(/^spend_storage::/) | test(/^sections::auth_model_budgets::/) | test(/^sections::auth_key_validation::/)'
+  mutants_tests: 'test(/^spend_storage::/) | test(/^sections::auth_model_budgets::/) | test(/^sections::auth_key_validation::/) | (test(/^spend_storage::/) | test(/^sections::auth_model_budgets::/) | test(/^sections::auth_key_validation::/) | test(/^sections::request_metadata_safety::/)) | (test(/^lifespan::startup::model_sync::tests::handoff_model_sync_deployment_/))'
   optional: [mutants]
   commands:
     - id: view-tests

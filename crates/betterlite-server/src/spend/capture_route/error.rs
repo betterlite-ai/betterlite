@@ -1,9 +1,9 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::capture_rate::settings::SpendCaptureProvider;
-use serde::Serialize;
 
 use super::query::{CaptureQueryError, ValidationIssue};
 
@@ -34,16 +34,6 @@ pub(super) const fn provider_text(provider: SpendCaptureProvider) -> &'static st
     }
 }
 
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
 enum Detail {
     Validation(Vec<ValidationIssue>),
     Message(StatusCode, String),
@@ -54,7 +44,7 @@ impl IntoResponse for CaptureRouteError {
         match self.detail() {
             Detail::Validation(issues) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody { detail: issues }),
+                Json(DetailBody { detail: issues }),
             )
                 .into_response(),
             Detail::Message(status, message) => {
