@@ -67,8 +67,8 @@ fn states(
     (crud, versions)
 }
 
-pub fn mount(router: Router, state: &Arc<ServerState>, routes: &GuardrailRouteState) -> Router {
-    let (crud, versions) = states(state, routes);
+pub fn mount(router: Router, state: &Arc<ServerState>, guardrails: &GuardrailRouteState) -> Router {
+    let (crud, versions) = states(state, guardrails);
     router
         .merge(crud_routes(crud))
         .merge(version_routes(PolicyVersionRoutesState::new(versions)))

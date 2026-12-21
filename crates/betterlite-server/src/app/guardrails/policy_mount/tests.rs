@@ -180,7 +180,7 @@ async fn mount_shares_persistence() {
     let draft = create(&app, VERSIONS, "{}").await;
     assert_eq!(draft.parent_version_id, Some(policy.policy_id));
     assert_eq!(draft.version_status, "draft");
-    assert_eq!(draft.version_number, 2);
+    assert_eq!(draft.version_number, 2_i32);
     assert_eq!(draft.guardrails_add, ["redact"]);
     assert_eq!(draft.condition, policy.condition);
     let deleted = send(&app, Method::DELETE, DELETE_ALL, "").await;
@@ -271,7 +271,7 @@ async fn mount_version_source_table() {
     )
     .unwrap();
     let created = table.create(data.clone()).await.unwrap();
-    assert_eq!(created.version_number, 7);
+    assert_eq!(created.version_number, 7_i32);
     assert_eq!(created.inherit.as_deref(), Some("parent"));
     assert_eq!(created.guardrails_remove, Some(vec!["pii".to_owned()]));
     assert!(created.pipeline.is_some());
@@ -308,7 +308,7 @@ fn mount_legacy_version_default() {
     )
     .unwrap();
     let projected = source(row);
-    assert_eq!(projected.version_number, 1);
+    assert_eq!(projected.version_number, 1_i32);
     assert_eq!(projected.policy_name, "legacy");
     assert_eq!(projected.policy_id, "old");
     assert!(projected.condition.is_none());
