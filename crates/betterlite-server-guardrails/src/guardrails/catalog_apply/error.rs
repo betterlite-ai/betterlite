@@ -3,10 +3,9 @@ use std::io::Error as IoError;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
-use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -219,11 +218,6 @@ fn proxy_error(
     };
     let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status_code, Json(body)).into_response()
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 fn detail_response(status: StatusCode, detail: &str) -> Response {

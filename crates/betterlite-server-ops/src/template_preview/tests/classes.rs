@@ -26,6 +26,7 @@ use betterlite_guardrails::{
     },
     guardrail_startup::runtime::GuardrailRuntime,
     hook_initializers::secret_lookup::SecretLookup,
+    openai_moderation::GlobalApiKeys,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
@@ -139,6 +140,7 @@ fn ports() -> ClassPorts {
         sink: Arc::new(NoSpans),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
+        global_keys: GlobalApiKeys::default(),
         strict_modes: false,
         aws,
         vertex: VertexCredentials {

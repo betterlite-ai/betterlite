@@ -7,6 +7,7 @@ use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::team_repository::repository::TeamQueryError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::management_admins::ports::TeamReadError;
@@ -41,11 +42,6 @@ impl From<tokio_postgres::Error> for VisibilityError {
 }
 
 #[derive(Serialize)]
-struct ForbiddenBody {
-    detail: ForbiddenDetail,
-}
-
-#[derive(Serialize)]
 struct ForbiddenDetail {
     error: String,
 }
@@ -55,7 +51,7 @@ impl IntoResponse for VisibilityError {
     fn into_response(self) -> Response {
         match self {
             Self::Forbidden { .. } => {
-                let body = ForbiddenBody {
+                let body = DetailBody {
                     detail: ForbiddenDetail {
                         error: self.to_string(),
                     },

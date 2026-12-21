@@ -82,6 +82,7 @@ pub(crate) fn blank_response(content: Option<&str>) -> ChatResponse {
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: None,

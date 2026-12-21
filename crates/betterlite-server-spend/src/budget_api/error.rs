@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_core::duration::error::DurationError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
@@ -32,11 +33,6 @@ pub enum BudgetApiError {
     Store(#[from] BudgetStoreError),
     #[error(transparent)]
     Reset(#[from] DurationError),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

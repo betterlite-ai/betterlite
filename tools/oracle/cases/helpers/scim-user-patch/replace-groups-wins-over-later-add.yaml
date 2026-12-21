@@ -1,0 +1,13 @@
+kind: helper
+name: scim-user-patch-replace-groups-wins-over-later-add
+call:
+  scim_user_patch:
+    teams: [old]
+    metadata: {}
+    patch:
+      Operations:
+        - {op: replace, path: Groups, value: [new, {value: new}, {value: 42}]}
+        - {op: add, path: groups, value: later}
+        - {op: remove, path: groups, value: new}
+env: {}
+compare: {ignore: []}

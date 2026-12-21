@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use axum::response::Response;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::list_api::plan::query::decode_list_query;
 use serde::Serialize;
 
@@ -61,13 +62,8 @@ struct ValidationIssue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
 pub(super) fn invalid_pagination(parameters: &[&'static str]) -> Response {
-    let detail = parameters
+    let detail: Vec<ValidationIssue> = parameters
         .iter()
         .copied()
         .map(|parameter| ValidationIssue {
@@ -78,7 +74,7 @@ pub(super) fn invalid_pagination(parameters: &[&'static str]) -> Response {
         .collect();
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail }),
+        Json(DetailBody { detail }),
     )
         .into_response()
 }

@@ -10,17 +10,27 @@ workspace = true
 
 [package.metadata]
 cargo-fuzz = true
+
+# cargo-shear scans only this package, while prompt_tools compiles decode.rs and corpus.rs from ../src by path.
+[package.metadata.cargo-shear]
+ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", "serde", "thiserror"]
+
 [dependencies]
 axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-prompts = { path = "../../betterlite-prompts" }
 betterlite-server = { path = "..", features = ["testing"] }
+betterlite-server-base = { path = "../../betterlite-server-base" }
 betterlite-server-management = { path = "../../betterlite-server-management" }
 betterlite-server-ops = { path = "../../betterlite-server-ops" }
 form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
+serde.workspace = true
 serde_json = "1.0.154"
+thiserror.workspace = true
 
 [[bin]]
 name = "assistant_body"
@@ -396,6 +406,13 @@ bench = false
 [[bin]]
 name = "weights"
 path = "fuzz_targets/weights.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scim_member_path"
+path = "fuzz_targets/scim_member_path.rs"
 test = false
 doc = false
 bench = false

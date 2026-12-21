@@ -1,12 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use serde::Serialize;
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: &'static str,
-}
+use betterlite_error::envelope::DetailBody;
 
 pub(super) fn method_not_allowed() -> Response {
     (

@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
 
+mod reasoning;
+
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
@@ -132,7 +134,12 @@ where
 }
 
 fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
-    match chat_chunk(chunk, &frames.model, frames.include_usage) {
+    let counted = reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
+    match chat_chunk(
+        counted.as_ref().unwrap_or(chunk),
+        &frames.model,
+        frames.include_usage,
+    ) {
         Ok(Some(value)) => match serde_json::to_string(&value) {
             Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
             Err(error) => failed(frames, &error, stage),

@@ -1,0 +1,9 @@
+kind: helper
+name: semantic-filter-startup-block-absent
+# litellm_settings without mcp_semantic_tool_filter starts nothing, even with a router
+call:
+  b138:
+    litellm_settings: {}
+    router: true
+env: {}
+compare: {ignore: []}

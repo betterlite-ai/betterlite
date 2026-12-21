@@ -1,0 +1,16 @@
+name: policies-versions-create-version-no-database-500
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policies/name/safety/versions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
