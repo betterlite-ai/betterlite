@@ -14,4 +14,5 @@ compare:
   upstream_headers: []
   ignore:
     - {pointer: /error/message, why: betterlite writes its own error message}
-    - {pointer: /detail, why: B3244 uses the server validation errors for invalid bodies}
+    - {pointer: /detail/0/type, why: B3244 uses the server validation errors for invalid bodies}
+    - {pointer: /detail/0/msg, why: B3244 uses the server validation errors for invalid bodies}
