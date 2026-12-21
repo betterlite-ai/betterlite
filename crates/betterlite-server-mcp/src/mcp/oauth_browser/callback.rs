@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::gateway_dcr::ports::{LookupConsentTeams, LookupServerReachability};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::oauth_state::SealCipher;
@@ -19,9 +20,9 @@ use tracing::info;
 
 use self::forward::forwarded_code;
 use self::page::{INCOMPLETE_BODY, error_page, missing_parameters_page};
+use super::BrowserState;
 use super::ports::{CredentialRead, RedirectTrust, SessionReader, TrustRejection};
 use super::reply::{self, QueryValues, non_empty};
-use super::{BrowserState, Detail};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts};
 use crate::mcp::oauth_routes::wire::query_parameters;
 
@@ -259,7 +260,7 @@ fn callback_response(answer: CallbackReply) -> Response {
             response
         }
         CallbackReply::Rejected(rejection) => {
-            let detail = Detail {
+            let detail = DetailBody {
                 detail: rejection.detail,
             };
             (rejection.status, Json(detail)).into_response()

@@ -18,6 +18,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::ClientSource;
+use betterlite_error::envelope::DetailBody;
 use betterlite_openai::openai_base_config::Object;
 use serde::Serialize;
 use thiserror::Error;
@@ -256,11 +257,6 @@ enum TargetError {
 }
 
 #[derive(Serialize)]
-struct SelectionError {
-    detail: Detail,
-}
-
-#[derive(Serialize)]
 struct Detail {
     error: String,
 }
@@ -277,7 +273,7 @@ pub(crate) fn selection_error(data: &Object, source: &str) -> Option<Response> {
     let error = format!(
         "'{key}' cannot be set in {source}. Embedding configuration comes from the vector store's server-side registration."
     );
-    let body = SelectionError {
+    let body = DetailBody {
         detail: Detail { error },
     };
     Some((StatusCode::BAD_REQUEST, Json(body)).into_response())

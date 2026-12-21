@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_env::flag;
+use betterlite_error::envelope::DetailBody;
 use secrecy::SecretString;
 use serde::Serialize;
 
@@ -34,11 +35,6 @@ pub struct QueryIssue {
     pub kind: &'static str,
     pub loc: [&'static str; 2],
     pub msg: &'static str,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: [QueryIssue; 1],
 }
 
 // pydantic's query-parameter booleans: shared flag parsing, plus the single letters it alone accepts

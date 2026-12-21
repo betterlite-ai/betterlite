@@ -6,12 +6,6 @@ use serde::Serialize;
 
 pub(super) const DB_NOT_CONNECTED_ERROR: &str = CommonProxyErrors::DbNotConnectedError.as_str();
 
-// FastAPI renders an HTTPException with a string detail as {"detail": "..."}
-#[derive(Serialize)]
-pub(super) struct TextDetail<'message> {
-    pub(super) detail: &'message str,
-}
-
 #[derive(Serialize)]
 struct InternalMessage {
     message: &'static str,
