@@ -676,7 +676,10 @@ async fn remix_after_auth(
     )
     .unwrap();
     let app = deployment_app(&format!("http://{}", mock.address), "", blocked);
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    // Intake strips mock_response unless the key or team permits client mocks.
+    let fields =
+        serde_json::from_str(r#"{"metadata":{"allow_client_mock_response":true}}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
     let body = format!(
         r#"{{"model":"{model}","prompt":"new","api_base":{base},"mock_response":{VIDEO}}}"#
     );
@@ -690,6 +693,7 @@ async fn remix_after_auth(
     } else {
         let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(document.get("id").unwrap(), "video_new");
+        assert_eq!(document.get("status").unwrap(), "queued");
     }
 }
 
