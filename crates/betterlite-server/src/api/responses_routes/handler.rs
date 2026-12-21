@@ -28,7 +28,9 @@ use crate::api::responses_read_routes::error::{denial_response, failure_response
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::error::ChatCallsError;
@@ -79,10 +81,17 @@ pub(super) async fn execute(
     headers.api_base = Some(deployment.api_base.clone());
     headers.model_id = Some(deployment.model_id.clone());
     headers.timeout = Some(deployment.timeout_seconds);
+    let auth = default_management_auth(source_key).ok();
+    let tool_calls = caller_tool_calls(
+        &state.server.shared.tool_calls,
+        state.server.config.general_settings.master_key.is_some(),
+        auth.as_ref(),
+    );
     let provider = Provider {
         server: Arc::clone(&state.server),
         deployment,
         chat: state.chat.clone(),
+        tool_calls,
     };
     let request = AnswerRequest {
         context: context.as_ref(),

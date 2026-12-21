@@ -13,7 +13,9 @@ use super::body::json_body;
 use super::ports::{Authentication, ResponsesInputTokensState};
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::passthrough_route_helpers::body::read_failure;
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::utility_routes::{TokenCountRequest, error_response};
 
 #[derive(Serialize)]
@@ -35,10 +37,19 @@ pub(super) async fn responses_input_tokens(
         Ok(body) => body,
         Err(error) => return read_failure(&error),
     };
-    let Some(cache) = state.cache.as_deref() else {
+    let Some(store) = state.cache.as_deref() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
-    let call = match project(&body, state.limits, cache) {
+    let source_key = caller
+        .as_ref()
+        .and_then(|Extension(context)| context.principal.source_key.0.as_ref());
+    let auth = default_management_auth(source_key).ok();
+    let tool_calls = caller_tool_calls(
+        store,
+        state.authentication == Authentication::Required,
+        auth.as_ref(),
+    );
+    let call = match project(&body, state.limits, tool_calls.as_ref()) {
         Ok(call) => call,
         Err(error) => return validation_failure(&error),
     };

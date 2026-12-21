@@ -73,6 +73,7 @@ pub(crate) fn port_inputs(
         tokenizer: Arc::clone(tokenizer),
         failure_counters: Arc::clone(&routing.counters),
         responses_cache: Arc::clone(&shared.tool_calls),
+        master_key: state.config.general_settings.master_key.is_some(),
         deadline_seconds: state.config.sections.database_failures.deadline_seconds,
     })
 }
