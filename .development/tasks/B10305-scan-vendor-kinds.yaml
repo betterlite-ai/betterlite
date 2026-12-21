@@ -71,6 +71,7 @@ description: >-
   prompt verdict. The booted-proxy cases for these kinds are B104, B106, B107, B109 and B9465's.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs"
     - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/**
