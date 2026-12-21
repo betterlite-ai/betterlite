@@ -57,11 +57,14 @@ pub(crate) struct Routes {
 }
 
 pub(crate) fn mount(routes: Routes) -> Router {
+    // Keep the gateway's default 405 fallback from advertising axum's implicit HEAD.
+    let content = get(handle).fallback(|| async { method_error("GET") });
+    let remix = post(handle).fallback(|| async { method_error("POST") });
     Router::new()
-        .route(CONTENT, get(handle))
-        .route(V1_CONTENT, get(handle))
-        .route(REMIX, post(handle))
-        .route(V1_REMIX, post(handle))
+        .route(CONTENT, content.clone())
+        .route(V1_CONTENT, content)
+        .route(REMIX, remix.clone())
+        .route(V1_REMIX, remix)
         .with_state(Arc::new(routes))
 }
 
@@ -79,6 +82,11 @@ fn hint(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
         .or_else(|| provider_from_query(query).filter(|name| !name.is_empty()))
 }
 
+fn method_error(allowed: &str) -> Response {
+    let response = detail_response(405, "Method Not Allowed");
+    ([(ALLOW, allowed)], response).into_response()
+}
+
 // Authentication parses the body before the endpoint considers any provider hint.
 pub(crate) async fn admit(route: Endpoint, request: Request, next: Next) -> Response {
     let method = match route {
@@ -86,11 +94,7 @@ pub(crate) async fn admit(route: Endpoint, request: Request, next: Next) -> Resp
         Endpoint::Remix => Method::POST,
     };
     if request.method() != method {
-        return (
-            [(ALLOW, method.as_str())],
-            detail_response(405, "Method Not Allowed"),
-        )
-            .into_response();
+        return method_error(method.as_str());
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
         return next.run(request).await;

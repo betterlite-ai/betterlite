@@ -9,16 +9,20 @@ use axum::http::{
 };
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::{error::DispatchError, video_content, video_remix};
+use betterlite_core::operation::video_remix::VideoRemixRequest;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
 use uuid::Uuid;
 
 use super::{Endpoint, Routes};
+use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail::{header_input, logging_view};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::vector_file_routes::failure::internal_error;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
@@ -35,6 +39,13 @@ pub(super) async fn run(
     data: Object,
     (route, id): (Endpoint, &str),
 ) -> Response {
+    // Capture the public name before pre-call defaults and deployment routing change it.
+    let requested = request
+        .extensions
+        .get::<Markers>()
+        .and_then(|markers| markers.client_model.as_deref())
+        .or_else(|| data.get("model").and_then(JsonValue::as_str))
+        .map(str::to_owned);
     let (prepared, headers) = match prepare_call(routes, request, key, data, route).await {
         Ok(call) => call,
         Err(response) => return *response,
@@ -53,12 +64,29 @@ pub(super) async fn run(
         Endpoint::Content => video_content::execute(job, &context)
             .await
             .and_then(|bytes| download(id, bytes)),
-        Endpoint::Remix => match video_remix::execute(job, &context).await {
+        Endpoint::Remix => match remix(job, &context, requested.as_deref()).await {
             Ok(result) => return (headers, Json(result)).into_response(),
             Err(error) => Err(error),
         },
     };
     answer.unwrap_or_else(|error| failure(routes, request, &headers, error))
+}
+
+async fn remix(
+    job: VideoRemixRequest,
+    context: &CallContext<'_>,
+    requested: Option<&str>,
+) -> Result<JsonValue, DispatchError> {
+    let metadata = ["metadata", "litellm_metadata"]
+        .into_iter()
+        .filter_map(|key| job.fields.get_key_value(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut result = video_remix::execute(job, context).await?;
+    if let Some(body) = result.as_object_mut() {
+        restamp::override_model(body, &Object::new(), &metadata, requested);
+    }
+    Ok(result)
 }
 
 async fn prepare_call(
