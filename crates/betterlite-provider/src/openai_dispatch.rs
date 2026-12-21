@@ -134,12 +134,16 @@ fn chat_request(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let body = encode(chat_fields(
-        &chat.request,
-        &chat.model,
-        catalog,
-        deployment,
-    )?)?;
+    let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
+    // LiteLLM's experimental OpenAI handler writes the stream flag it got; the SDK pops it for buffered calls
+    if deployment
+        .regional
+        .as_deref()
+        .is_some_and(|runtime| runtime.hosted.experimental_handler)
+    {
+        fields.insert(String::from("stream"), JsonValue::Bool(chat.request.stream));
+    }
+    let body = encode(fields)?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
