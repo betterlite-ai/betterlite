@@ -27,12 +27,12 @@ pub struct ClientsAdapter {
     pub config: Arc<ClientsConfig>,
 }
 
-struct HeldSlot(GuardSlot);
-
+struct HeldSlot {
+    _guard: GuardSlot,
+}
+// Consuming the box drops the guard and returns capacity, just as cancellation does.
 impl DeploymentSlot for HeldSlot {
-    fn release(self: Box<Self>) {
-        drop(self.0);
-    }
+    fn release(self: Box<Self>) {}
 }
 
 fn tags_from(value: Option<&Json>) -> Vec<String> {
@@ -130,7 +130,7 @@ impl ClientsAdapter {
             return Ok(None);
         };
         match limit.acquire() {
-            Ok(slot) => Ok(Some(Box::new(HeldSlot(slot)))),
+            Ok(slot) => Ok(Some(Box::new(HeldSlot { _guard: slot }))),
             Err(error) => Err(parallel_limit_error(&error)),
         }
     }

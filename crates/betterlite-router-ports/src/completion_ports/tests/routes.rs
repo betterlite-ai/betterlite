@@ -92,11 +92,21 @@ async fn unknown_model_is_a_bad_request() {
 #[case::all_cooling(&["dep-a", "dep-b"], "all_deployments_in_cooldown")]
 #[case::rate_limited(&[], "rate_limit_error")]
 #[tokio::test]
-async fn exhausted_group_answers_429(#[case] cooling: &[&str], #[case] error_type: &str) {
+async fn exhausted_group_answers_429(
+    #[case] cooling: &[&str],
+    #[case] error_type: &str,
+    #[values(true, false)] checks: bool,
+) {
     let mut config = plain_config();
+    config.enable_pre_call_checks = checks;
     let ids = cooling.iter().map(|id| (*id).to_owned()).collect();
     config.services = Arc::new(Cooling(ids));
     let error = pick(two_deployments(), config, "chat").await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("pre-call-checks={checks},"))
+    );
     let metadata = error.class.metadata();
     assert_eq!(metadata.status_code, 429);
     assert_eq!(metadata.code, "429");
@@ -181,8 +191,8 @@ fn group_scope_names_its_shadows(#[case] model: &str, #[case] routed: Option<&st
 }
 
 // max_parallel_requests: a deployment at its limit raises litellm.RateLimitError, 429, llm_provider ""
-#[test]
-fn slot_over_the_limit_is_a_429() {
+#[rstest]
+fn slot_over_the_limit_is_a_429(#[values(true, false)] explicit: bool) {
     let router = with_backup();
     let deployment = sdk_deployment(router.catalog_snapshot().models.first().unwrap());
     let request = chat_request("chat");
@@ -207,7 +217,11 @@ fn slot_over_the_limit_is_a_429() {
     );
     assert_eq!(metadata.model.as_deref(), Some("chat"));
     assert_eq!(metadata.provider.as_deref(), Some(""));
-    held.release();
+    if explicit {
+        held.release();
+    } else {
+        drop(held);
+    }
     adapter
         .slot(&deployment, &request)
         .unwrap()
