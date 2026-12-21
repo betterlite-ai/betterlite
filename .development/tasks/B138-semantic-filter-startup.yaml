@@ -93,6 +93,9 @@ description: >-
   B8383 declares a SemanticFilterReload port for its database reload and waits for no B138 type. Implement it here over SemanticFilterSlot: is_ready is true when current() holds a hook whose filter has a built tool router, and rebuild(enabled, router) calls remove_all(), then, when enabled, B8201's initialize_from_config against that router and add() with the hook it returns, answering whether one was registered. Install the implementation where B8383's SettingsReloader is built, so a stored mcp_semantic_tool_filter stops logging the missing filter error.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/sync_wiring/object_store.rs"
+    - "crates/betterlite/src/db_object_sync/settings_reloads.rs"
+    - "crates/betterlite-server/src/server/shared_state.rs"
     - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy.rs
     - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy/**
     - tools/oracle/cases/helpers/semantic-filter-startup/**
@@ -106,6 +109,15 @@ scope:
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite-server/src/state/shared.rs
     - tools/oracle/cases/server/semantic-filter-startup/plain-tools-enabled-no-servers.yaml
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite-server/src/proxy_logging/tests/wiring.rs
+    - crates/betterlite-server/src/proxy_logging/state/tests.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/postgres/tests.rs
+    - crates/betterlite/src/lifespan/startup/filter.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10323-L10355
@@ -195,6 +207,7 @@ out_of_scope:
   - "HTTP oracle cases through /v1/chat/completions and /v1/responses come with the task that calls the step at startup and lists the callback, since no route reaches it before that."
   - "The other B138 parts: the tool registry (B4680), toolset storage (B4681), catalog guards (B4682), OpenAPI tools (B4683), search primitives (B4684) and search handlers (B4686). Their startup and route wiring is B8620, B8701, B6591, B6592, B8462, B4727 and B4728."
 pitfalls:
+  - "Architect ruling (12-20): the production embedder for the semantic filter (RouterEmbedders and EmbeddingCalls over the proxy router, and the ToolListing from the MCP registry) is owned by B10621, which comes after B8620; record that gap in docs/deviations/B138.yaml naming B10621 and do not build it here. The enabled os.environ/NAME bug in lifespan/startup/filter.rs is fixed here, onsite, so the reference reaches your block reader."
   - The gate is on enabled alone. A block with embedding_model, top_k or similarity_threshold but no enabled key starts nothing, and those values never reach initialize_from_config.
   - A second add keeps the first hook. Only the SemanticFilterReload rebuild for B8383's reload replaces it, and it calls remove_all first.
   - initialize_from_config with no router returns None after its own warning, so this step logs a second warning ("configured but failed to initialize"). Both lines are LiteLLM's.
