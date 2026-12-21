@@ -109,13 +109,13 @@ roles:
           B9692, B9693, B9694, B9695, B9730, B9731, B9732, B9733, B9734, B9741, B9742, B9743, B9744, B9752, B9753, B9764, B9765, B9766, B9767, B9770,
           B9771, B9772, B9773, B9774, B9775, B9810, B9821, B9822, B9823, B9824, B9825, B9840, B989, B994, B9946, B995, B9966, B9987, B9997, B9998, B10267]
       - runner: vercel-deepinfra-worker
-        model: "deepseek/deepseek-v4.1-flash-1017[1m]"
+        model: "deepseek/deepseek-v4.1-flash-1214[1m]"
         effort: max
         attempts: 3
         timeout_minutes: 90
         tasks: [B9947, B624, B1111, B3453, B3999, B9370, B3457]
       - runner: vercel-pareto-worker
-        model: "deepseek/deepseek-v4.1-flash-1017[1m]"
+        model: "deepseek/deepseek-v4.1-flash-1214[1m]"
         effort: max
         attempts: 3
         timeout_minutes: 90
