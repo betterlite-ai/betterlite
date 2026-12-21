@@ -1,13 +1,28 @@
 #![cfg(test)]
 
+use betterlite_config::types::Config;
 use betterlite_logging::latency_alerts::api_base::ApiBaseResolver as _;
 use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
 use betterlite_models::decisions::Json;
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::{RuntimeApiBase, VertexHooks};
-use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
+use crate::proxy_router::parts::RouterParts;
+use crate::proxy_router::router::ProxyRouter;
+
+mod deployments;
+
+fn deployment_base(config: &Config, id: &str) -> Option<String> {
+    let router = ProxyRouter::build(RouterParts::from_config(config, false)).unwrap();
+    let snapshot = router.catalog_snapshot();
+    let queries = router.catalog_queries(&snapshot);
+    let deployment = queries.lookup.get_deployment(id).unwrap().unwrap();
+    let model = litellm_model(deployment);
+    RuntimeApiBase::bundled().api_base(model, &deployment.litellm_params)
+}
 
 #[test]
 fn custom_base_wins() {
