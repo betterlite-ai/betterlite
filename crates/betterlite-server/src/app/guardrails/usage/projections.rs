@@ -78,7 +78,7 @@ impl Periods {
         };
         let totals = Counts::sum(&aggregate.metrics);
         let pass_rate = if totals.requests == 0 {
-            100.0
+            100.0_f64
         } else {
             rounded(
                 percent(

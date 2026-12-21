@@ -1,3 +1,4 @@
+mod errors;
 mod handlers;
 mod logs;
 mod models;
@@ -38,12 +39,12 @@ enum Scope {
 pub(super) fn mount(
     router: Router,
     state: &Arc<ServerState>,
-    routes: &GuardrailRouteState,
+    guardrails: &GuardrailRouteState,
 ) -> Router {
     let dashboard = Arc::new(Dashboard {
         server: Arc::clone(state),
-        runtime: Arc::clone(&routes.runtime),
-        database: routes
+        runtime: Arc::clone(&guardrails.runtime),
+        database: guardrails
             .mutation
             .database
             .as_ref()

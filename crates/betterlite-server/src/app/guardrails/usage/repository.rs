@@ -15,11 +15,14 @@ use chrono::{Days, NaiveDate};
 use deadpool_postgres::Client;
 use tokio_postgres::{error::SqlState, types::Json};
 
-use super::handlers::UsageError;
+use super::errors::UsageError;
 use super::projections::{Catalog, Periods};
 use super::{Dashboard, Database, Scope};
 
-pub(super) async fn reader<T: TableBinding>(db: &Database, table: T) -> Result<Client, UsageError> {
+pub(super) async fn reader<T>(db: &Database, table: T) -> Result<Client, UsageError>
+where
+    T: TableBinding,
+{
     let access =
         PrismaTableRepository::new(Some(db.prisma()), Arc::clone(&db.publish), table).access()?;
     access.read.session().await.map_err(UsageError::from)
@@ -83,7 +86,7 @@ impl Dashboard {
     }
 
     pub(super) async fn catalog(&self, db: &Database, scope: Scope) -> Result<Catalog, UsageError> {
-        if let Scope::Policies = scope {
+        if matches!(scope, Scope::Policies) {
             let client = reader(db, PolicyTable).await?;
             let sql = format!(
                 r#"SELECT policy_id,policy_name FROM "{}""#,
@@ -138,7 +141,7 @@ pub(super) async fn periods(
     };
     let mut result = metrics(&client, table, key, window, ids).await?;
     drop(client);
-    if let Scope::Guardrails = scope {
+    if matches!(scope, Scope::Guardrails) {
         units(db, window, ids, &mut result).await?;
     }
     Ok(result)

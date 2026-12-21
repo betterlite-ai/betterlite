@@ -10,7 +10,7 @@ use tokio_postgres::{
 };
 
 use super::Database;
-use super::handlers::UsageError;
+use super::errors::UsageError;
 use super::logs::{IndexRow, Spend, project};
 use super::models::{UsageLogEntry, UsageLogsResponse};
 use super::repository::reader;

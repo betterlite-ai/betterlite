@@ -27,7 +27,7 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use super::Dashboard;
-use super::handlers::UsageError;
+use super::errors::UsageError;
 use super::logs::{IndexRow, Spend, input, project, snippet};
 use super::pages::{Filter, Page};
 use crate::auth::route_match::admit;
@@ -60,7 +60,7 @@ async fn get(app: &Router, path: &str, status: StatusCode) -> String {
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let actual = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(actual, status, "{text}");
     text
@@ -137,7 +137,7 @@ async fn http_error_retains_status_and_detail() {
         database: None,
         now: Utc::now,
     };
-    let response = state.proxy(&UsageError::Unknown);
+    let response = UsageError::Unknown.proxy(&state);
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let body = String::from_utf8(bytes.to_vec()).unwrap();
@@ -220,7 +220,7 @@ fn snippets(#[case] text: &str, #[case] expected: Option<&str>) {
 
 #[test]
 fn character_boundaries() {
-    let full = "界".repeat(200);
+    let full = "\u{754c}".repeat(200);
     assert_eq!(snippet(&JsonData::String(full.clone())), Some(full.clone()));
     assert_eq!(
         snippet(&JsonData::String(format!("{full}x"))),
@@ -242,7 +242,7 @@ fn input_fallbacks(#[case] raw: &str, #[case] expected: &str) {
 
 #[test]
 fn passed_beats_not_run_and_keeps_zero() {
-    let reason = "文".repeat(501);
+    let reason = "\u{6587}".repeat(501);
     let text = format!(
         r#"{{"guardrail_information":[
         {{"guardrail_id":"tools","guardrail_status":"not_run"}},
@@ -255,7 +255,7 @@ fn passed_beats_not_run_and_keeps_zero() {
     }];
     let rows = BTreeMap::from([("id".to_owned(), spend(&text))]);
     let logs = project(&index, &rows, Some("passed"));
-    assert_eq!(logs[0].reason, Some("文".repeat(500)));
+    assert_eq!(logs[0].reason, Some("\u{6587}".repeat(500)));
     assert_eq!(logs[0].score, Some(0.0_f64));
     assert_eq!(logs[0].latency_ms, Some(2.0_f64));
 }
