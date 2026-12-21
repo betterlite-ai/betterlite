@@ -49,6 +49,7 @@ fn delete_interaction_deletes_the_interaction_through_the_config() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|2".to_owned(),
             "environment||1|2".to_owned(),
             "delete_request|int_1|1|2".to_owned(),
             "delete_response|200|int_1|int_1|r1".to_owned(),
@@ -551,6 +552,7 @@ async fn async_delete_interaction_deletes_the_interaction_through_the_config() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access|1".to_owned(),
             "environment||0|1".to_owned(),
             "delete_request|int_1|1|1".to_owned(),
             "delete_response|200|int_1|int_1|r1".to_owned(),
