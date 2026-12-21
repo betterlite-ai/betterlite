@@ -7,6 +7,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_db::encryption_scan::report::{MigrationReport, MigrationReportProjection};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::management_admins::scope::AdminCaller;
@@ -54,11 +55,6 @@ struct TextDetail<'text> {
 }
 
 #[derive(Serialize)]
-struct DetailBody<'text> {
-    detail: TextDetail<'text>,
-}
-
-#[derive(Serialize)]
 struct AuthenticationDetail<'text> {
     message: &'text str,
     #[serde(rename = "type")]
@@ -78,11 +74,6 @@ struct QueryIssue {
     kind: &'static str,
     loc: [&'static str; 2],
     msg: &'static str,
-}
-
-#[derive(Serialize)]
-struct QueryBody {
-    detail: [QueryIssue; 1],
 }
 
 #[derive(Serialize)]
@@ -220,7 +211,7 @@ fn detail_error(status: StatusCode, text: &str) -> Response {
 }
 
 fn invalid_dry_run() -> Response {
-    let body = QueryBody {
+    let body = DetailBody {
         detail: [QueryIssue {
             kind: BOOL_ISSUE_TYPE,
             loc: ["query", DRY_RUN_PARAM],

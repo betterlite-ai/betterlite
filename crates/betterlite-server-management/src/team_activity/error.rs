@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 use std::fmt::Display;
@@ -52,15 +53,10 @@ struct ErrorDetail {
     error: String,
 }
 
-#[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorDetail,
-}
-
 impl IntoResponse for TeamActivityError {
     fn into_response(self) -> Response {
         let status = self.status_code();
-        let body = ErrorBody {
+        let body = DetailBody {
             detail: ErrorDetail {
                 error: self.to_string(),
             },
