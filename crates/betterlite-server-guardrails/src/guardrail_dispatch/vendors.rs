@@ -15,12 +15,10 @@ use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
 use betterlite_guardrails::presidio_runtime::{
     PresidioDefaults, PresidioGuard, PresidioGuardParams,
 };
-use betterlite_guardrails::semantic_guard_hook::init::SemanticGuardArgs;
 use betterlite_guardrails::third_party_hooks_a::conduct;
 use betterlite_guardrails::third_party_init_a::conduct::ConductArgs;
 use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
 use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
-use betterlite_guardrails::third_party_init_b::xecguard::XecGuardArgs;
 use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
 use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
@@ -33,10 +31,13 @@ macro_rules! vendor_dispatch {
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
             match kind {
-                HookKind::SemanticGuard(args) => self.semantic_guard(args, base),
+                HookKind::SemanticGuard(args) => Ok(LiveGuardrail::SemanticGuard(Box::new((
+                    LazyRouter::load(args, base.clone(), Arc::clone(&self.embedder))?, Arc::clone(&self.tool_cache))))),
                 HookKind::VigilGuard(args) => self.vigil((**args).clone()),
                 HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
-                HookKind::Xecguard(args) => self.xec_guard(args, base),
+                HookKind::Xecguard(args) => Ok(LiveGuardrail::Xecguard(Box::new(
+                    XecGuardGuard::new(args, &self.xecguard, base.clone(), self.client.client.clone())?,
+                ))),
                 HookKind::Conduct(args) => conduct_not_built(args),
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
@@ -64,9 +65,7 @@ macro_rules! vendor_dispatch {
                 HookKind::Ovalix(args) => scan_vendors::ovalix::build(self, args, base),
                 HookKind::McpJwtSigner(signer) => Ok(scan_vendors::jwt_signer::build(signer)),
                 HookKind::Rubrik(args) => scan_vendors::rubrik::build(self, args, base),
-                HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) => {
-                    scan_vendors::azure::build(self, args, base)
-                }
+                HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) => scan_vendors::azure::build(self, args, base),
                 HookKind::Agent365(args) => scan_vendors::agent_365::build(self, args, base),
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
@@ -98,28 +97,6 @@ impl ClassPorts {
 
         McpEndUserPermission => MCP_END_USER_PERMISSION,
         McpSecurity => MCP_SECURITY,
-    }
-    fn semantic_guard(
-        &self,
-        args: &SemanticGuardArgs,
-        base: &GuardrailBase,
-    ) -> Result<LiveGuardrail, ClassBuildError> {
-        Ok(LiveGuardrail::SemanticGuard(Box::new((
-            LazyRouter::load(args, base.clone(), Arc::clone(&self.embedder))?,
-            Arc::clone(&self.tool_cache),
-        ))))
-    }
-    fn xec_guard(
-        &self,
-        args: &XecGuardArgs,
-        base: &GuardrailBase,
-    ) -> Result<LiveGuardrail, ClassBuildError> {
-        Ok(LiveGuardrail::Xecguard(Box::new(XecGuardGuard::new(
-            args,
-            &self.xecguard,
-            base.clone(),
-            self.client.client.clone(),
-        )?)))
     }
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {
