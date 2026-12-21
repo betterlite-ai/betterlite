@@ -61,6 +61,13 @@ async fn services_the_cache_reads_name_the_cooled_deployment() {
     let queued = held.queue("gpt-4o").await.expect("the queue reads");
     assert_eq!(queued.warning, None);
     assert_eq!(queued.value.len(), 1);
+    assert!(services.deployment_affinity().is_none());
+    assert!(services.prompt_affinity().is_none());
+    assert!(services.model_rate_limits().is_none());
+    assert!(services.model_generalizations().is_none());
+    assert!(services.least_busy().is_none());
+    assert!(services.routing_group("g").is_none());
+    assert!(services.routing_plugins().is_empty());
 }
 
 #[test]

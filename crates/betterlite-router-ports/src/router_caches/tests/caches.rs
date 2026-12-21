@@ -1,7 +1,9 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use super::support::{caches, clock, config, cool_rate_limited, router};
+use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
+
+use super::support::{caches, clock, config, cool_rate_limited, load, router};
 use crate::router_caches::reads::CooldownReads;
 use crate::router_caches::{RouterCaches, RouterCachesError};
 
@@ -65,4 +67,33 @@ async fn caches_without_a_remote_keeps_the_cooldown_in_memory() {
         vec![String::from("dep-1")]
     );
     assert_eq!(reads.cooling(&model_ids).await, vec![String::from("dep-1")]);
+}
+
+#[tokio::test]
+async fn caches_a_read_error_falls_back_to_no_filter_and_the_router_default() {
+    let loaded = config();
+    let built = caches(&loaded);
+    let reads = CooldownReads {
+        service: Arc::clone(&built.cooldowns),
+    };
+    let ids = vec!["a".repeat(2_000)];
+    assert!(reads.cooling(&ids).await.is_empty());
+    assert_eq!(
+        reads.min_cooldown(&ids).to_bits(),
+        DEFAULT_MIN_COOLDOWN.to_bits()
+    );
+}
+
+#[test]
+fn caches_a_cooldown_list_read_error_answers_an_empty_list() {
+    let long_id = "a".repeat(2_000);
+    let loaded = load(&format!(
+        "model_list:\n  - model_name: g\n    litellm_params: {{model: openai/gpt-4o}}\n    model_info: {{id: \"{long_id}\"}}\nrouter_settings:\n  cooldown_time: 30\n"
+    ));
+    let fixture_router = router(&loaded);
+    let built = caches(&loaded);
+    let reads = CooldownReads {
+        service: Arc::clone(&built.cooldowns),
+    };
+    assert!(reads.cooldown_list(&fixture_router).is_empty());
 }
