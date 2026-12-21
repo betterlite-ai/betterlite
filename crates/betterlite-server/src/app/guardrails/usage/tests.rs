@@ -15,8 +15,9 @@ use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_guardrails::guardrails::usage_projections::response::{
     EMPTY_OVERVIEW, UsageOverviewResponse,
 };
+use betterlite_server_guardrails::guardrails::usage_projections::status::UsageTrend;
 use betterlite_server_ops::tool_reports::logs::LogPagination;
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -25,8 +26,11 @@ use secrecy::SecretString;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
-use super::logs::{IndexRow, Spend, project, snippet};
-use super::repository::Page;
+use super::Dashboard;
+use super::handlers::UsageError;
+use super::logs::{IndexRow, Spend, input, project, snippet};
+use super::pages::{Filter, Page};
+use crate::auth::route_match::admit;
 use crate::routes::{router, tests::state_for};
 use crate::server::{chat_setup::chat_executor, shared_state::shared};
 use crate::state::ServerState;
@@ -77,67 +81,94 @@ async fn requires_key(#[case] path: &str) {
     );
 }
 
+#[test]
+fn admits_only_usage_routes() {
+    admit("/guardrails/usage/overview", "GET").unwrap();
+    admit("/guardrails/usage/detail/example", "GET").unwrap();
+    admit("/guardrails/usage/logs", "GET").unwrap();
+    admit("/policies/usage/overview", "GET").unwrap();
+    admit("/guardrails/usage/detail/example/other", "GET").unwrap_err();
+    admit("/policies/usage/logs", "GET").unwrap_err();
+}
+
 #[tokio::test]
 async fn no_database_precedes_window() {
     let app = router(state_for(&config()), Router::new(), Router::new());
     let empty = serde_json::to_string(&EMPTY_OVERVIEW).unwrap();
+    let overview = "/guardrails/usage/overview?start_date=x";
+    let policies = "/policies/usage/overview?end_date=x";
+    let detail = "/guardrails/usage/detail/fixed?start_date=x";
+    assert_eq!(get(&app, overview, StatusCode::OK).await, empty);
+    assert_eq!(get(&app, policies, StatusCode::OK).await, empty);
+    let response = get(&app, detail, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_eq!(response, r#"{"detail":"Prisma client not initialized"}"#);
+}
+
+#[tokio::test]
+async fn no_database_pagination() {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let logs = "/guardrails/usage/logs";
+    let default_page = get(&app, &format!("{logs}?guardrail_id=x"), StatusCode::OK).await;
     assert_eq!(
-        get(
-            &app,
-            "/guardrails/usage/overview?start_date=x",
-            StatusCode::OK
-        )
-        .await,
-        empty
-    );
-    assert_eq!(
-        get(&app, "/policies/usage/overview?end_date=x", StatusCode::OK).await,
-        empty
-    );
-    assert_eq!(
-        get(
-            &app,
-            "/guardrails/usage/detail/fixed?start_date=x",
-            StatusCode::INTERNAL_SERVER_ERROR
-        )
-        .await,
-        r#"{"detail":"Prisma client not initialized"}"#
-    );
-    assert_eq!(
-        get(
-            &app,
-            "/guardrails/usage/logs?guardrail_id=x",
-            StatusCode::OK
-        )
-        .await,
+        default_page,
         r#"{"logs":[],"total":0,"page":1,"page_size":50}"#
     );
-    assert_eq!(
-        get(
-            &app,
-            "/guardrails/usage/logs?page=2&page_size=100",
-            StatusCode::OK
-        )
-        .await,
-        r#"{"logs":[],"total":0,"page":2,"page_size":100}"#
-    );
-    let invalid = get(
+    let last = get(
         &app,
-        "/guardrails/usage/logs?page=0&page_size=101",
-        StatusCode::UNPROCESSABLE_ENTITY,
+        &format!("{logs}?page=2&page_size=100"),
+        StatusCode::OK,
     )
     .await;
+    assert_eq!(last, r#"{"logs":[],"total":0,"page":2,"page_size":100}"#);
+    let status = StatusCode::UNPROCESSABLE_ENTITY;
+    let invalid = get(&app, &format!("{logs}?page=0&page_size=101"), status).await;
     assert!(invalid.contains("greater_than_equal"));
     assert!(invalid.contains("less_than_equal"));
-    assert!(
-        get(
-            &app,
-            "/guardrails/usage/logs?page_size=0",
-            StatusCode::UNPROCESSABLE_ENTITY
-        )
-        .await
-        .contains("page_size")
-    );
+    let zero = get(&app, &format!("{logs}?page_size=0"), status).await;
+    assert!(zero.contains("page_size"));
+}
+
+#[tokio::test]
+async fn http_error_retains_status_and_detail() {
+    let server = state_for(&config());
+    let state = Dashboard {
+        runtime: Arc::clone(&server.shared.guardrails.runtime),
+        server,
+        database: None,
+        now: Utc::now,
+    };
+    let response = state.proxy(&UsageError::Unknown);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(body.contains(r#""message":"Guardrail not found""#));
+    assert!(body.contains(r#""code":"404""#));
+}
+
+#[test]
+fn index_predicates() {
+    let mut filter = Filter {
+        ids: Vec::new(),
+        policy: Some("p"),
+        start: None,
+        end: None,
+    };
+    assert_eq!(filter.predicate(), "cardinality($1::text[])=0");
+    filter.ids.push("id".to_owned());
+    assert_eq!(filter.predicate(), "guardrail_id=($1::text[])[1]");
+    filter.ids.push("name".to_owned());
+    assert_eq!(filter.predicate(), "guardrail_id=ANY($1::text[])");
+}
+
+fn spend(text: &str) -> Spend {
+    Spend {
+        start: NaiveDateTime::default(),
+        model: "model".to_owned(),
+        metadata: Some(text.to_owned()),
+        messages: None,
+        request: None,
+        response: None,
+    }
 }
 
 #[test]
@@ -151,14 +182,6 @@ fn lookahead_and_index_order() {
         request_id: id.to_owned(),
         guardrail_id: "tools".to_owned(),
     });
-    let spend = |text: &str| Spend {
-        start: NaiveDateTime::default(),
-        model: "model".to_owned(),
-        metadata: Some(text.to_owned()),
-        messages: None,
-        request: None,
-        response: None,
-    };
     let rows = BTreeMap::from([
         ("a".to_owned(), spend("broken")),
         (
@@ -205,6 +228,38 @@ fn character_boundaries() {
     );
 }
 
+#[rstest]
+#[case::top(r#"{"messages":"top","body":{"messages":"body"}}"#, "top")]
+#[case::null(r#"{"messages":null,"body":{"messages":"body"}}"#, "body")]
+#[case::encoded(r#""{\"messages\":\"nested\"}""#, "nested")]
+#[case::bad(r#""raw""#, "raw")]
+#[case::whole(r#"{"model":"chat"}"#, r#"{"model":"chat"}"#)]
+fn input_fallbacks(#[case] raw: &str, #[case] expected: &str) {
+    let mut row = spend("");
+    row.request = Some(serde_json::from_str(raw).unwrap());
+    assert_eq!(input(&row).as_deref(), Some(expected));
+}
+
+#[test]
+fn passed_beats_not_run_and_keeps_zero() {
+    let reason = "文".repeat(501);
+    let text = format!(
+        r#"{{"guardrail_information":[
+        {{"guardrail_id":"tools","guardrail_status":"not_run"}},
+        {{"guardrail_id":"tools","confidence_score":0,"risk_score":1,"duration":0.0025,"guardrail_response":"{reason}"}}
+    ]}}"#
+    );
+    let index = [IndexRow {
+        request_id: "id".to_owned(),
+        guardrail_id: "tools".to_owned(),
+    }];
+    let rows = BTreeMap::from([("id".to_owned(), spend(&text))]);
+    let logs = project(&index, &rows, Some("passed"));
+    assert_eq!(logs[0].reason, Some("文".repeat(500)));
+    assert_eq!(logs[0].score, Some(0.0_f64));
+    assert_eq!(logs[0].latency_ms, Some(2.0_f64));
+}
+
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
@@ -238,7 +293,16 @@ async fn database(seed: &str) -> (PostgresFixture, Pool, Router) {
         .environment
         .insert("DEFAULT_MAX_RECURSE_DEPTH".to_owned(), "0".to_owned());
     let state = ServerState::new(&loaded, Arc::new(executor), Arc::new(memory));
-    let entry = loaded.sections.guardrail_params.guardrails[0].clone();
+    register(&state).await;
+    (
+        fixture,
+        pool,
+        router(Arc::new(state), Router::new(), Router::new()),
+    )
+}
+
+async fn register(state: &ServerState) {
+    let entry = state.config.sections.guardrail_params.guardrails[0].clone();
     state
         .shared
         .guardrails
@@ -248,17 +312,12 @@ async fn database(seed: &str) -> (PostgresFixture, Pool, Router) {
         .await
         .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
         .unwrap();
-    (
-        fixture,
-        pool,
-        router(Arc::new(state), Router::new(), Router::new()),
-    )
 }
 
 const METRICS: &str = r#"
 INSERT INTO "LiteLLM_DailyGuardrailMetrics" (guardrail_id,date,requests_evaluated,passed_count,blocked_count,updated_at) VALUES
- ('tools','2026-02-28',100,100,0,now()), ('tools','2026-03-01',2,1,1,now()),
- ('fixed','2026-03-07',1,0,1,now()), ('tools','2026-03-09',2,1,1,now()),
+ ('tools','2026-02-28',100,100,0,now()), ('tools','2026-03-01',2,0,2,now()),
+ ('fixed','2026-03-07',1,1,0,now()), ('tools','2026-03-09',2,1,1,now()),
  ('fixed','2026-03-09',1,1,0,now()), ('tools','2026-03-08',3,2,1,now()),
  ('orphan','2026-03-08',1,1,0,now()), ('tools','2026-03-10',80,0,80,now());
 INSERT INTO "LiteLLM_DailyGuardrailUsageUnits" (guardrail_id,date,team_id,api_key,usage_unit,units,cost,untracked_units,updated_at) VALUES
@@ -283,6 +342,7 @@ async fn postgres_overviews() {
     assert_eq!(result.rows[0].id, "fixed");
     assert_eq!(result.rows[0].requests_evaluated, 5);
     assert_eq!(result.rows[0].usage_units["calls"], 3);
+    assert_eq!(result.rows[0].trend, UsageTrend::Down);
     assert_eq!(result.rows[1].id, "orphan");
     assert_eq!(result.chart[0].passed, 3);
     assert_eq!(result.total_usage_units["calls"], 10);
@@ -342,12 +402,8 @@ async fn postgres_precedence() {
         get(&app, unknown, StatusCode::NOT_FOUND).await,
         r#"{"detail":"Guardrail not found"}"#
     );
-    let bad = get(
-        &app,
-        &format!("{unknown}?start_date=x"),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
+    let malformed = format!("{unknown}?start_date=x");
+    let bad = get(&app, &malformed, StatusCode::BAD_REQUEST).await;
     assert!(bad.contains("YYYY-MM-DD"));
     let invalid = get(
         &app,
@@ -356,12 +412,16 @@ async fn postgres_precedence() {
     )
     .await;
     assert_eq!(invalid, bad);
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(r#"DROP TABLE "LiteLLM_DailyGuardrailMetrics""#)
-        .await
-        .unwrap();
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_units_column_error() {
+    let sql = r#"ALTER TABLE "LiteLLM_DailyGuardrailUsageUnits" DROP COLUMN date"#;
+    let (fixture, pool, app) = database(sql).await;
+    let policies = get(&app, "/policies/usage/overview", StatusCode::OK).await;
+    assert_eq!(policies, serde_json::to_string(&EMPTY_OVERVIEW).unwrap());
     let failure = get(
         &app,
         "/guardrails/usage/overview",
@@ -398,6 +458,16 @@ async fn postgres_log_pages() {
     assert!(second.contains(r#""input_snippet":"fallback","output_snippet":null"#));
     let filtered = get(&app, &format!("{path}&action=not_run"), StatusCode::OK).await;
     assert_eq!(filtered, r#"{"logs":[],"total":3,"page":1,"page_size":1}"#);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_log_filters() {
+    let (fixture, pool, app) = database(INDEX).await;
+    let path = "/guardrails/usage/logs?guardrail_id=fixed";
+    let policy = get(&app, "/guardrails/usage/logs?policy_id=a", StatusCode::OK).await;
+    assert!(policy.contains(r#""total":3"#));
     let bounds = format!("{path}&policy_id=a&start_date=2026-03-08&end_date=2026-03-08");
     assert!(
         get(&app, &bounds, StatusCode::OK)
@@ -410,12 +480,8 @@ async fn postgres_log_pages() {
             .await
             .contains(r#""total":0"#)
     );
-    let missing = get(
-        &app,
-        "/guardrails/usage/logs?guardrail_id=different",
-        StatusCode::OK,
-    )
-    .await;
+    let unknown = "/guardrails/usage/logs?guardrail_id=different";
+    let missing = get(&app, unknown, StatusCode::OK).await;
     assert_eq!(missing, r#"{"logs":[],"total":1,"page":1,"page_size":50}"#);
     let empty = get(&app, "/guardrails/usage/logs?start_date=x", StatusCode::OK).await;
     assert_eq!(empty, r#"{"logs":[],"total":0,"page":1,"page_size":50}"#);
@@ -426,6 +492,25 @@ async fn postgres_log_pages() {
     )
     .await;
     assert!(failure.contains(r#""type":"internal_server_error","param":null,"code":"500""#));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_log_bounds() {
+    let (fixture, pool, app) = database(INDEX).await;
+    let logs = "/guardrails/usage/logs?policy_id=a";
+    let at_end = format!("{logs}&start_date=%202026-03-08T23:59:59Z%20&end_date=2026-03-08");
+    let single = get(&app, &at_end, StatusCode::OK).await;
+    assert!(single.contains(r#""total":1"#));
+    assert!(single.contains(r#""id":"first""#));
+    let before = format!("{logs}&end_date=2026-03-08T00:00:00");
+    let earliest = get(&app, &before, StatusCode::OK).await;
+    assert!(earliest.contains(r#""id":"second""#));
+    assert!(earliest.contains(r#""total":1"#));
+    let invalid = format!("{logs}&end_date=2026-03-08T");
+    let failure = get(&app, &invalid, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(failure.contains("end_date"));
     pool.close();
     fixture.close_async().await.unwrap();
 }
