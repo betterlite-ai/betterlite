@@ -5,6 +5,6 @@ pub(crate) use self::sources::{
     mark_sensitive, merge_header_entries, merged_sources, supplied_error,
 };
 pub(crate) use self::wire::{
-    HostedAuth, compatible_headers, deployment_source_headers, openai_headers,
+    HostedAuth, compatible_headers, deployment_source_headers, openai_headers, sdk_accept,
     sdk_headers_from_entries, url_authorization, validated_wire_headers, wire_headers,
 };

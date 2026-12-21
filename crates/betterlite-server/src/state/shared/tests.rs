@@ -12,6 +12,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallCaller;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
@@ -223,21 +224,22 @@ async fn parallel_limiter_inputs_share_the_tool_calls_cache() {
 #[tokio::test]
 async fn tool_calls_cache_reads_wall_time() {
     let shared = shared_for(&config_for(""));
+    let view = shared
+        .tool_calls
+        .for_caller(&ToolCallCaller::Unauthenticated);
     let before = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
-    shared
-        .tool_calls
-        .set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
-    let entries = shared.tool_calls.memory.lock().unwrap().ttl_entries();
+    view.set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let entries = view.memory.lock().unwrap().ttl_entries();
     let after = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
     assert_eq!(entries.len(), 1);
     let (key, expiry) = &entries[0];
-    assert_eq!(key.as_str(), "probe");
+    assert_eq!(key.as_str(), "4:open0:probe");
     assert!(
         (before + 600.0_f64..=after + 600.0_f64).contains(expiry),
         "expiry {expiry} is outside [{before}, {after}] plus 600s"

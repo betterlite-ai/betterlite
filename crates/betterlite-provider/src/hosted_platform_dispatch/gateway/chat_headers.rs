@@ -64,7 +64,7 @@ fn wire_headers(
             merge_header_entries(entries, &validated)
         }
         Perplexity | NvidiaNim if !experimental => {
-            return sdk_headers_from_entries(Some(key), entries, false);
+            return sdk_headers_from_entries(Some(key), entries);
         }
         TogetherAi | Groq | Perplexity | NvidiaNim => return validated_wire_headers(key, entries),
     };
