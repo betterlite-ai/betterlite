@@ -196,7 +196,9 @@ fn supported_names(
     };
     // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
     let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
-        runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
+        runtime
+            .reasoning_flags(&deployment.model, minimax_chat::PROVIDER)
+            .supports_reasoning
     });
     minimax_chat::supported_params(&deployment.model, &config, catalog, reasons)
 }

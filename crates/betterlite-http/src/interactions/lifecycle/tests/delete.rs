@@ -7,11 +7,11 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_test_ports::refused_port::RefusedPort;
 use reqwest::blocking::ClientBuilder as BlockingClientBuilder;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::support::{
-    Call, Fixture, FixtureError, api_key_header, async_handler, build_handler, caller_headers,
-    sync_handler,
+    Call, Fixture, FixtureError, api_key_header, assert_typed_key_isolated, async_handler,
+    build_handler, caller_headers, sync_handler,
 };
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::tests::support as base;
@@ -49,6 +49,7 @@ fn delete_interaction_deletes_the_interaction_through_the_config() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|2".to_owned(),
             "environment||1|2".to_owned(),
             "delete_request|int_1|1|2".to_owned(),
             "delete_response|200|int_1|int_1|r1".to_owned(),
@@ -358,6 +359,61 @@ fn delete_interaction_builds_the_client_before_validating_headers() {
     assert!(fixture.calls().is_empty());
 }
 
+#[test]
+fn typed_key_delete_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(
+        base::reply("200 OK", &[("x-request-id", "r1")], "{\"id\":\"int_1\"}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = Fixture::new();
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+    let mut handler = sync_handler(&fixture);
+
+    let output = handler.delete_interaction(&call.request()).unwrap();
+
+    assert_eq!(output, "{\"id\":\"int_1\"}");
+    let received = serving.finish().unwrap();
+    assert_eq!(received.line, "DELETE /v1beta/interactions/int_1 HTTP/1.1");
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert!(received.body.is_empty(), "{}", received.body);
+    assert_typed_key_isolated(&fixture, &handler.logging);
+}
+
+#[tokio::test]
+async fn typed_key_async_delete_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(
+        base::reply("200 OK", &[("x-request-id", "r1")], "{\"id\":\"int_1\"}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = Fixture::new();
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+    let mut handler = async_handler(&fixture);
+
+    let output = handler
+        .async_delete_interaction(&call.request())
+        .await
+        .unwrap();
+
+    assert_eq!(output, "{\"id\":\"int_1\"}");
+    let received = serving.finish().unwrap();
+    assert_eq!(received.line, "DELETE /v1beta/interactions/int_1 HTTP/1.1");
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert!(received.body.is_empty(), "{}", received.body);
+    assert_typed_key_isolated(&fixture, &handler.logging);
+}
+
 #[rstest]
 #[case::unsupported_scheme("https://127.0.0.1:1", "UnsupportedProxyScheme { scheme: \"https\" }")]
 #[case::invalid_url("http://", "InvalidProxyUrl { name: \"http\" }")]
@@ -496,6 +552,7 @@ async fn async_delete_interaction_deletes_the_interaction_through_the_config() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access|1".to_owned(),
             "environment||0|1".to_owned(),
             "delete_request|int_1|1|1".to_owned(),
             "delete_response|200|int_1|int_1|r1".to_owned(),

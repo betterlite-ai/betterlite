@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use super::{
-    BARE_RATE_LIMIT_HEADERS, WireField, allowed_response_headers, is_unsafe_header_name,
-    project_provider_headers,
+    BARE_RATE_LIMIT_HEADERS, DetailBody, WireField, allowed_response_headers,
+    is_unsafe_header_name, project_provider_headers,
 };
 
 fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -142,6 +142,53 @@ fn error_normalization_tests_behavior(
         allowed.then_some(value)
     );
     assert!(!headers.contains_key("llm_provider-retry-after"));
+}
+
+#[derive(serde::Serialize)]
+struct DetailError {
+    error: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct LocatedIssue {
+    loc: [&'static str; 2],
+}
+
+#[test]
+fn detail_body_text_serializes_under_detail() {
+    let body = DetailBody {
+        detail: "Not Found",
+    };
+    assert_eq!(
+        serde_json::to_string(&body).unwrap(),
+        r#"{"detail":"Not Found"}"#
+    );
+}
+
+#[test]
+fn detail_body_object_serializes_under_detail() {
+    let body = DetailBody {
+        detail: DetailError {
+            error: "budget not found",
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&body).unwrap(),
+        r#"{"detail":{"error":"budget not found"}}"#
+    );
+}
+
+#[test]
+fn detail_body_list_serializes_under_detail() {
+    let body = DetailBody {
+        detail: [LocatedIssue {
+            loc: ["query", "x"],
+        }],
+    };
+    assert_eq!(
+        serde_json::to_string(&body).unwrap(),
+        r#"{"detail":[{"loc":["query","x"]}]}"#
+    );
 }
 
 #[path = "call_id/tests.rs"]

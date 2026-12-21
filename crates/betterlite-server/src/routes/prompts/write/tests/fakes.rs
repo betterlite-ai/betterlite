@@ -25,7 +25,7 @@ use betterlite_prompts::registry::prompt_endpoint_contracts::table::{
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
 use super::super::routes;
@@ -205,7 +205,7 @@ pub(super) fn proxy_admin() -> AuthContext {
 
 pub(super) struct Harness {
     pub(super) rows: SharedRows,
-    pub(super) registry: Arc<Mutex<InMemoryPromptRegistry>>,
+    pub(super) registry: Arc<RwLock<InMemoryPromptRegistry>>,
     calls: SharedCalls,
     callbacks: Arc<Mutex<dyn PromptCallbackManager + Send>>,
     router: Router,
@@ -214,7 +214,7 @@ pub(super) struct Harness {
 impl Harness {
     pub(super) fn new(context: AuthContext, mode: TableMode) -> Self {
         let rows = SharedRows::default();
-        let registry = Arc::new(Mutex::new(InMemoryPromptRegistry::default()));
+        let registry = Arc::new(RwLock::new(InMemoryPromptRegistry::default()));
         let calls = SharedCalls::default();
         let callbacks: Arc<Mutex<dyn PromptCallbackManager + Send>> =
             Arc::new(Mutex::new(RecordingCallbacks {
@@ -308,7 +308,7 @@ impl Harness {
             info_json(prompt_type, environment)
         );
         let spec: PromptSpec = serde_json::from_str(&spec_json).expect("spec");
-        let mut registry = self.registry.lock().await;
+        let mut registry = self.registry.write().await;
         let mut callbacks = self.callbacks.lock().await;
         registry
             .initialize_prompt(&spec, None, &mut *callbacks)

@@ -4,6 +4,8 @@
 )]
 
 pub mod general_settings;
+#[cfg(any(test, feature = "testing"))]
+pub mod offline;
 mod tests;
 
 use super::ServerState;
@@ -21,7 +23,7 @@ use betterlite_server_ops::redis_cache_wiring::build::{
 };
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -32,16 +34,23 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
+use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
+use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_policy::attachment::AttachmentRegistry;
+use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
@@ -65,6 +74,12 @@ pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
     pub usage: Option<Arc<RedisCache>>,
     pub buffer: Option<Arc<RedisCache>>,
+}
+
+pub struct SharedGuardrails {
+    pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
+    pub router_list: Arc<Vec<RouterGuardrail>>,
+    pub classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
 }
 
 pub struct Shared {
@@ -91,6 +106,10 @@ pub struct Shared {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub guardrails: SharedGuardrails,
+    pub policy_registry: Arc<Mutex<PolicyRegistry>>,
+    pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
+    pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
     pub router_views: Arc<RouterViews>,
     pub credentials: Arc<CredentialRegistry>,

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -6,6 +7,9 @@ use std::time::Duration;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
+use betterlite_http::interactions::base::access::{
+    AccessFuture, InteractionAccess, ProviderAccess,
+};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{
     ErrorClasses, Logging, Params, PreparedRequest, RequestHeaders, ResponseHeaders,
@@ -39,10 +43,13 @@ pub(super) const GET_BODY: &str = r#"{"id": "int_1", "model": "gemini-2.5-flash"
 pub(super) enum Seen {
     Environment {
         params: Params,
+        api_key: Option<String>,
         headers: Vec<(String, String)>,
     },
     Request {
         interaction_id: String,
+        litellm_params: Params,
+        api_key: Option<String>,
         headers: Vec<(String, String)>,
     },
     Response {
@@ -135,6 +142,23 @@ impl ErrorClasses for Config {
     }
 }
 
+impl InteractionAccess for Config {
+    fn access<'call>(
+        &'call self,
+        _litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        let answer: Result<Option<ProviderAccess>, FixtureError> = Ok(None);
+        Box::pin(ready(answer))
+    }
+
+    fn access_blocking(
+        &self,
+        _litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        Ok(None)
+    }
+}
+
 impl GetInteractionConfig for Config {
     type Output = InteractionsApiResponse;
 
@@ -146,6 +170,7 @@ impl GetInteractionConfig for Config {
             params: request
                 .litellm_params
                 .map_or_else(Params::new, Clone::clone),
+            api_key: request.api_key.map(|key| key.expose_secret().to_owned()),
             headers: request
                 .headers
                 .iter()
@@ -161,6 +186,8 @@ impl GetInteractionConfig for Config {
     ) -> Result<PreparedRequest, FixtureError> {
         self.record(Seen::Request {
             interaction_id: request.interaction_id.to_owned(),
+            litellm_params: request.litellm_params.clone(),
+            api_key: request.api_key.map(|key| key.expose_secret().to_owned()),
             headers: request
                 .headers
                 .iter()
@@ -365,11 +392,33 @@ pub(super) fn request_of(config: &Config) -> (String, Vec<(String, String)>) {
     let Seen::Request {
         interaction_id,
         headers,
+        ..
     } = last(config, Kind::Request)
     else {
         panic!("the request is transformed");
     };
     (interaction_id, headers)
+}
+
+pub(super) fn environment_key(config: &Config) -> Option<String> {
+    let Seen::Environment { api_key, .. } = last(config, Kind::Environment) else {
+        panic!("the environment is validated");
+    };
+    api_key
+}
+
+pub(super) fn request_key(config: &Config) -> Option<String> {
+    let Seen::Request { api_key, .. } = last(config, Kind::Request) else {
+        panic!("the request is transformed");
+    };
+    api_key
+}
+
+pub(super) fn request_params(config: &Config) -> Params {
+    let Seen::Request { litellm_params, .. } = last(config, Kind::Request) else {
+        panic!("the request is transformed");
+    };
+    litellm_params
 }
 
 pub(super) fn response_of(config: &Config) -> (u16, String) {

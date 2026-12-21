@@ -1,0 +1,178 @@
+id: B10615
+title: The rest of betterlite-server, RouteMatchError and the spend activity routes use the shared DetailBody
+description: >-
+  This is the last of the detail body sweeps after B10612 added betterlite_error::envelope::DetailBody<T>. It covers
+  betterlite-server outside src/api and src/spend (94 copies in 72 files; B10614 has those two folders), the private
+  ValidationBody in betterlite-server-base json_body.rs, and the 5 copies in betterlite-server-spend's
+  aggregate_activity_routes, daily_activity_export and daily_activity_routes. Some of them sit in files that running
+  tasks hold (json_body.rs and routes.rs by B1638, the spend activity routes and routes.rs by B4787, routes.rs by
+  B9767, usage_ai_chat_route/error.rs by B074, routes/user_activity.rs by B10558), so the gate's overlap rule starts
+  this task once those land. The server's bodies come in many names (ValidationBody, QueryBody, IssuesBody,
+  NotFoundBody, MethodNotAllowedBody, MissingDatesBody, NotBuiltBody, LimitBody, SchemaBody, RouteErrorBody and
+  more), some files carry three (cache_activity_routes/error.rs), and error_handlers/handlers.rs borrows both of its
+  details. Each one turns into DetailBody of its own detail type, for example routes.rs's fallback NotFoundBody into
+  DetailBody<&'static str> and tracing_routes' ValidationBody into DetailBody<Vec<ValidationIssue>>, with the same
+  bytes on the wire.
+
+
+  RouteMatchError. In crates/betterlite-server/src/auth/route_match.rs (after B10611's split) the enum drops
+  Serialize, `#[serde(tag = "detail")]` and `#[serde(rename = "Not Found")]`; its IntoResponse answers 404 with
+  `Json(DetailBody { detail: "Not Found" })`, so the stage's body stays `{"detail":"Not Found"}`. Its thiserror
+  message stays, and routes/credentials/path.rs keeps using it as a rejection.
+
+
+  The bodies shared across files move with their users. tracing_routes/router.rs has a pub(crate) DetailBody and
+  ValidationBody that lens_admin_routes/error.rs, lens_worker_routes/error.rs, routes/callback_replay.rs,
+  tracing_routes/router/queries.rs and reads.rs, health_services/service_routes.rs, routes/auto_router_read_api.rs,
+  routes/model_management.rs, routes/model_prompt_preview.rs, routes/shadow_eval_results.rs, routes/team_lists/query.rs
+  and routes/user_search_scope/query.rs import. cache_routes/wire.rs DetailBody is pub(crate) for the cache routes,
+  lens_admin_routes/body.rs ValidationBody is pub(crate), routes/team_models/error.rs IssuesBody is pub(super) for
+  team_models.rs, and debug_routes/query.rs has `const fn body(&self) -> QueryIssuesBody`; it becomes a const fn
+  returning the DetailBody literal. In betterlite-server-spend, daily_activity_export/error.rs DetailBody<T> is
+  pub(crate) for route/replies.rs and daily_activity_routes/error.rs RouteErrorBody is pub(super).
+scope:
+  paths:
+    - crates/betterlite-server-base/src/json_body.rs
+    - crates/betterlite-server-spend/src/aggregate_activity_routes/error.rs
+    - crates/betterlite-server-spend/src/aggregate_activity_routes/query.rs
+    - crates/betterlite-server-spend/src/daily_activity_export/error.rs
+    - crates/betterlite-server-spend/src/daily_activity_export/route/replies.rs
+    - crates/betterlite-server-spend/src/daily_activity_routes/error.rs
+    - crates/betterlite-server-spend/src/daily_activity_routes/handlers.rs
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/bedrock_llm_route/count_tokens.rs
+    - crates/betterlite-server/src/cache_activity_routes/error.rs
+    - crates/betterlite-server/src/cache_routes/wire.rs
+    - crates/betterlite-server/src/cache_settings_test/route.rs
+    - crates/betterlite-server/src/cache_settings_test/route/validation.rs
+    - crates/betterlite-server/src/compliance_checks/error.rs
+    - crates/betterlite-server/src/cost_estimate_route/error.rs
+    - crates/betterlite-server/src/debug_routes/query.rs
+    - crates/betterlite-server/src/endpoints/passthrough_config_reads/route.rs
+    - crates/betterlite-server/src/endpoints/passthrough_config_writes/error.rs
+    - crates/betterlite-server/src/error_handlers/handlers.rs
+    - crates/betterlite-server/src/health_access_and_connections/connection_error.rs
+    - crates/betterlite-server/src/health_readiness/readiness_routes.rs
+    - crates/betterlite-server/src/health_readiness/readiness_routes/tests.rs
+    - crates/betterlite-server/src/health_services/service_routes.rs
+    - crates/betterlite-server/src/health_status_routes/query.rs
+    - crates/betterlite-server/src/lens_admin_routes/body.rs
+    - crates/betterlite-server/src/lens_admin_routes/error.rs
+    - crates/betterlite-server/src/lens_worker_routes/error.rs
+    - crates/betterlite-server/src/management/gateway_request_activity/error.rs
+    - crates/betterlite-server/src/organization_create/access.rs
+    - crates/betterlite-server/src/organization_create/error.rs
+    - crates/betterlite-server/src/organization_create/http.rs
+    - crates/betterlite-server/src/passthrough_vgw_routes/request.rs
+    - crates/betterlite-server/src/roi_connections/error.rs
+    - crates/betterlite-server/src/roi_routes/error.rs
+    - crates/betterlite-server/src/roi_settings/error.rs
+    - crates/betterlite-server/src/root_routes/error.rs
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/auto_router_read_api.rs
+    - crates/betterlite-server/src/routes/budget_api/http.rs
+    - crates/betterlite-server/src/routes/callback_replay.rs
+    - crates/betterlite-server/src/routes/customer_create/error.rs
+    - crates/betterlite-server/src/routes/customer_validation.rs
+    - crates/betterlite-server/src/routes/debug_report.rs
+    - crates/betterlite-server/src/routes/debug_report/tests.rs
+    - crates/betterlite-server/src/routes/key_block/handlers.rs
+    - crates/betterlite-server/src/routes/key_bulk_update/errors.rs
+    - crates/betterlite-server/src/routes/key_delete/http.rs
+    - crates/betterlite-server/src/routes/key_management/errors.rs
+    - crates/betterlite-server/src/routes/key_regenerate/fastapi_envelope.rs
+    - crates/betterlite-server/src/routes/model_group_read.rs
+    - crates/betterlite-server/src/routes/model_info_v2/query.rs
+    - crates/betterlite-server/src/routes/model_management.rs
+    - crates/betterlite-server/src/routes/model_management/error.rs
+    - crates/betterlite-server/src/routes/model_prompt_preview.rs
+    - crates/betterlite-server/src/routes/model_public_settings.rs
+    - crates/betterlite-server/src/routes/organization_activity/query.rs
+    - crates/betterlite-server/src/routes/prompts/read/error.rs
+    - crates/betterlite-server/src/routes/prompts/write/error.rs
+    - crates/betterlite-server/src/routes/responses_input_tokens/unbuilt.rs
+    - crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs
+    - crates/betterlite-server/src/routes/shadow_eval_results.rs
+    - crates/betterlite-server/src/routes/tag_reads/http.rs
+    - crates/betterlite-server/src/routes/team_callbacks/ports.rs
+    - crates/betterlite-server/src/routes/team_create/request.rs
+    - crates/betterlite-server/src/routes/team_delete/request.rs
+    - crates/betterlite-server/src/routes/team_delete/respond.rs
+    - crates/betterlite-server/src/routes/team_info/query.rs
+    - crates/betterlite-server/src/routes/team_lists.rs
+    - crates/betterlite-server/src/routes/team_lists/query.rs
+    - crates/betterlite-server/src/routes/team_lists/tests.rs
+    - crates/betterlite-server/src/routes/team_logging_controls.rs
+    - crates/betterlite-server/src/routes/team_member_bulk/respond.rs
+    - crates/betterlite-server/src/routes/team_member_delete/respond.rs
+    - crates/betterlite-server/src/routes/team_member_writes/respond.rs
+    - crates/betterlite-server/src/routes/team_merge_patch/request.rs
+    - crates/betterlite-server/src/routes/team_models.rs
+    - crates/betterlite-server/src/routes/team_models/error.rs
+    - crates/betterlite-server/src/routes/team_update/request.rs
+    - crates/betterlite-server/src/routes/ui_sessions/error.rs
+    - crates/betterlite-server/src/routes/user_activity.rs
+    - crates/betterlite-server/src/routes/user_bulk_update/response.rs
+    - crates/betterlite-server/src/routes/user_delete/request.rs
+    - crates/betterlite-server/src/routes/user_delete/respond.rs
+    - crates/betterlite-server/src/routes/user_search_scope/query.rs
+    - crates/betterlite-server/src/scim_discovery/error.rs
+    - crates/betterlite-server/src/server/filter.rs
+    - crates/betterlite-server/src/tracing_routes/router.rs
+    - crates/betterlite-server/src/tracing_routes/router/queries.rs
+    - crates/betterlite-server/src/tracing_routes/router/reads.rs
+    - crates/betterlite-server/src/usage_ai_chat_route/body/response.rs
+    - crates/betterlite-server/src/usage_ai_chat_route/error.rs
+    - crates/betterlite-server/src/workflow_events/error.rs
+    - crates/betterlite-server/src/workflow_runs/error.rs
+  lint_tables: false
+references:
+  - url: https://github.com/encode/starlette/blob/1.9.0/starlette/routing.py#L624-L637
+    why: An unmatched route raises HTTPException(404) inside the app, so FastAPI answers the Not Found detail body that RouteMatchError and the routes.rs fallback copy.
+  - url: https://github.com/fastapi/fastapi/blob/0.162.0/fastapi/exception_handlers.py#L11-L26
+    why: The handler the server's own HTTPException bodies follow, a 422 list included.
+dod:
+  - text: >-
+      No Serialize struct whose only field is detail remains in betterlite-server outside src/api and src/spend, in
+      server-base json_body.rs or in the three spend activity route modules; every such body is
+      betterlite_error::envelope::DetailBody.
+    proof: [shared-body]
+  - text: RouteMatchError no longer derives Serialize and still answers 404 with the Not Found detail through DetailBody.
+    proof: [route-match-error]
+  - text: The tests of every server and spend activity module whose body changed, and the route_match tests, pass unchanged.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: shared-body
+      why: a local detail body is left in the server outside api and spend, in json_body.rs or in the spend activity routes
+      run: >-
+        git ls-files -z -- 'crates/betterlite-server/src/*.rs' crates/betterlite-server-base/src/json_body.rs 'crates/betterlite-server-spend/src/aggregate_activity_routes/*.rs' 'crates/betterlite-server-spend/src/daily_activity_export/*.rs' 'crates/betterlite-server-spend/src/daily_activity_routes/*.rs' ':(exclude)crates/betterlite-server/src/api' ':(exclude)crates/betterlite-server/src/spend' | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+    - id: route-match-error
+      why: RouteMatchError still serializes itself instead of answering through DetailBody
+      run: >-
+        grep -q 'DetailBody' crates/betterlite-server/src/auth/route_match.rs
+        && test "$(grep -c 'serde(tag = "detail")' crates/betterlite-server/src/auth/route_match.rs)" -eq 0
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::route_match::tests::failure_stops_downstream_with_the_stage_error_body/)'
+    - id: regressions
+      why: a server or spend activity answer changed its JSON, the stage's 404 changed, or a user of a crate-shared body broke
+      run: >-
+        git ls-files -z -- 'crates/betterlite-server/src/*.rs' crates/betterlite-server-base/src/json_body.rs 'crates/betterlite-server-spend/src/aggregate_activity_routes/*.rs' 'crates/betterlite-server-spend/src/daily_activity_export/*.rs' 'crates/betterlite-server-spend/src/daily_activity_routes/*.rs' ':(exclude)crates/betterlite-server/src/api' ':(exclude)crates/betterlite-server/src/spend' | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+        && cargo nextest run --locked -p betterlite-server -p betterlite-server-base -p betterlite-server-spend --no-tests=fail
+        -E 'test(/^auth::route_match::/) | test(/^aggregate_activity_routes::/) | test(/^bedrock_llm_route::/) | test(/^cache_activity_routes::/) | test(/^cache_routes::/) | test(/^cache_settings_test::/) | test(/^compliance_checks::/) | test(/^cost_estimate_route::/) | test(/^daily_activity_export::/) | test(/^daily_activity_routes::/) | test(/^debug_routes::/) | test(/^endpoints::/) | test(/^error_handlers::/) | test(/^health_access_and_connections::/) | test(/^health_readiness::/) | test(/^health_status_routes::/) | test(/^json_body::/) | test(/^lens_admin_routes::/) | test(/^management::gateway_request_activity::/) | test(/^organization_create::/) | test(/^passthrough_vgw_routes::/) | test(/^roi_connections::/) | test(/^roi_routes::/) | test(/^roi_settings::/) | test(/^root_routes::/) | test(/^routes::auto_router_read_api::/) | test(/^routes::budget_api::/) | test(/^routes::callback_replay::/) | test(/^routes::customer_create::/) | test(/^routes::customer_validation::/) | test(/^routes::debug_report::/) | test(/^routes::key_block::/) | test(/^routes::key_bulk_update::/) | test(/^routes::key_delete::/) | test(/^routes::key_management::/) | test(/^routes::key_regenerate::/) | test(/^routes::model_group_read::/) | test(/^routes::model_info_v2::/) | test(/^routes::model_management::/) | test(/^routes::model_public_settings::/) | test(/^routes::organization_activity::/) | test(/^routes::prompts::/) | test(/^routes::responses_input_tokens::/) | test(/^routes::shadow_eval_lifecycle::/) | test(/^routes::shadow_eval_results::/) | test(/^routes::tag_reads::/) | test(/^routes::team_callbacks::/) | test(/^routes::team_create::/) | test(/^routes::team_delete::/) | test(/^routes::team_info::/) | test(/^routes::team_lists::/) | test(/^routes::team_logging_controls::/) | test(/^routes::team_member_bulk::/) | test(/^routes::team_member_delete::/) | test(/^routes::team_member_writes::/) | test(/^routes::team_merge_patch::/) | test(/^routes::team_models::/) | test(/^routes::team_update::/) | test(/^routes::tests::/) | test(/^routes::ui_sessions::/) | test(/^routes::user_activity::/) | test(/^routes::user_bulk_update::/) | test(/^routes::user_delete::/) | test(/^scim_discovery::/) | test(/^server::/) | test(/^tracing_routes::/) | test(/^usage_ai_chat_route::/) | test(/^workflow_events::/) | test(/^workflow_runs::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The shared type, invitation_routes.rs, pass_through answers.rs and the importer lines in routes/key_info.rs, routes/user_info/support.rs, routes/key_list/support.rs, routes/mcp_byok_consent.rs, routes/mcp_byok_oauth/token.rs, routes/credentials/validation.rs and scim_directory_reads/error.rs: B10612."
+  - "betterlite-server src/api and src/spend, and the rest of betterlite-server-spend: B10614. The management and ops crates: B10613."
+  - "The admission split of route_match.rs: B10611, and this task starts after it."
+  - "The server's test decoders (cache_routes/tests/support.rs, health_readiness tests, routes/budget_api/tests.rs, debug_report/tests.rs, prompts/write/tests.rs): they read answers back with Deserialize and stay."
+pitfalls:
+  - "Removing Serialize from RouteMatchError drops the last serde use in route_match.rs, so its `use serde::Serialize;` line goes too or the unused import fails clippy."
+  - "B1638 adds the syntax offset and error kind to json_body.rs and keeps every caller's body byte for byte (architect ruling, 12-19); start from main after it lands and replace only the private ValidationBody."
+  - "routes/team_models/error.rs IssuesBody holds betterlite_server_management::team_models::decode::Issue; spell it DetailBody<Vec<Issue>> with that import, not a server-side issue type."
+  - "The five running tasks this one waits for can add copies to routes.rs, json_body.rs and the spend activity routes before you start; those files are in scope, so replace theirs too, and report any copy outside scope.paths as a blocker."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

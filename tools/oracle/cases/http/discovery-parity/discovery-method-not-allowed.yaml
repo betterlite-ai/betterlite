@@ -1,0 +1,18 @@
+name: discovery-method-not-allowed
+config: |
+  general_settings:
+    master_key: discovery-public
+  litellm_settings:
+    public_skills_index: true
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /.well-known/agent-skills/index.json
+  headers: {}
+  body: null
+compare:
+  headers: [content-type, allow]
+  headers_present: [content-type, allow]
+  upstream_headers: []
+  ignore: []

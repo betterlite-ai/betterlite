@@ -19,8 +19,8 @@ description: >-
   headers are merged into full replies and streams. Raw, Live and Synthetic results answer as they do today.
 
 
-  Deferral. When the request does not stream, set the state's deferred.defer_async_logging from B10334's
-  has_post_call_guardrails over ProxyLogging's callbacks before the call. B10349's full-reply exit then fires only
+  Deferral. When the request does not stream, set the state's deferred.defer_async_logging from B10346's
+  post_call_guardrails_active over ProxyLogging before the call. B10349's full-reply exit then fires only
   after post_call_success_hook returns Ok and is skipped when it fails, the same rule B10346 applies to chat. A
   post-call hook error answers through B10354's route failure path.
 
@@ -28,7 +28,7 @@ description: >-
   Tests. In api/responses_routes/tests/ (names start with `responses_call_hooks_`), over B8399's
   proxy_logging::testing ProxyLogging: a during-call error is the answer when the call succeeds; the body
   post_call_success_hook returns is the one answered; the headers hook's headers reach a full reply and a stream;
-  with a post_call guardrail registered, the success log reaches a recording logger only after the hook, and a
+  with a post_call guardrail registered (and stream parts installed whose bases answer it), the success log reaches a recording logger only after the hook, and a
   raising hook drops it and answers the failure.
 scope:
   paths:

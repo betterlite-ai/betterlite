@@ -12,6 +12,7 @@ use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
 use crate::proxy_logging::translations::error::TranslationsError;
+use crate::state::sdk_callbacks::error::SdkCallbackError;
 
 #[derive(Debug, Error)]
 pub enum ServerError {
@@ -59,4 +60,9 @@ pub enum ServerError {
     // the registry's error already names the callback, so startup reports it as it is
     #[error(transparent)]
     CallbackLoggers(#[from] RegistryError),
+    #[error("could not install SDK callbacks: {source}")]
+    SdkCallbacks {
+        #[from]
+        source: SdkCallbackError,
+    },
 }

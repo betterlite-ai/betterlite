@@ -4,8 +4,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::policy_persistence::error::PersistenceError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_policy::lookup::PolicyLookupError;
-use serde::Serialize;
 use thiserror::Error;
 
 use betterlite_server_base::error_body::unauthenticated;
@@ -55,11 +55,6 @@ where
     Lookup(PolicyLookupError<PolicyFailure>),
     #[error(transparent)]
     Config(serde_json::Error),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 // LiteLLM's verbose_proxy_logger.exception(<context>: %s, e) before the 500 that carries str(e)
