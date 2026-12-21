@@ -170,15 +170,15 @@ fn optional_params(extras: &OpaqueParams) -> Result<OptionalParams, ScanVendorEr
         }
     }
     let encoded = serde_json::to_value(GuardrailValue::Object(map)).map_err(|source| {
-        ScanVendorError::InvalidParam {
+        ScanVendorError::InvalidField {
             field: "optional_params",
-            detail: source.to_string(),
+            source,
         }
     })?;
     serde_json::from_value::<OptionalParams>(encoded).map_err(|source| {
-        ScanVendorError::InvalidParam {
+        ScanVendorError::InvalidField {
             field: "optional_params",
-            detail: source.to_string(),
+            source,
         }
     })
 }

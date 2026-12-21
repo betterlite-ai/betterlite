@@ -16,13 +16,13 @@ use betterlite_guardrails::mcp_jwt_signer::sign_request::{
 };
 use betterlite_guardrails::mcp_token_claims::{AuthFields, Claims};
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::{PRE_CALL_ONLY, convert, object_text};
+use super::{PRE_CALL_ONLY, object_text};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 
 #[derive(Default, Deserialize)]
@@ -33,8 +33,8 @@ struct AuthWire {
     end_user_id: Option<String>,
     team_id: Option<String>,
     org_id: Option<String>,
-    token: Option<String>,
-    api_key: Option<String>,
+    token: Option<SecretString>,
+    api_key: Option<SecretString>,
     jwt_claims: Option<Claims>,
 }
 
@@ -98,15 +98,20 @@ impl JwtSignerHook {
             incoming_bearer_token: bearer,
             extra_headers: extra_headers(data),
         };
-        let wire: AuthWire = convert(key)?;
+        let encoded = SecretString::from(
+            serde_json::to_string(key)
+                .map_err(|error| GuardrailFailure::Other(error.to_string()))?,
+        );
+        let wire: AuthWire = serde_json::from_str(encoded.expose_secret())
+            .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
         let auth = AuthFields {
             user_id: wire.user_id,
             user_email: wire.user_email,
             end_user_id: wire.end_user_id,
             team_id: wire.team_id,
             org_id: wire.org_id,
-            token: wire.token.map(SecretString::from),
-            api_key: wire.api_key.map(SecretString::from),
+            token: wire.token,
+            api_key: wire.api_key,
         };
         let input = PreCallInput {
             auth: &auth,

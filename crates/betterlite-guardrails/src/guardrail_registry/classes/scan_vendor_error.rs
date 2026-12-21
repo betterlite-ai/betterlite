@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use std::time::TryFromFloatSecsError;
 
 use betterlite_logging::rubrik_delivery::error::RubrikError;
@@ -41,6 +42,19 @@ pub enum ScanVendorError {
         #[source]
         source: TryFromFloatSecsError,
     },
+    #[error("{field} has an invalid value")]
+    InvalidField {
+        field: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{field} {value} is out of range")]
+    OutOfRange {
+        field: &'static str,
+        value: i64,
+        #[source]
+        source: TryFromIntError,
+    },
 }
 impl ScanVendorError {
     // LiteLLM skips a config guardrail only when its initializer raises ValueError or TypeError
@@ -65,12 +79,11 @@ impl ScanVendorError {
                     | NomaV2Error::Base { .. }
             ),
             // OvalixGuardrailMissingSecrets is a plain Exception, outside the startup handler's ValueError catch
-            Self::Ovalix(_) => false,
+            Self::Ovalix(_) | Self::RubrikClient(_) => false,
             Self::Rubrik(error) => matches!(
                 error,
                 RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }
             ),
-            Self::RubrikClient(_) => false,
             Self::PromptShield(error) => matches!(
                 error,
                 PromptShieldError::UnsetSecret { .. }
@@ -82,8 +95,11 @@ impl ScanVendorError {
                     | PromptShieldError::InvalidTimeout { .. }
                     | PromptShieldError::Base(_)
             ),
-            Self::Agent365(Agent365Error::Guardrail(_) | Agent365Error::Timeout { .. }) => true,
-            Self::InvalidParam { .. } | Self::InvalidTimeout { .. } => true,
+            Self::Agent365(Agent365Error::Guardrail(_) | Agent365Error::Timeout { .. })
+            | Self::InvalidParam { .. }
+            | Self::InvalidTimeout { .. }
+            | Self::InvalidField { .. }
+            | Self::OutOfRange { .. } => true,
         }
     }
 }

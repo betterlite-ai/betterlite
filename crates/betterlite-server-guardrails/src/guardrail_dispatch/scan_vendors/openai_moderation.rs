@@ -106,9 +106,10 @@ fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendorError> {
     };
     u32::try_from(rate)
         .map(Some)
-        .map_err(|source| ScanVendorError::InvalidParam {
+        .map_err(|source| ScanVendorError::OutOfRange {
             field: "streaming_sampling_rate",
-            detail: source.to_string(),
+            value: rate,
+            source,
         })
 }
 
