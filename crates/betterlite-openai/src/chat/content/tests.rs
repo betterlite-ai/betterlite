@@ -38,6 +38,7 @@ fn message(content: Option<&str>, tool_calls: Option<Vec<ToolCall>>) -> Assistan
         annotations: None,
         audio: None,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     }
 }
