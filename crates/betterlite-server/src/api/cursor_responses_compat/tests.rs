@@ -504,7 +504,9 @@ async fn stream_arm() {
     );
     let (app, provider) = fixture("text/event-stream", &events);
     let response = app
-        .oneshot(post(r#"{"model":"gpt-4o","input":"hello","stream":true}"#))
+        .oneshot(post(
+            r#"{"model":"gpt-4o","input":"hello","stream":true,"stream_options":{"include_usage":true}}"#,
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
