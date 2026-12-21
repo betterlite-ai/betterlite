@@ -24,7 +24,7 @@ use super::error::InteractionCreateError;
 use super::native::provider_id;
 use super::polling::{PollSchedule, schedule};
 use super::prepare::{PrepareOptions, PreparedConfig, prepare};
-use super::request::{InteractionConfigLookup, InteractionEndpoint, PollingDeps};
+use super::request::{InteractionConfigLookup as _, InteractionEndpoint, PollingDeps};
 use super::{CreateAnswer, acreate, create};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::interactions::create::tests::fakes::{Operation, Plan, RESPONSES_POLLABLE_BODY};

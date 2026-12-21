@@ -18,6 +18,7 @@ pub struct InteractionConfigs<Config> {
 }
 
 impl<Config> InteractionConfigs<Config> {
+    #[must_use]
     pub const fn for_provider(&self, provider: InteractionsProvider) -> &Arc<Config> {
         match provider {
             InteractionsProvider::GoogleAiStudio => &self.studio,
