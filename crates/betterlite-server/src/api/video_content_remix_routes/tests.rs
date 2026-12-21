@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
@@ -21,6 +22,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
@@ -519,11 +521,6 @@ async fn invalid_disposition() {
     r#"{"model":"cinema","prompt":"new","mock_delay":1}"#,
     "mock_delay"
 )]
-#[case::rejects_client_base(
-    REMIX,
-    r#"{"model":"cinema","prompt":"new","api_base":"http://127.0.0.1:8"}"#,
-    "api_base"
-)]
 #[tokio::test]
 async fn remix_rejection(#[case] path: &str, #[case] body: &str, #[case] field: &str) {
     let (app, server) = fixture("200 OK", VIDEO, "");
@@ -589,15 +586,29 @@ async fn remix_response_model(
     assert!(sent.head.to_lowercase().contains("x-deploy: one"));
 }
 
+#[rstest]
+#[case::rejects_client_base(REMIX, r#""http://127.0.0.1:8""#)]
+#[case::null_base("/v1/videos/video_123/remix", "null")]
 #[tokio::test]
-async fn null_base_is_admitted() {
-    // Exercise admission without connecting to the default OpenAI endpoint.
-    let (app, server) = fixture("200 OK", VIDEO, "");
+async fn client_base_auth(
+    #[case] path: &str,
+    #[case] base: &str,
+    #[values("", "  allow_client_side_credentials: true\n")] settings: &str,
+) {
+    // B884 checks the presence of a destination field before video dispatch.
+    let (app, server) = fixture("200 OK", VIDEO, settings);
     let body =
-        format!(r#"{{"model":"cinema","prompt":"new","api_base":null,"mock_response":{VIDEO}}}"#);
-    let (_, bytes) = send(app, request(Method::POST, REMIX, &body), StatusCode::OK).await;
-    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(document.get("id").unwrap(), "video_new");
+        format!(r#"{{"model":"cinema","prompt":"new","api_base":{base},"mock_response":{VIDEO}}}"#);
+    let (_, bytes) = send(
+        app,
+        request(Method::POST, path, &body),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    error_fields(&bytes, "auth_error", Some("None"), "401");
+    let message = from_utf8(&bytes).unwrap();
+    assert!(message.contains("api_base"));
+    assert!(!message.contains("127.0.0.1"));
     assert!(matches!(
         captured(server).await,
         Err(FixtureError::NoRequest)
@@ -625,6 +636,62 @@ fn deployment_app(base: &str, sibling: &str, blocked: bool) -> Router {
         }
     });
     router(server, Router::new(), Router::new())
+}
+
+// Exercise the inner handler with an authenticated identity. B884 rejects any
+// caller-supplied api_base at the outer HTTP boundary, including null.
+#[rstest]
+#[case::null_base_is_admitted("cinema", "null", false, StatusCode::OK, None)]
+#[case::destination(
+    "cinema",
+    r#""http://127.0.0.1:8""#,
+    false,
+    StatusCode::BAD_REQUEST,
+    Some("invalid_request_error")
+)]
+#[case::paused_group(
+    "cinema",
+    "null",
+    true,
+    StatusCode::TOO_MANY_REQUESTS,
+    Some("rate_limit_error")
+)]
+#[case::paused_upstream(
+    "openai/sora-2",
+    "null",
+    true,
+    StatusCode::TOO_MANY_REQUESTS,
+    Some("rate_limit_error")
+)]
+#[tokio::test]
+async fn remix_after_auth(
+    #[case] model: &str,
+    #[case] base: &str,
+    #[case] blocked: bool,
+    #[case] status: StatusCode,
+    #[case] error: Option<&str>,
+) {
+    let mock = serve(
+        reply("200 OK", &[("content-type", "application/json")], VIDEO),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = deployment_app(&format!("http://{}", mock.address), "", blocked);
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let body = format!(
+        r#"{{"model":"{model}","prompt":"new","api_base":{base},"mock_response":{VIDEO}}}"#
+    );
+    let mut input = request(Method::POST, REMIX, &body);
+    input.extensions_mut().insert(master_caller());
+    input.extensions_mut().insert(key);
+    let (_, bytes) = send(app, input, status).await;
+    assert!(matches!(captured(mock).await, Err(FixtureError::NoRequest)));
+    if let Some(kind) = error {
+        error_fields(&bytes, kind, None, status.as_str());
+    } else {
+        let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document.get("id").unwrap(), "video_new");
+    }
 }
 
 #[rstest]
@@ -673,8 +740,8 @@ fn deployment_app(base: &str, sibling: &str, blocked: bool) -> Router {
 #[case::group_with_null_base(
     r#"{"model":"cinema","prompt":"new","api_base":null}"#,
     "",
-    StatusCode::TOO_MANY_REQUESTS,
-    Err("rate_limit_error")
+    StatusCode::UNAUTHORIZED,
+    Err("auth_error")
 )]
 #[case::upstream_with_key(
     r#"{"model":"openai/sora-2","prompt":"new","api_key":"sk-x"}"#,
@@ -691,8 +758,8 @@ fn deployment_app(base: &str, sibling: &str, blocked: bool) -> Router {
 #[case::paused_upstream_null_base(
     r#"{"model":"openai/sora-2","prompt":"new","api_base":null}"#,
     "",
-    StatusCode::TOO_MANY_REQUESTS,
-    Err("rate_limit_error")
+    StatusCode::UNAUTHORIZED,
+    Err("auth_error")
 )]
 #[tokio::test]
 async fn specific_deployment(
@@ -712,7 +779,8 @@ async fn specific_deployment(
     match expected {
         Err(kind) => {
             assert!(matches!(captured(mock).await, Err(FixtureError::NoRequest)));
-            error_fields(&bytes, kind, None, status.as_str());
+            let param = (status == StatusCode::UNAUTHORIZED).then_some("None");
+            error_fields(&bytes, kind, param, status.as_str());
         }
         Ok(key) => {
             let sent = captured(mock).await.unwrap();

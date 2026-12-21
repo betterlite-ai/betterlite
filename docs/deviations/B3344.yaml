@@ -9,9 +9,9 @@ deviations:
   - what: A direct request with an unknown provider returns 400 invalid_request_error.
     why: B3339 and B3340 treat an unsupported provider as bad input. The pinned SDK maps the provider lookup failure to 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L331-L335
-  - what: A caller cannot set a non-null api_base in the remix body.
-    why: The proxy must keep its outbound destination and provider credentials under operator control.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493
+  - what: A remix body containing api_base, including null, receives 401 auth_error with param "None" and code "401" even when client-side credentials are enabled.
+    why: B884 refuses caller-supplied destination fields at authentication to protect deployment credentials. The inner video handler also rejects non-null destinations with 400 if they reach pre-call processing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L391-L414
   - what: An id containing a line break cannot produce a download header and gets a 400 video_id error.
     why: Returning the interpolated header would permit invalid HTTP framing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L402
