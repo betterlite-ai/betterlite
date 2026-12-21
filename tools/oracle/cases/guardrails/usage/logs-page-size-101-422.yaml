@@ -2,6 +2,7 @@ name: guardrails-usage-logs-page-size-101-422
 config: |
   general_settings: {master_key: oracle-master}
 env: {}
+database: {seed: {}}
 upstream: []
 request:
   method: GET
