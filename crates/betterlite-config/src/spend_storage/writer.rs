@@ -1,6 +1,7 @@
 use super::{DISABLE_SPEND_LOGS_PATH, MAX_BUDGET_PATH, budget_number};
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::resolve::{parse_money, resolve_number};
+use crate::resolve::resolve_number;
+use crate::sections::auth_model_budgets::parse_budget;
 use crate::sections::settings::JsonValue;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -44,7 +45,7 @@ where
         configured.map(budget_number).transpose()?,
         MAX_BUDGET_PATH,
         lookup,
-        parse_money,
+        parse_budget,
     )?;
     Ok(amount.unwrap_or(Decimal::ZERO))
 }

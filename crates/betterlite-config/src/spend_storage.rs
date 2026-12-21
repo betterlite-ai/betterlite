@@ -1,16 +1,23 @@
 pub mod callbacks;
 mod cold_storage;
+mod defaults;
 pub mod failure;
 mod monitor;
 mod partition_switch;
+mod policy;
 mod queue;
 pub mod retention;
 mod tests;
 mod writer;
 use self::cold_storage::custom_logger;
-use self::queue::{logs_url, max_bytes};
+pub use self::policy::{
+    PolicyInput, SpendStorageError, decode_spend_storage_policy, load_spend_storage_policy,
+};
+pub use self::queue::logs_url;
+use self::queue::max_bytes;
+use self::retention::RetentionView;
 use self::writer::{SpendLogSwitch, disable_spend_logs, max_budget};
-use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::loader::{ConfigError, EnvironmentLookup, parse_view, unknown_paths};
 use crate::raw::RawNumber;
 use crate::sections::Section;
 use crate::sections::settings::JsonValue;
@@ -20,7 +27,7 @@ use betterlite_db::spend_retention::batches::settings::{CleanupGeneralSettings, 
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 pub const ENV_STORE_PROMPTS: &str = "STORE_PROMPTS_IN_SPEND_LOGS";
 pub const ENV_MAX_PROMPT_LENGTH: &str = "MAX_STRING_LENGTH_PROMPT_IN_DB";
 pub const DEFAULT_MAX_PROMPT_LENGTH: i64 = 2048;
@@ -41,6 +48,8 @@ const ENABLE_PROMETHEUS_PATH: &str =
 pub struct Raw {
     pub general_settings: GeneralSettings,
     pub litellm_settings: LiteLlmSettings,
+    #[serde(skip)]
+    pub retention: CleanupGeneralSettings,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -60,8 +69,10 @@ pub struct GeneralSettings {
     // absent keeps the proxy's False, an explicit null stays "not exactly false"
     disable_spend_logs: SpendLogSwitch,
     use_redis_transaction_buffer: JsonValue,
-    #[serde(flatten)]
-    retention: CleanupGeneralSettings,
+    #[serde(rename = "maximum_spend_logs_cleanup_cron")]
+    _cleanup_cron: JsonValue,
+    #[serde(rename = "maximum_spend_logs_retention_interval")]
+    _retention_interval: JsonValue,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SpendUpdates {
@@ -99,18 +110,25 @@ pub struct Settings {
 }
 impl Section for Raw {
     type Settings = Settings;
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        let (mut raw, own_ignored) = parse_view::<Self>(source)?;
+        let (view, retention_ignored) = parse_view::<RetentionView>(source)?;
+        raw.retention = view.general_settings;
+        let ignored = unknown_paths(&[own_ignored, retention_ignored])
+            .into_iter()
+            .collect();
+        Ok((raw, ignored))
+    }
     fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
         let general = self.general_settings;
         let litellm = self.litellm_settings;
+        let retention_settings = self.retention;
         let (use_redis, dequeue_count, interval, ahead) = runtime_reads(&general, lookup)?;
         Ok(Settings {
-            store_prompts_in_spend_logs: store_prompts(
-                &general.store_prompts_in_spend_logs,
-                lookup.lookup(ENV_STORE_PROMPTS).as_deref(),
-            ),
+            store_prompts_in_spend_logs: store_prompts(&general.store_prompts_in_spend_logs),
             max_string_length_prompt_in_db: initial_environment_integer(
                 lookup,
                 ENV_MAX_PROMPT_LENGTH,
@@ -135,7 +153,7 @@ impl Section for Raw {
             spend_log_queue_max_bytes: max_bytes(lookup)?,
             spend_logs_url: logs_url(lookup),
             spend_log_monitor: monitor::monitor_settings(lookup)?,
-            retention: retention::cleanup_settings(general.retention, lookup)?,
+            retention: retention::cleanup_settings(retention_settings, lookup)?,
             cold_storage_custom_logger: custom_logger(&litellm.cold_storage_custom_logger)?,
         })
     }
@@ -155,39 +173,16 @@ where
     Ok((use_redis, dequeue_count, interval, ahead))
 }
 
-pub fn load_spend_storage_policy<L>(source: &str, lookup: &L) -> Result<Settings, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let (raw, _ignored) = parse_view::<Raw>(source)?;
-    Section::convert(raw, lookup)
+fn store_prompts(configured: &JsonValue) -> bool {
+    matches!(configured, JsonValue::Bool(true))
+        || matches!(configured, JsonValue::String(text) if text.to_lowercase() == "true")
 }
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct PolicyInput {
-    pub general_settings: GeneralSettings,
-    pub litellm_settings: LiteLlmSettings,
-    pub environment: BTreeMap<String, String>,
-}
-#[derive(Debug, thiserror::Error)]
-pub enum SpendStorageError {
-    #[error("invalid spend storage policy: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Config(#[from] ConfigError),
-}
-pub fn decode_spend_storage_policy(bytes: &[u8]) -> Result<Settings, SpendStorageError> {
-    let input: PolicyInput = serde_json::from_slice(bytes)?;
-    let raw = Raw {
-        general_settings: input.general_settings,
-        litellm_settings: input.litellm_settings,
+#[must_use]
+pub fn runtime_store_prompts(configured: bool, environment: Option<&str>) -> bool {
+    let Some(text) = environment else {
+        return configured;
     };
-    Ok(Section::convert(raw, &input.environment)?)
-}
-fn store_prompts(configured: &JsonValue, environment: Option<&str>) -> bool {
-    let enabled = matches!(configured, JsonValue::Bool(true))
-        || matches!(configured, JsonValue::String(text) if text.to_lowercase() == "true");
-    enabled || environment.and_then(text_to_bool).unwrap_or(false)
+    configured || text_to_bool(text).unwrap_or(false)
 }
 // an empty value counts as unset, and the load fails on text that names this variable
 fn initial_environment_integer<L>(lookup: &L, name: &str, fallback: i64) -> Result<i64, ConfigError>
@@ -242,7 +237,8 @@ fn missing_session_id(value: &JsonValue) -> Result<Option<MissingSessionId>, Con
         Some("generate") => Ok(Some(MissingSessionId::Generate)),
         Some("reject") => Ok(Some(MissingSessionId::Reject)),
         Some("omit") => Ok(Some(MissingSessionId::Omit)),
-        Some(_) | None => Err(ConfigError::InvalidScalar {
+        Some(_) => Ok(None),
+        None => Err(ConfigError::InvalidScalar {
             path: MISSING_SESSION_ID_PATH.to_owned(),
             value: false,
         }),
