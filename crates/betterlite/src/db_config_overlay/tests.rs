@@ -11,23 +11,25 @@ mod scrub;
 mod support;
 mod tracebacks;
 
+use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 
 use crate::config_boot::test_support::{capture_logs, config_from_yaml, secret_lookup};
 use crate::db_config_overlay::environ::{Resolver, collect_references};
-use support::{environment, json, json_value};
+use support::{environment, json};
 
 const WALK_CONFIG: &str = "direct_string_in_list: [os.environ/UNTOUCHED, plain]\nlist:\n  - key: os.environ/IN_LIST\n  - direct: plain\n    flag: os.environ/FLAG\n  - os.environ/DIRECT_IN_LIST\nmissing: os.environ/MISSING\nnested:\n  inner: os.environ/INNER\n  plain: value\ntop: os.environ/TOP\n";
 
-fn nested_json(levels: usize, leaf: &str) -> String {
-    format!("{}{leaf}{}", "{\"a\":".repeat(levels), "}".repeat(levels))
+fn nested_value(levels: usize, leaf: &str) -> JsonValue {
+    let mut value = JsonValue::String(leaf.to_owned());
+    for _ in 0..levels {
+        value = JsonValue::Object([("a".to_owned(), value)].into_iter().collect());
+    }
+    value
 }
 
-fn nested_source(levels: usize) -> String {
-    format!(
-        "{{\"outer\": {}}}\n",
-        nested_json(levels, "\"os.environ/DEEP\"")
-    )
+fn nested_config(levels: usize, leaf: &str) -> ConfigMap {
+    ConfigMap::from([("outer".to_owned(), nested_value(levels, leaf))])
 }
 
 #[test]
@@ -72,9 +74,9 @@ fn environ_walk_resolver_and_collector_visit_the_same_references() {
 #[test]
 fn environ_walk_resolves_at_the_depth_limit() {
     let (logs, _guard) = capture_logs();
-    let mut collected = config_from_yaml(&nested_source(100));
+    let mut collected = nested_config(100, "os.environ/DEEP");
     assert_eq!(collect_references(&mut collected), vec!["DEEP".to_owned()]);
-    let mut resolved = config_from_yaml(&nested_source(100));
+    let mut resolved = nested_config(100, "os.environ/DEEP");
     let lookup = secret_lookup(None);
     let env = environment(&[("DEEP", "deep")]);
     Resolver {
@@ -83,7 +85,7 @@ fn environ_walk_resolves_at_the_depth_limit() {
     }
     .resolve_entries(resolved.values_mut(), 0)
     .unwrap();
-    assert_eq!(resolved["outer"], json_value(&nested_json(100, "\"deep\"")));
+    assert_eq!(resolved["outer"], nested_value(100, "deep"));
     assert!(
         !logs
             .contents()
@@ -94,9 +96,9 @@ fn environ_walk_resolves_at_the_depth_limit() {
 #[test]
 fn environ_walk_stops_past_the_depth_limit() {
     let (logs, _guard) = capture_logs();
-    let mut collected = config_from_yaml(&nested_source(101));
+    let mut collected = nested_config(101, "os.environ/DEEP");
     assert!(collect_references(&mut collected).is_empty());
-    let mut resolved = config_from_yaml(&nested_source(101));
+    let mut resolved = nested_config(101, "os.environ/DEEP");
     let lookup = secret_lookup(None);
     let env = environment(&[("DEEP", "deep")]);
     Resolver {
@@ -105,10 +107,7 @@ fn environ_walk_stops_past_the_depth_limit() {
     }
     .resolve_entries(resolved.values_mut(), 0)
     .unwrap();
-    assert_eq!(
-        resolved["outer"],
-        json_value(&nested_json(101, "\"os.environ/DEEP\""))
-    );
+    assert_eq!(resolved["outer"], nested_value(101, "os.environ/DEEP"));
     assert!(
         logs.contents()
             .contains("Maximum recursion depth (100) reached while processing config.")

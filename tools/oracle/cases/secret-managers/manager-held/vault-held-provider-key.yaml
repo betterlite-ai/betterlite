@@ -1,27 +1,30 @@
 # The model's api_key lives only in Vault, so the config load resolves it through the manager before the typed load and the upstream sees it as the bearer key.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
 name: vault-held-provider-key
 native_feature_eligibility: true
 config: |
-  general_settings:
-    master_key: oracle-vault-held-provider-key
-    key_management_system: hashicorp_vault
-    key_management_settings:
-      hosted_keys:
-        - ORACLE_VAULT_PROVIDER_KEY
-  model_list:
-    - model_name: vault-held-model
-      litellm_params:
-        model: openai/vault-held-upstream
-        api_base: "{{upstream}}/v1"
-        api_key: os.environ/ORACLE_VAULT_PROVIDER_KEY
-  router_settings:
-    num_retries: 0
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-provider-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - ORACLE_VAULT_PROVIDER_KEY
+    model_list:
+      - model_name: vault-held-model
+        litellm_params:
+          model: openai/vault-held-upstream
+          api_base: "{{upstream}}/v1"
+          api_key: os.environ/ORACLE_VAULT_PROVIDER_KEY
+    router_settings:
+      num_retries: 0
 env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
   HCP_VAULT_ADDR: "{{upstream}}"
   HCP_VAULT_TOKEN: oracle-vault-token
-database:
-  seed:
-    users: []
 upstream:
   - status: 200
     headers: {content-type: application/json}
