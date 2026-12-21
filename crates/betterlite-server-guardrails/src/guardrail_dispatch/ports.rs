@@ -22,6 +22,7 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use uuid::Uuid;
 
+use super::decisions::DecisionsSlot;
 use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -75,6 +76,8 @@ pub struct ClassPorts {
     pub add_function_to_prompt: bool,
     // the proxy router the judge and the content filter call; B8790 fills it at server start
     pub completion: CompletionSlot,
+    // the proxy router and SDK client the decision model guardrail calls; B10603 fills it at server start
+    pub decisions: Arc<DecisionsSlot>,
 }
 
 impl ClassPortInputs {
@@ -102,6 +105,7 @@ impl ClassPortInputs {
             legacy_guardrails: self.legacy_guardrails,
             add_function_to_prompt: self.add_function_to_prompt,
             completion: CompletionSlot::new(),
+            decisions: Arc::new(DecisionsSlot::new()),
         }
     }
 }
