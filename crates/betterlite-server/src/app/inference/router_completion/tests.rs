@@ -555,7 +555,7 @@ fn routing_config_wires_the_configured_inputs() {
     let state = rich_state();
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(&state).unwrap();
-    let config = inputs.routing_config(state.as_ref(), runtime);
+    let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
     assert!(Arc::ptr_eq(&config.services, &inputs.services));
     assert!(Arc::ptr_eq(&config.limits, &inputs.limits));
     assert!(Arc::ptr_eq(&config.params, &inputs.params));
@@ -617,7 +617,7 @@ fn base_config_inputs_take_the_defaults() {
     let state = base_state();
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(&state).unwrap();
-    let routing = inputs.routing_config(state.as_ref(), runtime);
+    let routing = inputs.routing_config(state.as_ref(), runtime).unwrap();
     assert_eq!(routing.strategy, RoutingStrategy::SimpleShuffle);
     assert!(!routing.enable_pre_call_checks);
     assert!(!routing.drop_params);
@@ -677,7 +677,7 @@ async fn count_for(
 ) -> Vec<Vec<Message>> {
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(state).unwrap();
-    let mut config = inputs.routing_config(state.as_ref(), runtime);
+    let mut config = inputs.routing_config(state.as_ref(), runtime).unwrap();
     let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(Window);
     config.limits = limits;
     let counter = Arc::new(Recorded::default());
@@ -720,7 +720,7 @@ fn cached_weather_call() -> CacheValue {
 fn store_tool_call(state: &Arc<ServerState>, caller: Option<&UserAPIKeyAuth>) {
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(state).unwrap();
-    let config = inputs.routing_config(state.as_ref(), runtime);
+    let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
     let view = ToolCallViews::view(config.tool_calls.as_ref(), caller);
     view.set("c1", cached_weather_call(), Ttl::Absent);
 }
@@ -789,7 +789,7 @@ async fn master_key_state_keeps_unidentified_tool_calls_unshared() {
 fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(state).unwrap();
-    let config = inputs.routing_config(state.as_ref(), runtime);
+    let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
     let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
     RoutingAdapter {
         source,

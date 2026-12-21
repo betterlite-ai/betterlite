@@ -47,11 +47,15 @@ struct SourcePorts {
     metrics: Arc<dyn RouterMetrics>,
 }
 
-fn base_adapters(state: &Arc<ServerState>, runtime: &RoutingRuntime, inputs: &Inputs) -> Base {
+fn base_adapters(
+    state: &Arc<ServerState>,
+    runtime: &RoutingRuntime,
+    inputs: &Inputs,
+) -> Result<Base, RouterPortError> {
     let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
     let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
         source: Arc::clone(&source),
-        config: Arc::new(inputs.routing_config(state, runtime)),
+        config: Arc::new(inputs.routing_config(state, runtime)?),
     });
     let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {
         source: Arc::clone(&source),
@@ -71,14 +75,14 @@ fn base_adapters(state: &Arc<ServerState>, runtime: &RoutingRuntime, inputs: &In
         clients: Arc::clone(&clients),
         compiler: Arc::new(UnmanagedPrompts),
     });
-    Base {
+    Ok(Base {
         source,
         routing,
         fallbacks,
         clients,
         scheduler,
         prompts,
-    }
+    })
 }
 
 fn source_ports(base: &Base, inputs: &Inputs, runtime: &RoutingRuntime) -> SourcePorts {
@@ -146,7 +150,7 @@ pub(super) fn parts(
     sync_target: Arc<dyn CallTarget>,
 ) -> Result<RouterCompletionParts, RouterPortError> {
     let inputs = Inputs::load(state)?;
-    let base = base_adapters(state, runtime, &inputs);
+    let base = base_adapters(state, runtime, &inputs)?;
     let ports = source_ports(&base, &inputs, runtime);
     Ok(parts_from(base, ports, async_target, sync_target))
 }

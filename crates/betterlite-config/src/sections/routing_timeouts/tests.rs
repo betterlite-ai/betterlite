@@ -8,9 +8,7 @@ use rstest::rstest;
 
 use crate::env_integer::timeout::RequestTimeout;
 use crate::loader::ConfigLoader;
-use crate::sections::routing_timeouts::{
-    DeploymentTimeouts, RouterTimeouts, Settings, default_litellm_params,
-};
+use crate::sections::routing_timeouts::{DeploymentTimeouts, RouterTimeouts, Settings};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
     let lookup: BTreeMap<String, String> = variables
@@ -138,13 +136,8 @@ fn boolean_timeout_is_a_field_error() {
 #[test]
 fn default_litellm_params_keeps_every_key() {
     let source = "router_settings:\n  default_litellm_params:\n    timeout: 5\n    temperature: 0.7\n    nested:\n      retries: 2\n      tags: [a, b]\n";
-    let no_env = BTreeMap::<String, String>::new();
-    let config = ConfigLoader {
-        lookup: no_env.clone(),
-    }
-    .load(source)
-    .unwrap();
-    let params = default_litellm_params(&config, &no_env);
+    let resolved = settings(source, &[]).unwrap();
+    let params = &resolved.default_litellm_params;
     assert_eq!(params.len(), 3);
     assert!(
         matches!(params.get("timeout"), Some(Json::Number(number)) if number.as_f64() == Some(5.0_f64))
@@ -168,27 +161,60 @@ fn default_litellm_params_keeps_every_key() {
             ),
         ])))
     );
-    let absent = ConfigLoader {
-        lookup: no_env.clone(),
-    }
-    .load("{}")
-    .unwrap();
-    assert!(default_litellm_params(&absent, &no_env).is_empty());
+    let absent = settings("{}", &[]).unwrap();
+    assert!(absent.default_litellm_params.is_empty());
+}
+
+#[test]
+fn default_litellm_params_must_be_a_map() {
+    let error = settings("router_settings:\n  default_litellm_params: [timeout]", &[]).unwrap_err();
+    assert!(
+        error.contains("router_settings.default_litellm_params"),
+        "{error}"
+    );
+}
+
+#[test]
+fn default_litellm_params_timeout_is_validated() {
+    let error = settings(
+        "router_settings:\n  default_litellm_params:\n    timeout: true",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("router_settings.default_litellm_params.timeout"),
+        "{error}"
+    );
+}
+
+#[test]
+fn default_litellm_params_timeout_parses_environment() {
+    let source =
+        "router_settings:\n  default_litellm_params:\n    timeout: os.environ/DEFAULT_TIMEOUT\n";
+    let resolved = settings(source, &[("DEFAULT_TIMEOUT", "5.5")]).unwrap();
+    assert_eq!(resolved.router.default_timeout, Some(5.5_f64));
+    assert_eq!(
+        resolved.default_litellm_params.get("timeout"),
+        Some(&Json::Text(String::from("5.5")))
+    );
+}
+
+#[test]
+fn default_litellm_params_float_timeout_keeps_its_number() {
+    let source = "router_settings:\n  default_litellm_params:\n    timeout: 5.5\n";
+    let resolved = settings(source, &[]).unwrap();
+    assert_eq!(resolved.router.default_timeout, Some(5.5_f64));
+    assert!(matches!(
+        resolved.default_litellm_params.get("timeout"),
+        Some(Json::Number(number)) if number.as_f64() == Some(5.5_f64)
+    ));
 }
 
 #[test]
 fn default_litellm_params_resolves_environment_references() {
     let source = "router_settings:\n  default_litellm_params:\n    api_key: os.environ/API_KEY\n    missing: os.environ/UNSET\n    empty: os.environ/EMPTY\n    items: [os.environ/RAW, {note: os.environ/API_KEY}]\n";
-    let variables = BTreeMap::from([
-        (String::from("API_KEY"), String::from("secret")),
-        (String::from("EMPTY"), String::from("  ")),
-    ]);
-    let config = ConfigLoader {
-        lookup: variables.clone(),
-    }
-    .load(source)
-    .unwrap();
-    let params = default_litellm_params(&config, &variables);
+    let resolved = settings(source, &[("API_KEY", "secret"), ("EMPTY", "  ")]).unwrap();
+    let params = &resolved.default_litellm_params;
     assert_eq!(
         params.get("api_key"),
         Some(&Json::Text(String::from("secret")))

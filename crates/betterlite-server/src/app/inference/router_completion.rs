@@ -38,6 +38,8 @@ pub enum RouterPortError {
     Target(#[source] Box<TargetSetupError>),
     #[error("a config value that does not convert: {0}")]
     Timeouts(#[source] Box<RoutingTimeoutError>),
+    #[error("a config value that does not convert: {0}")]
+    Chains(#[source] Box<serde_json::Error>),
 }
 
 pub fn router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError> {
@@ -75,7 +77,7 @@ fn assemble_with_targets(
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
 ) -> Result<RouterCompletion, RouterPortError> {
-    let settings = Arc::new(router_settings(state));
+    let settings = Arc::new(router_settings(state)?);
     let built_parts = parts(state, runtime, async_target, sync_target)?;
     Ok(RouterCompletion {
         parts: Arc::new(built_parts),

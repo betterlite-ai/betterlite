@@ -73,19 +73,18 @@ impl Inputs {
         })
     }
 
-    #[must_use]
     pub(super) fn routing_config(
         &self,
         state: &ServerState,
         runtime: &RoutingRuntime,
-    ) -> RoutingConfig {
+    ) -> Result<RoutingConfig, RouterPortError> {
         let plans = &state.config.sections.fallback_plans;
         let cooldown: Arc<dyn SetCooldown> = Arc::clone(&runtime.cooldowns);
         let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
         });
-        RoutingConfig {
+        Ok(RoutingConfig {
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
             params: Arc::clone(&self.params),
@@ -99,11 +98,11 @@ impl Inputs {
             checks: Vec::new(),
             cooldown,
             cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
-            content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks),
+            content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
             fallback_groups: fallback_groups(&plans.fallbacks),
             tool_calls,
             tokens: Arc::clone(&self.tokens),
-        }
+        })
     }
 
     #[must_use]

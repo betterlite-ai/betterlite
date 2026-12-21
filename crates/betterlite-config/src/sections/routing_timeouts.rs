@@ -1,16 +1,14 @@
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use serde::Deserialize;
-use serde_json::Number;
+use serde::de::IgnoredAny;
 
 use crate::env_integer::timeout::RequestTimeout;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, resolve_number};
+use crate::resolve::{parse_float, resolve_number, resolve_string};
 use crate::sections::Section;
-use crate::types::Config;
 
+mod defaults;
 mod tests;
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,13 +38,16 @@ struct RawParams {
 struct RawRouter {
     timeout: Option<RawNumber>,
     stream_timeout: Option<RawNumber>,
-    default_litellm_params: Option<ConfigValue>,
+    default_litellm_params: Option<defaults::RawDefaultMap>,
+    expose_router_debug_in_errors: Option<RawFlag>,
 }
 
-#[derive(Debug, Default)]
-struct RawDefaultParams {
-    timeout: Option<RawNumber>,
-    stream_timeout: Option<RawNumber>,
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawFlag {
+    Boolean(bool),
+    Text(String),
+    Other(IgnoredAny),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -75,6 +76,8 @@ pub struct Settings {
     pub global: RequestTimeout,
     pub router: RouterTimeouts,
     pub deployments: Vec<DeploymentTimeouts>,
+    pub default_litellm_params: JsonObject,
+    pub expose_router_debug_in_errors: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +89,8 @@ impl Default for Settings {
             },
             router: RouterTimeouts::default(),
             deployments: Vec::new(),
+            default_litellm_params: JsonObject::new(),
+            expose_router_debug_in_errors: false,
         }
     }
 }
@@ -97,18 +102,25 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
+        let (router, default_litellm_params, expose_router_debug_in_errors) =
+            router_settings(self.router_settings, lookup)?;
         Ok(Settings {
             global: RequestTimeout::resolve_configured(
                 self.litellm_settings.request_timeout,
                 lookup,
             )?,
-            router: router_settings(self.router_settings, lookup)?,
+            router,
             deployments: deployment_settings(self.model_list, lookup)?,
+            default_litellm_params,
+            expose_router_debug_in_errors,
         })
     }
 }
 
-fn router_settings<L>(raw: RawRouter, lookup: &L) -> Result<RouterTimeouts, ConfigError>
+fn router_settings<L>(
+    raw: RawRouter,
+    lookup: &L,
+) -> Result<(RouterTimeouts, JsonObject, bool), ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -119,128 +131,48 @@ where
         lookup,
         parse_float,
     )?;
-    let defaults = default_params(raw.default_litellm_params)?;
-    let default_timeout = resolve_number(
-        defaults.timeout,
-        "router_settings.default_litellm_params.timeout",
+    let defaults = defaults::resolve(raw.default_litellm_params, lookup)?;
+    let expose_router_debug_in_errors = expose_flag(
+        raw.expose_router_debug_in_errors,
+        "router_settings.expose_router_debug_in_errors",
         lookup,
-        parse_float,
     )?;
-    let default_stream_timeout = resolve_number(
-        defaults.stream_timeout,
-        "router_settings.default_litellm_params.stream_timeout",
-        lookup,
-        parse_float,
-    )?;
-    Ok(RouterTimeouts {
-        timeout,
-        stream_timeout,
-        default_timeout,
-        default_stream_timeout,
-    })
+    Ok((
+        RouterTimeouts {
+            timeout,
+            stream_timeout,
+            default_timeout: defaults.timeout,
+            default_stream_timeout: defaults.stream_timeout,
+        },
+        defaults.values,
+        expose_router_debug_in_errors,
+    ))
 }
 
-// LiteLLM keeps every default_litellm_params key; routing_timeouts validates the map and resolves only its two timeout keys.
-fn default_params(value: Option<ConfigValue>) -> Result<RawDefaultParams, ConfigError> {
-    let Some(inner) = value else {
-        return Ok(RawDefaultParams::default());
-    };
-    if matches!(inner, ConfigValue::Null) {
-        return Ok(RawDefaultParams::default());
-    }
-    let ConfigValue::Object(fields) = inner else {
-        return Err(ConfigError::InvalidScalar {
-            path: "router_settings.default_litellm_params".to_owned(),
-            value: false,
-        });
-    };
-    let timeout = raw_number(
-        fields.get("timeout"),
-        "router_settings.default_litellm_params.timeout",
-    )?;
-    let stream_timeout = raw_number(
-        fields.get("stream_timeout"),
-        "router_settings.default_litellm_params.stream_timeout",
-    )?;
-    Ok(RawDefaultParams {
-        timeout,
-        stream_timeout,
-    })
-}
-
-fn raw_number(value: Option<&ConfigValue>, path: &str) -> Result<Option<RawNumber>, ConfigError> {
+// ProxyConfig resolves os.environ/ strings in router_settings before Router init; the text is then read as a flag.
+fn expose_flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
     match value {
-        None | Some(ConfigValue::Null) => Ok(None),
-        Some(ConfigValue::Bool(flag)) => Ok(Some(RawNumber::Boolean(*flag))),
-        Some(ConfigValue::Number(number)) => Ok(Some(raw_number_value(number, path)?)),
-        Some(ConfigValue::Text(text)) => Ok(Some(RawNumber::Text(text.clone()))),
-        Some(ConfigValue::List(_) | ConfigValue::Object(_)) => Err(ConfigError::InvalidScalar {
+        None => Ok(false),
+        Some(RawFlag::Boolean(flag)) => Ok(flag),
+        Some(RawFlag::Text(text)) => {
+            let variable = text.strip_prefix("os.environ/").map(str::to_owned);
+            let resolved = resolve_string(text, path, lookup)?;
+            let Some(variable) = variable else {
+                return Err(ConfigError::InvalidScalar {
+                    path: path.to_owned(),
+                    value: false,
+                });
+            };
+            let enabled = betterlite_env::flag(&variable, &resolved)?;
+            Ok(matches!(enabled, Some(true)))
+        }
+        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
         }),
-    }
-}
-
-fn raw_number_value(number: &Number, path: &str) -> Result<RawNumber, ConfigError> {
-    if let Some(integer) = number.as_i64() {
-        return Ok(RawNumber::Integer(integer));
-    }
-    if let Some(float) = number.as_f64() {
-        return Ok(RawNumber::Float(float));
-    }
-    Err(ConfigError::InvalidScalar {
-        path: path.to_owned(),
-        value: false,
-    })
-}
-
-// ProxyConfig resolves os.environ/ strings under router_settings before Router init; the raw document keeps the text and reads it again with the same lookup here.
-#[must_use]
-pub fn default_litellm_params(config: &Config, lookup: &dyn EnvironmentLookup) -> JsonObject {
-    let Some(ConfigValue::Object(router)) = config.document.values.get("router_settings") else {
-        return JsonObject::new();
-    };
-    let Some(ConfigValue::Object(fields)) = router.get("default_litellm_params") else {
-        return JsonObject::new();
-    };
-    fields
-        .iter()
-        .map(|(key, value)| (key.clone(), setting_value(value, lookup, true)))
-        .collect()
-}
-
-fn setting_value(value: &ConfigValue, lookup: &dyn EnvironmentLookup, in_mapping: bool) -> Json {
-    match value {
-        ConfigValue::Null => Json::Null,
-        ConfigValue::Bool(flag) => Json::Bool(*flag),
-        ConfigValue::Number(number) => Json::Number(number.clone()),
-        ConfigValue::Text(text) => {
-            let Some(name) = text.strip_prefix("os.environ/") else {
-                return Json::Text(text.clone());
-            };
-            if !in_mapping {
-                return Json::Text(text.clone());
-            }
-            lookup
-                .lookup(name)
-                .filter(|entry| !entry.trim().is_empty())
-                .map_or(Json::Null, Json::Text)
-        }
-        ConfigValue::List(items) => Json::List(
-            items
-                .iter()
-                .map(|item| {
-                    let item_mapping = in_mapping && matches!(item, ConfigValue::Object(_));
-                    setting_value(item, lookup, item_mapping)
-                })
-                .collect(),
-        ),
-        ConfigValue::Object(fields) => Json::Object(
-            fields
-                .iter()
-                .map(|(key, item)| (key.clone(), setting_value(item, lookup, in_mapping)))
-                .collect(),
-        ),
     }
 }
 

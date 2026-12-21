@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::loader::ConfigLoader;
+use crate::sections::fallback_plans::Settings;
 use crate::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
-use crate::sections::fallback_plans::{Settings, expose_router_debug_in_errors};
 use crate::types::Config;
 
 fn load(source: &str, variables: &[(&str, &str)]) -> Result<Config, String> {
@@ -200,20 +200,39 @@ fn litellm_settings_max_fallbacks_are_used_when_the_router_names_none() {
 
 #[test]
 fn expose_router_debug_in_errors_loads() {
-    let no_env: BTreeMap<String, String> = BTreeMap::new();
     let absent = load("{}", &[]).unwrap();
-    assert!(!expose_router_debug_in_errors(&absent, &no_env));
+    assert!(
+        !absent
+            .sections
+            .routing_timeouts
+            .expose_router_debug_in_errors
+    );
     let enabled = debug_flag("true").unwrap();
-    assert!(expose_router_debug_in_errors(&enabled, &no_env));
+    assert!(
+        enabled
+            .sections
+            .routing_timeouts
+            .expose_router_debug_in_errors
+    );
     let disabled = debug_flag("false").unwrap();
-    assert!(!expose_router_debug_in_errors(&disabled, &no_env));
+    assert!(
+        !disabled
+            .sections
+            .routing_timeouts
+            .expose_router_debug_in_errors
+    );
     let environment = BTreeMap::from([(String::from("DEBUG_ERRORS"), String::from("true"))]);
     let from_env = ConfigLoader {
         lookup: environment.clone(),
     }
     .load("router_settings:\n  expose_router_debug_in_errors: os.environ/DEBUG_ERRORS\n")
     .unwrap();
-    assert!(expose_router_debug_in_errors(&from_env, &environment));
+    assert!(
+        from_env
+            .sections
+            .routing_timeouts
+            .expose_router_debug_in_errors
+    );
     let text = debug_flag("maybe").unwrap_err();
     assert!(
         text.contains("router_settings.expose_router_debug_in_errors"),
