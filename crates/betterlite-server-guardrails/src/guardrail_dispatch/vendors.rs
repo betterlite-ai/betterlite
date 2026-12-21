@@ -4,7 +4,9 @@ use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
-use super::{apply_vendors, decisions, model_armor, pillar, prompt_security, router_kinds};
+use super::{
+    apply_vendors, decisions, model_armor, pillar, prompt_security, router_kinds, scan_vendors,
+};
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
@@ -60,6 +62,21 @@ macro_rules! vendor_dispatch {
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
                 HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
+                HookKind::Alice(args) => scan_vendors::alice::build(self, args, base),
+                HookKind::Onyx(args) => scan_vendors::onyx::build(self, args, base),
+                HookKind::OpenaiModeration(args) => {
+                    scan_vendors::openai_moderation::build(self, args, base)
+                }
+                HookKind::NomaV2(args) => scan_vendors::noma_v2::build(self, args, base),
+                HookKind::Ovalix(args) => scan_vendors::ovalix::build(self, args, base),
+                HookKind::McpJwtSigner(signer) => {
+                    scan_vendors::jwt_signer::build(self, signer, base)
+                }
+                HookKind::Rubrik(args) => scan_vendors::rubrik::build(self, args, base),
+                HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) => {
+                    scan_vendors::azure::build(self, args, base)
+                }
+                HookKind::Agent365(args) => scan_vendors::agent_365::build(self, args, base),
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
@@ -85,17 +102,6 @@ impl ClassPorts {
         PanwPrismaAirs => PANW_PRISMA_AIRS,
         MicrosoftPurview => MICROSOFT_PURVIEW,
         Straiker => STRAIKER,
-
-        Alice => ALICE,
-        Onyx => ONYX,
-        OpenaiModeration => OPENAI_MODERATION,
-        NomaV2 => NOMA_V2,
-        Ovalix => OVALIX,
-        McpJwtSigner => MCP_JWT_SIGNER,
-        Rubrik => RUBRIK,
-        AzurePromptShield => AZURE_PROMPT_SHIELD,
-        AzureTextModerations => AZURE_TEXT_MODERATIONS,
-        Agent365 => AGENT_365,
 
         CustomCode => CUSTOM_CODE,
 
