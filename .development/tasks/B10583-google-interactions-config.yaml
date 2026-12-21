@@ -81,9 +81,11 @@ description: >-
   Shared pieces this needs. VertexInteractionsConfig's target, headers and lifecycle_request mint inside themselves.
   Split each into a sync builder over an already-minted AccessToken that the async method calls after its mint, so
   B1369's methods and vertex_lyria's interactions_url keep working and the new config calls the builders with
-  nothing copied. The api-base hooks the stream needs exist only as the private VertexHooks in
-  crates/betterlite-server/src/alerting/runtime/api_base.rs; move them to `pub struct VertexApiBaseHooks` in
-  betterlite-vertex model_urls/base_url.rs beside get_vertex_base_url and point the alerting resolver at it.
+  nothing copied. The api-base hooks the stream needs exist only as VertexHooks in
+  crates/betterlite-router-ports/src/completion_ports/api_base.rs (B8630 moved them there from the alerting runtime);
+  move them to `pub struct VertexApiBaseHooks` in betterlite-vertex model_urls/base_url.rs beside get_vertex_base_url
+  and point RuntimeApiBase, its tests and the two server users (api/responses_routes/stream/state.rs,
+  app/callbacks/alerting/outage/router.rs) at it.
 
 
   Records. The trait outputs are betterlite-interactions' types (types/response.rs), and studio_interactions decodes
@@ -119,7 +121,7 @@ description: >-
   interaction URL, and access_blocking works from a plain thread and answers BlockingInRuntime inside a runtime.
   pair_: interaction_configs gives a Studio and a Vertex config over one shared value. failure_: each ValueError kind
   reports status 0 and a Gemini 429 reports 429 through ProviderFailure. vertex_interactions::tests still pass, and the
-  alerting api-base tests pass on the moved hooks.
+  router-ports and alerting api-base tests pass on the moved hooks.
 scope:
   paths:
     - Cargo.lock
@@ -131,9 +133,10 @@ scope:
     - crates/betterlite-vertex/src/vertex_interactions/tests.rs
     - crates/betterlite-vertex/src/model_urls/base_url.rs
     - crates/betterlite-vertex/src/model_urls/tests.rs
-    - crates/betterlite-server/src/alerting/runtime/api_base.rs
-    - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
-    - crates/betterlite-server/src/alerting/runtime.rs
+    - crates/betterlite-router-ports/src/completion_ports/api_base.rs
+    - crates/betterlite-router-ports/src/completion_ports/api_base/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/state.rs
+    - crates/betterlite-server/src/app/callbacks/alerting/outage/router.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L88-L389
@@ -161,7 +164,7 @@ dod:
       Vertex's target, headers and lifecycle URL come from sync builders its async methods share, and the api-base hooks
       live once in betterlite-vertex.
     proof: [shared-pieces]
-  - text: The Vertex interaction, Lyria and alerting api-base tests still pass.
+  - text: The Vertex interaction, Lyria, router-ports and alerting api-base tests still pass.
     proof: [regressions]
 checks:
   optional: []
@@ -172,14 +175,14 @@ checks:
     - id: shared-pieces
       why: the Vertex builders or the api-base hooks were copied instead of shared
       run: >-
-        if grep -q 'impl ApiBaseHooks for VertexHooks' crates/betterlite-server/src/alerting/runtime/api_base.rs; then exit 1; fi
+        if grep -q 'impl ApiBaseHooks for VertexHooks' crates/betterlite-router-ports/src/completion_ports/api_base.rs; then exit 1; fi
         && grep -q 'VertexApiBaseHooks' crates/betterlite-vertex/src/model_urls/base_url.rs
         && cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(/^vertex_interactions::/) | test(/^vertex_lyria::/) | test(/^model_urls::/)'
     - id: regressions
       why: the moved hooks broke the alerting api-base resolver
       run: >-
-        grep -q 'VertexApiBaseHooks' crates/betterlite-server/src/alerting/runtime/api_base.rs
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^alerting::runtime::tests::api_base/)'
+        grep -q 'VertexApiBaseHooks' crates/betterlite-router-ports/src/completion_ports/api_base.rs
+        && cargo nextest run --locked -p betterlite-router-ports -p betterlite-server --no-tests=fail -E 'test(/^completion_ports::api_base::/) | test(/^alerting::runtime::tests::api_base/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
