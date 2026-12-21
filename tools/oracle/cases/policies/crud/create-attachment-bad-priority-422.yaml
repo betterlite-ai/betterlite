@@ -1,0 +1,17 @@
+name: policies-crud-create-attachment-bad-priority-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policies/attachments
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {policy_name: safety, priority: 2147483648}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
+    - {pointer: /detail, why: B3248 uses the server validation errors for invalid bodies}
