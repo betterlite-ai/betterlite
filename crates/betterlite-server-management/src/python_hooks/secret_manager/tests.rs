@@ -14,7 +14,10 @@ use betterlite_secret_managers::custom_loader::{CustomLoaderError, load_custom_s
 use secrecy::ExposeSecret as _;
 use tempfile::{TempDir, tempdir};
 
-use super::{PythonManagerRuntime, PythonManagerRuntimeError, PythonSecretManager, ensure_runtime};
+use super::{
+    PythonManagerRuntime, PythonManagerRuntimeError, PythonSecretManager, ensure_runtime,
+    load_secret_manager,
+};
 use crate::python_hooks::deadline::HOOK_DEADLINE;
 use crate::python_hooks::test_support;
 use crate::python_hooks::{HooksError, PythonHooks};
@@ -166,8 +169,7 @@ impl Fixture {
     }
 
     fn load_path(&self, class_path: &str) -> Result<PythonSecretManager, HooksError> {
-        self.service
-            .load_secret_manager(Some(&self.config_path), Some(class_path))
+        load_secret_manager(&self.service, Some(&self.config_path), Some(class_path))
     }
 
     fn load(&self, module: &str, class: &str) -> Result<PythonSecretManager, HooksError> {

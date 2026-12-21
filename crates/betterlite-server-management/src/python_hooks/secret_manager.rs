@@ -153,7 +153,7 @@ impl CustomSecretManager for PythonSecretManager {
     }
 }
 
-pub(super) fn load_secret_manager_for(
+pub fn load_secret_manager(
     hooks: &PythonHooks,
     config_file_path: Option<&Path>,
     class_path: Option<&str>,
