@@ -1,0 +1,45 @@
+name: regional-chat-tencent-adaptive
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: adaptive-chat
+      litellm_params:
+        model: tencent/minimax-m3
+        api_base: os.environ/TENCENT_API_BASE
+        api_key: tencent-test-key
+      model_info: {id: adaptive-chat-deployment}
+env:
+  TENCENT_API_BASE: "{{upstream}}/v1/"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-tencent-adaptive
+  body:
+    model: adaptive-chat
+    messages: [{role: user, content: "What is seven squared?"}]
+    thinking: {type: enabled, budget_tokens: 128}
+    reasoning_effort: none
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-tencent-adaptive
+      object: chat.completion
+      created: 1700000000
+      model: minimax-m3
+      choices:
+        - index: 0
+          message: {role: assistant, content: "49"}
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []
