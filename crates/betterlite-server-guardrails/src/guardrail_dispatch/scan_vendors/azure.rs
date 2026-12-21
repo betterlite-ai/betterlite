@@ -26,7 +26,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
-use betterlite_guardrails::hook_initializers::azure::{AzureArgs, AzureCommon};
+use betterlite_guardrails::hook_initializers::azure::AzureArgs;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 const OPTIONAL_KEYS: [&str; 6] = [
@@ -182,7 +182,7 @@ fn optional_params(extras: &OpaqueParams) -> Result<OptionalParams, ScanVendorEr
         }
     })
 }
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &AzureArgs,
     base: &GuardrailBase,

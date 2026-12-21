@@ -16,7 +16,7 @@ use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::SharedEnvironment;
 
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &LitellmParams,
     base: &GuardrailBase,

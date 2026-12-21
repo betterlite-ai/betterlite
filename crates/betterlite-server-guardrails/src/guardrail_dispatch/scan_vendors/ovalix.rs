@@ -86,12 +86,12 @@ fn raised_failure(raised: GuardrailRaisedException) -> GuardrailFailure {
 pub(super) fn call_hooks(mode: &LitellmParamsMode) -> Vec<CallHook> {
     let mut hooks = Vec::new();
     for name in mode_names(mode) {
-        let hook = match name.as_str() {
+        let matched = match name.as_str() {
             "pre_call" => Some(CallHook::PreCall),
             "post_call" => Some(CallHook::PostCall),
             _other => None,
         };
-        if let Some(hook) = hook
+        if let Some(hook) = matched
             && !hooks.contains(&hook)
         {
             hooks.push(hook);
@@ -100,7 +100,7 @@ pub(super) fn call_hooks(mode: &LitellmParamsMode) -> Vec<CallHook> {
     hooks
 }
 
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &LitellmParams,
     base: &GuardrailBase,

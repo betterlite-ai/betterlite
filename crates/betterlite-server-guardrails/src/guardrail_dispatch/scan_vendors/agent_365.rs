@@ -21,7 +21,6 @@ use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::PRE_CALL_ONLY;
 use crate::guardrails::callback_caps::traits::HookOverrides;
-use crate::guardrails::unified_guardrail::apply_record::InvocationClock as _;
 
 pub(super) struct Agent365Hook {
     pub(super) guard: Agent365Guardrail,
@@ -63,7 +62,7 @@ impl VendorHook for Agent365Hook {
         })
     }
 }
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &Agent365Args,
     _base: &GuardrailBase,

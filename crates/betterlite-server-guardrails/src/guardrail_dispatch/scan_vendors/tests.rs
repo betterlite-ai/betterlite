@@ -3,18 +3,21 @@
 use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
 use std::io;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mode, ModeTarget};
+use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_guardrails::generic_guardrail_contracts::{GuardrailInputType, GuardrailMessage};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::hook_registry::wire;
+use betterlite_guardrails::ovalix::environment::OvalixConfigError;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -22,6 +25,7 @@ use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::tests::test_ports::ports;
 use super::super::tests::{caller, install, runtime};
+use super::super::vendor_hook::VendorHook as _;
 
 mod fixture;
 mod units;
@@ -200,7 +204,7 @@ async fn scan_azure_text_moderation_returns_a_block_frame_for_a_flagged_chunk() 
     let address = listener.local_addr().unwrap();
     let answer = |_uri: Uri, _headers: HeaderMap, _body: Bytes| async {
         (
-            axum::http::StatusCode::OK,
+            StatusCode::OK,
             [("content-type", "application/json")],
             r#"{"categoriesAnalysis":[{"category":"Hate","severity":2}]}"#,
         )
@@ -227,16 +231,12 @@ async fn scan_azure_text_moderation_returns_a_block_frame_for_a_flagged_chunk() 
 
 #[test]
 fn scan_port_helpers_distinguish_absent_null_and_invalid_values() {
-    use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
-
     assert_eq!(super::timeout_param(None, "timeout").unwrap(), None);
     assert_eq!(
         super::timeout_param(Some(&GuardrailValue::Null), "timeout").unwrap(),
         None
     );
-    assert!(
-        super::timeout_param(Some(&GuardrailValue::Text("bad".to_owned())), "timeout").is_err()
-    );
+    super::timeout_param(Some(&GuardrailValue::Text("bad".to_owned())), "timeout").unwrap_err();
 
     let mut extra = OpaqueParams::default();
     assert_eq!(super::extra_text(&extra, "api_key").unwrap(), None);
@@ -253,19 +253,17 @@ fn scan_port_helpers_distinguish_absent_null_and_invalid_values() {
     extra
         .0
         .insert("api_key".to_owned(), GuardrailValue::Boolean(true));
-    assert!(super::extra_text(&extra, "api_key").is_err());
+    super::extra_text(&extra, "api_key").unwrap_err();
 }
 
 #[test]
 fn scan_shared_helpers_preserve_values_and_tagged_modes() {
-    use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
-
     assert_eq!(super::duration_from_seconds(None, "timeout").unwrap(), None);
     assert_eq!(
         super::duration_from_seconds(Some(2.5_f64), "timeout").unwrap(),
-        Some(std::time::Duration::from_millis(2500))
+        Some(Duration::from_millis(2500))
     );
-    assert!(super::duration_from_seconds(Some(-1.0_f64), "timeout").is_err());
+    super::duration_from_seconds(Some(-1.0_f64), "timeout").unwrap_err();
 
     let mut extra = OpaqueParams::default();
     assert_eq!(super::extra_value(&extra, "api_key"), None);
@@ -320,13 +318,13 @@ fn scan_shared_helpers_preserve_values_and_tagged_modes() {
     );
     assert_eq!(restored.texts, None);
     assert_eq!(restored.structured_messages, None);
-    let restored = super::restore_inputs(
+    let kept = super::restore_inputs(
         api_inputs(Some(Vec::new()), Some(Vec::new()), None),
         true,
         true,
     );
-    assert_eq!(restored.texts, Some(Vec::new()));
-    assert_eq!(restored.structured_messages, Some(Vec::new()));
+    assert_eq!(kept.texts, Some(Vec::new()));
+    assert_eq!(kept.structured_messages, Some(Vec::new()));
 }
 
 #[test]
@@ -335,11 +333,9 @@ fn scan_vendor_errors_keep_startup_classification() {
         field: "model",
         detail: "unknown".to_owned(),
     };
-    let missing_ovalix = ScanVendorError::Ovalix(
-        betterlite_guardrails::ovalix::environment::OvalixConfigError {
-            missing: Vec::new(),
-        },
-    );
+    let missing_ovalix = ScanVendorError::Ovalix(OvalixConfigError {
+        missing: Vec::new(),
+    });
     assert!(invalid.skips_startup());
     assert!(!missing_ovalix.skips_startup());
     assert!(ClassBuildError::ScanVendor(invalid).skips_startup());
@@ -372,7 +368,7 @@ async fn scan_onyx_apply_returns_inputs_through_the_live_vendor_hook() {
     let address = listener.local_addr().unwrap();
     let answer = |_uri: Uri, _headers: HeaderMap, _body: Bytes| async {
         (
-            axum::http::StatusCode::OK,
+            StatusCode::OK,
             [("content-type", "application/json")],
             r#"{"allowed":true}"#,
         )

@@ -1,12 +1,12 @@
-mod agent_365;
-mod alice;
-mod azure;
-mod jwt_signer;
-mod noma_v2;
-mod onyx;
-mod openai_moderation;
-mod ovalix;
-mod rubrik;
+pub(super) mod agent_365;
+pub(super) mod alice;
+pub(super) mod azure;
+pub(super) mod jwt_signer;
+pub(super) mod noma_v2;
+pub(super) mod onyx;
+pub(super) mod openai_moderation;
+pub(super) mod ovalix;
+pub(super) mod rubrik;
 mod tests;
 
 use std::time::Duration;

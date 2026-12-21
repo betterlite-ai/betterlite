@@ -139,7 +139,7 @@ impl ApplyVendor for RubrikHook {
         })
     }
 }
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &RubrikArgs,
     _base: &GuardrailBase,

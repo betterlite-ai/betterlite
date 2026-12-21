@@ -27,10 +27,10 @@ use crate::guardrails::callback_caps::traits::HookOverrides;
 struct JwtSignerHook {
     signer: Arc<JwtSigner>,
 }
-fn sign_failure(error: SignError) -> GuardrailFailure {
+fn sign_failure(error: &SignError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
-    let detail = error.detail();
-    let detail = IndexMap::from([("error".to_owned(), GuardrailValue::Text(detail.error))]);
+    let message = error.detail().error;
+    let detail = IndexMap::from([("error".to_owned(), GuardrailValue::Text(message))]);
     GuardrailFailure::HttpObject { status, detail }
 }
 pub(super) fn extra_headers(data: &Object) -> Option<BTreeMap<String, String>> {
@@ -93,7 +93,9 @@ impl JwtSignerHook {
             call_type: Some(call_type),
             now: unix_now(),
         };
-        sign(&self.signer, &input).await.map_err(sign_failure)
+        sign(&self.signer, &input)
+            .await
+            .map_err(|error| sign_failure(&error))
     }
 }
 impl VendorHook for JwtSignerHook {
@@ -117,10 +119,11 @@ impl VendorHook for JwtSignerHook {
                 "list_mcp_tools" => McpCallType::ListMcpTools,
                 _other => return Ok(PreCallOutcome::Unchanged),
             };
-            if mcp_call_type == McpCallType::ListMcpTools {
-                if !data.contains_key("extra_headers") {
-                    return Ok(PreCallOutcome::Unchanged);
-                }
+            let listing = mcp_call_type == McpCallType::ListMcpTools;
+            if listing && !data.contains_key("extra_headers") {
+                return Ok(PreCallOutcome::Unchanged);
+            }
+            if listing {
                 data.insert(
                     "mcp_tool_name".to_owned(),
                     GuardrailValue::Text(String::new()),
@@ -133,7 +136,7 @@ impl VendorHook for JwtSignerHook {
     }
 }
 
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     _ports: &ClassPorts,
     signer: &Arc<JwtSigner>,
     _base: &GuardrailBase,

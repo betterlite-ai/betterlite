@@ -46,13 +46,13 @@ impl ApplyVendor for ModerationHook {
                 .await;
             let updated: Object = convert(&request_data)?;
             *data = updated;
-            let returned = outcome.map_err(moderation_failure)?;
+            let returned = outcome.map_err(|error| moderation_failure(&error))?;
             let restored: GuardrailApiInputs = convert(&returned)?;
             Ok(restore_inputs(restored, had_texts, had_messages))
         })
     }
 }
-fn moderation_failure(error: ModerationError) -> GuardrailFailure {
+fn moderation_failure(error: &ModerationError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
     let text = error.to_string();
     let Some(detail) = error.detail() else {
@@ -115,7 +115,7 @@ pub(super) fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendo
         })
 }
 
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &OpenAiArgs,
     _base: &GuardrailBase,

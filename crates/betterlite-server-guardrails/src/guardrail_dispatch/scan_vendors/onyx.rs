@@ -45,7 +45,7 @@ impl ApplyVendor for OnyxHook {
         })
     }
 }
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &LitellmParams,
     _base: &GuardrailBase,
