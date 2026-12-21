@@ -33,6 +33,8 @@ steps:
       headers: [content-type]
       upstream_headers: [authorization, content-type]
       ignore:
+        - {pointer: /upstream/0/body/metadata/endpoint, why: The gateways listen on different local ports.}
+        - {pointer: /upstream/0/body/metadata/litellm_api_version, why: Each gateway reports its own package version.}
         - {pointer: /0/id, why: Each gateway generates its own completion or encrypted response ID.}
         - {pointer: /0/created, why: The chat conversion timestamps each result with the local clock.}
         - {pointer: /1/id, why: Each gateway generates its own completion or encrypted response ID.}

@@ -22,7 +22,10 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /data/0/mode, why: B007 model_list omits catalog mode as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_input_tokens, why: B007 model_list omits catalog input limits as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_output_tokens, why: B007 model_list omits catalog output limits as documented in docs/deviations/B007.yaml.}
   - name: models-1
     request:
       method: GET
@@ -34,4 +37,7 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /data/0/mode, why: B007 model_list omits catalog mode as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_input_tokens, why: B007 model_list omits catalog input limits as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_output_tokens, why: B007 model_list omits catalog output limits as documented in docs/deviations/B007.yaml.}
