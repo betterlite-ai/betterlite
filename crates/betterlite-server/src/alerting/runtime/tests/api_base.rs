@@ -1,5 +1,4 @@
-#![cfg(test)]
-
+#[cfg(test)]
 mod completion_ports {
     mod api_base {
         use std::collections::BTreeMap;
