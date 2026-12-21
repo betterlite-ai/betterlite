@@ -191,6 +191,8 @@ pub(super) fn translate(
             match chat.next_chunk().await {
                 Ok(Some(value)) => {
                     let Json::Object(mut body) = value else { break; };
+                    // The assembly snapshot copies hidden usage into the body. Cursor only sends the chat delta.
+                    body.shift_remove("usage");
                     let hidden = if let Some(Json::Object(fields)) = body.shift_remove("_hidden_params") {
                         fields
                     } else {

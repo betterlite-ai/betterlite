@@ -73,6 +73,25 @@ fn event(raw: &str) -> StreamItem {
     })
 }
 
+#[tokio::test]
+async fn hidden_usage() {
+    let completed = event(
+        r#"{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}"#,
+    );
+    let mut translated = translate(
+        iter([Ok(completed)]).boxed(),
+        context(&server("gpt-4o", "http://127.0.0.1:1", "")),
+        ApiLimits::default(),
+        StreamStamps::default(),
+        Object::new(),
+    );
+    let item = translated.next().await.unwrap().unwrap();
+    let hidden = serde_json::to_value(item.hidden_params().unwrap()).unwrap();
+    assert_eq!(hidden.pointer("/usage/total_tokens").unwrap(), 5_u64);
+    assert!(matches!(item, StreamItem::Chunk(chunk) if !chunk.body.contains_key("usage")));
+    assert!(translated.next().await.is_none());
+}
+
 async fn translated_failure(
     state: &Arc<ServerState>,
     item: Result<StreamItem, StreamFailure>,

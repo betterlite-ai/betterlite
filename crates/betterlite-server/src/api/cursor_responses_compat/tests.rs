@@ -484,6 +484,17 @@ async fn responses_arm() {
     assert_eq!(data.pointer("/tools/1/name").unwrap(), "run");
     assert_eq!(data.pointer("/tool_choice/name").unwrap(), "run");
     assert!(data.get("stream_options").is_none());
+    assert_eq!(
+        data.pointer("/metadata/litellm_api_version").unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        data.pointer("/metadata/endpoint")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .ends_with(CHAT_PATH)
+    );
 }
 
 #[tokio::test]
@@ -511,11 +522,12 @@ async fn stream_arm() {
     assert!(text.contains("chat.completion.chunk"));
     assert!(text.contains("hello"));
     assert!(!text.contains("response."));
+    assert!(!text.contains("\"usage\""));
     assert!(text.contains("data: [DONE]"));
-    assert_eq!(
-        provider.finish().unwrap().line,
-        "POST /v1/responses HTTP/1.1"
-    );
+    let sent = provider.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
+    let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert!(data.get("stream_options").is_none());
 }
 
 #[tokio::test]
