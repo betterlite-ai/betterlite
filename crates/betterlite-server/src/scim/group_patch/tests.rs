@@ -11,7 +11,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::scim_records::group::Group;
@@ -179,19 +179,9 @@ impl Database {
         UPDATE "LiteLLM_UserTable" SET teams='{}' WHERE user_id='same';
         UPDATE "LiteLLM_UserTable" SET teams=ARRAY['ops'] WHERE user_id='race';
         "#).await.unwrap();
-        // The uncommitted roster stays invisible until PATCH reaches its metadata UPDATE.
-        let release = async {
-            loop {
-                let row = writer.query_one("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",&[]).await.unwrap();
-                if row.get::<_, bool>(0) {
-                    break;
-                }
-            }
-            writer.commit().await.unwrap();
-        };
         let (group, ()) = timeout(
             Duration::from_secs(15),
-            join(self.success(operations), release),
+            join(self.success(operations), release_when_blocked(writer)),
         )
         .await
         .unwrap();
@@ -206,6 +196,19 @@ impl Database {
         drop(self.store);
         self.fixture.close_async().await.unwrap();
     }
+}
+
+// Keep the new roster invisible until PATCH blocks on its metadata UPDATE.
+async fn release_when_blocked(writer: DbSession<'_>) {
+    let waiting = "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+                   AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    loop {
+        let row = writer.query_one(waiting, &[]).await.unwrap();
+        if row.get::<_, bool>(0) {
+            break;
+        }
+    }
+    writer.commit().await.unwrap();
 }
 
 fn ids(group: Group) -> Vec<String> {
@@ -444,7 +447,10 @@ struct Log(Mutex<Vec<u8>>);
 
 impl Write for &Log {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(buf)
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("log capture lock poisoned"))?
+            .write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {

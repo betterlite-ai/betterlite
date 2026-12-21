@@ -76,58 +76,54 @@ async fn patch_group(
         .store
         .as_deref()
         .ok_or(ProjectionError::NoDatabase)?;
-    let group = Box::pin(services.apply(store, &id, &request)).await?;
+    let group = Box::pin(apply(&services, store, &id, &request)).await?;
     let mut response = Json(group).into_response();
     set_scim_content_type(&mut response);
     Ok(response)
 }
 
-impl Services {
-    async fn apply(
-        &self,
-        store: &PostgresStore,
-        id: &str,
-        request: &Patch,
-    ) -> Result<Group, PatchError> {
-        let lookups = ScimLookups { store };
-        let existing = lookups.check_team_exists(id).await?;
-        let snapshot = team_member_user_ids(&existing).into_iter().collect();
-        let base = existing.fields.base;
-        let changes = self
-            .evaluate(store, request, &snapshot, base.metadata.unwrap_or_default())
-            .await?;
-        let renamed = changes
-            .alias
-            .as_ref()
-            .is_some_and(|alias| Some(alias) != base.team_alias.as_ref());
-        let updated = persist(store, id, &changes).await?;
-        let teams = TeamTable { store };
-        let fresh = teams.find_unique(id).await.map_err(ProjectionError::from)?;
-        let current = match decode_team_record(fresh.as_ref())? {
-            Some(team) => team_member_user_ids(&team).into_iter().collect(),
-            None => snapshot,
-        };
-        let target = changes.roster.target(&current);
-        let roster = RosterWrites { writes: self };
-        handle_group_roster_changes(&roster, id, &current, &target)
-            .await
-            .map_err(PatchError::Roster)?;
-        let affected: Vec<_> = if renamed {
-            current.union(&target).cloned().collect()
-        } else {
-            current.symmetric_difference(&target).cloned().collect()
-        };
-        let roles = &self.users.server.config.sections.scim_role_settings.roles;
-        recompute_scim_member_roles(store, &affected, roles).await?;
-        let latest = teams.find_unique(id).await.map_err(ProjectionError::from)?;
-        let mut team = decode_team_record(latest.or(updated).as_ref())?.ok_or_else(|| {
-            ProjectionError::GroupNotFound {
-                team_id: id.to_owned(),
-            }
-        })?;
-        as_utc([&mut team.fields.created_at, &mut team.fields.updated_at]);
-        Ok(lookups.project_stored_group(&team)?)
-    }
+async fn apply(
+    services: &Services,
+    store: &PostgresStore,
+    id: &str,
+    request: &Patch,
+) -> Result<Group, PatchError> {
+    let lookups = ScimLookups { store };
+    let existing = lookups.check_team_exists(id).await?;
+    let snapshot = team_member_user_ids(&existing).into_iter().collect();
+    let base = existing.fields.base;
+    let metadata = base.metadata.unwrap_or_default();
+    let changes = Changes::evaluate(services, store, request, &snapshot, metadata).await?;
+    let renamed = changes
+        .alias
+        .as_ref()
+        .is_some_and(|alias| Some(alias) != base.team_alias.as_ref());
+    let updated = persist(store, id, &changes).await?;
+    let teams = TeamTable { store };
+    let fresh = teams.find_unique(id).await.map_err(ProjectionError::from)?;
+    let current = decode_team_record(fresh.as_ref())?.map_or(snapshot, |team| {
+        team_member_user_ids(&team).into_iter().collect()
+    });
+    let target = changes.roster.target(&current);
+    let roster = RosterWrites { writes: services };
+    handle_group_roster_changes(&roster, id, &current, &target)
+        .await
+        .map_err(PatchError::Roster)?;
+    let affected: Vec<_> = if renamed {
+        current.union(&target).cloned().collect()
+    } else {
+        current.symmetric_difference(&target).cloned().collect()
+    };
+    let config = &services.users.server.config.sections;
+    recompute_scim_member_roles(store, &affected, &config.scim_role_settings.roles).await?;
+    let latest = teams.find_unique(id).await.map_err(ProjectionError::from)?;
+    let mut team = decode_team_record(latest.or(updated).as_ref())?.ok_or_else(|| {
+        ProjectionError::GroupNotFound {
+            team_id: id.to_owned(),
+        }
+    })?;
+    as_utc([&mut team.fields.created_at, &mut team.fields.updated_at]);
+    Ok(lookups.project_stored_group(&team)?)
 }
 
 const UPDATE: &str = r#"UPDATE "LiteLLM_TeamTable" AS team

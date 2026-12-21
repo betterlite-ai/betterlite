@@ -53,14 +53,14 @@ struct Working {
     replaced: bool,
 }
 
-impl Services {
+impl Changes {
     pub(super) async fn evaluate(
-        &self,
+        services: &Services,
         store: &PostgresStore,
-        patch: &Patch,
+        request: &Patch,
         snapshot: &BTreeSet<String>,
         mut metadata: BTreeMap<String, JsonData>,
-    ) -> Result<Changes, PatchError> {
+    ) -> Result<Self, PatchError> {
         metadata.insert(MANAGED_TEAM_METADATA_KEY.to_owned(), JsonData::Bool(true));
         let mut working = Working {
             alias: Alias::Keep,
@@ -68,7 +68,7 @@ impl Services {
             members: snapshot.clone(),
             replaced: false,
         };
-        for operation in &patch.operations {
+        for operation in &request.operations {
             let path = operation.path.as_deref().unwrap_or_default();
             let lower = path.to_lowercase();
             let raw = operation.value.as_deref().map_or("null", RawValue::get);
@@ -76,7 +76,7 @@ impl Services {
             if lower.starts_with("members") {
                 let entries = member_entries(path, &value)?;
                 working
-                    .edit_members(self, store, operation.op, &entries)
+                    .edit_members(services, store, operation.op, &entries)
                     .await?;
             } else {
                 working.attribute(lower, operation.op, value, raw);
