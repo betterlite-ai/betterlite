@@ -203,7 +203,7 @@ fn allowed_model_region_carries_from_the_request_string(
 }
 
 #[tokio::test]
-async fn allowed_model_region_narrows_the_selected_pool() {
+async fn allowed_model_region_without_a_match_answers_no_deployment() {
     let mut entries = vec![
         entry("chat", "dep-eu", "openai/gpt-4o"),
         entry("chat", "dep-us", "openai/gpt-4o-mini"),
@@ -217,11 +217,15 @@ async fn allowed_model_region_narrows_the_selected_pool() {
         .insert(String::from("region_name"), text("us"));
     let routing = adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
     let mut request = chat_request("chat");
-    request.insert(String::from("allowed_model_region"), text("eu"));
+    request.insert(String::from("allowed_model_region"), text("apac"));
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None);
-    let picked = routing.select(&selection).await.unwrap();
-    assert_eq!(picked.model_info.get("id"), Some(&text("dep-eu")));
+    let error = routing.select(&selection).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "No deployments available for selected model, Try again in 5.0 seconds. Passed model=chat. pre-call-checks=true, cooldown_list=[]"
+    );
+    assert_eq!(error.class.metadata().status_code, 429);
 }
 
 fn stamped_deployment(retries: Option<Json>) -> Deployment {
