@@ -315,17 +315,7 @@ impl Fixture {
         request: &AdmissionRequest<'_>,
         data: &mut RequestData,
     ) -> Result<(), ProjectAdmissionError> {
-        let project_request = ProjectIoRequest {
-            descriptors: request.descriptors,
-            requested_model: Some("gpt-4"),
-            call_type: Some("acompletion"),
-            endpoint: CapEndpoint::Generic,
-            tpm_reservation: TpmReservation {
-                scopes: request.tpm_scopes,
-                amount: request.tpm_amount,
-            },
-            auth: &request.auth,
-        };
+        let project_request = build_project_request(request);
         let descriptors = ModelDescriptorBuilder {
             window_size: 60,
             resolver: Box::new(NoGroups),
@@ -375,6 +365,22 @@ pub(crate) struct AdmissionRequest<'request> {
     tpm_scopes: &'request [(String, String)],
     tpm_amount: i64,
     auth: UserAPIKeyAuth,
+}
+
+const fn build_project_request<'request>(
+    request: &'request AdmissionRequest<'_>,
+) -> ProjectIoRequest<'request> {
+    ProjectIoRequest {
+        descriptors: request.descriptors,
+        requested_model: Some("gpt-4"),
+        call_type: Some("acompletion"),
+        endpoint: CapEndpoint::Generic,
+        tpm_reservation: TpmReservation {
+            scopes: request.tpm_scopes,
+            amount: request.tpm_amount,
+        },
+        auth: &request.auth,
+    }
 }
 
 pub(crate) fn request<'request>(
