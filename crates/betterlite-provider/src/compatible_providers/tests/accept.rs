@@ -90,6 +90,20 @@ fn experimental_handler_sends_no_accept() {
 }
 
 #[test]
+fn text_completion_inception_ignores_the_experimental_flag() {
+    let selected = deployment(
+        "",
+        &[("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER", "true")],
+        r#"{"model":"gpt-4o","api_base":"https://inception.test/v1","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare_chat("text-completion-inception", &selected, CHAT_BODY);
+    assert_eq!(
+        prepared.http.headers.get("accept").unwrap(),
+        "application/json"
+    );
+}
+
+#[test]
 fn a_caller_accept_wins() {
     let selected = deployment(
         "",

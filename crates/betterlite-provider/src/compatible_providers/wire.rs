@@ -130,7 +130,14 @@ pub(super) fn headers(
             | ProviderId::GradientAi
             | ProviderId::Heroku
     ) {
-        sdk_accept(&mut headers, deployment);
+        if provider == ProviderId::TextCompletionInception {
+            // text-completion-inception always uses the SDK text client, even under the experimental handler
+            let mut sdk = deployment.clone();
+            sdk.regional = None;
+            sdk_accept(&mut headers, &sdk);
+        } else {
+            sdk_accept(&mut headers, deployment);
+        }
     }
     sensitive_headers(&headers)
 }
