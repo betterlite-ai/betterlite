@@ -29,9 +29,6 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Compaction;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use futures_util::FutureExt as _;
-use serde::Deserialize as _;
-use serde::de::IntoDeserializer as _;
-use serde::de::value::{Error as ValueError, StrDeserializer};
 
 use super::error_classes::context;
 use super::errors::{list, text};
@@ -41,13 +38,11 @@ use crate::proxy_router::model_info::{InstalledRouter, RouterModelInfoLookup as 
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-// B336's compact_to_fit for RouterCompletion's attempt, which carries no compaction state, executor or caller.
+// B336's compact_to_fit for RouterCompletion's chat attempt, which carries no compaction state, executor or caller.
 pub struct CompactionAdapter {
     pub source: Arc<dyn RouterSource>,
     pub tool_calls: Arc<dyn ToolCallViews>,
     pub tokens: Arc<dyn TokenCounter + Send + Sync>,
-    pub enable_pre_call_checks: bool,
-    pub turn_off_message_logging: bool,
 }
 
 // litellm.supports_anthropic_compaction: get_model_info over the router's cost map, where only an explicit true counts
@@ -178,18 +173,16 @@ pub(super) fn router_error(
     error: &RouterCompactionError<TokenCountError>,
     model: &str,
 ) -> RouterError {
-    let window = "litellm.ContextWindowExceededError: litellm.BadRequestError:";
     let compaction = match error {
         RouterCompactionError::Compaction(compaction) => compaction,
         RouterCompactionError::Admission(exceeded) => {
-            let message = format!("{window} litellm._pre_call_checks: {exceeded}");
+            let message = format!("litellm._pre_call_checks: {exceeded}");
             return status_400(ErrorClass::ContextWindowExceeded, message, model);
         }
         RouterCompactionError::Summary(summary) => match summary.as_ref() {
             SummaryError::Incomplete(compaction) => compaction,
             SummaryError::Executor(failed) => {
-                let message = format!("litellm.BadRequestError: {failed}");
-                return status_400(ErrorClass::BadRequest, message, model);
+                return status_400(ErrorClass::BadRequest, failed.to_string(), model);
             }
             SummaryError::Dispatch(_) | SummaryError::Timeout(_) | SummaryError::Response(_) => {
                 return RouterError::from(error.to_string());
@@ -199,18 +192,12 @@ pub(super) fn router_error(
             return RouterError::from(error.to_string());
         }
     };
-    let named = &compaction.model;
-    match compaction.kind {
-        ErrorKind::Rejected => {
-            let message = format!("litellm.BadRequestError: {compaction}");
-            status_400(ErrorClass::BadRequest, message, named)
-        }
-        ErrorKind::Unavailable => {
-            let message = format!("{window} {compaction}");
-            status_400(ErrorClass::ContextWindowExceeded, message, named)
-        }
-        ErrorKind::Conversion => RouterError::from(compaction.reason.clone()),
-    }
+    let class: Status400 = match compaction.kind {
+        ErrorKind::Rejected => ErrorClass::BadRequest,
+        ErrorKind::Unavailable => ErrorClass::ContextWindowExceeded,
+        ErrorKind::Conversion => return RouterError::from(compaction.reason.clone()),
+    };
+    status_400(class, compaction.to_string(), &compaction.model)
 }
 
 #[async_trait]
@@ -219,7 +206,7 @@ impl Compaction for CompactionAdapter {
         &self,
         deployment: &Deployment,
         request: RequestMap,
-        surface: &str,
+        _surface: &str,
     ) -> Result<RequestMap, RouterError> {
         let router = self.source.current()?;
         let port = RouterPort {
@@ -229,23 +216,22 @@ impl Compaction for CompactionAdapter {
             tool_calls: self.tool_calls.view(None),
         };
         let limits = deployment_limits(&router, &deployment.model_info, &deployment.litellm_params);
+        // without a compaction state nothing is armed, so the admission check and the summary privacy never run
         let call = CompactionCall {
             port: &port,
             target: Target {
                 limits,
-                pre_call_checks: self.enable_pre_call_checks,
+                pre_call_checks: false,
             },
             privacy: PrivacyContext::default(),
             summarizing: None,
         };
         let service = RouterCompaction {
-            turn_off_message_logging: self.turn_off_message_logging,
+            turn_off_message_logging: false,
         };
         let model = text(&request, "model").unwrap_or_default().to_owned();
-        let deserializer: StrDeserializer<'_, ValueError> = surface.into_deserializer();
-        let found = Surface::deserialize(deserializer).ok();
         service
-            .compact_to_fit(&call, request, found)
+            .compact_to_fit(&call, request, Some(Surface::Chat))
             .await
             .map_err(|error| router_error(&error, &model))
     }

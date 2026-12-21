@@ -32,7 +32,7 @@ use crate::completion_ports::tests::support::{
 use crate::router_source::RouterSource;
 
 const CLAUDE: &str = "anthropic/claude-opus-4-6";
-const INCOMPATIBLE: &str = "litellm.BadRequestError: Context compaction: The selected compactor's effective request is incompatible or exceeds its input budget";
+const INCOMPATIBLE: &str = "Context compaction: The selected compactor's effective request is incompatible or exceeds its input budget";
 
 // a fixed count, or one token per message the count was given
 struct Counted(Option<usize>);
@@ -57,8 +57,6 @@ fn adapter(source: Arc<dyn RouterSource>, tokens: Option<usize>) -> CompactionAd
         source,
         tool_calls: Arc::new(OneCache(cache())),
         tokens: Arc::new(Counted(tokens)),
-        enable_pre_call_checks: true,
-        turn_off_message_logging: false,
     }
 }
 
@@ -168,7 +166,7 @@ async fn child_request_without_room_exceeds_the_window() {
     let found = response(&error);
     assert_eq!(
         found.message,
-        "litellm.ContextWindowExceededError: litellm.BadRequestError: Context compaction: A known input window and a smaller output allowance are required"
+        "Context compaction: A known input window and a smaller output allowance are required"
     );
     assert_eq!(found.model.as_deref(), Some(CLAUDE));
 }
@@ -303,13 +301,13 @@ fn raised(error: &RouterError) -> (Raised, String, Option<String>, Option<String
 #[case::rejected(
     RouterCompactionError::Compaction(failure(ErrorKind::Rejected)),
     Raised::BadRequest,
-    "litellm.BadRequestError: Context compaction: no room",
+    "Context compaction: no room",
     Some("parent")
 )]
 #[case::unavailable(
     RouterCompactionError::Compaction(failure(ErrorKind::Unavailable)),
     Raised::ContextWindow,
-    "litellm.ContextWindowExceededError: litellm.BadRequestError: Context compaction: no room",
+    "Context compaction: no room",
     Some("parent")
 )]
 #[case::conversion(
@@ -323,7 +321,7 @@ fn raised(error: &RouterError) -> (Raised, String, Option<String>, Option<String
         causes: String::from("Model=m, Max Input Tokens=1, Got=2"),
     }),
     Raised::ContextWindow,
-    "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.\nModel=m, Max Input Tokens=1, Got=2",
+    "litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.\nModel=m, Max Input Tokens=1, Got=2",
     Some("request")
 )]
 #[case::incomplete_summary(
@@ -331,7 +329,7 @@ fn raised(error: &RouterError) -> (Raised, String, Option<String>, Option<String
         ErrorKind::Rejected
     )))),
     Raised::BadRequest,
-    "litellm.BadRequestError: Context compaction: no room",
+    "Context compaction: no room",
     Some("parent")
 )]
 #[case::executor(
@@ -339,7 +337,7 @@ fn raised(error: &RouterError) -> (Raised, String, Option<String>, Option<String
         Box::new(io::Error::other("loopback down"))
     )))),
     Raised::BadRequest,
-    "litellm.BadRequestError: loopback down",
+    "loopback down",
     Some("request")
 )]
 #[case::count(

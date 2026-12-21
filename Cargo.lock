@@ -4787,7 +4787,6 @@ dependencies = [
  "rand 0.10.3",
  "rstest",
  "secrecy",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror",

@@ -157,7 +157,7 @@ pub async fn arm_compaction<Port: CompactionPort, Summary>(
     held.parent_model.clone_from(&arming.parent_model);
     let (surface, names) = (held.surface, held.candidates.clone());
     drop(held);
-    let (Some(escalation), Some(armed)) = (escalation, config) else {
+    let (Some(router), Some(armed)) = (escalation, config) else {
         return Ok(());
     };
     let Some(found_surface) = surface else {
@@ -169,7 +169,7 @@ pub async fn arm_compaction<Port: CompactionPort, Summary>(
         .parent_model
         .unwrap_or_else(|| field_text(kwargs, "model").unwrap_or_default().to_owned());
     payload.insert("model".to_owned(), Json::Text(model));
-    match has_compactor(&escalation, &armed, &names, payload, found_surface).await {
+    match has_compactor(&router, &armed, &names, payload, found_surface).await {
         Ok(()) => Ok(()),
         Err(RouterCompactionError::Compaction(error)) if error.kind == ErrorKind::Unavailable => {
             shared.lock().unwrap_or_else(PoisonError::into_inner).config = None;
