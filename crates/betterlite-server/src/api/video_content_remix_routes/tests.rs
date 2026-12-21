@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::str::from_utf8;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -24,10 +25,11 @@ use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::{Endpoint, Routes, mount, prepare};
+use super::{Endpoint, Routes, Startup, mount, prepare};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::proxy_router::router::ProxyRouter;
@@ -437,13 +439,17 @@ impl Direct for RecordingCalls {
     }
 }
 
-fn direct_app(call_type: &'static str) -> Router {
-    let server = state("http://127.0.0.1:9", "");
-    let app = mount(Routes {
-        server: Arc::clone(&server),
-        step: pre_call_step(&server),
+fn recording_routes(state: &Arc<ServerState>) -> Routes {
+    Routes {
+        server: Arc::clone(state),
+        step: pre_call_step(state),
         resolve: Arc::new(|_| panic!("no model id supplied")),
-        bind: Arc::new(move |output, _| {
+        bind: Arc::new(|output, _| {
+            let call_type = if output.data.contains_key("prompt") {
+                "avideo_remix"
+            } else {
+                "avideo_content"
+            };
             assert_eq!(output.logging.call_type, call_type);
             Ok(VideoContentRequest {
                 fields: output.data,
@@ -455,8 +461,63 @@ fn direct_app(call_type: &'static str) -> Router {
                 admin_without_team: false,
             })
         }),
+    }
+}
+
+fn direct_app() -> (Router, Arc<AtomicUsize>) {
+    let server = state("http://127.0.0.1:9", "");
+    let builds = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&builds);
+    let startup = Arc::new(Startup {
+        server: Arc::clone(&server),
+        ready: OnceCell::new(),
+        build: Box::new(move |state| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            recording_routes(state)
+        }),
     });
-    with_key_auth(app, &server)
+    (with_key_auth(mount(startup), &server), builds)
+}
+
+#[tokio::test]
+async fn shared_video_startup() {
+    let (app, builds) = direct_app();
+    let wrong = request(Method::POST, CONTENT, "");
+    send(app.clone(), wrong, StatusCode::METHOD_NOT_ALLOWED).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    let first = request(
+        Method::GET,
+        "/videos/video_123/content?custom_llm_provider=openai",
+        "",
+    );
+    send(app.clone(), first, StatusCode::OK).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    let remix = request(
+        Method::POST,
+        REMIX,
+        r#"{"prompt":"new","custom_llm_provider":"selected","extra_body":{"id":"result"}}"#,
+    );
+    send(app, remix, StatusCode::OK).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failed_video_startup() {
+    let server = state("http://127.0.0.1:9", "");
+    let startup = Arc::new(Startup {
+        server: Arc::clone(&server),
+        ready: OnceCell::new(),
+        build: Box::new(|_| panic!("catalog initialization failed")),
+    });
+    let app = with_key_auth(mount(Arc::clone(&startup)), &server);
+    let input = request(Method::POST, REMIX, PROMPT);
+    let (_, bytes) = send(app, input, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(!startup.ready.initialized());
+    let error: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        error.pointer("/error/message").unwrap(),
+        "Internal server error"
+    );
 }
 
 #[rstest]
@@ -465,7 +526,7 @@ fn direct_app(call_type: &'static str) -> Router {
 #[tokio::test]
 async fn skips_unused_get_body(#[case] header: &str, #[case] query: &str) {
     let path = format!("{CONTENT}?custom_llm_provider={query}&variant=thumbnail&extra_query=x");
-    let app = direct_app("avideo_content");
+    let (app, _) = direct_app();
     let with_hint = |body: &str| {
         let mut input = request(Method::GET, &path, body);
         input
@@ -497,7 +558,8 @@ async fn direct_remix_returns_object() {
         "/videos/video_123/remix?custom_llm_provider=selected",
         body,
     );
-    let (_, bytes) = send(direct_app("avideo_remix"), input, StatusCode::OK).await;
+    let (app, _) = direct_app();
+    let (_, bytes) = send(app, input, StatusCode::OK).await;
     assert_eq!(bytes.as_ref(), br#"{"id":"result"}"#);
 }
 
@@ -508,7 +570,8 @@ async fn invalid_disposition() {
         "/videos/video_%0A/content?custom_llm_provider=openai",
         "",
     );
-    let (headers, bytes) = send(direct_app("avideo_content"), input, StatusCode::BAD_REQUEST).await;
+    let (app, _) = direct_app();
+    let (headers, bytes) = send(app, input, StatusCode::BAD_REQUEST).await;
     assert!(!headers.contains_key("content-disposition"));
     error_fields(&bytes, "invalid_request_error", Some("video_id"), "400");
 }

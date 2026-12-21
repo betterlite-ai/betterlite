@@ -1,11 +1,9 @@
-mod processing;
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{FromRequestParts, Path, Request};
 use axum::http::{HeaderMap, Method, header::ALLOW, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
@@ -18,6 +16,7 @@ use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_router::model_catalog_lookup::error::LookupError;
+use tokio::sync::OnceCell;
 
 use super::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
 use super::vector_file_routes::failure::{detail_response, internal_error};
@@ -45,6 +44,7 @@ pub(crate) enum Endpoint {
     Remix,
 }
 
+pub(crate) type Build = dyn Fn(&Arc<ServerState>) -> Routes + Send + Sync;
 pub(crate) type Resolver = dyn Fn(&str) -> Result<Option<String>, LookupError> + Send + Sync;
 pub(crate) type Bind = dyn Fn(PreCallOutput, &UserAPIKeyAuth) -> Result<VideoContentRequest, Box<Response>>
     + Send
@@ -57,7 +57,7 @@ pub(crate) struct Routes {
     pub(crate) bind: Arc<Bind>,
 }
 
-pub(crate) fn mount(routes: Routes) -> Router {
+pub(crate) fn mount(routes: Arc<Startup>) -> Router {
     // Keep the gateway's default 405 fallback from advertising axum's implicit HEAD.
     let content =
         get(handle).fallback(|| async { ([(ALLOW, "GET")], detail_response(405, WRONG_METHOD)) });
@@ -68,7 +68,7 @@ pub(crate) fn mount(routes: Routes) -> Router {
         .route(V1_CONTENT, content)
         .route(REMIX, remix.clone())
         .route(V1_REMIX, remix)
-        .with_state(Arc::new(routes))
+        .with_state(routes)
 }
 
 pub(crate) fn endpoint(pattern: &str) -> Option<Endpoint> {
@@ -115,7 +115,7 @@ fn auth_failure(failure: &StageFailure) -> Response {
 }
 
 async fn handle(
-    State(routes): State<Arc<Routes>>,
+    VideoServices(routes): VideoServices,
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
@@ -210,4 +210,37 @@ async fn read(
     .map_err(|error| Box::new(body_failure(&error)))
 }
 
+pub(crate) struct Startup {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) build: Box<Build>,
+    pub(crate) ready: OnceCell<Arc<Routes>>,
+}
+
+struct VideoServices(Arc<Routes>);
+
+impl FromRequestParts<Arc<Startup>> for VideoServices {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        _parts: &mut Parts,
+        state: &Arc<Startup>,
+    ) -> Result<Self, Self::Rejection> {
+        // The pre-call step parses the bundled catalog. Only a video request needs it.
+        let tracker = &state.server.shared.http.tracker;
+        state
+            .ready
+            .get_or_try_init(|| {
+                let startup = Arc::clone(state);
+                tracker.spawn_blocking(move || Arc::new((startup.build)(&startup.server)))
+            })
+            .await
+            .map(|routes| Self(Arc::clone(routes)))
+            .map_err(|error| {
+                tracing::error!(%error, "video services could not start");
+                internal_error()
+            })
+    }
+}
+
+mod processing;
 mod tests;

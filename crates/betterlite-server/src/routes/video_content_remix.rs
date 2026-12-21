@@ -16,13 +16,14 @@ use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use secrecy::SecretString;
+use tokio::sync::OnceCell;
 
 use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
 use self::sdk::Calls;
 use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
-use crate::api::video_content_remix_routes::{Routes, mount};
+use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call_step::PreCallOutput;
 use crate::proxy_router::router::ProxyRouter;
@@ -30,7 +31,7 @@ use crate::state::ServerState;
 
 type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
 
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+fn services(state: &Arc<ServerState>) -> Routes {
     let server = Arc::clone(state);
     let sdk = caller(state);
     let handle = Arc::clone(&state.shared.router);
@@ -45,7 +46,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     let current = move || handle.get().or_else(|| standby.clone());
     let for_calls = current.clone();
-    with_request_timeout(mount(Routes {
+    Routes {
         server: Arc::clone(state),
         step: pre_call_step(state),
         resolve: Arc::new(move |id| {
@@ -64,7 +65,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             };
             Ok(bind(&server, caller, for_calls(), output, key))
         }),
-    }))
+    }
 }
 
 fn caller(server: &ServerState) -> Option<Arc<Caller>> {
@@ -134,6 +135,14 @@ fn bind(
         request.router = Some(calls);
     }
     request
+}
+
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    with_request_timeout(mount(Arc::new(Startup {
+        server: Arc::clone(state),
+        build: Box::new(services),
+        ready: OnceCell::new(),
+    })))
 }
 
 mod tests;
