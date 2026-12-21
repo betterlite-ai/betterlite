@@ -3,11 +3,11 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use secrecy::SecretString;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use super::error::Detail;
 use crate::proxy_request_contracts::reads_as_json;
 
 #[derive(Deserialize)]
@@ -107,7 +107,11 @@ impl IntoResponse for DecodeError {
                 msg: "JSON decode error",
             }],
         };
-        (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(DetailBody { detail }),
+        )
+            .into_response()
     }
 }
 

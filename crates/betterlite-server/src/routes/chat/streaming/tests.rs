@@ -38,7 +38,7 @@ use super::completion_failure;
 use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
-use crate::routes::completions::streaming::chunks::Origin;
+use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
 use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -330,7 +330,7 @@ async fn mock_calls_behavior_tests_behavior(
 #[tokio::test]
 async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
     let source = RelaySource {
-        origin: Origin::Provider(String::from("openai")),
+        origin: Origin::Provider(ProviderOrigin::new("openai")),
         upstream: stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -351,7 +351,7 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
 #[tokio::test]
 async fn an_ended_upstream_writes_the_done_frame() {
     let mut source = RelaySource {
-        origin: Origin::Provider(String::from("openai")),
+        origin: Origin::Provider(ProviderOrigin::new("openai")),
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -471,10 +471,13 @@ async fn a_text_usage_chunk_needs_the_client_usage_choice() {
     let unasked = bridged(vec![usage], false).await;
     assert_eq!(unasked.len(), 1);
     let asked = bridged(vec![usage], true).await;
-    let frame = payload(&asked[0]);
-    let counted = frame.usage.expect("usage");
+    let counted = payload(&asked[0]).usage.expect("usage");
     assert_eq!(counted.total_tokens, 5);
-    let details = counted.completion_tokens_details.expect("details");
+    assert!(counted.completion_tokens_details.is_none());
+    let detailed = r#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,"completion_tokens_details":{"text_tokens":2}}}"#;
+    let kept = bridged(vec![detailed], true).await;
+    let kept_usage = payload(&kept[0]).usage.expect("usage");
+    let details = kept_usage.completion_tokens_details.expect("details");
     assert_eq!(details.text_tokens, 2);
 }
 
@@ -560,7 +563,7 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     let frames: Vec<_> = relay_bytes(
         stream::iter(upstream).boxed(),
         &request,
-        Origin::Provider(String::from("amazon_nova")),
+        Origin::Provider(ProviderOrigin::new("amazon_nova")),
         Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
     )
     .collect()
@@ -573,14 +576,15 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     written
 }
 
-// the relay keeps an upstream usage chunk only when the client's stream_options asked for usage
 #[tokio::test]
 async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
-    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\ndata: [DONE]\n\n";
+    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":6,\"total_tokens\":22,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n";
     let asked = relayed(r#","stream_options":{"include_usage":true}"#, usage).await;
-    assert!(asked.contains(r#""total_tokens":5"#), "{asked}");
+    assert!(asked.contains(r#""cached_tokens":4"#), "{asked}");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(asked.contains(details), "{asked}");
     let empty = relayed(r#","stream_options":{}"#, usage).await;
-    assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
+    assert!(!empty.contains(r#""total_tokens":22"#), "{empty}");
 }
 
 // a provider's typed failure reaches the client as LiteLLM's error event and ends the relay without [DONE]

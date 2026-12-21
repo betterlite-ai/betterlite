@@ -63,6 +63,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: '(test(/::automatic_router_pipeline_behaviors(::|$)/) - test(/replays_the_.*_corpus/)) | (test(/::automatic_router_pipeline_boundaries(::|$)/) - test(/replays_the_.*_corpus/))'
   commands:
   - id: automatic-router-pipeline-behaviors
     why: the task-specific behavior test is absent or fails

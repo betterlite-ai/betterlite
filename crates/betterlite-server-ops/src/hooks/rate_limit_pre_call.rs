@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -51,11 +52,6 @@ pub enum RateLimitPreCallError {
     MissingBatchLimiter { call_type: HookCallType },
     #[error(transparent)]
     Hook(#[from] PreCallHookError),
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

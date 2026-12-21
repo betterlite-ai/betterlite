@@ -102,6 +102,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: 'test(/^proxy_logging::tests::/)'
   commands:
   - id: autorouter-hook-entry
     why: the baseline hook is missing from PROXY_HOOKS or the builtin map, or is installed without a database
