@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::list_api::plan::query::decode_list_query;
@@ -57,16 +58,11 @@ impl From<Vec<QueryIssue>> for CustomerQueryError {
     }
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<QueryIssue>,
-}
-
 impl IntoResponse for CustomerQueryError {
     fn into_response(self) -> Response {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ValidationBody {
+            Json(DetailBody {
                 detail: self.issues,
             }),
         )
