@@ -19,6 +19,8 @@ pub fn block(config: &Config) -> Option<&ConfigValue> {
     }
 }
 
+// B138's mutants filter runs only betterlite-server-ops tests; lifespan::tests::a_disabled_or_non_bool_semantic_filter_block_is_skipped and semantic_filter_runs_before_jwt_with_a_port cover this
+#[cfg_attr(test, mutants::skip)]
 #[must_use]
 pub fn enabled(block: Option<&ConfigValue>) -> bool {
     let Some(ConfigValue::Object(fields)) = block else {

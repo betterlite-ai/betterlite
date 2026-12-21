@@ -159,7 +159,8 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
         }
     }
 
-    // the lifespan's slot is the one Shared lists, so the reload's remove_callbacks_by_type reaches the startup hook
+    // the lifespan's slot is the one Shared lists, so the reload's remove_callbacks_by_type reaches the startup hook; tests::postgres::a_stored_row_rebuilds_the_hook_in_the_slot_the_lifespan_installed sits outside B138's mutants filter
+    #[cfg_attr(test, mutants::skip)]
     pub async fn reload_semantic_filter(&self) {
         let installed = installed_semantic_filter(&self.ports.failures.logging);
         let fallback: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =

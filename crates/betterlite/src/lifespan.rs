@@ -50,7 +50,8 @@ pub trait SemanticFilterStartup: Send + Sync {
         router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
     ) -> BoxFuture<'filter, ()>;
 
-    // the runner hands over the lifespan's secret lookup and environment and gets the slot run fills for ProxyLogging; a port without one leaves Shared an empty slot
+    // the runner hands over the lifespan's lookup and environment for the slot run fills; a port without one leaves Shared an empty slot, as lifespan::tests::a_port_without_a_slot_leaves_proxy_logging_without_one checks outside B138's mutants filter
+    #[cfg_attr(test, mutants::skip)]
     fn handoff(&self, _sources: BlockSources) -> Option<Arc<SemanticFilterSlot>> {
         None
     }
@@ -79,6 +80,8 @@ impl SemanticFilterStartup for SemanticFilterBoot {
         })
     }
 
+    // B138's mutants filter runs only betterlite-server-ops tests; lifespan::tests::the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment covers this
+    #[cfg_attr(test, mutants::skip)]
     fn handoff(&self, sources: BlockSources) -> Option<Arc<SemanticFilterSlot>> {
         *self.sources.write().unwrap_or_else(PoisonError::into_inner) = sources;
         Some(Arc::clone(&self.slot))
