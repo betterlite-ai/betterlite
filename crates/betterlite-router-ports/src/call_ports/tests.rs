@@ -475,6 +475,11 @@ async fn messages_call_mock_answer() {
         panic!("expected a content block");
     };
     assert_eq!(block.get("text"), Some(&Json::Text(String::from("fixed"))));
+    assert!(called.source.hidden_params().is_empty());
+    assert!(!called.source.has_buffered_provider_output());
+    assert!(called.source.chunks().is_none());
+    assert!(called.source.messages().is_none());
+    assert!(called.source.model().is_none());
 }
 
 #[tokio::test]
@@ -494,6 +499,11 @@ async fn messages_call_stream_answer() {
     };
     assert_eq!(stream.next_chunk().await.unwrap(), Some(b"frame".to_vec()));
     assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert!(called.source.hidden_params().is_empty());
+    assert!(!called.source.has_buffered_provider_output());
+    assert!(called.source.chunks().is_none());
+    assert!(called.source.messages().is_none());
+    assert!(called.source.model().is_none());
     let absent_result = MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::None));
     *lock(&fake.outcome) = Some(Ok(absent_result));
     let absent_answer = MessagesCall::call(&adapter, native_input(IndexMap::new()))
