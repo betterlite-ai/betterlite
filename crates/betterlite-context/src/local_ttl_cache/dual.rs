@@ -107,10 +107,9 @@ impl DualLocalCache {
     }
 
     fn resolved_key<'key>(&self, key: &'key str) -> Cow<'key, str> {
-        match &self.scope {
-            Some(scope) => Cow::Owned(scope.cache_key(key)),
-            None => Cow::Borrowed(key),
-        }
+        self.scope
+            .as_ref()
+            .map_or(Cow::Borrowed(key), |scope| Cow::Owned(scope.cache_key(key)))
     }
 
     pub fn set(&self, key: &str, value: CacheValue, ttl: Ttl) {

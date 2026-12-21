@@ -621,11 +621,10 @@ fn count_visible_scoped_calls(alpha: &DualLocalCache, beta: &DualLocalCache) -> 
     let mut visible = 0_usize;
     for index in 0_i64..100_i64 {
         let key = format!("call_{index}");
-        visible += usize::from(alpha.get(&key).is_some());
-        visible += usize::from(beta.get(&key).is_some());
+        visible = visible.saturating_add(usize::from(alpha.get(&key).is_some()));
+        visible = visible.saturating_add(usize::from(beta.get(&key).is_some()));
     }
-    visible += usize::from(alpha.get("call_over").is_some());
-    visible
+    visible.saturating_add(usize::from(alpha.get("call_over").is_some()))
 }
 
 #[test]
