@@ -1,0 +1,47 @@
+# Both lookups reach their configured self-hosted server, and the route answers 404 because neither runtime model is a cost map key.
+name: utils-self-hosted-model-info
+config: |
+  general_settings:
+    master_key: sk-test
+    background_health_checks: false
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+env:
+  OLLAMA_API_BASE: "{{upstream}}"
+  LEMONADE_API_BASE: "{{upstream}}/api/v1"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model_info:
+        llama.context_length: 8192
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options:
+        ctx_size: 8192
+steps:
+  - request:
+      method: GET
+      path: /utils/model_info?model=ollama/test-runtime
+      headers:
+        authorization: Bearer sk-test
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: /utils/model_info?model=lemonade/test-runtime
+      headers:
+        authorization: Bearer sk-test
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
