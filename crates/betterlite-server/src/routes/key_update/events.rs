@@ -1,4 +1,5 @@
-use std::{convert::Infallible, future::ready, sync::Arc};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::{convert::Infallible, future::ready};
 
 use async_trait::async_trait;
 use betterlite_config::sections::key_event_sinks::Settings;
@@ -10,17 +11,16 @@ use betterlite_secret_managers::secret_contracts::{
     options::{DeleteOptions, SecretOptions, SecretWrite},
 };
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
-use betterlite_server_management::key_event_sinks::email::CreatedKey;
+use betterlite_server_management::key_event_sinks::email::LegacyEmail;
+use betterlite_server_management::key_event_sinks::ports::KeyCreatedMailer;
 use betterlite_server_management::key_event_sinks::secrets::SecretSink;
 use betterlite_server_management::key_event_sinks::team_params::TeamSecretSettings;
 use betterlite_server_management::key_events::KeyEvents;
 use betterlite_server_management::key_events::audit::KeyEventAudit;
-use betterlite_server_management::key_events::effects::{
-    KeyEmailError, KeyEventEffects, KeyEventEmail,
-};
+use betterlite_server_management::key_events::effects::KeyEventEffects;
 use betterlite_server_management::key_events::error::KeyEventError;
 use betterlite_server_management::key_events::types::{
-    DeletedEvent, KeyEvent, KeyEventCaller, RotatedEvent, UpdatedEvent,
+    DeletedEvent, GeneratedEvent, KeyEvent, KeyEventCaller, RotatedEvent, UpdatedEvent,
 };
 use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::key_rotation_write::effects::RotatedDelivery;
@@ -28,19 +28,33 @@ use betterlite_server_management::key_update_write::effects::UpdatedDelivery;
 use betterlite_server_management::ui_session_cleanup::error::HookError;
 use betterlite_server_management::ui_session_cleanup::ports::{DeletedKeyHook, DeletedKeyHookCall};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio_util::task::TaskTracker;
 
+use crate::app::spend::cli_writer_store;
+use crate::key_create::effects::GeneratedDelivery;
+use crate::routes::user_management::mailer::InviteMailer;
 use crate::state::ServerState;
 use crate::state::audit_sink;
 
 pub(in crate::routes) struct KeyEventDispatch {
     pub(in crate::routes) audit: KeyEventAudit,
     pub(in crate::routes) settings: Settings,
+    pub(in crate::routes) alerting: Vec<String>,
+    pub(in crate::routes) mailer: Arc<dyn KeyCreatedMailer>,
+    pub(in crate::routes) tasks: Arc<Mutex<TaskTracker>>,
 }
 
 pub(in crate::routes) fn configured(state: &Arc<ServerState>) -> KeyEventDispatch {
+    let mailer: Arc<dyn KeyCreatedMailer> = Arc::new(InviteMailer {
+        server: Arc::clone(state),
+        store: cli_writer_store(state),
+    });
     KeyEventDispatch {
         audit: audit_sink::Slot::parts(state).key_audit(),
         settings: state.config.sections.key_event_sinks.clone(),
+        alerting: state.config.sections.user_delete.alerting.clone(),
+        mailer,
+        tasks: Arc::clone(&state.audit_sink.tasks),
     }
 }
 
@@ -78,7 +92,16 @@ impl KeyEventDispatch {
         caller: &KeyEventCaller,
         changed_by: Option<&str>,
     ) -> Result<(), KeyEventError<NoSecretManager>> {
-        let email = NoEmail;
+        let tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let email = LegacyEmail {
+            alerting: &self.alerting,
+            mailer: Arc::clone(&self.mailer),
+            tasks: &tasks,
+        };
         let secrets: SecretSink<'_, NoSecretManager> = SecretSink {
             settings: &self.settings,
             manager: None,
@@ -97,6 +120,30 @@ impl KeyEventDispatch {
 }
 
 #[async_trait]
+impl GeneratedDelivery for KeyEventDispatch {
+    async fn deliver(
+        self: Arc<Self>,
+        event: GeneratedEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
+        tracing::trace!(
+            event_type = "generated",
+            changed_by_present = changed_by.is_some(),
+            "dispatching key event"
+        );
+        let lifecycle_event = KeyEvent::Generated(Box::new(event));
+        let result = self
+            .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
+            .await;
+        let Err(error) = result else {
+            return;
+        };
+        tracing::warn!(error = %error, "generated key event dispatch failed");
+    }
+}
+
+#[async_trait]
 impl UpdatedDelivery for KeyEventDispatch {
     async fn deliver(
         self: Arc<Self>,
@@ -104,6 +151,15 @@ impl UpdatedDelivery for KeyEventDispatch {
         caller: KeyEventCaller,
         changed_by: Option<String>,
     ) {
+        if matches!(&event.response, JsonData::Null) {
+            tracing::trace!("updated key event has no response payload");
+        }
+        tracing::trace!(
+            event_type = "updated",
+            changed_by_present = changed_by.is_some(),
+            response_present = !matches!(&event.response, JsonData::Null),
+            "dispatching key event"
+        );
         let lifecycle_event = KeyEvent::Updated(Box::new(event));
         if let Err(error) = self
             .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
@@ -122,14 +178,16 @@ impl RotatedDelivery for KeyEventDispatch {
         caller: KeyEventCaller,
         changed_by: Option<String>,
     ) {
-        let lifecycle_event = KeyEvent::Rotated(Box::new(event));
-        let result = self
-            .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
-            .await;
-        let Err(error) = result else {
-            return;
-        };
-        tracing::warn!(error = %error, "rotated key event dispatch failed");
+        if let Err(error) = self
+            .dispatch_event(
+                &KeyEvent::Rotated(Box::new(event)),
+                &caller,
+                changed_by.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(error = %error, "rotated key event dispatch failed");
+        }
     }
 }
 
@@ -161,23 +219,6 @@ impl DeletedKeyHook for KeyEventDispatch {
             .map_err(|error| HookError {
                 message: error.to_string(),
             })
-    }
-}
-
-pub(in crate::routes) struct NoEmail;
-
-#[async_trait]
-impl KeyEventEmail for NoEmail {
-    async fn send_created(&self, _response: CreatedKey) -> Result<(), KeyEmailError> {
-        Ok(())
-    }
-
-    async fn send_rotated(
-        &self,
-        _response: &str,
-        _existing_key_alias: Option<&str>,
-    ) -> Result<(), KeyEmailError> {
-        Ok(())
     }
 }
 

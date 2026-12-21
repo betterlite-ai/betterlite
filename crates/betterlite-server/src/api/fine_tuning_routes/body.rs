@@ -11,6 +11,7 @@ use betterlite_core::api::api_boundaries::{
     ApiBoundariesInput, ApiLimitError, ApiLimits, JsonBoundary,
 };
 use betterlite_core::api::request_body::{ParsedJson, parse_json_bytes};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use self::job::{CreateRequestError, FineTuningJobCreate};
@@ -47,11 +48,6 @@ pub struct Issue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<Issue>,
-}
-
 pub fn decode_fine_tuning_create(
     bytes: &[u8],
     limits: &ApiLimits,
@@ -72,7 +68,7 @@ pub fn decode_fine_tuning_create(
 fn validation_response(issues: Vec<Issue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues }),
+        Json(DetailBody { detail: issues }),
     )
         .into_response()
 }
