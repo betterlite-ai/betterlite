@@ -1,0 +1,34 @@
+name: scim-user-patch-remove-active-does-not-unblock
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-active-master}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: subject, user_email: subject@example.org}]
+    keys: [{token: sk-scim-subject, user_id: subject, role: internal_user}]
+    scim:
+      users: [{user_id: subject, created_at: '2024-01-02T00:00:00', metadata: {scim_active: false}}]
+      keys: [{token: sk-scim-subject, blocked: true, metadata: {scim_blocked: true}}]
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Users/subject
+      headers: {authorization: Bearer oracle-active-master, content-type: application/scim+json}
+      body: {Operations: [{op: remove, path: active}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /meta/lastModified, why: each gateway timestamps its own update}]
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer sk-scim-subject}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]

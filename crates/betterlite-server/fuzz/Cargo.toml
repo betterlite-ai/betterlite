@@ -401,6 +401,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "scim_member_path"
+path = "fuzz_targets/scim_member_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "scim_list_query"
 path = "fuzz_targets/scim_list_query.rs"
 test = false
