@@ -8,6 +8,7 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::SecretString;
 use thiserror::Error;
 
+use crate::interactions::base::access::{InteractionAccess, ProviderAccess};
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::{
     CallFailure, ClientError, ErrorClasses, Logging, Params, PreCallArguments, PreparedRequest,
@@ -45,7 +46,7 @@ pub(crate) struct Outbound<ClientType> {
     pub(crate) proxy: Option<Arc<ProxyPolicy>>,
 }
 
-pub trait InteractionLifecycleConfig: ErrorClasses {
+pub trait InteractionLifecycleConfig: InteractionAccess {
     type DeleteOutput;
 
     type CancelOutput;
@@ -111,25 +112,28 @@ pub(crate) fn prepare<C>(
     logging: &mut Logging,
     request: &LifecycleRequest<'_>,
     operation: Operation,
+    access: Option<&ProviderAccess>,
 ) -> Result<(RequestHeaders, PreparedRequest), Fault<C>>
 where
     C: InteractionLifecycleConfig,
 {
-    let base = api_base(request.litellm_params).map_err(LifecycleError::Parameters)?;
     let headers = config
         .validate_environment(&EnvironmentRequest {
             headers: &request.extra_headers,
             model: "",
             litellm_params: Some(request.litellm_params),
             api_key: request.api_key,
+            access,
         })
         .map_err(LifecycleError::Provider)?;
+    let base = api_base(request.litellm_params).map_err(LifecycleError::Parameters)?;
     let id_request = InteractionIdRequest {
         interaction_id: request.interaction_id,
         api_base: base,
         litellm_params: request.litellm_params,
         headers: &headers,
         api_key: request.api_key,
+        access,
     };
     let prepared = match operation {
         Operation::Delete => config.transform_delete_request(&id_request),
