@@ -154,6 +154,10 @@ name = "logging_integration"
 path = "tests/logging_integration.rs"
 
 [[test]]
+name = "outage_api_base"
+path = "src/alerting/runtime/tests/api_base.rs"
+
+[[test]]
 name = "ptu_job"
 path = "tests/ptu_job.rs"
 
