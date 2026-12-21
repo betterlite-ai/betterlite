@@ -25,20 +25,12 @@ use crate::call_ports::providers::GenericProvidersAdapter;
 const RETRY_SKIPPED_KEY: &str = "__b8630_retry_skipped";
 
 fn rich_deployment() -> Deployment {
+    let params = r#"{"model":"openai/gpt-4o","api_base":"https://api.example","tags":["dep-tag",7],"litellm_credential_name":"cred-1","tools":[{"name":"dep-tool"}],"tool_choice":"auto"}"#;
+    let info = r#"{"id":"dep-a","owned_by":"owner"}"#;
     Deployment {
         model_name: String::from("dep-a"),
-        litellm_params: JsonObject::from([
-            (String::from("model"), json("\"openai/gpt-4o\"")),
-            (String::from("api_base"), json("\"https://api.example\"")),
-            (String::from("tags"), json(r#"["dep-tag", 7]"#)),
-            (String::from("litellm_credential_name"), json("\"cred-1\"")),
-            (String::from("tools"), json(r#"[{"name":"dep-tool"}]"#)),
-            (String::from("tool_choice"), json("\"auto\"")),
-        ]),
-        model_info: JsonObject::from([
-            (String::from("id"), json("\"dep-a\"")),
-            (String::from("owned_by"), json("\"owner\"")),
-        ]),
+        litellm_params: serde_json::from_str::<JsonObject>(params).unwrap(),
+        model_info: serde_json::from_str::<JsonObject>(info).unwrap(),
     }
 }
 

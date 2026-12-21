@@ -1,6 +1,5 @@
 use crate::proxy_router::router::ProxyRouter;
-use betterlite_config::sections::fallback_plans;
-use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use betterlite_config::sections::fallback_plans::{self, chains::FallbackChainEntry};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::fallback_attempts::metadata::request_metadata;

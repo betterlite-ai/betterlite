@@ -1,8 +1,7 @@
 use super::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericOutcome, error::GenericError};
 use betterlite_sdk::router_generic::ports::{MessagesAttempt, MessagesEntry, MessagesEntryCall};
 use std::sync::Arc;
 pub struct MessagesEntryAdapter {

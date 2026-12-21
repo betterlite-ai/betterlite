@@ -20,9 +20,7 @@ use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_sdk::router_passthrough::logging::HopError;
 
-use super::support::{
-    NO_ROUTER, bad_request, deployments_config, generic_error_class, json, seconds_of, with_backup,
-};
+use super::support::{NO_ROUTER, bad_request, deployments_config, json, seconds_of, with_backup};
 use crate::call_ports::chains::{
     ProviderTables, RefusalCall, attempted_from, chain_json, decode_chain, override_chain,
     refusal_available, refusal_chain,
@@ -243,7 +241,10 @@ fn generic_from_router_roundtrip() {
     };
     assert_eq!(class_message(&class), "boom");
     let from_absent = GenericError::from(NoRouter);
-    assert_eq!(class_message(&generic_error_class(from_absent)), NO_ROUTER);
+    assert_eq!(
+        class_message(&router_from_generic(from_absent).class),
+        NO_ROUTER
+    );
 }
 
 #[test]

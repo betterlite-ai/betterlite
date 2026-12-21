@@ -14,8 +14,7 @@ use betterlite_router::native_stream_fallback::{
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream, error::GenericError};
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use betterlite_sdk::router_generic::ports::{
     GenericAttempt, GenericFallbacks as _, MessagesAttempt as _,

@@ -31,7 +31,7 @@ use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::{
     Deployment, FallbackRun, RouterError, SyncAnswer, SyncAttempt,
@@ -254,24 +254,6 @@ pub(super) fn deployments_config(defaults: JsonObject) -> DeploymentsConfig {
     }
 }
 
-pub(super) fn generic_error_class(error: GenericError) -> ErrorClass {
-    match error {
-        GenericError::UnknownCallType(call_type) => {
-            panic!("expected a failed generic error, got {call_type}")
-        }
-        GenericError::Failed(failure) => match failure.cause {
-            FailureCause::Class(class) | FailureCause::Messages { class, .. } => class,
-            FailureCause::Hop { class, .. } => class,
-            FailureCause::Passthrough(error) => {
-                panic!("expected a class failure, got {error}")
-            }
-            FailureCause::Argument { key, expected } => {
-                panic!("expected a class failure, got {key} {expected}")
-            }
-        },
-    }
-}
-
 pub(super) fn messages_attempt(source: Arc<dyn RouterSource>) -> MessagesAttemptAdapter {
     MessagesAttemptAdapter {
         source,
@@ -315,20 +297,6 @@ impl SyncAttempt for ScriptedSync {
             request.get("model").cloned().unwrap_or(Json::Null),
         )]));
         Ok(SyncAnswer::Response(Box::new(body)))
-    }
-}
-
-pub(super) struct ScriptedAttempt {
-    pub(super) outcome: Mutex<Option<Result<GenericOutcome, GenericError>>>,
-    pub(super) seen: Mutex<Vec<RequestMap>>,
-}
-
-impl ScriptedAttempt {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            outcome: Mutex::new(None),
-            seen: Mutex::new(Vec::new()),
-        })
     }
 }
 
@@ -383,18 +351,6 @@ impl GenericAttempt for PlannedAttempt {
         lock(&self.outcomes).pop_front().unwrap_or_else(|| {
             Err(GenericError::from(bad_request(
                 "no planned generic outcome",
-            )))
-        })
-    }
-}
-
-#[async_trait]
-impl GenericAttempt for ScriptedAttempt {
-    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        lock(&self.seen).push(request);
-        lock(&self.outcome).take().unwrap_or_else(|| {
-            Err(GenericError::from(bad_request(
-                "no generic outcome is scripted",
             )))
         })
     }

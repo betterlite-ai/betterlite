@@ -33,15 +33,16 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use self::support::{
-    Absent, FakeDispatcher, NO_ROUTER, OverLimit, Refusing, ScriptedAttempt, ScriptedSync,
+    Absent, FakeDispatcher, NO_ROUTER, OverLimit, PlannedAttempt, Refusing, ScriptedSync,
     chat_request, deployments_config, fallback_run, fallbacks_config, first_deployment,
-    generic_error_class, generic_fallbacks, json, lock, messages_attempt, mock_result,
-    native_input, stream_result, two_deployments, with_backup,
+    generic_fallbacks, json, lock, messages_attempt, mock_result, native_input, stream_result,
+    two_deployments, with_backup,
 };
 use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::call_ports::endpoints::EndpointModelsAdapter;
+use crate::call_ports::errors::router_from_generic;
 use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
 use crate::call_ports::messages_call::MessagesCallAdapter;
 use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
@@ -357,7 +358,7 @@ async fn no_router_messages_updates() {
 
 #[tokio::test]
 async fn no_router_fallback_runs() {
-    let plain_attempt: Arc<dyn GenericAttempt> = ScriptedAttempt::new();
+    let plain_attempt: Arc<dyn GenericAttempt> = PlannedAttempt::new();
     let fallback_error = GenericFallbacks::run(
         &generic_fallbacks(Arc::new(Absent)),
         Box::new(fallback_run(chat_request("chat"), "null")),
@@ -366,7 +367,7 @@ async fn no_router_fallback_runs() {
     .await
     .unwrap_err();
     assert_eq!(
-        class_message(&generic_error_class(fallback_error)),
+        class_message(&router_from_generic(fallback_error).class),
         NO_ROUTER
     );
     let sync_attempt: Arc<dyn SyncAttempt> = Arc::new(ScriptedSync {
@@ -398,12 +399,12 @@ async fn no_router_attempt_checks() {
     let attempt_error = MessagesAttempt::attempt(
         &messages_attempt(Arc::new(Absent)),
         chat_request("chat"),
-        ScriptedAttempt::new(),
+        PlannedAttempt::new(),
     )
     .await
     .unwrap_err();
     assert_eq!(
-        class_message(&generic_error_class(attempt_error)),
+        class_message(&router_from_generic(attempt_error).class),
         NO_ROUTER
     );
 }

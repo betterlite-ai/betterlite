@@ -1,8 +1,7 @@
 use super::errors::failure_context;
 use super::support::text_of;
 use crate::router_source::RouterSource;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::RateLimitDetails;
+use betterlite_error::error::{ErrorClass, details::RateLimitDetails};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;

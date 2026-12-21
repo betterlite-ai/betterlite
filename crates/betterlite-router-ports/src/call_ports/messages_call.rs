@@ -1,5 +1,4 @@
-use super::MessagesDispatcher;
-use super::errors::failure_context;
+use super::{MessagesDispatcher, errors::failure_context};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -22,8 +21,7 @@ use betterlite_sdk::router_generic::ports::{
     MessagesCall, MessagesCallAnswer, MessagesStreamSource,
 };
 use rust_decimal::Decimal;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 const NONE_ANSWER: &str = "the anthropic messages call answered with no response";
 const MCP_UNBUILT: &str = "the litellm_proxy MCP gateway expansion is not built yet";
 const RESPONSES_UNBUILT: &str = "the responses API bridge for anthropic messages is not built yet";
@@ -76,8 +74,8 @@ fn typed_class(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
 }
 fn other_typed(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
     let status = failure.status;
-    match failure.class.as_str() {
-        "BudgetExceededError" => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+    if failure.class == "BudgetExceededError" {
+        return ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
             current_cost: Decimal::ZERO,
             max_budget: Decimal::ZERO,
             message: Some(ctx.message),
@@ -85,31 +83,33 @@ fn other_typed(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
             entity_type: None,
             entity_id: None,
             status_code: status.unwrap_or(422_u16),
-        })),
-        "JSONSchemaValidationError" => {
-            ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
-                model: failure.model.clone().unwrap_or_default(),
-                provider: failure.provider.clone().unwrap_or_default(),
-                raw_response: String::new(),
-                schema: String::new(),
-            }))
-        }
-        "GuardrailRaisedException" => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+        }));
+    }
+    if failure.class == "JSONSchemaValidationError" {
+        return ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
+            model: failure.model.clone().unwrap_or_default(),
+            provider: failure.provider.clone().unwrap_or_default(),
+            raw_response: String::new(),
+            schema: String::new(),
+        }));
+    }
+    if failure.class == "GuardrailRaisedException" {
+        return ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
             guardrail_name: None,
             message: ctx.message,
             status_code: status.unwrap_or(400_u16),
             blocked_content: false,
-        })),
-        "MidStreamFallbackError" => {
-            ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
-                context: ctx,
-                original_status: MidStreamStatus(status.unwrap_or(503_u16)),
-                generated_content: String::new(),
-                is_pre_first_chunk: false,
-            }))
-        }
-        _ => ErrorClass::Unclassified(Box::new(ctx)),
+        }));
     }
+    if failure.class == "MidStreamFallbackError" {
+        return ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+            context: ctx,
+            original_status: MidStreamStatus(status.unwrap_or(503_u16)),
+            generated_content: String::new(),
+            is_pre_first_chunk: false,
+        }));
+    }
+    ErrorClass::Unclassified(Box::new(ctx))
 }
 fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
     let message = redactor.redact_string(&failure.message);

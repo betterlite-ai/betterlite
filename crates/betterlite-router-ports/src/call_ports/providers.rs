@@ -1,7 +1,6 @@
 use super::support::text_of;
 use crate::router_source::RouterSource;
-use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{identity::provider_id::ProviderId, model_registration::JsonObject};
 use betterlite_sdk::router_generic::ports::GenericProviders;
 use std::sync::Arc;
 const REGISTRY_ONLY: [ProviderId; 8] = [

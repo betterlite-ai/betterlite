@@ -15,10 +15,10 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt};
 
 use super::support::{
-    PlannedAttempt, ScriptedAttempt, ScriptedStream, bad_request, chat_request, fallbacks_config,
-    generic_error_class, json, lock, message, messages_attempt, messages_config,
-    ordered_deployments, server_error, two_deployments,
+    PlannedAttempt, ScriptedStream, bad_request, chat_request, fallbacks_config, json, lock,
+    message, messages_attempt, messages_config, ordered_deployments, server_error, two_deployments,
 };
+use crate::call_ports::errors::router_from_generic;
 use crate::call_ports::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
 use crate::call_ports::messages_stream::MessagesLauncher;
 
@@ -101,11 +101,11 @@ async fn fallback_case() -> (
 #[tokio::test]
 async fn messages_attempt_raw_stream() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let mut primary = ScriptedStream::new("raw-model");
     lock(&primary.frames).push_back(Err(bad_request("first")));
     lock(&primary.frames).push_back(Ok(b"later".to_vec()));
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Stream(Box::new(primary))));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = chat_request("chat");
     let outcome = MessagesAttempt::attempt(&adapter, request, plain)
         .await
@@ -114,7 +114,7 @@ async fn messages_attempt_raw_stream() {
         panic!("expected a stream outcome");
     };
     let error = stream.next_chunk().await.unwrap_err();
-    let class = generic_error_class(error);
+    let class = router_from_generic(error).class;
     assert_eq!(class_name(&class), "BadRequestError");
     assert_eq!(class_message(&class), "first");
     assert_eq!(stream.next_chunk().await.unwrap(), Some(b"later".to_vec()));
@@ -123,9 +123,9 @@ async fn messages_attempt_raw_stream() {
 #[tokio::test]
 async fn messages_strips_controls() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let primary = ScriptedStream::new("plain-model");
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Stream(Box::new(primary))));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
         (String::from("messages"), Json::List(vec![message("hi")])),
@@ -148,7 +148,7 @@ async fn messages_strips_controls() {
 #[tokio::test]
 async fn messages_attempt_wraps_stream() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let mut primary = ScriptedStream::new("primary-model");
     primary.hidden = JsonObject::from([(String::from("custom"), json("\"value\""))]);
     primary.buffered = true;
@@ -156,7 +156,7 @@ async fn messages_attempt_wraps_stream() {
     primary.message_list = Some(vec![json("\"message\"")]);
     lock(&primary.frames).push_back(Ok(PING.to_vec()));
     let closed = Arc::clone(&primary.closed);
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Stream(Box::new(primary))));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
         (String::from("messages"), Json::List(vec![message("hi")])),
@@ -190,9 +190,9 @@ async fn messages_attempt_wraps_stream() {
 #[tokio::test]
 async fn messages_wrapper_defaults() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let primary = ScriptedStream::new("plain-model");
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Stream(Box::new(primary))));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
         (String::from("messages"), Json::List(vec![message("hi")])),
@@ -217,9 +217,9 @@ async fn messages_wrapper_defaults() {
 #[tokio::test]
 async fn messages_attempt_passes_json() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let body = json(r#"{"ok":true}"#);
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Json(body.clone())));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Json(body.clone())));
     let outcome = MessagesAttempt::attempt(&adapter, chat_request("chat"), plain)
         .await
         .unwrap();
@@ -232,10 +232,10 @@ async fn messages_attempt_passes_json() {
 #[tokio::test]
 async fn messages_attempt_no_fallback() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let mut primary = ScriptedStream::new("primary-model");
     lock(&primary.frames).push_back(Err(server_error("boom")));
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Stream(Box::new(primary))));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
         (String::from("messages"), Json::List(vec![message("hi")])),
@@ -249,7 +249,7 @@ async fn messages_attempt_no_fallback() {
         panic!("expected a wrapped stream");
     };
     let error = stream.next_chunk().await.unwrap_err();
-    let class = generic_error_class(error);
+    let class = router_from_generic(error).class;
     assert_eq!(class_name(&class), "InternalServerError");
     assert_eq!(class_message(&class), "boom");
     assert_eq!(lock(&plain.seen).len(), 1);
@@ -258,10 +258,10 @@ async fn messages_attempt_no_fallback() {
 #[tokio::test]
 async fn messages_attempt_ordered() {
     let adapter = messages_attempt(ordered_deployments());
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let mut primary = ScriptedStream::new("primary-model");
     lock(&primary.frames).push_back(Err(server_error("boom")));
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Stream(Box::new(primary))));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
         (String::from("messages"), Json::List(vec![message("hi")])),
@@ -276,7 +276,7 @@ async fn messages_attempt_ordered() {
         panic!("expected a wrapped stream");
     };
     let error = stream.next_chunk().await.unwrap_err();
-    let class = generic_error_class(error);
+    let class = router_from_generic(error).class;
     assert_eq!(class_name(&class), "InternalServerError");
     assert_eq!(class_message(&class), "boom");
     assert_eq!(lock(&plain.seen).len(), 1);
@@ -323,7 +323,7 @@ async fn messages_launcher_disabled() {
     let mut launcher = MessagesLauncher {
         source: Arc::new(two_deployments()),
         config: messages_config(),
-        plain: ScriptedAttempt::new(),
+        plain: PlannedAttempt::new(),
     };
     let launch = Launch {
         failure: server_error("launch failed"),
@@ -345,9 +345,9 @@ async fn messages_launcher_disabled() {
 
 #[tokio::test]
 async fn messages_launcher_answers() {
-    let plain = ScriptedAttempt::new();
+    let plain = PlannedAttempt::new();
     let body = json(r#"{"ok":true}"#);
-    *lock(&plain.outcome) = Some(Ok(GenericOutcome::Json(body.clone())));
+    lock(&plain.outcomes).push_back(Ok(GenericOutcome::Json(body.clone())));
     let mut launcher = MessagesLauncher {
         source: Arc::new(two_deployments()),
         config: messages_config(),
