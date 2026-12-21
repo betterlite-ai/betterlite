@@ -417,3 +417,113 @@ async fn scan_vendor_apply_wrapper_forwards_and_uses_apply_only_overrides() {
     assert_eq!(returned, inputs);
     assert_eq!(data.get("called"), Some(&GuardrailValue::Boolean(true)));
 }
+
+#[tokio::test]
+async fn scan_onyx_apply_returns_inputs_through_the_live_vendor_hook() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let answer = |_uri: Uri, _headers: HeaderMap, _body: Bytes| async {
+        (
+            axum::http::StatusCode::OK,
+            [("content-type", "application/json")],
+            r#"{"allowed":true}"#,
+        )
+    };
+    let mut server = JoinSet::<io::Result<()>>::new();
+    server.spawn(axum::serve(listener, Router::new().fallback(answer)).into_future());
+
+    let (held, store) = runtime(ports());
+    let params = format!(
+        r#"{{"guardrail":"{}","mode":"pre_call","api_key":"onyx-key","api_base":"http://{address}"}}"#,
+        wire::ONYX
+    );
+    install(&held, "onyx-apply", &params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live("onyx-apply").await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("Onyx did not build as a vendor hook");
+    };
+    let inputs: GuardrailApiInputs =
+        serde_json::from_str(r#"{"texts":["allow me"],"model":"gpt-4o"}"#).unwrap();
+    let returned = hook
+        .apply_guardrail(
+            inputs.clone(),
+            &mut Object::default(),
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(returned, inputs);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn scan_ovalix_and_rubrik_apply_preserve_empty_input_shapes() {
+    for kind in [wire::OVALIX, wire::RUBRIK] {
+        let (held, store) = runtime(ports());
+        let params = format!(
+            r#"{{"guardrail":"{kind}","mode":"pre_call","tracker_api_base":"http://127.0.0.1:1","tracker_api_key":"tracker-key","application_id":"scan-app","api_key":"rubrik-key","api_base":"http://127.0.0.1:1","name":"scan-rubrik"}}"#
+        );
+        let id = format!("scan-{kind}");
+        install(&held, &id, &params).await;
+        let classes = GuardrailClasses::new(held, store);
+        let live = classes.live(&id).await.unwrap();
+        let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+            panic!("{kind} did not build as a vendor hook");
+        };
+        let inputs = GuardrailApiInputs {
+            texts: Some(Vec::new()),
+            model: Some("gpt-4o".to_owned()),
+            ..Default::default()
+        };
+        let returned = hook
+            .apply_guardrail(
+                inputs.clone(),
+                &mut Object::default(),
+                GuardrailInputType::Request,
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(returned, inputs, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn scan_azure_apply_and_post_call_forward_no_text_inputs() {
+    let (held, store) = runtime(ports());
+    let params = format!(
+        r#"{{"guardrail":"{}","mode":"pre_call","api_key":"azure-key","api_base":"http://127.0.0.1:1"}}"#,
+        wire::AZURE_TEXT_MODERATIONS
+    );
+    install(&held, "azure-empty", &params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live("azure-empty").await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("Azure text moderation did not build as a vendor hook");
+    };
+    let inputs = GuardrailApiInputs {
+        model: Some("gpt-4o".to_owned()),
+        ..Default::default()
+    };
+    let returned = hook
+        .apply_guardrail(
+            inputs.clone(),
+            &mut Object::default(),
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut response = GuardrailValue::Null;
+    let post_call = hook
+        .post_call_success(None, &mut Object::default(), &mut response)
+        .await
+        .unwrap();
+
+    assert_eq!(returned, inputs);
+    assert_eq!(post_call, None);
+}
