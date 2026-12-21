@@ -1,3 +1,4 @@
+use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::app::admin::debugging;
@@ -93,18 +94,19 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    let mut admitted = mark_admitted(request);
-    // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
-    if matches!(
-        Operation::resolve(&route, &method),
-        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
-    ) {
-        *admitted.body_mut() = Body::empty();
+    let admitted = mark_admitted(request);
+    match (route.as_str(), method.as_str()) {
+        (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
+        (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
+        _ => next.run(admitted).await,
     }
-    if vector_route(&route, &method) {
-        return vector_auth(admitted, next).await;
+}
+
+async fn cursor_auth(request: Request, next: Next) -> Response {
+    match before_auth(request).await {
+        Ok(resolved) => next.run(resolved).await,
+        Err(response) => *response,
     }
-    next.run(admitted).await
 }
 
 fn vector_route(path: &str, method: &str) -> bool {
@@ -132,7 +134,14 @@ pub fn decoded_route_path(path: &str) -> Option<String> {
 }
 
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
-async fn vector_auth(request: Request, next: Next) -> Response {
+async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
+    // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
+    if matches!(
+        Operation::resolve(path, method),
+        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
+    ) {
+        *request.body_mut() = Body::empty();
+    }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
         return next.run(request).await;
     };
