@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
-use super::super::tests::{install, ports, runtime};
+use super::super::tests::{caller, install, ports, runtime};
 
 const fn hook_expectations(
     apply: bool,
@@ -101,7 +101,7 @@ async fn scan_held_vendor_kinds_build_with_litellm_classes_and_overrides(
     let params = format!(
         r#"{{"guardrail":"{kind}","mode":"{mode}","api_key":"test-key","api_base":"http://127.0.0.1:1","guard_name":"scan-test","tenant_id":"tenant","client_id":"client","client_secret":"secret","auth_token":"token","tracker_api_base":"http://127.0.0.1:1","tracker_api_key":"test-key","application_id":"test-app","default_on":true}}"#
     );
-    let id = format!("scan-{kind}");
+    let id = format!("scan-{}", kind.replace('/', "-"));
     let (held, store) = runtime(ports());
     install(&held, &id, &params).await;
     let classes = GuardrailClasses::new(held, store);
@@ -174,6 +174,68 @@ async fn scan_openai_moderation_uses_global_api_key_when_params_and_environment_
         *seen.lock().unwrap(),
         [Some("Bearer global-key".to_owned())]
     );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn scan_mcp_jwt_signer_writes_its_bearer_header_back_to_hook_data() {
+    let (held, store) = runtime(ports());
+    let params = r#"{"guardrail":"mcp_jwt_signer","mode":"pre_mcp_call","api_key":"test-key","api_base":"https://mcp.example","guard_name":"signer","auth_token":"token"}"#;
+    install(&held, "signer", params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live("signer").await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("MCP JWT signer did not build as a vendor hook");
+    };
+    let mut data: Object = serde_json::from_str(
+        r#"{"mcp_tool_name":"search","extra_headers":{"x-trace":"trace-id"}}"#,
+    )
+    .unwrap();
+    hook.pre_call(&caller(), &mut data, "call_mcp_tool")
+        .await
+        .unwrap();
+
+    let GuardrailValue::Object(headers) = data.get("extra_headers").unwrap() else {
+        panic!("signer did not keep its extra headers");
+    };
+    let Some(GuardrailValue::Text(authorization)) = headers.get("Authorization") else {
+        panic!("signer did not write an Authorization header");
+    };
+    assert!(authorization.starts_with("Bearer "));
+    assert_eq!(
+        headers.get("x-trace"),
+        Some(&GuardrailValue::Text("trace-id".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn scan_azure_text_moderation_returns_a_block_frame_for_a_flagged_chunk() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let answer = |_uri: Uri, _headers: HeaderMap, _body: Bytes| async {
+        (
+            axum::http::StatusCode::OK,
+            [("content-type", "application/json")],
+            r#"{"categoriesAnalysis":[{"category":"Hate","severity":2}]}"#,
+        )
+    };
+    let mut server = JoinSet::<io::Result<()>>::new();
+    server.spawn(axum::serve(listener, Router::new().fallback(answer)).into_future());
+
+    let (held, store) = runtime(ports());
+    let params = format!(
+        r#"{{"guardrail":"{}","mode":"pre_call","api_key":"azure-key","api_base":"http://{address}"}}"#,
+        wire::AZURE_TEXT_MODERATIONS
+    );
+    install(&held, "azure-stream", &params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live("azure-stream").await.unwrap();
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("Azure text moderation did not build as a vendor hook");
+    };
+    let returned = hook.streaming_chunk(&caller(), "flagged").await.unwrap();
+
+    assert!(returned.unwrap().starts_with("data: "));
     server.shutdown().await;
 }
 
