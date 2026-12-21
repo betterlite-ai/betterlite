@@ -267,7 +267,7 @@ fn staged_load_with(
 
 #[test]
 fn absent_system_noop() {
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let projection = project(
         "general_settings:\n  key_management_settings:\n    hosted_keys: [token]\n",
         &env(&[]),
@@ -305,7 +305,7 @@ fn system_from_environment() {
         projection.key_management_system.as_deref(),
         Some("os.environ/KMS")
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
@@ -322,7 +322,7 @@ fn system_from_environment() {
         "general_settings:\n  key_management_system: os.environ/ABSENT\n",
         &environment,
     );
-    let mut absent = RawSecretManager::new(secret_lookup(None));
+    let mut absent = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     absent
         .initialize(&missing, None, &environment, None)
         .unwrap();
@@ -341,7 +341,8 @@ fn literal_system_errors_are_reported() {
         "general_settings:\n  key_management_system: bogus\n",
         &env(&[]),
     );
-    let mut unsupported_state = RawSecretManager::new(secret_lookup(None));
+    let mut unsupported_state =
+        RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let error = unsupported_state
         .initialize(&unsupported, None, &env(&[]), None)
         .unwrap_err();
@@ -355,7 +356,8 @@ fn literal_system_errors_are_reported() {
         "general_settings:\n  key_management_system: ''\n",
         &env(&[]),
     );
-    let mut empty_state = RawSecretManager::new(secret_lookup(None));
+    let mut empty_state =
+        RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let rejected = empty_state
         .initialize(&empty, None, &env(&[]), None)
         .unwrap_err();
@@ -380,7 +382,10 @@ fn existing_client_skips_new_settings() {
         reads: Arc::new(Mutex::new(Vec::new())),
         value: "sk-manager",
     });
-    let mut state = RawSecretManager::new(secret_lookup(Some(recording_manager(client))));
+    let mut state = RawSecretManager::new(
+        secret_lookup(Some(recording_manager(client))),
+        Arc::new(PythonHooks::new(None)),
+    );
     let projection = project(
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    access_mode: bogus\n",
         &env(&[]),
@@ -417,7 +422,7 @@ fn raw_config_unchanged() {
         ("KMS_ID", "kms-id"),
         ("TAG", "Prod"),
     ]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
@@ -445,7 +450,7 @@ fn settings_before_selection() {
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n    access_mode: read_and_write\n",
         &environment,
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
@@ -475,7 +480,7 @@ fn selection_error_keeps_settings() {
         "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: package.Manager\n    access_mode: write_only\n",
         &env(&[]),
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let error = state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap_err();
@@ -503,7 +508,7 @@ fn selection_error_keeps_settings() {
 #[test]
 fn settings_without_a_mapping_are_retained() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     initialize_with(
         &mut state,
         "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n",
@@ -541,7 +546,7 @@ fn missing_azure_uri_can_retry() {
         "general_settings:\n  key_management_system: azure_key_vault\n",
         &env(&[]),
     );
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap();
@@ -575,7 +580,7 @@ fn missing_azure_uri_can_retry() {
 fn manager_only_credential_resolves_on_first_load() {
     let source = "model_list:\n- model_name: gpt\n  litellm_params:\n    model: openai/gpt-4o-mini\n    api_key: os.environ/MODEL_KEY\ngeneral_settings:\n  key_management_system: hashicorp_vault\n";
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     initialize_with(&mut state, source, &environment);
     let current = state
         .lookup
@@ -612,7 +617,7 @@ fn manager_only_credential_resolves_on_first_load() {
 #[test]
 fn initialize_reaches_a_lookup_cloned_before_it() {
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let lookup_clone = state.lookup.clone();
     initialize_with(
         &mut state,
@@ -632,7 +637,7 @@ fn initialize_reaches_a_lookup_cloned_before_it() {
 #[test]
 fn initialize_keeps_a_manager_another_holder_installed() {
     let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let holder = state.lookup.clone();
     let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
         reads: Arc::new(Mutex::new(Vec::new())),
@@ -662,7 +667,7 @@ fn initialize_keeps_a_manager_another_holder_installed() {
 fn initialize_selects_after_another_holder_cleared_it() {
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
     let source = "general_settings:\n  key_management_system: hashicorp_vault\n";
-    let mut state = RawSecretManager::new(secret_lookup(None));
+    let mut state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let holder = state.lookup.clone();
     initialize_with(&mut state, source, &environment);
     *holder
@@ -683,7 +688,7 @@ fn initialize_selects_after_another_holder_cleared_it() {
 #[test]
 fn bootstrap_resolves_embedded_environment_prefixes_once() {
     let environment = env(&[("KMS", "aws_kms"), ("os.environ/KMS", "hashicorp_vault")]);
-    let state = RawSecretManager::new(secret_lookup(None));
+    let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let resolved = state
         .resolve_system("os.environ/os.os.environ/environ/KMS", &environment, None)
         .unwrap();
@@ -693,7 +698,7 @@ fn bootstrap_resolves_embedded_environment_prefixes_once() {
 #[test]
 fn environment_system_resolution_ignores_a_newer_manager() {
     let environment = env(&[("KMS", "hashicorp_vault")]);
-    let state = RawSecretManager::new(secret_lookup(None));
+    let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
         reads: Arc::clone(&reads),
@@ -725,7 +730,7 @@ fn environment_system_resolution_ignores_a_newer_manager() {
 #[test]
 fn environment_system_resolution_uses_the_initial_snapshot() {
     let environment = env(&[("KMS", "from-environment")]);
-    let state = RawSecretManager::new(secret_lookup(None));
+    let state = RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None)));
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
         reads: Arc::clone(&reads),
