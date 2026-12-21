@@ -12,7 +12,7 @@ use crate::lifespan::tests::handoff_support::{HandoffSetup, address, count, star
 #[tokio::test]
 async fn audit_disabled_dotted_config_updates_the_shared_service_once() {
     let handoff = start_handoff(HandoffSetup {
-        config: "model_list: []\nlitellm_settings:\n  store_audit_logs: false\n  audit_log_callbacks: [logging.Logger]\n",
+        config: "general_settings:\n  master_key: sk-test\nmodel_list: []\nlitellm_settings:\n  store_audit_logs: false\n  audit_log_callbacks: [logging.Logger]\n",
         environment: &[],
         extras: &[],
     }).await;
@@ -47,7 +47,7 @@ async fn manager_bootstraps_before_reference_resolution() {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move { axum::serve(listener, vault).await.unwrap() });
     let handoff = start_handoff(HandoffSetup {
-        config: "model_list: []\ngeneral_settings:\n  key_management_system: hashicorp_vault\nenvironment_variables:\n  OPENAI_API_KEY: os.environ/OPENAI_API_KEY\n",
+        config: "model_list: []\ngeneral_settings:\n  master_key: sk-test\n  key_management_system: hashicorp_vault\nenvironment_variables:\n  OPENAI_API_KEY: os.environ/OPENAI_API_KEY\n",
         environment: &[
             ("HCP_VAULT_ADDR", url.as_str()),
             ("HCP_VAULT_TOKEN", "vault-token"),
