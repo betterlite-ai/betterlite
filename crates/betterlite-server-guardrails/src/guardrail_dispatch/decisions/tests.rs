@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+use std::error::Error;
 use std::future::ready;
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -44,7 +46,7 @@ type Outcome = Result<GuardrailApiInputs, GuardrailFailure>;
 
 #[derive(Clone)]
 enum Reply {
-    Answer(DecisionsOutput),
+    Answer(Box<DecisionsOutput>),
     Fail,
 }
 
@@ -89,9 +91,9 @@ impl GuardDecisions for FakeDecisions {
             timeout,
         });
         let outcome = match &self.reply {
-            Reply::Answer(output) => Ok(output.clone()),
+            Reply::Answer(output) => Ok(output.as_ref().clone()),
             Reply::Fail => Err(GuardDecisionsError::Upstream {
-                source: Box::new(std::io::Error::other("decisions upstream down")),
+                source: Box::new(io::Error::other("decisions upstream down")),
             }),
         };
         Box::pin(ready(outcome))
@@ -234,7 +236,7 @@ async fn decision_model_builds_on_an_empty_slot_and_reads_it_per_call() {
     let (empty, _first_data) =
         applied(vendor(&live), "some content", GuardrailInputType::Request).await;
     assert_failed_to_respond(empty);
-    let decisions = fake(JudgeVia::Router, Reply::Answer(response("0.2")));
+    let decisions = fake(JudgeVia::Router, Reply::Answer(Box::new(response("0.2"))));
     fill(slot.as_ref(), &decisions);
     let (next, _next_data) =
         applied(vendor(&live), "next content", GuardrailInputType::Request).await;
@@ -253,7 +255,10 @@ async fn decision_model_blocks_a_flagged_check_and_passes_an_unflagged_one(
     let settings = ports();
     let slot = Arc::clone(&settings.decisions);
     let live = held(settings, DECISION).await;
-    let decisions = fake(JudgeVia::Router, Reply::Answer(response(probability)));
+    let decisions = fake(
+        JudgeVia::Router,
+        Reply::Answer(Box::new(response(probability))),
+    );
     fill(slot.as_ref(), &decisions);
     let (outcome, _first_data) =
         applied(vendor(&live), "some content", GuardrailInputType::Request).await;
@@ -272,7 +277,7 @@ async fn decision_model_router_target_sends_route_router_without_retries_or_fall
     let settings = ports();
     let slot = Arc::clone(&settings.decisions);
     let live = held(settings, TIMED).await;
-    let decisions = fake(JudgeVia::Router, Reply::Answer(response("0.2")));
+    let decisions = fake(JudgeVia::Router, Reply::Answer(Box::new(response("0.2"))));
     fill(slot.as_ref(), &decisions);
     let (outcome, _first_data) =
         applied(vendor(&live), "some content", GuardrailInputType::Request).await;
@@ -302,7 +307,7 @@ async fn decision_model_sdk_target_sends_route_sdk(#[case] via: JudgeVia) {
     let settings = ports();
     let slot = Arc::clone(&settings.decisions);
     let live = held(settings, DECISION).await;
-    let decisions = fake(via, Reply::Answer(response("0.2")));
+    let decisions = fake(via, Reply::Answer(Box::new(response("0.2"))));
     fill(slot.as_ref(), &decisions);
     let (outcome, _first_data) =
         applied(vendor(&live), "some content", GuardrailInputType::Request).await;
@@ -355,7 +360,7 @@ async fn decision_model_classes_expose_the_slot_a_built_guardrail_reads() {
     let (registry, store) = runtime(ports());
     let classes = GuardrailClasses::new(Arc::clone(&registry), store);
     assert!(classes.decisions().get().is_none());
-    let decisions = fake(JudgeVia::Router, Reply::Answer(response("0.2")));
+    let decisions = fake(JudgeVia::Router, Reply::Answer(Box::new(response("0.2"))));
     fill(classes.decisions(), &decisions);
     install(&registry, "decisions", DECISION).await;
     let live = classes.live("decisions").await.unwrap();
@@ -426,7 +431,7 @@ async fn decision_model_slot_decisions_answers_unfilled_on_an_empty_slot() {
 #[tokio::test]
 async fn decision_model_slot_decisions_answers_the_filled_client() {
     let slot = Arc::new(DecisionsSlot::new());
-    let decisions = fake(JudgeVia::Router, Reply::Answer(response("0.2")));
+    let decisions = fake(JudgeVia::Router, Reply::Answer(Box::new(response("0.2"))));
     fill(slot.as_ref(), &decisions);
     let calls = SlotDecisions(Arc::clone(&slot));
     assert_eq!(calls.judge_target("decider"), JudgeVia::Router);
@@ -450,9 +455,9 @@ async fn decision_model_slot_decisions_answers_the_filled_client() {
 #[test]
 fn decision_model_upstream_error_keeps_its_cause() {
     let error = GuardDecisionsError::Upstream {
-        source: Box::new(std::io::Error::other("router down")),
+        source: Box::new(io::Error::other("router down")),
     };
     assert_eq!(error.to_string(), "decisions client error: router down");
-    let source = std::error::Error::source(&error).expect("the cause is exposed");
+    let source = Error::source(&error).expect("the cause is exposed");
     assert_eq!(source.to_string(), "router down");
 }

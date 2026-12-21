@@ -16,6 +16,7 @@ use betterlite_guardrails::presidio_runtime::{
 use betterlite_guardrails::third_party_hooks_a::conduct;
 use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
 use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
+use betterlite_guardrails::third_party_init_b::xecguard::XecGuardArgs;
 use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
 use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
@@ -34,15 +35,7 @@ macro_rules! vendor_dispatch {
                 }
                 HookKind::VigilGuard(args) => self.vigil((**args).clone()),
                 HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
-                HookKind::Xecguard(args) => {
-                    let guard = XecGuardGuard::new(
-                        args,
-                        &self.xecguard,
-                        base.clone(),
-                        self.client.client.clone(),
-                    )?;
-                    Ok(LiveGuardrail::Xecguard(Box::new(guard)))
-                }
+                HookKind::Xecguard(args) => self.xecguard(args, base.clone()),
                 HookKind::Conduct(args) => {
                     conduct::build(args)?;
                     Err(ClassBuildError::NotBuilt { kind: wire::CONDUCT })
@@ -135,6 +128,14 @@ impl ClassPorts {
             }),
         })?;
         Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
+    }
+    fn xecguard(
+        &self,
+        args: &XecGuardArgs,
+        base: GuardrailBase,
+    ) -> Result<LiveGuardrail, ClassBuildError> {
+        let guard = XecGuardGuard::new(args, &self.xecguard, base, self.client.client.clone())?;
+        Ok(LiveGuardrail::Xecguard(Box::new(guard)))
     }
     fn typesafe(
         &self,
