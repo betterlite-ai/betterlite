@@ -1,5 +1,6 @@
 pub mod adapters;
 pub mod deferred_stream;
+pub mod hook_ports;
 pub mod ports;
 pub mod session_hooks;
 pub mod startup;

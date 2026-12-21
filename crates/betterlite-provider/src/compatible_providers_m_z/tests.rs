@@ -950,6 +950,49 @@ fn a_global_api_key_is_the_last_fallback_for_a_known_host() {
     );
 }
 
+#[rstest]
+#[case::morph_buffered("morph", false, false, Some("application/json"))]
+#[case::morph_stream("morph", true, false, Some("application/json"))]
+#[case::morph_experimental("morph", false, true, None)]
+#[case::maritalk("maritalk", false, false, None)]
+#[case::novita_stream("novita", true, false, Some("application/json"))]
+fn sdk_members_accept_json(
+    #[case] slug: &str,
+    #[case] streamed: bool,
+    #[case] experimental: bool,
+    #[case] expected: Option<&str>,
+) {
+    let source = if slug == "maritalk" {
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n"
+    } else {
+        ""
+    };
+    let flag = if experimental { "true" } else { "false" };
+    let environment = [("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER", flag)];
+    let params = if slug == "maritalk" {
+        r#"{"model":"sabia","api_base":"https://maritalk.test/api"}"#
+    } else if slug == "novita" {
+        r#"{"model":"novita-model","api_base":"https://novita.test/v1","api_key":"novita-key"}"#
+    } else {
+        r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#
+    };
+    let selected = deployment(source, &environment, params);
+    let prepared = chat(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        streamed,
+    );
+    assert_eq!(
+        prepared
+            .http
+            .headers
+            .get("accept")
+            .and_then(|value| value.to_str().ok()),
+        expected
+    );
+}
+
 mod audio;
 mod dispatch;
 mod endpoints;
