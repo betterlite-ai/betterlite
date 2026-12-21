@@ -6,13 +6,13 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use betterlite_db::lens_repository::repository::LensRepositoryError;
 use betterlite_db::lens_repository::update::LensUpdateError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_lens::sources::source_reader::SourceError;
 use thiserror::Error;
 
 use crate::lens_access::error::{LensAccessError, failure_text};
 use crate::lens_admin_routes::body::{BodyFailure, Issue, QueryFailure};
 use crate::lens_inference::analyze::AnalyzeError;
-use crate::tracing_routes::router::DetailBody;
 
 // the refusals the worker routes share, with LiteLLM's texts
 #[derive(Debug, Error)]

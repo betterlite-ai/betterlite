@@ -5,6 +5,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Extension, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use secrecy::SecretString;
 use serde::Deserialize;
 
@@ -16,7 +17,7 @@ use crate::tracing_routes::query::{
     QueryAccessError, QueryRunError, TraceQueryAccess, provide_trace_query_access,
 };
 use crate::tracing_routes::receiver::TraceRuntime;
-use crate::tracing_routes::router::{DetailBody, ValidationBody, ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::{ValidationIssue, unauthenticated};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +40,7 @@ pub(super) async fn query_traces(
             loc: vec!["body".to_owned()],
             msg: "invalid trace query request",
         };
-        let reply = ValidationBody {
+        let reply = DetailBody {
             detail: vec![issue],
         };
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(reply)).into_response();

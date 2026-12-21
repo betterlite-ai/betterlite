@@ -1,0 +1,12 @@
+kind: helper
+name: scim-user-patch-quoted-id-keeps-case-and-unescapes
+call:
+  scim_user_patch:
+    teams: ['Ab"Cd\E!', 'ab"cd\e!', keep]
+    metadata: {}
+    patch:
+      Operations:
+        - {op: remove, path: 'GrOups[VALUE EQ "Ab\"Cd\\E\!"]'}
+        - {op: remove, path: 'groups[value eq keep]'}
+env: {}
+compare: {ignore: []}

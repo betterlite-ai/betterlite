@@ -1,0 +1,16 @@
+name: policies-crud-resolved-guardrails-no-database-500
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: GET
+  path: /policies/id-1/resolved-guardrails
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

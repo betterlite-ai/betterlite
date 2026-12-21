@@ -1,0 +1,16 @@
+name: policies-crud-create-policy-no-database-500
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policies
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {policy_name: safety}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

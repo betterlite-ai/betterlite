@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_router::classifier_verdict::rubric::ClassificationRubric;
 use betterlite_server_management::model_prompt_preview::preview::{
@@ -20,7 +21,7 @@ use serde::Serialize;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 
 use crate::state::ServerState;
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue};
+use crate::tracing_routes::router::ValidationIssue;
 use betterlite_server_base::json_body::decode_body;
 
 const PATH: &str = "/auto_router/classifier/default_prompt";
@@ -141,7 +142,7 @@ async fn post_preview(body: Bytes) -> Response {
 }
 
 fn query_failure(parameter: &'static str, kind: &'static str, msg: &'static str) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ValidationIssue {
             kind,
             loc: vec!["query".to_owned(), parameter.to_owned()],
