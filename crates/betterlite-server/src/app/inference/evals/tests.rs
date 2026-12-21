@@ -25,6 +25,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::evals::types::UpdateEvalRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::{convert, proxy_error};
@@ -302,6 +303,34 @@ fn deployed(address: &str) -> Router {
             .unwrap()
     );
     with_key_auth(inference::mount(Router::new(), &server), &server)
+}
+
+#[tokio::test]
+async fn update_filters_metadata() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"id":"ev_42","name":"revised","created_at":1700000000,"data_source_config":{"type":"logs"},"testing_criteria":[]}"#,
+    );
+    let mock = serve(answer, Duration::ZERO).unwrap();
+    let app = deployed(&mock.address.to_string());
+    let body =
+        r#"{"name":"revised","metadata":{"project":"scoring","user_api_key_alias":"internal"}}"#;
+    let request = Request::post("/v1/evals/ev_42?model=judge")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let upstream = capture(mock).await.unwrap();
+    assert_eq!(upstream.line, "POST /v1/evals/ev_42 HTTP/1.1");
+    let update: UpdateEvalRequest = serde_json::from_str(&upstream.body).unwrap();
+    assert_eq!(update.name.as_deref(), Some("revised"));
+    let metadata = update.metadata.unwrap();
+    assert_eq!(metadata.get("project").unwrap(), "scoring");
+    assert!(!metadata.contains_key("user_api_key_alias"));
+    assert!(metadata.get("queue_time_seconds").unwrap().is_number());
 }
 
 #[rstest]

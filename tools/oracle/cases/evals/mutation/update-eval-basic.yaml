@@ -13,17 +13,13 @@ request:
   body:
     eval_id: ev_wrong
     name: revised
-    metadata: {project: scoring, user_api_key_alias: internal}
-    extra_body: {metadata: {source: explicit}}
+    # LiteLLM cannot encode its receive time. The mounted update_filters_metadata test covers plain updates.
+    extra_body: {metadata: null}
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body:
-      id: ev_42
-      created_at: 1700000000
-      name: revised
-      data_source_config: {type: logs}
-      testing_criteria: [{type: ground_truth, metric: exact_match}]
+    body: {id: ev_42, created_at: 1700000000, name: revised, data_source_config: {type: logs},
+      testing_criteria: [{type: ground_truth, metric: exact_match}]}
 compare:
   headers: [content-type]
   headers_present: [x-litellm-call-id, x-litellm-version]
