@@ -137,6 +137,16 @@ fn loaded_store_prompts_flag_ignores_the_environment() {
     assert!(!loaded.store_prompts_in_spend_logs);
 }
 
+#[test]
+fn runtime_store_prompts_combines_flag_and_environment() {
+    assert!(runtime_store_prompts(false, Some("true")));
+    assert!(runtime_store_prompts(false, Some("TRUE")));
+    assert!(runtime_store_prompts(true, None));
+    assert!(runtime_store_prompts(true, Some("false")));
+    assert!(!runtime_store_prompts(false, Some("yes")));
+    assert!(!runtime_store_prompts(false, None));
+}
+
 #[rstest]
 #[case::ignore("ignore")]
 #[case::wrong_case("Omit")]
