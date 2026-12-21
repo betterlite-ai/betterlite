@@ -15,12 +15,12 @@ use betterlite_secret_managers::custom_loader::{
     CustomSecretManagerRuntime, load_custom_secret_manager,
 };
 use pyo3::types::PyAnyMethods as _;
-use pyo3::{Py, PyAny};
+use pyo3::{Py, PyAny, PyResult, Python};
 use secrecy::SecretString;
 
 use self::calls::{
     call_error, decode_secret_answer, load_manager_class, operation_failure, optional_params_json,
-    prepare_async_call, sync_read_in_python,
+    prepare_async_call, sync_read_in_hooks,
 };
 use super::deadline::HOOK_DEADLINE;
 use super::{HooksError, HooksRuntime, PythonHooks, StartClaim, runtime_starting_error};
@@ -54,6 +54,17 @@ impl PythonManagerRuntime {
             class: None,
         }
     }
+
+    fn run<T>(
+        &self,
+        body: impl for<'py> FnOnce(Python<'py>) -> PyResult<T>,
+    ) -> Result<T, PythonManagerRuntimeError> {
+        self.host.attach(|py| {
+            body(py).map_err(|error| {
+                PythonManagerRuntimeError::Python(PythonError::from_pyerr(py, &error))
+            })
+        })
+    }
 }
 
 impl CustomSecretManagerRuntime for PythonManagerRuntime {
@@ -66,11 +77,7 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .ok_or_else(|| PythonManagerRuntimeError::PathNotUtf8 {
                 path: module.to_path_buf(),
             })?;
-        let (class, is_subclass) = self.host.attach(|py| {
-            load_manager_class(py, location, class_name).map_err(|error| {
-                PythonManagerRuntimeError::Python(PythonError::from_pyerr(py, &error))
-            })
-        })?;
+        let (class, is_subclass) = self.run(|py| load_manager_class(py, location, class_name))?;
         self.class = Some(class);
         Ok(is_subclass)
     }
@@ -84,20 +91,13 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .class
             .as_ref()
             .ok_or(PythonManagerRuntimeError::ClassNotLoaded)?;
-        let (object, name) = self.host.attach(
-            |py| -> Result<(Py<PyAny>, String), PythonManagerRuntimeError> {
-                let instance = class.bind(py).call0().map_err(|error| {
-                    PythonManagerRuntimeError::Python(PythonError::from_pyerr(py, &error))
-                })?;
-                let name = instance
-                    .getattr("secret_manager_name")
-                    .and_then(|value| value.extract::<String>())
-                    .map_err(|error| {
-                        PythonManagerRuntimeError::Python(PythonError::from_pyerr(py, &error))
-                    })?;
-                Ok((instance.unbind(), name))
-            },
-        )?;
+        let (object, name) = self.run(|py| {
+            let instance = class.bind(py).call0()?;
+            let name = instance
+                .getattr("secret_manager_name")
+                .and_then(|value| value.extract::<String>())?;
+            Ok((instance.unbind(), name))
+        })?;
         Ok(PythonSecretManager {
             object,
             name,
@@ -160,7 +160,7 @@ impl CustomSecretManager for PythonSecretManager {
     ) -> Result<Option<SecretString>, CustomSecretError> {
         let params = optional_params_json(optional_params);
         self.host.attach(|py| {
-            sync_read_in_python(py, self.object.bind(py), secret_name, &params)
+            sync_read_in_hooks(py, self.object.bind(py), secret_name, &params)
                 .map_err(|error| operation_failure(py, CustomSecretOperation::SyncRead, &error))
         })
     }

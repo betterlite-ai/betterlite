@@ -59,11 +59,12 @@ pub struct RawSecretManager {
 impl RawSecretManager {
     #[must_use]
     pub fn new(lookup: SecretLookup) -> Self {
-        Self::with_python_hooks(lookup, Arc::new(PythonHooks::new(None)))
+        let python_hooks = Arc::new(PythonHooks::new(None));
+        Self::with_hooks(lookup, python_hooks)
     }
 
     #[must_use]
-    pub fn with_python_hooks(lookup: SecretLookup, python_hooks: Arc<PythonHooks>) -> Self {
+    pub fn with_hooks(lookup: SecretLookup, python_hooks: Arc<PythonHooks>) -> Self {
         Self {
             lookup,
             settings: None,

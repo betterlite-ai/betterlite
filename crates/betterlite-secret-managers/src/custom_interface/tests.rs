@@ -45,45 +45,39 @@ fn custom_interface_behaviors() {
     manager_name_defaults_are_preserved();
     read_methods_are_required_and_callable();
     unsupported_writes_and_deletes_are_reported();
-    custom_scalars_convert_to_json();
-    custom_numbers_convert_to_json();
-    custom_arrays_convert_to_json();
-    custom_objects_convert_to_json();
+    custom_values_convert_to_json();
+    custom_nested_values_convert_to_json();
     host_call_failures_keep_their_operation();
 }
 
-fn custom_scalars_convert_to_json() {
-    assert_eq!(JsonValue::from(&CustomValue::Null), JsonValue::Null);
-    assert_eq!(
-        JsonValue::from(&CustomValue::Bool(true)),
-        JsonValue::Bool(true)
-    );
-    assert_eq!(
-        JsonValue::from(&CustomValue::Integer(-3)),
-        JsonValue::from(-3_i64)
-    );
-    assert_eq!(
-        JsonValue::from(&CustomValue::String("value".to_owned())),
-        JsonValue::String("value".to_owned())
-    );
-}
-
-fn custom_numbers_convert_to_json() {
-    assert_eq!(
-        JsonValue::from(&CustomValue::Number("42".to_owned())),
-        JsonValue::from(42_i64)
-    );
+fn custom_values_convert_to_json() {
+    let cases = [
+        (CustomValue::Null, JsonValue::Null),
+        (CustomValue::Bool(true), JsonValue::Bool(true)),
+        (CustomValue::Integer(-3), JsonValue::from(-3_i64)),
+        (
+            CustomValue::String("value".to_owned()),
+            JsonValue::String("value".to_owned()),
+        ),
+        (
+            CustomValue::Number("42".to_owned()),
+            JsonValue::from(42_i64),
+        ),
+        (
+            CustomValue::Number("not-a-number".to_owned()),
+            JsonValue::String("not-a-number".to_owned()),
+        ),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(JsonValue::from(&value), expected);
+    }
     assert_eq!(
         JsonValue::from(&CustomValue::Number("1.5".to_owned())).as_f64(),
         Some(1.5_f64)
     );
-    assert_eq!(
-        JsonValue::from(&CustomValue::Number("not-a-number".to_owned())),
-        JsonValue::String("not-a-number".to_owned())
-    );
 }
 
-fn custom_arrays_convert_to_json() {
+fn custom_nested_values_convert_to_json() {
     let array = CustomValue::Array(vec![
         CustomValue::String("entry".to_owned()),
         CustomValue::Array(vec![CustomValue::Bool(false)]),
@@ -95,18 +89,14 @@ fn custom_arrays_convert_to_json() {
             JsonValue::Array(vec![JsonValue::Bool(false)]),
         ])
     );
-}
-
-fn custom_objects_convert_to_json() {
     let object = CustomValue::Object(BTreeMap::from([
         ("count".to_owned(), CustomValue::Integer(7)),
         ("flag".to_owned(), CustomValue::Bool(true)),
         ("inner".to_owned(), CustomValue::Object(BTreeMap::new())),
         ("none".to_owned(), CustomValue::Null),
     ]));
-    let converted = JsonValue::from(&object);
     assert_eq!(
-        converted,
+        JsonValue::from(&object),
         JsonValue::Object(
             [
                 ("count".to_owned(), JsonValue::from(7_i64)),

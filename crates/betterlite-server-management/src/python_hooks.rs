@@ -66,10 +66,6 @@ impl<'hooks> StartClaim<'hooks> {
             None
         }
     }
-
-    fn keep(mut self) {
-        self.release = false;
-    }
 }
 
 impl Drop for StartClaim<'_> {
@@ -122,7 +118,7 @@ impl PythonHooks {
     }
 
     async fn start_runtime(&self) -> Result<HooksRuntime, HooksError> {
-        let Some(claim) = StartClaim::acquire(&self.starting) else {
+        let Some(mut claim) = StartClaim::acquire(&self.starting) else {
             return Err(runtime_starting_error());
         };
         let config = self.host_config();
@@ -134,7 +130,7 @@ impl PythonHooks {
             Some(Err(source)) => return Err(HooksError::InterpreterTask { source }),
             None => return Err(HooksError::InterpreterMissing),
         };
-        claim.keep();
+        claim.release = false;
         Ok(self.runtime_with_host(host))
     }
 

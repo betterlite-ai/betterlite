@@ -51,7 +51,7 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     let config = proxy_config(inputs.file_config, config_path, inputs.store_model_in_db)?;
     let state = OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::with_python_hooks(
+        secrets: RawSecretManager::with_hooks(
             inputs.secrets.clone(),
             Arc::clone(inputs.python_hooks),
         ),

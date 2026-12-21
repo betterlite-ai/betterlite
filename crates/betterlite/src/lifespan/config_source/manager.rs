@@ -87,7 +87,7 @@ fn resolve_references(
     lookup: SecretLookup,
     python_hooks: Arc<PythonHooks>,
 ) -> (Result<PreparedLoad, ConfigLoadError>, OidcTokenCache) {
-    let mut manager = RawSecretManager::with_python_hooks(lookup, python_hooks);
+    let mut manager = RawSecretManager::with_hooks(lookup, python_hooks);
     let outcome = initialize_and_resolve(&mut manager, config, path, environment);
     let RawSecretManager { lookup: loaded, .. } = manager;
     (outcome, loaded.oidc_cache)

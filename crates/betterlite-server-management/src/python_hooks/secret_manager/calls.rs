@@ -52,7 +52,7 @@ pub(super) fn prepare_async_call(
     Ok((method.unbind(), keywords))
 }
 
-pub(super) fn sync_read_in_python(
+pub(super) fn sync_read_in_hooks(
     py: Python<'_>,
     object: &Bound<'_, PyAny>,
     secret_name: &str,
