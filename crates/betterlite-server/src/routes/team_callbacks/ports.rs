@@ -24,7 +24,7 @@ use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::team_callback_policy::audit::{
     TeamAuditWriter, TeamCallbackAudit,
 };
-use betterlite_server_management::team_callback_policy::error::{ErrorDetail, HttpFailure};
+use betterlite_server_management::team_callback_policy::error::HttpFailure;
 use betterlite_server_management::team_callbacks::error::{CallbackFailure, CallbackRoute};
 use betterlite_server_management::team_callbacks::store::{StoreError, TeamCallbackStore};
 use betterlite_server_management::team_fields::rows::TeamObjectCache;

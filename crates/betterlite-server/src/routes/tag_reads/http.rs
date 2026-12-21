@@ -16,7 +16,6 @@ use betterlite_server_management::tag_reads::scope::TagReadCaller;
 use betterlite_server_management::tag_reads::service::{info_tags, list_tags, tag_daily_activity};
 use betterlite_server_management::tag_writes::decode::tag_info_from_value;
 use betterlite_server_management::tag_writes::records::TagInfoRequest;
-use betterlite_server_management::user_activity::query::QueryIssue;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
