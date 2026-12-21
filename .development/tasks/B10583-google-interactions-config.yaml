@@ -133,6 +133,7 @@ scope:
     - crates/betterlite-vertex/src/model_urls/tests.rs
     - crates/betterlite-server/src/alerting/runtime/api_base.rs
     - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
+    - crates/betterlite-server/src/alerting/runtime.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L88-L389
