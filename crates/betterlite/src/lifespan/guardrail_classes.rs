@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_config::sections::local_ttl_cache;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
@@ -76,22 +75,19 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     let sections = &inputs.config.sections;
     let chat = inputs.chat;
     let (clock, executor) = credential_parts(inputs.config, &chat.client, inputs.aws);
-    let cache = tool_cache(&sections.local_ttl_cache)?;
+    let services = shared_services(inputs)?;
     Ok(ClassPortInputs {
         client: chat.client.clone(),
         tls: TlsPolicy::resolve(inputs.config, inputs.environment, None)?,
         token: PreCallToken(Uuid::new_v4().simple().to_string()),
-        secrets: Arc::new(StartedSecrets {
-            lookup: Arc::clone(inputs.secrets),
-            environment: Arc::clone(inputs.live_environment),
-        }),
+        secrets: services.secrets,
         embedder: Arc::default(),
-        tool_cache: Arc::new(cache),
+        tool_cache: services.tool_cache,
         presidio: sections.presidio_runtime,
         xecguard: sections.xecguard_runtime.clone(),
         clock: Arc::new(SystemClock),
         sink: Arc::new(NoSpans),
-        environment: Arc::new(inputs.environment.clone()),
+        environment: services.environment,
         global_keys: GlobalApiKeys {
             api_key: sections.resource_sdk_settings.api_key.clone(),
             openai_key: sections.resource_sdk_settings.openai_key.clone(),
@@ -108,18 +104,32 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     })
 }
 
-fn tool_cache(settings: &local_ttl_cache::Settings) -> Result<DualLocalCache, ClassPortsError> {
+struct SharedServices {
+    secrets: Arc<StartedSecrets>,
+    environment: Arc<Env>,
+    tool_cache: Arc<DualLocalCache>,
+}
+
+fn shared_services(inputs: ClassInputs<'_>) -> Result<SharedServices, ClassPortsError> {
     let diagnostics = Diagnostics {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
         emit: Arc::new(|event| tracing::debug!("{}", event.message)),
     };
-    Ok(DualLocalCache::new(
+    let cache = DualLocalCache::new(
         None,
         None,
-        settings,
+        &inputs.config.sections.local_ttl_cache,
         wall_clock(),
         diagnostics,
-    ))
+    );
+    Ok(SharedServices {
+        secrets: Arc::new(StartedSecrets {
+            lookup: Arc::clone(inputs.secrets),
+            environment: Arc::clone(inputs.live_environment),
+        }),
+        environment: Arc::new(inputs.environment.clone()),
+        tool_cache: Arc::new(cache),
+    })
 }
 
 // Startup builds the shared services once; a missing tokenizer or redactor stops startup with the error returned.
