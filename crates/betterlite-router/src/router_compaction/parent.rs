@@ -10,8 +10,8 @@ use crate::compaction_history::compactor::{
 use crate::compaction_history::contracts::{
     Conversation, ParentPayload, ParentTools, ResponsesPayload, SummaryRequest, Surface,
 };
+use crate::compaction_history::error::{CompactionError, CompactionSource, ErrorKind};
 use crate::compaction_history::history::portable_history;
-use crate::router_compaction::error::RouterCompactionError;
 use crate::router_predicates::JsonMap;
 
 // the compactor input and the payload items kept around it: the leading instructions and the latest turn
@@ -21,10 +21,14 @@ pub struct Older<'payload> {
     pub tail: &'payload [Json],
 }
 
-pub fn payload_model<PortError>(
-    payload: &JsonMap,
-) -> Result<&str, RouterCompactionError<PortError>> {
-    field_text(payload, "model").ok_or(RouterCompactionError::NoModel)
+// LiteLLM's str(payload["model"]) raises a plain KeyError, never a compaction error
+pub fn payload_model(payload: &JsonMap) -> Result<&str, CompactionError> {
+    field_text(payload, "model").ok_or_else(|| CompactionError {
+        kind: ErrorKind::Conversion,
+        model: String::new(),
+        reason: "the compaction payload has no text model".to_owned(),
+        source: None,
+    })
 }
 
 #[must_use]
@@ -35,46 +39,48 @@ pub const fn conversation_key(surface: Surface) -> &'static str {
     }
 }
 
-pub fn read<Source, Value, PortError>(
-    source: &Source,
-    field: &'static str,
-) -> Result<Value, RouterCompactionError<PortError>>
+// pydantic's validate_python over a payload field: a value of the wrong shape is a plain exception
+pub fn read<Source, Value>(source: &Source, field: &str) -> Result<Value, CompactionError>
 where
     Source: Serialize + ?Sized,
     Value: DeserializeOwned,
 {
     serde_json::to_value(source)
         .and_then(serde_json::from_value)
-        .map_err(|error| RouterCompactionError::Payload {
-            field,
-            source: error,
+        .map_err(|error| CompactionError {
+            kind: ErrorKind::Conversion,
+            model: String::new(),
+            reason: format!("the compaction payload field {field} is not readable"),
+            source: Some(CompactionSource::Json(error)),
         })
 }
 
-fn items<'payload, PortError>(
+fn items<'payload>(
     payload: &'payload JsonMap,
-    key: &'static str,
+    key: &str,
     model: &str,
-) -> Result<&'payload [Json], RouterCompactionError<PortError>> {
-    match payload.get(key) {
-        Some(Json::List(items)) => Ok(items),
-        Some(Json::Text(text)) => {
-            portable_history(&Conversation::Text(text), model)?;
-            Err(RouterCompactionError::NotAList { field: key })
-        }
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Object(_)) | None => {
-            Err(RouterCompactionError::NotAList { field: key })
-        }
+) -> Result<&'payload [Json], CompactionError> {
+    if let Some(Json::List(items)) = payload.get(key) {
+        return Ok(items);
     }
+    if let Some(Json::Text(text)) = payload.get(key) {
+        portable_history(&Conversation::Text(text), model)?;
+    }
+    Err(CompactionError {
+        kind: ErrorKind::Conversion,
+        model: model.to_owned(),
+        reason: format!("the compaction payload field {key} must be a list"),
+        source: None,
+    })
 }
 
-fn chat_request<PortError>(
+fn chat_request(
     payload: &JsonMap,
     surface: Surface,
     conversation: &[Json],
     model: &str,
     max_tokens: i64,
-) -> Result<(usize, usize, SummaryRequest), RouterCompactionError<PortError>> {
+) -> Result<(usize, usize, SummaryRequest), CompactionError> {
     let messages: Vec<ChatMessage> = read(conversation, "messages")?;
     let history = portable_history(&Conversation::Messages(&messages), model)?;
     let raw_tools = payload
@@ -101,18 +107,23 @@ fn chat_request<PortError>(
     Ok((history.instruction_count, history.prefix_count, request))
 }
 
-fn responses_request<PortError>(
+fn responses_request(
     payload: &JsonMap,
     conversation: &[Json],
     prefix: &dyn ResponsesPrefix,
     model: &str,
     max_tokens: i64,
-) -> Result<(usize, usize, SummaryRequest), RouterCompactionError<PortError>> {
+) -> Result<(usize, usize, SummaryRequest), CompactionError> {
     let tools = match payload.get("tools") {
         Some(Json::List(tools)) => tools.as_slice(),
         Some(Json::Null) | None => &[],
         Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            return Err(RouterCompactionError::NotAList { field: "tools" });
+            return Err(CompactionError {
+                kind: ErrorKind::Conversion,
+                model: model.to_owned(),
+                reason: "the compaction payload field tools must be a list".to_owned(),
+                source: None,
+            });
         }
     };
     let history = portable_history(
@@ -140,12 +151,12 @@ fn responses_request<PortError>(
 }
 
 // _portable_history, then _compactor_input over the older items
-pub fn older<'payload, PortError>(
+pub fn older<'payload>(
     payload: &'payload JsonMap,
     surface: Surface,
     prefix: &dyn ResponsesPrefix,
     max_tokens: i64,
-) -> Result<Older<'payload>, RouterCompactionError<PortError>> {
+) -> Result<Older<'payload>, CompactionError> {
     let model = payload_model(payload)?;
     let conversation = items(payload, conversation_key(surface), model)?;
     let (instruction_count, prefix_count, request) = match surface {

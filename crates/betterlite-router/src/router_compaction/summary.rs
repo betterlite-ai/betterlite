@@ -5,9 +5,9 @@ use betterlite_anthropic::native_compaction::anthropic::{AnthropicCompaction, Mo
 use betterlite_anthropic::native_compaction::protocol::{
     CompactionProtocol, Mapping, NativeCompactionProvider as _,
 };
-use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_logging::logging_privacy::internal::{Forwarding, Origin, forward};
 use betterlite_logging::logging_privacy::request::PrivacyRequest;
+use betterlite_logging::logging_privacy::{CallbackMetadataError, PrivacyContext};
 use betterlite_logging::spend_bodies::redaction::should_redact_message_logging;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
@@ -19,8 +19,7 @@ use crate::classifier_verdict::call::parent_session_kwargs;
 use crate::compaction_executor::{CompactionExecutor, native_compaction_call};
 use crate::compaction_history::contracts::SummaryRequest;
 use crate::compaction_history::error::{CompactionError, ErrorKind};
-use crate::router_compaction::error::{RouterCompactionError, SummaryError};
-use crate::router_compaction::parent::read;
+use crate::router_compaction::error::SummaryError;
 use crate::router_compaction::port::SummaryDispatch;
 use crate::router_predicates::JsonMap;
 
@@ -47,14 +46,14 @@ const fn protocol_name(protocol: CompactionProtocol) -> &'static str {
 }
 
 // the older history as a request: no stream, no retries or fallbacks, the caller's identity and session
-pub fn summary_request<PortError>(
+pub fn summary_request(
     older: &SummaryRequest,
     payload: &JsonMap,
     protocol: CompactionProtocol,
     timeout_seconds: f64,
     executor_installed: bool,
-) -> Result<JsonMap, RouterCompactionError<PortError>> {
-    let mut request: JsonMap = read(older, "messages")?;
+) -> Result<JsonMap, CallbackMetadataError> {
+    let mut request: JsonMap = serde_json::from_value(serde_json::to_value(older)?)?;
     request.insert("stream".to_owned(), Json::Bool(false));
     request.insert("num_retries".to_owned(), Json::Number(Number::from(0_u8)));
     request.insert("disable_fallbacks".to_owned(), Json::Bool(true));
@@ -68,8 +67,10 @@ pub fn summary_request<PortError>(
                 .get(key)
                 .filter(|value| !matches!(value, Json::Null))
         });
-    let parent_metadata: JsonMap =
-        parent.map_or_else(|| Ok(JsonMap::new()), |value| read(value, "metadata"))?;
+    let parent_metadata: JsonMap = match parent {
+        Some(value) => serde_json::from_value(serde_json::to_value(value)?)?,
+        None => JsonMap::new(),
+    };
     let mut metadata = forward(
         &parent_metadata,
         Origin::AutorouterCompaction,
@@ -89,31 +90,53 @@ pub fn summary_request<PortError>(
 }
 
 // the history hash that ties a call's one summary to the conversation it summarized
-pub fn identity<PortError>(
+pub fn identity(
     protocol: CompactionProtocol,
     child: &JsonMap,
-) -> Result<String, RouterCompactionError<PortError>> {
+) -> Result<String, CallbackMetadataError> {
     let fields = ["model", "messages", "system", "tools"].map(|key| child.get(key));
-    let encoded = serde_json::to_vec(&(protocol_name(protocol), fields)).map_err(|source| {
-        RouterCompactionError::Payload {
-            field: "messages",
-            source,
-        }
-    })?;
+    let encoded = serde_json::to_vec(&(protocol_name(protocol), fields))?;
     Ok(hex::encode(Sha256::digest(&encoded)))
 }
 
 // should_redact_message_logging over the parent payload, ORed into the privacy the call inherited
-pub fn summary_privacy<PortError>(
+pub fn summary_privacy(
     payload: &JsonMap,
     inherited: PrivacyContext,
     turn_off_message_logging: bool,
-) -> Result<bool, RouterCompactionError<PortError>> {
-    let request: PrivacyRequest = read(payload, "metadata")?;
+) -> Result<bool, CallbackMetadataError> {
+    let request: PrivacyRequest = serde_json::from_value(serde_json::to_value(payload)?)?;
     let dynamic = request.dynamic_params(inherited)?;
     let private =
         should_redact_message_logging(Some(payload), Some(&dynamic), turn_off_message_logging);
     Ok(private || inherited.message_logging_disabled)
+}
+
+// the installed executor runs the child request, else the router dispatches it
+async fn summary_response<PortError>(
+    call: &SummaryCall<'_, PortError>,
+    child: &Mapping,
+) -> Result<Mapping, SummaryError<PortError>> {
+    match call.executor {
+        Some(executor) => executor
+            .execute(
+                call.protocol,
+                child,
+                call.parent_model,
+                call.logging_disabled,
+            )
+            .await
+            .map_err(SummaryError::Executor),
+        None => {
+            let privacy = PrivacyContext {
+                message_logging_disabled: call.logging_disabled,
+            };
+            call.dispatch
+                .dispatch(call.protocol, child, privacy)
+                .await
+                .map_err(SummaryError::Dispatch)
+        }
+    }
 }
 
 pub async fn generate_summary<PortError, Lookup>(
@@ -125,29 +148,7 @@ pub async fn generate_summary<PortError, Lookup>(
 where
     Lookup: ModelInfoLookup,
 {
-    let request = async {
-        match call.executor {
-            Some(executor) => executor
-                .execute(
-                    call.protocol,
-                    child,
-                    call.parent_model,
-                    call.logging_disabled,
-                )
-                .await
-                .map_err(SummaryError::Executor),
-            None => {
-                let privacy = PrivacyContext {
-                    message_logging_disabled: call.logging_disabled,
-                };
-                call.dispatch
-                    .dispatch(call.protocol, child, privacy)
-                    .await
-                    .map_err(SummaryError::Dispatch)
-            }
-        }
-    };
-    let scoped = native_compaction_call(None, None, request);
+    let scoped = native_compaction_call(None, None, summary_response(call, child));
     let response = match Duration::try_from_secs_f64(call.timeout_seconds) {
         Ok(limit) => timeout(limit, scoped)
             .await

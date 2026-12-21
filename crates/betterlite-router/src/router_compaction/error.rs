@@ -37,16 +37,7 @@ pub enum RouterCompactionError<PortError> {
     Count(#[source] PortError),
     #[error(transparent)]
     Summary(Arc<SummaryError<PortError>>),
-    #[error("the compaction payload has no text model")]
-    NoModel,
-    #[error("the compaction payload field {field} must be a list")]
-    NotAList { field: &'static str },
-    #[error("the compaction payload field {field} is not readable: {source}")]
-    Payload {
-        field: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
+    // the parent's metadata or privacy fields are of the wrong shape, a plain exception in LiteLLM
     #[error(transparent)]
     Privacy(#[from] CallbackMetadataError),
 }

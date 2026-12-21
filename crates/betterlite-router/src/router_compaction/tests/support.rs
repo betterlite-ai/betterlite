@@ -341,9 +341,6 @@ pub(super) fn compaction_failure(
         RouterCompactionError::Admission(_)
         | RouterCompactionError::Count(_)
         | RouterCompactionError::Summary(_)
-        | RouterCompactionError::NoModel
-        | RouterCompactionError::NotAList { .. }
-        | RouterCompactionError::Payload { .. }
         | RouterCompactionError::Privacy(_) => None,
     }
 }

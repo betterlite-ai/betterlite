@@ -4,6 +4,7 @@ use betterlite_anthropic::native_compaction::anthropic::AnthropicCompaction;
 use betterlite_anthropic::native_compaction::protocol::{
     CompactionParams, NativeCompactionProvider as _,
 };
+use betterlite_config::sections::router_compaction::ContextCompactionConfig;
 use betterlite_models::decisions::Json;
 
 use crate::compaction_executor::is_native_compaction_call;
@@ -33,10 +34,7 @@ pub struct RouterCompaction {
 }
 
 // _budget's output allowance: the first of the three keys the request sets, which must be a positive integer
-fn allowance<PortError>(
-    payload: &JsonMap,
-    model: &str,
-) -> Result<OutputAllowance, RouterCompactionError<PortError>> {
+fn allowance(payload: &JsonMap, model: &str) -> Result<OutputAllowance, CompactionError> {
     let chosen = ["max_completion_tokens", "max_output_tokens", "max_tokens"]
         .into_iter()
         .find_map(|key| {
@@ -48,12 +46,12 @@ fn allowance<PortError>(
         None => None,
         Some(Json::Number(number)) if number.as_i64().is_some() => number.as_i64(),
         Some(_) => {
-            return Err(RouterCompactionError::Compaction(CompactionError {
+            return Err(CompactionError {
                 kind: ErrorKind::Rejected,
                 model: model.to_owned(),
                 reason: "The output allowance must be a positive integer".to_owned(),
                 source: None,
-            }));
+            });
         }
     };
     Ok(OutputAllowance {
@@ -72,9 +70,6 @@ const fn context_window<PortError>(error: &RouterCompactionError<PortError>) -> 
         RouterCompactionError::Admission(_) => true,
         RouterCompactionError::Count(_)
         | RouterCompactionError::Summary(_)
-        | RouterCompactionError::NoModel
-        | RouterCompactionError::NotAList { .. }
-        | RouterCompactionError::Payload { .. }
         | RouterCompactionError::Privacy(_) => false,
     }
 }
@@ -121,7 +116,6 @@ impl RouterCompaction {
         payload: &JsonMap,
         surface: Option<Surface>,
     ) -> Result<Option<JsonMap>, RouterCompactionError<Port::Error>> {
-        let child = is_native_compaction_call();
         let config = call.summarizing.as_ref().and_then(|summarizing| {
             let held = summarizing
                 .state
@@ -129,59 +123,41 @@ impl RouterCompaction {
                 .unwrap_or_else(PoisonError::into_inner);
             held.config.clone()
         });
-        if !child && (config.is_none() || client_managed(payload)) {
+        if is_native_compaction_call() {
+            return child_fit(call, payload, config.as_ref())
+                .await
+                .map(|()| None);
+        }
+        let Some(settings) = config.as_ref().filter(|_| !client_managed(payload)) else {
             if config.is_some() && call.target.pre_call_checks {
                 admit(call, payload).await?;
             }
             return Ok(None);
-        }
-        let model = payload_model(payload)?;
-        let ratio = config
-            .as_ref()
-            .map_or(COMPACTOR_BUDGET_RATIO, |settings| settings.trigger_ratio);
-        let limits = budget(model, call.target.limits, allowance(payload, model)?, ratio)?;
-        let Some(available) = limits.available.filter(|value| *value > 0) else {
-            let uncapped = config
-                .as_ref()
-                .is_some_and(|settings| settings.model.is_none());
-            let fits = match limits.window {
-                Some(window) if uncapped => {
-                    call.port
-                        .count(payload)
-                        .await
-                        .map_err(RouterCompactionError::Count)?
-                        <= window
-                }
-                Some(_) => false,
-                None => uncapped,
-            };
-            if fits {
-                return Ok(None);
-            }
-            return Err(RouterCompactionError::Compaction(CompactionError {
-                kind: ErrorKind::Unavailable,
-                model: model.to_owned(),
-                reason: "A known input window and a smaller output allowance are required"
-                    .to_owned(),
-                source: None,
-            }));
         };
-        if child {
-            return child_fit(call, payload, model, available)
-                .await
-                .map(|()| None);
-        }
+        self.armed(call, payload, surface, settings).await
+    }
+
+    // an armed parent request over its budget is rewritten around one summary
+    async fn armed<Port: CompactionPort>(
+        &self,
+        call: &CompactionCall<'_, Port>,
+        payload: &JsonMap,
+        surface: Option<Surface>,
+        settings: &ContextCompactionConfig,
+    ) -> Result<Option<JsonMap>, RouterCompactionError<Port::Error>> {
+        let model = payload_model(payload)?;
+        let Some(budgeted) = available(call, payload, model, Some(settings)).await? else {
+            return Ok(None);
+        };
         let needed = call
             .port
             .count(payload)
             .await
             .map_err(RouterCompactionError::Count)?;
-        if needed <= available {
+        if needed <= budgeted {
             return Ok(None);
         }
-        let (Some(found_surface), Some(settings), Some(summarizing)) =
-            (surface, config, call.summarizing.as_ref())
-        else {
+        let (Some(found_surface), Some(summarizing)) = (surface, call.summarizing.as_ref()) else {
             return Err(RouterCompactionError::Compaction(CompactionError {
                 kind: ErrorKind::Unavailable,
                 model: model.to_owned(),
@@ -192,12 +168,47 @@ impl RouterCompaction {
         let rewrite = rewrite::Rewrite {
             call,
             summarizing,
-            config: &settings,
-            available,
+            config: settings,
+            available: budgeted,
             turn_off_message_logging: self.turn_off_message_logging,
         };
         rewrite.compacted(payload, found_surface).await.map(Some)
     }
+}
+
+// _budget's input budget; None when there is none and the request may still go out as it is
+async fn available<Port: CompactionPort>(
+    call: &CompactionCall<'_, Port>,
+    payload: &JsonMap,
+    model: &str,
+    config: Option<&ContextCompactionConfig>,
+) -> Result<Option<i64>, RouterCompactionError<Port::Error>> {
+    let ratio = config.map_or(COMPACTOR_BUDGET_RATIO, |settings| settings.trigger_ratio);
+    let limits = budget(model, call.target.limits, allowance(payload, model)?, ratio)?;
+    if let Some(found) = limits.available.filter(|value| *value > 0) {
+        return Ok(Some(found));
+    }
+    let uncapped = config.is_some_and(|settings| settings.model.is_none());
+    let fits = match limits.window {
+        Some(window) if uncapped => {
+            call.port
+                .count(payload)
+                .await
+                .map_err(RouterCompactionError::Count)?
+                <= window
+        }
+        Some(_) => false,
+        None => uncapped,
+    };
+    if fits {
+        return Ok(None);
+    }
+    Err(RouterCompactionError::Compaction(CompactionError {
+        kind: ErrorKind::Unavailable,
+        model: model.to_owned(),
+        reason: "A known input window and a smaller output allowance are required".to_owned(),
+        source: None,
+    }))
 }
 
 // _check_client_managed_admission: the context-window arm of Router._pre_call_checks for the picked deployment
@@ -231,9 +242,12 @@ async fn admit<Port: CompactionPort>(
 async fn child_fit<Port: CompactionPort>(
     call: &CompactionCall<'_, Port>,
     payload: &JsonMap,
-    model: &str,
-    available: i64,
+    config: Option<&ContextCompactionConfig>,
 ) -> Result<(), RouterCompactionError<Port::Error>> {
+    let model = payload_model(payload)?;
+    let Some(budgeted) = available(call, payload, model, config).await? else {
+        return Ok(());
+    };
     let provider = AnthropicCompaction {
         lookup: call.port.lookup(),
     };
@@ -248,7 +262,7 @@ async fn child_fit<Port: CompactionPort>(
             .count(payload)
             .await
             .map_err(RouterCompactionError::Count)?
-            <= available;
+            <= budgeted;
     if fits {
         return Ok(());
     }

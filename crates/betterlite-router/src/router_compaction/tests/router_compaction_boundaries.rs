@@ -422,7 +422,14 @@ async fn a_payload_without_a_model_is_refused() {
     let mut payload = chat_payload(100, 15);
     payload.shift_remove("model");
     let error = fixture.run(payload, None).await.unwrap_err();
-    assert!(matches!(error, RouterCompactionError::NoModel));
+    assert_eq!(
+        compaction_failure(&error),
+        failure(
+            ErrorKind::Conversion,
+            "",
+            "the compaction payload has no text model"
+        )
+    );
 }
 
 #[tokio::test]

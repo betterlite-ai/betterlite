@@ -160,22 +160,16 @@ pub async fn arm_compaction<Port: CompactionPort, Summary>(
     let (Some(escalation), Some(armed)) = (escalation, config) else {
         return Ok(());
     };
-    let mut payload = kwargs.clone();
-    let model = match arming.parent_model {
-        Some(parent) => parent,
-        None => field_text(kwargs, "model").unwrap_or_default().to_owned(),
-    };
-    payload.insert("model".to_owned(), Json::Text(model));
-    if let Some(messages) = escalation.messages
-        && surface != Some(Surface::Responses)
-    {
-        payload.insert("messages".to_owned(), Json::List(messages.to_vec()));
-    }
     let Some(found_surface) = surface else {
         shared.lock().unwrap_or_else(PoisonError::into_inner).config = None;
         return Ok(());
     };
-    match has_compactor(&escalation, &armed, &names, &payload, found_surface).await {
+    let mut payload = kwargs.clone();
+    let model = arming
+        .parent_model
+        .unwrap_or_else(|| field_text(kwargs, "model").unwrap_or_default().to_owned());
+    payload.insert("model".to_owned(), Json::Text(model));
+    match has_compactor(&escalation, &armed, &names, payload, found_surface).await {
         Ok(()) => Ok(()),
         Err(RouterCompactionError::Compaction(error)) if error.kind == ErrorKind::Unavailable => {
             shared.lock().unwrap_or_else(PoisonError::into_inner).config = None;
@@ -189,10 +183,15 @@ async fn has_compactor<Port: CompactionPort>(
     escalation: &Escalation<'_, Port>,
     config: &ContextCompactionConfig,
     names: &[String],
-    payload: &JsonMap,
+    mut payload: JsonMap,
     surface: Surface,
 ) -> Result<(), RouterCompactionError<Port::Error>> {
-    let input = older(payload, surface, escalation.prefix, config.max_tokens)?;
+    if let Some(messages) = escalation.messages
+        && surface != Surface::Responses
+    {
+        payload.insert("messages".to_owned(), Json::List(messages.to_vec()));
+    }
+    let input = older(&payload, surface, escalation.prefix, config.max_tokens)?;
     let request: JsonMap = read(&input.request, "messages")?;
     select_compactor(escalation.port, config, names, &request, &input.request).await?;
     Ok(())
