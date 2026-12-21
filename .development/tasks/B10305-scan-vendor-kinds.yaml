@@ -86,6 +86,8 @@ scope:
     - crates/betterlite-guardrails/src/alice.rs
     - crates/betterlite-guardrails/src/alice/tests.rs
     - tools/oracle/src/helpers/guardrails/b3752.rs
+    - crates/betterlite-server/src/state/shared/offline.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L35-L101
