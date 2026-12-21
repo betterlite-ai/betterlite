@@ -1,5 +1,6 @@
 use super::error::BindingError;
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::headers::sdk_accept;
 use crate::prepared::body::{chat_request_fields, convert};
 use crate::prepared::deployment::Deployment;
 use betterlite_config::sections::compatible_provider_settings::Settings;
@@ -106,6 +107,7 @@ pub(super) fn headers(
     }
     if provider == ProviderId::FeatherlessAi {
         let mut validated = featherless::validate_environment(deployment.api_key.as_ref(), None)?;
+        sdk_accept(&mut validated, deployment);
         validated.extend(headers);
         return sensitive_headers(&validated);
     }
@@ -119,6 +121,17 @@ pub(super) fn headers(
     headers
         .entry(String::from("content-type"))
         .or_insert_with(|| String::from("application/json"));
+    if !matches!(
+        provider,
+        ProviderId::Cometapi
+            | ProviderId::Compactifai
+            | ProviderId::Datarobot
+            | ProviderId::Deepseek
+            | ProviderId::GradientAi
+            | ProviderId::Heroku
+    ) {
+        sdk_accept(&mut headers, deployment);
+    }
     sensitive_headers(&headers)
 }
 
