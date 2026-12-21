@@ -95,6 +95,24 @@ fn reads_every_retention_and_cleanup_schedule_key() {
 }
 
 #[test]
+fn cleanup_schedule_values_load_unchanged() {
+    let source = "general_settings:
+  maximum_spend_logs_cleanup_cron: \"not a cron\"
+  maximum_spend_logs_retention_interval: soon
+";
+    let (raw, ignored) = <Raw as Section>::parse(source).unwrap();
+    assert!(ignored.is_empty());
+    assert_eq!(
+        raw.general_settings._cleanup_cron,
+        JsonValue::String("not a cron".to_owned())
+    );
+    assert_eq!(
+        raw.general_settings._retention_interval,
+        JsonValue::String("soon".to_owned())
+    );
+}
+
+#[test]
 fn retention_keys_reach_the_loaded_policy() {
     let loaded = load(
         "general_settings:\n  maximum_spend_logs_retention_period: 30d\n",
