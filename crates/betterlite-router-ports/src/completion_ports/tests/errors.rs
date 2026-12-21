@@ -12,6 +12,7 @@ use betterlite_router::chat_stream_fallback::ports::{FallbackStream as _, Primar
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::request_scheduler::error::SchedulerError;
+use betterlite_router::request_scheduler::flow::FlowItem;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
@@ -25,6 +26,7 @@ use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, DeploymentSlot, FallbackRun, RouterError, RouterStream,
     StreamTakeover,
 };
+use futures_util::FutureExt as _;
 use rstest::rstest;
 
 use super::NO_ROUTER;
@@ -206,6 +208,38 @@ async fn scheduled(answer: AsyncAnswer, priority: i64) -> Result<AsyncAnswer, Ro
     adapter
         .schedule(chat_request("chat"), priority, attempt)
         .await
+}
+
+#[rstest]
+#[case::available("chat", true)]
+#[case::no_deployments("missing", false)]
+#[tokio::test]
+async fn queue_bypass_requires_capacity(#[case] model: &str, #[case] ready: bool) {
+    let queue = Arc::new(scheduler());
+    let head = FlowItem {
+        priority: 0,
+        request_id: String::from("first"),
+        model: model.to_owned(),
+    };
+    queue.add_request(&head).await.unwrap();
+    let adapter = SchedulerAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::new(SchedulerConfig {
+            scheduler: Some(Arc::clone(&queue)),
+            timeouts: router_timeouts(),
+        }),
+    };
+    let body = AsyncAnswer::Response(Box::new(text("served")));
+    let attempt = Arc::new(Answers(Mutex::new(Some(body))));
+    let result = adapter
+        .schedule(chat_request(model), 1, attempt)
+        .now_or_never();
+    if ready {
+        result.unwrap().unwrap();
+    } else {
+        assert!(result.is_none());
+    }
+    assert!(queue.peek(&head.request_id, model).await.unwrap().value);
 }
 
 fn object(entries: &[(&str, Json)]) -> JsonObject {

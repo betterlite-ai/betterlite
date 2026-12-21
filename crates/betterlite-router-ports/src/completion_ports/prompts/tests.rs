@@ -117,6 +117,35 @@ async fn factory_reaches_prompt_calls(
 }
 
 #[tokio::test]
+async fn prompt_call_keeps_deployment() {
+    let target = Arc::new(Target::default());
+    let router = completion(
+        named_like_a_model(),
+        Arc::clone(&target),
+        Arc::new(Walks::default()),
+        Arc::new(Renamed("openai/direct")),
+    );
+    let mut request = chat_request("chat");
+    request.insert(String::from("prompt_id"), text("greeting"));
+    let calls = PromptCalls(&router);
+    router.parts.prompts.factory(calls, request).await.unwrap();
+    let sent = lock(&target.seen).clone();
+    let [call] = sent.as_slice() else {
+        panic!("the compiled prompt should reach the direct target once");
+    };
+    let Some(Json::Object(info)) = call.get("model_info") else {
+        panic!("the compiled request must carry the selected deployment's model info");
+    };
+    assert_eq!(info.get("id"), Some(&text("dep-a")));
+    let Some(Json::Object(metadata)) = call.get("metadata") else {
+        panic!("the selected deployment must be recorded before compilation");
+    };
+    assert_eq!(metadata.get("deployment"), Some(&text("openai/gpt-4o")));
+    assert_eq!(metadata.get("deployment_model_name"), Some(&text("chat")));
+    assert_eq!(call.get("model"), Some(&text("openai/direct")));
+}
+
+#[tokio::test]
 async fn plain_groups_are_unmanaged() {
     let router = unmanaged(two_deployments());
     assert!(!router.parts.prompts.is_prompt_management_model("chat"));
