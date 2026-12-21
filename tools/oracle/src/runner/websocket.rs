@@ -134,13 +134,13 @@ async fn tls_front(
     provider: SocketAddr,
     tasks: &mut JoinSet<()>,
 ) -> Result<SocketAddr, DriverError> {
-    let identity = generate_simple_self_signed(vec![String::from("127.0.0.1")])
-        .map_err(|error| DriverError::Transport(error.to_string()))?;
+    let identity =
+        generate_simple_self_signed(vec![String::from("127.0.0.1")]).map_err(io::Error::other)?;
     let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
     let config = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![identity.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
-        .map_err(|error| DriverError::Transport(error.to_string()))?;
+        .map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let address = listener.local_addr()?;
     tasks.spawn(accept_tls(
