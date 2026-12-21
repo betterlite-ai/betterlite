@@ -16,7 +16,11 @@ async fn caches_a_cooled_deployment_is_named_by_the_reads() {
     let loaded = config();
     let fixture_router = router(&loaded);
     let built = caches(&loaded);
-    assert!(cool_rate_limited(&built, &fixture_router).await);
+    assert!(
+        cool_rate_limited(&built, &fixture_router)
+            .await
+            .expect("the cooldown call completes")
+    );
     let reads = CooldownReads {
         service: Arc::clone(&built.cooldowns),
     };
@@ -34,7 +38,11 @@ async fn caches_the_service_counts_the_minute_failure_in_the_returned_counters()
     let loaded = config();
     let fixture_router = router(&loaded);
     let built = caches(&loaded);
-    assert!(cool_rate_limited(&built, &fixture_router).await);
+    assert!(
+        cool_rate_limited(&built, &fixture_router)
+            .await
+            .expect("the cooldown call completes")
+    );
     assert_eq!(built.counters.failures_for_minute("dep-1"), 1);
 }
 
@@ -57,7 +65,11 @@ async fn caches_without_a_remote_keeps_the_cooldown_in_memory() {
     let loaded = config();
     let fixture_router = router(&loaded);
     let built = caches(&loaded);
-    assert!(cool_rate_limited(&built, &fixture_router).await);
+    assert!(
+        cool_rate_limited(&built, &fixture_router)
+            .await
+            .expect("the cooldown call completes")
+    );
     let reads = CooldownReads {
         service: Arc::clone(&built.cooldowns),
     };

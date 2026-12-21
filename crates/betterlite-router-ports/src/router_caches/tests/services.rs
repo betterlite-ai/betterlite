@@ -27,7 +27,11 @@ async fn services_the_cache_reads_name_the_cooled_deployment() {
     let loaded = config();
     let fixture_router = router(&loaded);
     let built = caches(&loaded);
-    assert!(cool_rate_limited(&built, &fixture_router).await);
+    assert!(
+        cool_rate_limited(&built, &fixture_router)
+            .await
+            .expect("the cooldown call completes")
+    );
     let scheduler = request_scheduler(&loaded, None, clock()).expect("the scheduler builds");
     let services = CacheServices {
         cooldowns: CooldownReads {
