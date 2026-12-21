@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::team_request_contracts::TeamContractError;
 use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
 use serde::Serialize;
@@ -11,11 +12,6 @@ const DICTIONARY_MESSAGE: &str =
 const FIELD_REQUIRED: &str = "Field required";
 const JSON_INVALID: &str = "JSON decode error";
 const STRING_MESSAGE: &str = "Input should be a valid string";
-
-#[derive(Serialize)]
-struct ValidationBody<T> {
-    detail: Vec<T>,
-}
 
 // FastAPI's request-validation issue: the oracle ignores only the input and url members.
 #[derive(Serialize)]
@@ -50,7 +46,7 @@ fn issue(
     msg: &'static str,
     input: JsonData,
 ) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ValidationIssue {
             kind,
             loc,
@@ -64,7 +60,7 @@ fn issue(
 // The body was not JSON at all; FastAPI answers its json_invalid issue before any model runs.
 #[cfg_attr(test, mutants::skip)]
 fn invalid_json() -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![JsonIssue {
             kind: "json_invalid",
             loc: ["body"],
@@ -77,7 +73,7 @@ fn invalid_json() -> Response {
 // The contract rejected a body whose team_id decoded; the field issue FastAPI would name is not known here.
 #[cfg_attr(test, mutants::skip)]
 fn contract_error(error: &TeamContractError) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ContractIssue {
             kind: "value_error",
             loc: ["body"],

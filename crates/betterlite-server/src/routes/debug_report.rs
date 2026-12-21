@@ -8,9 +8,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_core::api::managed_resource_store::is_proxy_admin;
+use betterlite_error::envelope::DetailBody;
 use betterlite_reporting::bug_report::environment::Host;
 use betterlite_reporting::safe_proxy_config::build_proxy_environment_report;
-use serde::Serialize;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::auth::auth_identity::AuthContext;
@@ -23,11 +23,6 @@ const ADMIN_ONLY_DETAIL: &str = "Only proxy admins can read /debug/report";
 #[derive(Clone)]
 struct ReportState {
     notices: Arc<BugReportNotices>,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: &'static str,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {

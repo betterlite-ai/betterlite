@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::request_body_safety::SafetyError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
@@ -105,16 +106,6 @@ pub fn model_call_rejection(error: &ModelWriteError, role: Option<&str>) -> Conn
 }
 
 #[derive(Serialize)]
-struct TextDetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct ErrorDetailBody {
-    detail: ErrorField,
-}
-
-#[derive(Serialize)]
 struct ErrorField {
     error: String,
 }
@@ -123,7 +114,7 @@ impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         match self.detail {
             RejectionDetail::Message(message) => {
-                (self.status, Json(TextDetailBody { detail: message })).into_response()
+                (self.status, Json(DetailBody { detail: message })).into_response()
             }
             RejectionDetail::Error(message) => error_detail(self.status, message),
         }
@@ -157,7 +148,7 @@ impl IntoResponse for ConnectionError {
 fn error_detail(status: StatusCode, message: String) -> Response {
     (
         status,
-        Json(ErrorDetailBody {
+        Json(DetailBody {
             detail: ErrorField { error: message },
         }),
     )

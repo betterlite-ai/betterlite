@@ -2,29 +2,12 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
-
-// FastAPI's HTTPException(detail=<string>)
-#[derive(Serialize)]
-struct TextDetail {
-    detail: String,
-}
-
-// FastAPI's HTTPException(detail={"error": <string>})
-#[derive(Serialize)]
-struct ObjectDetail {
-    detail: ErrorDetail,
-}
 
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-// FastAPI's request-validation handler sends one issue per failed field, with the body prefix.
-#[derive(Serialize)]
-struct IssuesDetail {
-    detail: Vec<ValidationIssue>,
 }
 
 #[derive(Serialize)]
@@ -55,13 +38,13 @@ pub(crate) fn detail(status_code: Option<u16>, object: bool, message: String) ->
     if object {
         return (
             status,
-            Json(ObjectDetail {
+            Json(DetailBody {
                 detail: ErrorDetail { error: message },
             }),
         )
             .into_response();
     }
-    (status, Json(TextDetail { detail: message })).into_response()
+    (status, Json(DetailBody { detail: message })).into_response()
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -87,7 +70,7 @@ pub(crate) fn validation(message: &str) -> Response {
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(IssuesDetail {
+        Json(DetailBody {
             detail: vec![issue],
         }),
     )
