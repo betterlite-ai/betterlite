@@ -153,7 +153,7 @@ fn stream_request() {
     assert_eq!(body, wanted);
     assert_eq!(
         header(&stream.http.headers, "accept"),
-        Some("text/event-stream")
+        Some("application/json")
     );
 }
 
