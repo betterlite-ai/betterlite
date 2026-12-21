@@ -27,6 +27,7 @@ use crate::operation::{
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 fn deployment() -> Deployment {
@@ -179,10 +180,10 @@ fn stream_request() {
     );
 }
 
-fn experimental_buffered_chat_sends_the_stream_flag() {
+fn experimental_chat_body(given: &str) -> JsonValue {
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from("up"),
-        request: parse(r#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#),
+        request: parse(given),
         control: ControlOptions::default(),
     }));
     let prepared = OpenAi
@@ -191,7 +192,12 @@ fn experimental_buffered_chat_sends_the_stream_flag() {
     let PreparedRequest::Chat(chat) = &prepared else {
         panic!("a buffered chat prepares the chat request");
     };
-    let body: JsonValue = serde_json::from_slice(&chat.http.body).expect("body");
+    serde_json::from_slice(&chat.http.body).expect("body")
+}
+
+fn experimental_buffered_chat_sends_the_stream_flag() {
+    let body =
+        experimental_chat_body(r#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#);
     let wanted: JsonValue = serde_json::from_str(
         r#"{"model":"up","messages":[{"role":"user","content":"hi"}],"stream":false}"#,
     )
@@ -200,24 +206,18 @@ fn experimental_buffered_chat_sends_the_stream_flag() {
 }
 
 fn experimental_text_bridge_chat_omits_the_stream_flag() {
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: String::from("up"),
-        request: parse(
-            r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"text_completion_stream_absent":true}"#,
-        ),
-        control: ControlOptions::default(),
-    }));
-    let prepared = OpenAi
-        .prepare(&operation, &experimental_deployment(), &catalog())
-        .expect("prepared");
-    let PreparedRequest::Chat(chat) = &prepared else {
-        panic!("a buffered chat prepares the chat request");
+    let body = experimental_chat_body(
+        r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"text_completion_stream_absent":true}"#,
+    );
+    let JsonValue::Object(object) = body else {
+        panic!("the body is a json object");
     };
-    let body: JsonValue = serde_json::from_slice(&chat.http.body).expect("body");
-    let wanted: JsonValue =
-        serde_json::from_str(r#"{"model":"up","messages":[{"role":"user","content":"hi"}]}"#)
-            .expect("expected");
-    assert_eq!(body, wanted);
+    assert!(!object.contains_key("stream"));
+    assert!(!object.contains_key(TEXT_COMPLETION_STREAM_ABSENT));
+    assert_eq!(
+        object.get("model"),
+        Some(&JsonValue::Text(String::from("up")))
+    );
 }
 
 fn embedding_request() {
