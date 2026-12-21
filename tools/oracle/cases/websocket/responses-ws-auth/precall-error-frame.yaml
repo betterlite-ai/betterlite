@@ -8,6 +8,7 @@ expected_http_status: 101
 negotiated_subprotocol: null
 config: |
   general_settings:
+    master_key: sk-fixed
     disable_model_info_refresh: true
   model_list:
     - model_name: gpt-4o
