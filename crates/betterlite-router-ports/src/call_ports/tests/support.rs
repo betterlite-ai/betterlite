@@ -201,26 +201,7 @@ pub(super) fn first_deployment(router: &ProxyRouter) -> Deployment {
 }
 
 pub(super) fn fallbacks_config() -> Arc<FallbacksConfig> {
-    Arc::new(FallbacksConfig {
-        policies: RetryPolicies::default(),
-        num_retries: 1,
-        backoff: BackoffSettings {
-            initial_retry_delay: 0.0_f64,
-            max_retry_delay: 0.0_f64,
-            jitter: 0.0_f64,
-            min_timeout: 0.0_f64,
-        },
-        timeouts: RouterTimeouts {
-            timeout: TimeoutSeconds(600.0_f64),
-            stream_timeout: None,
-            request_timeout: None,
-            default_stream_timeout: None,
-        },
-        max_fallbacks: 5,
-        access: None,
-        budget: None,
-        services: Arc::new(Services),
-    })
+    fallbacks_with_retries(1)
 }
 
 pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {
