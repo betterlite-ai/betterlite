@@ -56,4 +56,17 @@ probes:
           - model: gpt
             messages: [{role: user, content: "hi"}]
             allowed_model_region: eu
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      static_eligibility:
+        environment: production
+        enable_pre_call_checks: true
+        models:
+          - {model_name: gpt, model: "openai/gpt-4o", id: over, region_name: us, max_input_tokens: 4}
+          - {model_name: gpt, model: "openai/gpt-4o", id: apac, region_name: apac}
+        lookups:
+          - model: gpt
+            messages: [{role: user, content: "hello world"}]
+            allowed_model_region: eu
 compare: {ignore: []}
