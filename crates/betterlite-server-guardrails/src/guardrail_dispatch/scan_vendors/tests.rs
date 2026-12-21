@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -8,9 +9,12 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Uri};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mode, ModeTarget};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::hook_registry::wire;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use secrecy::SecretString;
@@ -20,6 +24,24 @@ use tokio::task::JoinSet;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::tests::{caller, install, ports, runtime};
+
+struct EchoApply;
+
+impl super::ApplyVendor for EchoApply {
+    const CLASS: &'static str = "EchoApply";
+
+    fn apply<'call>(
+        &'call self,
+        inputs: GuardrailApiInputs,
+        data: &'call mut Object,
+        _input_type: GuardrailInputType,
+    ) -> super::HookFuture<'call, GuardrailApiInputs> {
+        Box::pin(async move {
+            data.insert("called".to_owned(), GuardrailValue::Boolean(true));
+            Ok(inputs)
+        })
+    }
+}
 
 const fn hook_expectations(
     apply: bool,
@@ -268,4 +290,130 @@ fn scan_port_helpers_distinguish_absent_null_and_invalid_values() {
         .0
         .insert("api_key".to_owned(), GuardrailValue::Boolean(true));
     assert!(super::extra_text(&extra, "api_key").is_err());
+}
+
+#[test]
+fn scan_shared_helpers_preserve_values_and_tagged_modes() {
+    use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
+
+    assert_eq!(super::duration_from_seconds(None, "timeout").unwrap(), None);
+    assert_eq!(
+        super::duration_from_seconds(Some(2.5_f64), "timeout").unwrap(),
+        Some(std::time::Duration::from_millis(2500))
+    );
+    assert!(super::duration_from_seconds(Some(-1.0_f64), "timeout").is_err());
+
+    let mut extra = OpaqueParams::default();
+    assert_eq!(super::extra_value(&extra, "api_key"), None);
+    extra.0.insert(
+        "api_key".to_owned(),
+        GuardrailValue::Text("secret".to_owned()),
+    );
+    assert_eq!(
+        super::extra_value(&extra, "api_key"),
+        Some(GuardrailValue::Text("secret".to_owned()))
+    );
+    let data: Object = serde_json::from_str(r#"{"call":"call-id","wrong":true}"#).unwrap();
+    assert_eq!(
+        super::object_text(&data, "call").as_deref(),
+        Some("call-id")
+    );
+    assert_eq!(super::object_text(&data, "wrong"), None);
+    let restored_data: Object = super::convert(&data).unwrap();
+    assert_eq!(restored_data, data);
+
+    assert_eq!(
+        super::mode_names(&LitellmParamsMode::One("pre_call".to_owned())),
+        ["pre_call"]
+    );
+    assert_eq!(
+        super::mode_names(&LitellmParamsMode::Many(vec![
+            "pre_call".to_owned(),
+            "post_call".to_owned(),
+        ])),
+        ["pre_call", "post_call"]
+    );
+
+    let mode = LitellmParamsMode::Tagged(Mode {
+        tags: BTreeMap::from([
+            ("a".to_owned(), ModeTarget::One("pre_call".to_owned())),
+            (
+                "b".to_owned(),
+                ModeTarget::Many(vec!["post_call".to_owned(), "during_call".to_owned()]),
+            ),
+        ]),
+        default: Some(ModeTarget::One("fallback".to_owned())),
+    });
+    assert_eq!(
+        super::mode_names(&mode),
+        ["pre_call", "post_call", "during_call", "fallback"]
+    );
+
+    let original = betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs {
+        texts: None,
+        structured_messages: None,
+        ..Default::default()
+    };
+    let restored = super::restore_inputs(
+        betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs {
+            texts: Some(Vec::new()),
+            structured_messages: Some(Vec::new()),
+            ..Default::default()
+        },
+        original.texts.is_some(),
+        original.structured_messages.is_some(),
+    );
+    assert_eq!(restored.texts, None);
+    assert_eq!(restored.structured_messages, None);
+    let restored = super::restore_inputs(
+        betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs {
+            texts: Some(Vec::new()),
+            structured_messages: Some(Vec::new()),
+            ..Default::default()
+        },
+        true,
+        true,
+    );
+    assert_eq!(restored.texts, Some(Vec::new()));
+    assert_eq!(restored.structured_messages, Some(Vec::new()));
+}
+
+#[test]
+fn scan_vendor_errors_keep_startup_classification() {
+    let invalid = ScanVendorError::InvalidParam {
+        field: "model",
+        detail: "unknown".to_owned(),
+    };
+    let missing_ovalix = ScanVendorError::Ovalix(
+        betterlite_guardrails::ovalix::environment::OvalixConfigError {
+            missing: Vec::new(),
+        },
+    );
+    assert!(invalid.skips_startup());
+    assert!(!missing_ovalix.skips_startup());
+    assert!(ClassBuildError::ScanVendor(invalid).skips_startup());
+    assert!(!ClassBuildError::ScanVendor(missing_ovalix).skips_startup());
+}
+
+#[tokio::test]
+async fn scan_vendor_apply_wrapper_forwards_and_uses_apply_only_overrides() {
+    let hook = super::VendorApply(EchoApply);
+    assert_eq!(hook.class_name(), "EchoApply");
+    let overrides = hook.overrides();
+    assert!(overrides.apply_guardrail);
+    assert!(!overrides.request.pre_call);
+    assert!(!overrides.post_call.success);
+    assert!(!overrides.streaming.chunk);
+
+    let inputs = GuardrailApiInputs {
+        texts: Some(vec!["preserve me".to_owned()]),
+        ..Default::default()
+    };
+    let mut data = Object::default();
+    let returned = hook
+        .apply_guardrail(inputs.clone(), &mut data, GuardrailInputType::Request, None)
+        .await
+        .unwrap();
+    assert_eq!(returned, inputs);
+    assert_eq!(data.get("called"), Some(&GuardrailValue::Boolean(true)));
 }
