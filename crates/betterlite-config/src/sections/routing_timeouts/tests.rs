@@ -2,11 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::env_integer::timeout::RequestTimeout;
 use crate::loader::ConfigLoader;
-use crate::sections::routing_timeouts::{DeploymentTimeouts, RouterTimeouts, Settings};
+use crate::sections::routing_timeouts::{
+    DeploymentTimeouts, RouterTimeouts, Settings, default_litellm_params,
+};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
     let lookup: BTreeMap<String, String> = variables
@@ -129,4 +133,76 @@ fn boolean_timeout_is_a_field_error() {
     let source = "router_settings:\n  timeout: true";
     let error = settings(source, &[]).unwrap_err();
     assert!(error.contains("router_settings.timeout"));
+}
+
+#[test]
+fn default_litellm_params_keeps_every_key() {
+    let source = "router_settings:\n  default_litellm_params:\n    timeout: 5\n    temperature: 0.7\n    nested:\n      retries: 2\n      tags: [a, b]\n";
+    let no_env = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: no_env.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let params = default_litellm_params(&config, &no_env);
+    assert_eq!(params.len(), 3);
+    assert!(
+        matches!(params.get("timeout"), Some(Json::Number(number)) if number.as_f64() == Some(5.0_f64))
+    );
+    assert!(
+        matches!(params.get("temperature"), Some(Json::Number(number)) if number.as_f64() == Some(0.7_f64))
+    );
+    assert_eq!(
+        params.get("nested"),
+        Some(&Json::Object(IndexMap::from([
+            (
+                String::from("retries"),
+                Json::Number(serde_json::Number::from(2)),
+            ),
+            (
+                String::from("tags"),
+                Json::List(vec![
+                    Json::Text(String::from("a")),
+                    Json::Text(String::from("b"))
+                ]),
+            ),
+        ])))
+    );
+    let absent = ConfigLoader {
+        lookup: no_env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    assert!(default_litellm_params(&absent, &no_env).is_empty());
+}
+
+#[test]
+fn default_litellm_params_resolves_environment_references() {
+    let source = "router_settings:\n  default_litellm_params:\n    api_key: os.environ/API_KEY\n    missing: os.environ/UNSET\n    empty: os.environ/EMPTY\n    items: [os.environ/RAW, {note: os.environ/API_KEY}]\n";
+    let variables = BTreeMap::from([
+        (String::from("API_KEY"), String::from("secret")),
+        (String::from("EMPTY"), String::from("  ")),
+    ]);
+    let config = ConfigLoader {
+        lookup: variables.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let params = default_litellm_params(&config, &variables);
+    assert_eq!(
+        params.get("api_key"),
+        Some(&Json::Text(String::from("secret")))
+    );
+    assert_eq!(params.get("missing"), Some(&Json::Null));
+    assert_eq!(params.get("empty"), Some(&Json::Null));
+    assert_eq!(
+        params.get("items"),
+        Some(&Json::List(vec![
+            Json::Text(String::from("os.environ/RAW")),
+            Json::Object(IndexMap::from([(
+                String::from("note"),
+                Json::Text(String::from("secret")),
+            )])),
+        ]))
+    );
 }

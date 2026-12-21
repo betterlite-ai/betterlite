@@ -6,18 +6,22 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::loader::ConfigLoader;
-use crate::sections::fallback_plans::Settings;
 use crate::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use crate::sections::fallback_plans::{Settings, expose_router_debug_in_errors};
+use crate::types::Config;
 
-fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
+fn load(source: &str, variables: &[(&str, &str)]) -> Result<Config, String> {
     let lookup: BTreeMap<String, String> = variables
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     ConfigLoader { lookup }
         .load(source)
-        .map(|config| config.sections.fallback_plans)
         .map_err(|error| error.to_string())
+}
+
+fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
+    load(source, variables).map(|config| config.sections.fallback_plans)
 }
 
 fn group(name: &str, targets: &[&str]) -> FallbackChainEntry {
@@ -28,6 +32,11 @@ fn group(name: &str, targets: &[&str]) -> FallbackChainEntry {
             .map(|target| FallbackTarget::Model((*target).to_owned()))
             .collect(),
     )]))
+}
+
+fn debug_flag(value: &str) -> Result<Config, String> {
+    let source = format!("router_settings:\n  expose_router_debug_in_errors: {value}\n");
+    load(&source, &[])
 }
 
 #[test]
@@ -187,4 +196,32 @@ fn max_fallbacks_rejects_an_environment_value_that_is_not_a_number() {
 fn litellm_settings_max_fallbacks_are_used_when_the_router_names_none() {
     let loaded = settings("litellm_settings:\n  max_fallbacks: 2\n", &[]).unwrap();
     assert_eq!(loaded.max_fallbacks, 2);
+}
+
+#[test]
+fn expose_router_debug_in_errors_loads() {
+    let no_env: BTreeMap<String, String> = BTreeMap::new();
+    let absent = load("{}", &[]).unwrap();
+    assert!(!expose_router_debug_in_errors(&absent, &no_env));
+    let enabled = debug_flag("true").unwrap();
+    assert!(expose_router_debug_in_errors(&enabled, &no_env));
+    let disabled = debug_flag("false").unwrap();
+    assert!(!expose_router_debug_in_errors(&disabled, &no_env));
+    let environment = BTreeMap::from([(String::from("DEBUG_ERRORS"), String::from("true"))]);
+    let from_env = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("router_settings:\n  expose_router_debug_in_errors: os.environ/DEBUG_ERRORS\n")
+    .unwrap();
+    assert!(expose_router_debug_in_errors(&from_env, &environment));
+    let text = debug_flag("maybe").unwrap_err();
+    assert!(
+        text.contains("router_settings.expose_router_debug_in_errors"),
+        "{text}"
+    );
+    let number = debug_flag("3").unwrap_err();
+    assert!(
+        number.contains("router_settings.expose_router_debug_in_errors"),
+        "{number}"
+    );
 }
