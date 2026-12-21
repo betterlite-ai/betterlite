@@ -11,6 +11,8 @@ mod scrub;
 mod support;
 mod tracebacks;
 
+use std::iter::once;
+
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 
@@ -23,7 +25,7 @@ const WALK_CONFIG: &str = "direct_string_in_list: [os.environ/UNTOUCHED, plain]\
 fn nested_value(levels: usize, leaf: &str) -> JsonValue {
     let mut value = JsonValue::String(leaf.to_owned());
     for _ in 0..levels {
-        value = JsonValue::Object([("a".to_owned(), value)].into_iter().collect());
+        value = JsonValue::Object(once(("a".to_owned(), value)).collect());
     }
     value
 }
