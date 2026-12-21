@@ -364,6 +364,32 @@ async fn postgres_overviews() {
 }
 
 #[tokio::test]
+async fn postgres_first_week() {
+    let (fixture, pool, app) = database(
+        r#"
+        INSERT INTO "LiteLLM_DailyGuardrailMetrics" (guardrail_id,date,requests_evaluated,blocked_count,updated_at)
+        VALUES ('tools','0000-12-25',1,1,now());
+        INSERT INTO "LiteLLM_PolicyTable" (policy_id,policy_name,updated_at) VALUES ('p','review',now());
+        INSERT INTO "LiteLLM_DailyPolicyMetrics" (policy_id,date,requests_evaluated,blocked_count,updated_at)
+        VALUES ('p','0000-12-25',1,1,now());
+        "#,
+    )
+    .await;
+    let window = "?start_date=0001-01-01&end_date=0001-01-01";
+    let guardrails = format!("/guardrails/usage/overview{window}");
+    let policies = format!("/policies/usage/overview{window}");
+    let detail = format!("/guardrails/usage/detail/fixed{window}");
+    let trend = r#""trend":"down""#;
+    assert!(get(&app, &guardrails, StatusCode::OK).await.contains(trend));
+    assert!(get(&app, &policies, StatusCode::OK).await.contains(trend));
+    let body = get(&app, &detail, StatusCode::OK).await;
+    assert!(body.contains(trend));
+    assert!(body.contains(r#""requestsEvaluated":0,"failRate":0.0"#));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn postgres_detail() {
     let (fixture, pool, app) = database(METRICS).await;
     let path = format!("/guardrails/usage/detail/fixed{WINDOW}");
@@ -456,6 +482,35 @@ async fn postgres_units_column_error() {
     fixture.close_async().await.unwrap();
 }
 
+#[tokio::test]
+async fn postgres_detail_errors() {
+    let (fixture, pool, app) = database(r#"DROP TABLE "LiteLLM_DailyGuardrailMetrics""#).await;
+    let path = format!("/guardrails/usage/detail/fixed{WINDOW}");
+    let failure = get(&app, &path, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_eq!(
+        failure,
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+    let sql = r#"
+        CREATE FUNCTION read_requests() RETURNS bigint AS $$
+        BEGIN
+            RAISE EXCEPTION 'connection failure' USING ERRCODE = '08006';
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE VIEW "LiteLLM_DailyGuardrailMetrics" AS
+        SELECT 'fixed'::text AS guardrail_id, '2026-03-08'::text AS date,
+               read_requests() AS requests_evaluated, 0::bigint AS passed_count,
+               0::bigint AS blocked_count, 0::bigint AS flagged_count;
+    "#;
+    pool.get().await.unwrap().batch_execute(sql).await.unwrap();
+    let outage = get(&app, &path, StatusCode::SERVICE_UNAVAILABLE).await;
+    assert!(outage.contains(r#""type":"no_db_connection","param":"None","code":"503""#));
+    pool.close();
+    let disconnected = get(&app, &path, StatusCode::SERVICE_UNAVAILABLE).await;
+    assert_eq!(disconnected, outage);
+    fixture.close_async().await.unwrap();
+}
+
 const INDEX: &str = r#"
 INSERT INTO "LiteLLM_SpendLogGuardrailIndex" VALUES
  ('first','tools','a','2026-03-08 23:59:59'), ('second','fixed','a','2026-03-08'),
@@ -531,9 +586,8 @@ async fn postgres_log_bounds() {
     let earliest = get(&app, &before, StatusCode::OK).await;
     assert!(earliest.contains(r#""id":"second""#));
     assert!(earliest.contains(r#""total":1"#));
-    let invalid = format!("{logs}&end_date=2026-03-08T");
-    let failure = get(&app, &invalid, StatusCode::INTERNAL_SERVER_ERROR).await;
-    assert!(failure.contains("end_date"));
+    let midnight = format!("{logs}&end_date=2026-03-08T");
+    assert_eq!(get(&app, &midnight, StatusCode::OK).await, earliest);
     pool.close();
     fixture.close_async().await.unwrap();
 }

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{MatchedPath, Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_faults::{DbError as DatabaseFault, ErrorType};
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::savings_evidence::billed_at::decode_billed_at;
 use betterlite_server_guardrails::guardrails::usage_projections::{
@@ -15,7 +17,7 @@ use betterlite_server_guardrails::guardrails::usage_projections::{
 };
 use betterlite_server_ops::tool_reports::logs::log_pagination;
 use chrono::{NaiveDateTime, ParseError};
-use http::{StatusCode, Uri};
+use http::{StatusCode, Uri, request::Parts};
 use tokio_postgres::Error as QueryError;
 
 use super::models::{UsageDetailResponse, UsageLogsResponse};
@@ -26,9 +28,11 @@ use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
 use crate::error_body::denial_response;
+use crate::error_handlers::request::ErrorRequest;
+use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
 
 type Params = BTreeMap<String, String>;
-type Reply<T, E = Response> = Result<Json<T>, E>;
+type Reply<T> = Result<Json<T>, Response>;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum UsageError {
@@ -38,13 +42,13 @@ pub(super) enum UsageError {
     Unknown,
     #[error(transparent)]
     Window(#[from] UsageWindowError),
-    #[error(transparent)]
+    #[error("{0}")]
     Database(#[from] DbError),
-    #[error(transparent)]
+    #[error("{0}")]
     Query(#[from] QueryError),
-    #[error(transparent)]
+    #[error("{0}")]
     Date(#[from] ParseError),
-    #[error(transparent)]
+    #[error("{0}")]
     Size(#[from] TryFromIntError),
     #[error("invalid ISO date for {0}")]
     LogDate(&'static str),
@@ -63,20 +67,56 @@ impl UsageError {
             | Self::Size(_) => None,
         }
     }
-}
 
-impl IntoResponse for UsageError {
-    fn into_response(self) -> Response {
-        let status = self
-            .http_status()
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (
-            status,
-            Json(DetailBody {
-                detail: self.to_string(),
+    fn response(self, state: &Dashboard, parts: &Parts) -> Response {
+        let detail = self.to_string();
+        if let Some(status) = self.http_status() {
+            return (status, Json(DetailBody { detail })).into_response();
+        }
+        let request = ErrorRequest {
+            method: &parts.method,
+            path: parts.uri.path(),
+            headers: &parts.headers,
+            span: None,
+            span_logger: None,
+            otel_v2: false,
+            notices: state.server.proxy_diagnostics.notices.as_ref(),
+            include_call_id_in_error_body: state
+                .server
+                .config
+                .sections
+                .error_body_call_id
+                .include_call_id_in_error_body,
+        };
+        let error = if let Self::Query(driver) = self {
+            Self::Database(backend(driver))
+        } else {
+            self
+        };
+        let outage = error.outage();
+        let failure = UnhandledFailure {
+            exception_type: "UsageError",
+            message: &detail,
+            cause: Some(match &outage {
+                Some(fault) => fault,
+                None => &error,
             }),
-        )
-            .into_response()
+        };
+        unhandled_error_response(request, &failure)
+    }
+
+    fn outage(&self) -> Option<DatabaseFault> {
+        let Self::Database(source) = self else {
+            return None;
+        };
+        is_native_transport_error(source).then(|| DatabaseFault {
+            error_type: ErrorType::Connect,
+            message: source.to_string(),
+            code: None,
+            meta_code: None,
+            traceback_modules: Vec::new(),
+            cause: None,
+        })
     }
 }
 
@@ -120,11 +160,14 @@ pub(super) async fn overview(
     State(state): State<Arc<Dashboard>>,
     path: MatchedPath,
     Query(params): Query<Params>,
+    parts: Parts,
 ) -> Reply<UsageOverviewResponse> {
     let Some(db) = state.database.as_ref() else {
         return Ok(Json(EMPTY_OVERVIEW.clone()));
     };
-    let window = state.window(&params).map_err(IntoResponse::into_response)?;
+    let window = state
+        .window(&params)
+        .map_err(|error| error.response(&state, &parts))?;
     let scope = if path.as_str() == POLICIES {
         Scope::Policies
     } else {
@@ -144,19 +187,31 @@ pub(super) async fn detail(
     State(state): State<Arc<Dashboard>>,
     Path(id): Path<String>,
     Query(params): Query<Params>,
-) -> Reply<UsageDetailResponse, UsageError> {
+    parts: Parts,
+) -> Reply<UsageDetailResponse> {
+    read_detail(&state, &id, &params)
+        .await
+        .map(Json)
+        .map_err(|error| error.response(&state, &parts))
+}
+
+async fn read_detail(
+    state: &Dashboard,
+    id: &str,
+    params: &Params,
+) -> Result<UsageDetailResponse, UsageError> {
     let db = state.database.as_ref().ok_or(UsageError::Unavailable)?;
-    let window = state.window(&params)?;
-    let record = state.lookup(db, &id).await?.ok_or(UsageError::Unknown)?;
+    let window = state.window(params)?;
+    let record = state.lookup(db, id).await?.ok_or(UsageError::Unknown)?;
     let ids: Vec<_> = record
         .guardrail_name
         .as_deref()
         .into_iter()
-        .chain([id.as_str()])
+        .chain([id])
         .filter(|key| !key.is_empty())
         .collect();
     let data = periods(db, Scope::Guardrails, &window, &ids).await?;
-    Ok(Json(data.detail(&record)))
+    Ok(data.detail(&record))
 }
 
 pub(super) async fn logs(
@@ -226,9 +281,6 @@ fn bound(
     let mut value = raw.trim().to_owned();
     if !value.contains('T') {
         value.push_str(suffix);
-    }
-    if value.ends_with('T') {
-        return Err(UsageError::LogDate(key));
     }
     let parsed = decode_billed_at(&value).ok_or(UsageError::LogDate(key))?;
     Ok(Some(parsed.naive_utc()))
