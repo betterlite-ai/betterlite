@@ -31,6 +31,7 @@ pub fn provider_info(
             supports_response_schema: None,
             supports_prompt_caching: None,
             supports_reasoning: None,
+            supports_adaptive_thinking: None,
             supports_web_search: Some(true),
             supports_pdf_input: None,
         },
@@ -44,6 +45,7 @@ pub fn provider_info(
                 supports_response_schema: None,
                 supports_prompt_caching: Some(info.supports_prompt_caching),
                 supports_reasoning: info.supports_reasoning,
+                supports_adaptive_thinking: None,
                 supports_web_search: None,
                 supports_pdf_input: info.supports_pdf_input,
             }

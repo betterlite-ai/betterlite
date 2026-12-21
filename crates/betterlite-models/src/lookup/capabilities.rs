@@ -23,6 +23,7 @@ pub struct CapabilityView {
     pub supports_response_schema: Option<bool>,
     pub supports_prompt_caching: Option<bool>,
     pub supports_reasoning: Option<bool>,
+    pub supports_adaptive_thinking: Option<bool>,
     pub supports_web_search: Option<bool>,
     pub supports_pdf_input: Option<bool>,
 }
@@ -37,6 +38,7 @@ impl CapabilityView {
             supports_response_schema: fields.tooling.supports_response_schema,
             supports_prompt_caching: fields.tooling.supports_prompt_caching,
             supports_reasoning: fields.reasoning.supports_reasoning,
+            supports_adaptive_thinking: fields.reasoning.supports_adaptive_thinking,
             supports_web_search: fields.tooling.supports_web_search,
             supports_pdf_input: fields.media.supports_pdf_input,
         }
@@ -58,6 +60,9 @@ impl CapabilityView {
                 .supports_prompt_caching
                 .or(fill.supports_prompt_caching),
             supports_reasoning: self.supports_reasoning.or(fill.supports_reasoning),
+            supports_adaptive_thinking: self
+                .supports_adaptive_thinking
+                .or(fill.supports_adaptive_thinking),
             supports_web_search: self.supports_web_search.or(fill.supports_web_search),
             supports_pdf_input: self.supports_pdf_input.or(fill.supports_pdf_input),
         }

@@ -15,7 +15,7 @@ use std::error::Error as StdError;
 
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
-use http::header::{AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::operation::OperationError;
@@ -372,6 +372,22 @@ fn content_type_values(headers: &HeaderMap) -> Vec<&str> {
         .iter()
         .map(|value| value.to_str().unwrap())
         .collect()
+}
+
+#[rstest]
+#[case::buffered(false, "application/json")]
+#[case::stream(true, "text/event-stream")]
+fn sdk_defaults_accept_json_on_a_buffered_call(#[case] stream: bool, #[case] expected: &str) {
+    let defaults = body_headers::sdk_headers_from_entries(None, &IndexMap::new(), stream).unwrap();
+    assert_eq!(defaults.get(ACCEPT).unwrap(), expected);
+    let entries = IndexMap::from([(String::from("Accept"), String::from("text/plain"))]);
+    let replaced = body_headers::sdk_headers_from_entries(None, &entries, stream).unwrap();
+    let values: Vec<_> = replaced
+        .get_all(ACCEPT)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, ["text/plain"]);
 }
 
 #[test]
