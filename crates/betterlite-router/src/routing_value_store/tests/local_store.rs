@@ -1,13 +1,10 @@
-#![cfg(test)]
-
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_router::routing_value_store::{
-    PinValue, RouteKey, RouteValue, RoutingValueStore, StoreRead,
-};
 
-use super::local_store;
+use crate::routing_value_store::{
+    PinValue, RouteKey, RouteValue, RoutingValueStore, StoreRead, local_store,
+};
 
 struct TestClock(Arc<Mutex<f64>>);
 
