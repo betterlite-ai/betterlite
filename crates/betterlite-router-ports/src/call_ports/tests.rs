@@ -147,6 +147,18 @@ fn refusal_reads_request_chains() {
 }
 
 #[test]
+fn refusal_wildcard_default() {
+    let adapter = RefusalChecksAdapter {
+        source: Arc::new(with_backup()),
+        config: Arc::new(RefusalConfig {
+            settings: fallback_settings(r#"[{"*":[]}]"#, &[]),
+        }),
+    };
+    let answer = json(REFUSAL);
+    assert!(adapter.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
+}
+
+#[test]
 fn endpoint_rewrites_model() {
     let adapter = EndpointModelsAdapter {
         source: Arc::new(two_deployments()),
