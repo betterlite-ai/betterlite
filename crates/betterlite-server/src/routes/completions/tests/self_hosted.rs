@@ -53,7 +53,7 @@ fn openai_state(base: &str) -> Arc<ServerState> {
 
 fn experimental_openai_state(base: &str) -> Arc<ServerState> {
     let source = format!(
-        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: '{base}', api_key: oracle-key}}\n"
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: oracle-key}}\n"
     );
     let lookup = BTreeMap::from([(
         String::from("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER"),
