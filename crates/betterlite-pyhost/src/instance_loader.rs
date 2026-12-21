@@ -14,7 +14,7 @@ use crate::remote_module::{ModuleFetcher, RemoteError, load_remote};
 
 const LOAD_DEADLINE: Duration = Duration::from_secs(60);
 
-pub(crate) mod local_file;
+pub mod local_file;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError<E: Error> {
@@ -30,6 +30,8 @@ pub enum LoadError<E: Error> {
         #[source]
         source: Box<RemoteError<E>>,
     },
+    #[error(transparent)]
+    External(#[from] Box<dyn Error + Send + Sync>),
 }
 
 #[derive(Debug, thiserror::Error)]
