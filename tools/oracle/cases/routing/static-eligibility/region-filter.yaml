@@ -1,0 +1,59 @@
+kind: probe
+name: region-filter
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      static_eligibility:
+        environment: production
+        enable_pre_call_checks: true
+        models:
+          - {model_name: gpt, model: "openai/gpt-4o", id: eu, region_name: eu}
+          - {model_name: gpt, model: "openai/gpt-4o", id: us, region_name: us}
+          - {model_name: gpt, model: "openai/gpt-4o", id: none}
+        lookups:
+          - model: gpt
+            messages: [{role: user, content: "hi"}]
+            allowed_model_region: eu
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      static_eligibility:
+        environment: production
+        enable_pre_call_checks: true
+        models:
+          - {model_name: gpt, model: "openai/gpt-4o", id: eu, region_name: eu}
+          - {model_name: gpt, model: "openai/gpt-4o", id: us, region_name: us}
+          - {model_name: gpt, model: "openai/gpt-4o", id: none}
+        lookups:
+          - model: gpt
+            messages: [{role: user, content: "hi"}]
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      static_eligibility:
+        environment: production
+        enable_pre_call_checks: true
+        models:
+          - {model_name: gpt, model: "openai/gpt-4o", id: eu, region_name: eu}
+          - {model_name: gpt, model: "openai/gpt-4o", id: us, region_name: us}
+          - {model_name: gpt, model: "openai/gpt-4o", id: none}
+        lookups:
+          - model: gpt
+            messages: [{role: user, content: "hi"}]
+            allowed_model_region: apac
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      static_eligibility:
+        environment: production
+        enable_pre_call_checks: false
+        models:
+          - {model_name: gpt, model: "openai/gpt-4o", id: eu, region_name: eu}
+          - {model_name: gpt, model: "openai/gpt-4o", id: us, region_name: us}
+          - {model_name: gpt, model: "openai/gpt-4o", id: none}
+        lookups:
+          - model: gpt
+            messages: [{role: user, content: "hi"}]
+            allowed_model_region: eu
+compare: {ignore: []}
