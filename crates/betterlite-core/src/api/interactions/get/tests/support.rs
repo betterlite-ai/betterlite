@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -6,6 +7,9 @@ use std::time::Duration;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
+use betterlite_http::interactions::base::access::{
+    AccessFuture, InteractionAccess, ProviderAccess,
+};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{
     ErrorClasses, Logging, Params, PreparedRequest, RequestHeaders, ResponseHeaders,
@@ -135,6 +139,23 @@ impl ErrorClasses for Config {
             status: status_code,
             message: message.to_owned(),
         }
+    }
+}
+
+impl InteractionAccess for Config {
+    fn access<'call>(
+        &'call self,
+        _litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        let answer: Result<Option<ProviderAccess>, FixtureError> = Ok(None);
+        Box::pin(ready(answer))
+    }
+
+    fn access_blocking(
+        &self,
+        _litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        Ok(None)
     }
 }
 
