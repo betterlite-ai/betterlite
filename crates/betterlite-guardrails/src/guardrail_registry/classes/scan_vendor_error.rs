@@ -42,48 +42,46 @@ pub enum ScanVendorError {
         source: TryFromFloatSecsError,
     },
 }
-
 impl ScanVendorError {
     // LiteLLM skips a config guardrail only when its initializer raises ValueError or TypeError
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
         match self {
-            Self::Alice(AliceError::MissingSecrets) => false,
-            Self::Alice(_) => true,
-            Self::Onyx(
+            Self::Alice(error) => !matches!(error, AliceError::MissingSecrets),
+            Self::Onyx(error) => matches!(
+                error,
                 OnyxGuardrailError::MissingApiKey
-                | OnyxGuardrailError::TimeoutNotInteger(_, _)
-                | OnyxGuardrailError::TimeoutNegative(_, _)
-                | OnyxGuardrailError::UnrepresentableTimeout { .. },
-            ) => true,
-            Self::Onyx(_) => false,
-            Self::Moderation(ModerationError::MissingApiKey) => true,
-            Self::Moderation(_) => false,
-            Self::NomaV2(
+                    | OnyxGuardrailError::TimeoutNotInteger(_, _)
+                    | OnyxGuardrailError::TimeoutNegative(_, _)
+                    | OnyxGuardrailError::UnrepresentableTimeout { .. }
+            ),
+            Self::Moderation(error) => matches!(error, ModerationError::MissingApiKey),
+            Self::NomaV2(error) => matches!(
+                error,
                 NomaV2Error::MissingApiKey
-                | NomaV2Error::Param { .. }
-                | NomaV2Error::Environment(_)
-                | NomaV2Error::Timeout { .. }
-                | NomaV2Error::Base { .. },
-            ) => true,
-            Self::NomaV2(_) => false,
+                    | NomaV2Error::Param { .. }
+                    | NomaV2Error::Environment(_)
+                    | NomaV2Error::Timeout { .. }
+                    | NomaV2Error::Base { .. }
+            ),
             // OvalixGuardrailMissingSecrets is a plain Exception, outside the startup handler's ValueError catch
             Self::Ovalix(_) => false,
-            Self::Rubrik(RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }) => {
-                true
-            }
-            Self::Rubrik(_) | Self::RubrikClient(_) => false,
-            Self::PromptShield(
+            Self::Rubrik(error) => matches!(
+                error,
+                RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }
+            ),
+            Self::RubrikClient(_) => false,
+            Self::PromptShield(error) => matches!(
+                error,
                 PromptShieldError::UnsetSecret { .. }
-                | PromptShieldError::InvalidCostTier { .. }
-                | PromptShieldError::PaidTierWithoutPrice
-                | PromptShieldError::PriceNotANumber { .. }
-                | PromptShieldError::InvalidPrice { .. }
-                | PromptShieldError::ApiVersionNotAString { .. }
-                | PromptShieldError::InvalidTimeout { .. }
-                | PromptShieldError::Base(_),
-            ) => true,
-            Self::PromptShield(_) => false,
+                    | PromptShieldError::InvalidCostTier { .. }
+                    | PromptShieldError::PaidTierWithoutPrice
+                    | PromptShieldError::PriceNotANumber { .. }
+                    | PromptShieldError::InvalidPrice { .. }
+                    | PromptShieldError::ApiVersionNotAString { .. }
+                    | PromptShieldError::InvalidTimeout { .. }
+                    | PromptShieldError::Base(_)
+            ),
             Self::Agent365(Agent365Error::Guardrail(_) | Agent365Error::Timeout { .. }) => true,
             Self::InvalidParam { .. } | Self::InvalidTimeout { .. } => true,
         }

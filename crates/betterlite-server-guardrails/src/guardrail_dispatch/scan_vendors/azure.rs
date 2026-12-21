@@ -1,5 +1,9 @@
-use std::collections::BTreeMap;
-
+use super::super::live::LiveGuardrail;
+use super::super::ports::ClassPorts;
+use super::super::vendor_hook::{HookFuture, VendorHook};
+use super::{APPLY_AND_PRE_CALL, AZURE_TEXT_OVERRIDES, api_version_param, extra_value};
+use super::{invalid_param, timeout_param};
+use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
@@ -25,14 +29,7 @@ use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::hook_initializers::azure::{AzureArgs, AzureCommon};
 use indexmap::IndexMap;
-
-use super::super::live::LiveGuardrail;
-use super::super::ports::ClassPorts;
-use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::{APPLY_AND_PRE_CALL, AZURE_TEXT_OVERRIDES, api_version_param, extra_value};
-use super::{invalid_param, timeout_param};
-use crate::guardrails::callback_caps::traits::HookOverrides;
-
+use std::collections::BTreeMap;
 const OPTIONAL_KEYS: [&str; 6] = [
     "severity_threshold",
     "severity_threshold_by_category",
@@ -41,41 +38,96 @@ const OPTIONAL_KEYS: [&str; 6] = [
     "haltOnBlocklistHit",
     "outputType",
 ];
-
-struct PromptShieldHook {
-    guard: AzurePromptShieldGuardrail,
+enum AzureHook {
+    PromptShield(AzurePromptShieldGuardrail),
+    TextModeration(AzureTextModerationGuardrail),
 }
-
-impl VendorHook for PromptShieldHook {
+impl AzureHook {
+    async fn pre_call_data(
+        &self,
+        data: &Object,
+        call_type: &str,
+    ) -> Result<PreCallOutcome, GuardrailFailure> {
+        match self {
+            Self::PromptShield(guard) => {
+                let mut usage = BillingUsage::default();
+                match guard
+                    .async_pre_call_hook(data, call_type, &mut usage)
+                    .await
+                    .map_err(GuardrailFailure::from)?
+                {
+                    PreCallReturn::Data => Ok(PreCallOutcome::Data(data.clone())),
+                    PreCallReturn::None => Ok(PreCallOutcome::Unchanged),
+                }
+            }
+            Self::TextModeration(guard) => match guard
+                .async_pre_call_hook(data, call_type)
+                .await
+                .map_err(text_moderation_failure)?
+            {
+                Some(updated) => Ok(PreCallOutcome::Data(updated)),
+                None => Ok(PreCallOutcome::Unchanged),
+            },
+        }
+    }
+}
+impl VendorHook for AzureHook {
     fn class_name(&self) -> &'static str {
-        "AzureContentSafetyPromptShieldGuardrail"
+        match self {
+            Self::PromptShield(_) => "AzureContentSafetyPromptShieldGuardrail",
+            Self::TextModeration(_) => "AzureContentSafetyTextModerationGuardrail",
+        }
     }
-
     fn overrides(&self) -> HookOverrides {
-        APPLY_AND_PRE_CALL
+        match self {
+            Self::PromptShield(_) => APPLY_AND_PRE_CALL,
+            Self::TextModeration(_) => AZURE_TEXT_OVERRIDES,
+        }
     }
-
     fn pre_call<'call>(
         &'call self,
         _key: &'call UserAPIKeyAuth,
         data: &'call mut Object,
         call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
+        Box::pin(self.pre_call_data(data, call_type))
+    }
+    fn post_call_success<'call>(
+        &'call self,
+        _key: Option<&'call UserAPIKeyAuth>,
+        _data: &'call mut Object,
+        response: &'call mut GuardrailValue,
+    ) -> HookFuture<'call, Option<GuardrailValue>> {
         Box::pin(async move {
-            let snapshot = data.clone();
-            let mut usage = BillingUsage::default();
-            let outcome = self
-                .guard
-                .async_pre_call_hook(&snapshot, call_type, &mut usage)
+            let Self::TextModeration(guard) = self else {
+                return Ok(None);
+            };
+            let converted = serde_json::to_value(&*response)
+                .ok()
+                .and_then(|encoded| serde_json::from_value::<ModelResponse>(encoded).ok());
+            guard
+                .async_post_call_success_hook(converted.as_ref())
                 .await
-                .map_err(GuardrailFailure::from)?;
-            match outcome {
-                PreCallReturn::Data => Ok(PreCallOutcome::Data(data.clone())),
-                PreCallReturn::None => Ok(PreCallOutcome::Unchanged),
+                .map_err(text_moderation_failure)?;
+            Ok(None)
+        })
+    }
+    fn streaming_chunk<'call>(
+        &'call self,
+        _key: &'call UserAPIKeyAuth,
+        response: &'call str,
+    ) -> HookFuture<'call, Option<String>> {
+        Box::pin(async move {
+            match self {
+                Self::PromptShield(_) => Ok(None),
+                Self::TextModeration(guard) => guard
+                    .async_post_call_streaming_hook(response)
+                    .await
+                    .map(Some)
+                    .map_err(text_moderation_failure),
             }
         })
     }
-
     fn apply_guardrail<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
@@ -83,14 +135,16 @@ impl VendorHook for PromptShieldHook {
         input_type: GuardrailInputType,
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
-        Box::pin(self.guard.apply_guardrail(inputs, data, input_type, log))
+        match self {
+            Self::PromptShield(guard) => {
+                Box::pin(guard.apply_guardrail(inputs, data, input_type, log))
+            }
+            Self::TextModeration(guard) => {
+                Box::pin(guard.apply_guardrail(inputs, data, input_type, log))
+            }
+        }
     }
 }
-
-struct TextModerationHook {
-    guard: AzureTextModerationGuardrail,
-}
-
 fn text_moderation_failure(error: AzureTextModerationError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
     match error {
@@ -109,80 +163,6 @@ fn text_moderation_failure(error: AzureTextModerationError) -> GuardrailFailure 
         },
     }
 }
-
-impl VendorHook for TextModerationHook {
-    fn class_name(&self) -> &'static str {
-        "AzureContentSafetyTextModerationGuardrail"
-    }
-
-    fn overrides(&self) -> HookOverrides {
-        AZURE_TEXT_OVERRIDES
-    }
-
-    fn pre_call<'call>(
-        &'call self,
-        _key: &'call UserAPIKeyAuth,
-        data: &'call mut Object,
-        call_type: &'call str,
-    ) -> HookFuture<'call, PreCallOutcome> {
-        Box::pin(async move {
-            let snapshot = data.clone();
-            let outcome = self
-                .guard
-                .async_pre_call_hook(&snapshot, call_type)
-                .await
-                .map_err(text_moderation_failure)?;
-            match outcome {
-                Some(updated) => Ok(PreCallOutcome::Data(updated)),
-                None => Ok(PreCallOutcome::Unchanged),
-            }
-        })
-    }
-
-    fn post_call_success<'call>(
-        &'call self,
-        _key: Option<&'call UserAPIKeyAuth>,
-        _data: &'call mut Object,
-        response: &'call mut GuardrailValue,
-    ) -> HookFuture<'call, Option<GuardrailValue>> {
-        Box::pin(async move {
-            let converted = serde_json::to_value(&*response)
-                .ok()
-                .and_then(|encoded| serde_json::from_value::<ModelResponse>(encoded).ok());
-            self.guard
-                .async_post_call_success_hook(converted.as_ref())
-                .await
-                .map_err(text_moderation_failure)?;
-            Ok(None)
-        })
-    }
-
-    fn streaming_chunk<'call>(
-        &'call self,
-        _key: &'call UserAPIKeyAuth,
-        response: &'call str,
-    ) -> HookFuture<'call, Option<String>> {
-        Box::pin(async move {
-            let frame = self
-                .guard
-                .async_post_call_streaming_hook(response)
-                .await
-                .map_err(text_moderation_failure)?;
-            Ok(Some(frame))
-        })
-    }
-
-    fn apply_guardrail<'call>(
-        &'call self,
-        inputs: GuardrailApiInputs,
-        data: &'call mut Object,
-        input_type: GuardrailInputType,
-        log: Option<&'call mut GuardrailLogTarget>,
-    ) -> HookFuture<'call, GuardrailApiInputs> {
-        Box::pin(self.guard.apply_guardrail(inputs, data, input_type, log))
-    }
-}
-
 fn optional_params(extras: &OpaqueParams) -> Result<OptionalParams, ScanVendorError> {
     let mut map = BTreeMap::new();
     for key in OPTIONAL_KEYS {
@@ -195,12 +175,11 @@ fn optional_params(extras: &OpaqueParams) -> Result<OptionalParams, ScanVendorEr
     serde_json::from_value::<OptionalParams>(encoded)
         .map_err(|source| invalid_param("optional_params", source.to_string()))
 }
-
 fn prompt_shield(
     ports: &ClassPorts,
     common: &AzureCommon,
     base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+) -> Result<AzureHook, ClassBuildError> {
     let params = PromptShieldParams {
         api_key: common.api_key.clone(),
         api_base: common.api_base.clone(),
@@ -214,13 +193,9 @@ fn prompt_shield(
     };
     let guard =
         AzurePromptShieldGuardrail::new(params, &*ports.secrets).map_err(ScanVendorError::from)?;
-    Ok(LiveGuardrail::Vendor(Box::new(PromptShieldHook { guard })))
+    Ok(AzureHook::PromptShield(guard))
 }
-
-fn text_moderation(
-    ports: &ClassPorts,
-    common: &AzureCommon,
-) -> Result<LiveGuardrail, ClassBuildError> {
+fn text_moderation(ports: &ClassPorts, common: &AzureCommon) -> Result<AzureHook, ClassBuildError> {
     let params = AzureTextModerationParams {
         api_key: common.api_key.clone(),
         api_base: common.api_base.clone(),
@@ -229,18 +204,16 @@ fn text_moderation(
         optional_params: optional_params(&common.extras)?,
     };
     let guard = AzureTextModerationGuardrail::new(params, ports.client.client.clone());
-    Ok(LiveGuardrail::Vendor(Box::new(TextModerationHook {
-        guard,
-    })))
+    Ok(AzureHook::TextModeration(guard))
 }
-
 pub(super) fn build(
     ports: &ClassPorts,
     args: &AzureArgs,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    match args {
-        AzureArgs::PromptShield(common) => prompt_shield(ports, common, base),
-        AzureArgs::TextModerations(common) => text_moderation(ports, common),
-    }
+    let hook = match args {
+        AzureArgs::PromptShield(common) => prompt_shield(ports, common, base)?,
+        AzureArgs::TextModerations(common) => text_moderation(ports, common)?,
+    };
+    Ok(LiveGuardrail::Vendor(Box::new(hook)))
 }

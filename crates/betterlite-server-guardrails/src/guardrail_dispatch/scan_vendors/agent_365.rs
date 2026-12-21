@@ -63,7 +63,6 @@ impl VendorHook for Agent365Hook {
         })
     }
 }
-
 pub(super) fn build(
     ports: &ClassPorts,
     args: &Agent365Args,

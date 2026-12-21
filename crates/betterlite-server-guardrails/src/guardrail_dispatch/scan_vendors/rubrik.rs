@@ -7,13 +7,13 @@ use betterlite_guardrails::generic_guardrail_contracts::{
 };
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
-use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::third_party_init_b::rubrik::RubrikArgs;
 use betterlite_logging::rubrik::tool_calls::ToolCallSource;
-use betterlite_logging::rubrik_delivery::clock::{Clock, SystemClock};
+use betterlite_logging::rubrik_delivery::clock::SystemClock;
 use betterlite_logging::rubrik_delivery::config::{RubrikEventHook, RubrikInit, RubrikSettings};
 use betterlite_logging::rubrik_delivery::logger::RubrikLogger;
 use betterlite_logging::rubrik_delivery::transport::HttpTransport;
@@ -25,16 +25,12 @@ use betterlite_logging::rubrik_moderation::error::ModifyResponseException;
 use betterlite_logging::rubrik_moderation::inputs::{GuardrailInputs, ModerationInputType};
 use betterlite_models::decisions::Json;
 
-use super::super::apply_vendors::APPLY_ONLY;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::{duration_from_seconds, json_failure, mode_names};
-use crate::guardrails::callback_caps::traits::HookOverrides;
+use super::super::vendor_hook::HookFuture;
+use super::{ApplyVendor, VendorApply, convert, duration_from_seconds, mode_names};
 
-struct RubrikHook {
-    logger: RubrikLogger,
-}
+struct RubrikHook(RubrikLogger);
 
 fn rubrik_failure(exception: ModifyResponseException) -> GuardrailFailure {
     let ModifyResponseException {
@@ -43,13 +39,9 @@ fn rubrik_failure(exception: ModifyResponseException) -> GuardrailFailure {
         request_data,
         guardrail_name,
     } = exception;
-    let encoded = match serde_json::to_value(&request_data.fields) {
-        Ok(encoded) => encoded,
-        Err(error) => return GuardrailFailure::Other(error.to_string()),
-    };
-    let fields: BTreeMap<String, GuardrailValue> = match serde_json::from_value(encoded) {
+    let fields: BTreeMap<String, GuardrailValue> = match convert(&request_data.fields) {
         Ok(fields) => fields,
-        Err(error) => return GuardrailFailure::Other(error.to_string()),
+        Err(failure) => return failure,
     };
     GuardrailFailure::ModifyResponse(Box::new(ModifyResponseFailure {
         message,
@@ -60,148 +52,110 @@ fn rubrik_failure(exception: ModifyResponseException) -> GuardrailFailure {
         original_response: None,
     }))
 }
-
 fn moderation_type(input_type: GuardrailInputType) -> ModerationInputType {
     match input_type {
         GuardrailInputType::Request => ModerationInputType::Request,
         GuardrailInputType::Response => ModerationInputType::Response,
     }
 }
+fn rubrik_inputs(inputs: GuardrailApiInputs) -> Result<GuardrailInputs, GuardrailFailure> {
+    let sources: Vec<ToolCallSource> = inputs
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|call| convert(call).map(ToolCallSource::Raw))
+        .collect::<Result<_, _>>()?;
+    let structured_messages: Result<Vec<Json>, _> = inputs
+        .structured_messages
+        .iter()
+        .flatten()
+        .map(convert)
+        .collect();
+    let tools: Option<Json> = inputs.tools.as_ref().map(convert).transpose()?;
+    Ok(GuardrailInputs {
+        texts: inputs.texts.unwrap_or_default(),
+        tool_calls: sources,
+        structured_messages: structured_messages?,
+        model: inputs.model,
+        tools,
+    })
+}
+fn restored_inputs(
+    returned: GuardrailInputs,
+    original: &GuardrailApiInputs,
+) -> Result<GuardrailApiInputs, GuardrailFailure> {
+    let texts = if returned.texts.is_empty() && original.texts.is_none() {
+        None
+    } else {
+        Some(returned.texts)
+    };
+    let structured_messages: Option<Vec<GuardrailMessage>> =
+        if returned.structured_messages.is_empty() {
+            original.structured_messages.as_ref().map(|_| Vec::new())
+        } else {
+            let messages: Result<Vec<GuardrailMessage>, _> =
+                returned.structured_messages.iter().map(convert).collect();
+            Some(messages?)
+        };
+    let tools: Option<Vec<GuardrailToolParam>> =
+        returned.tools.as_ref().map(convert).transpose()?;
+    Ok(GuardrailApiInputs {
+        texts,
+        images: original.images.clone(),
+        tools,
+        tool_calls: original.tool_calls.clone(),
+        structured_messages,
+        model: returned.model,
+        stream_holdback_chars: original.stream_holdback_chars.clone(),
+    })
+}
+impl ApplyVendor for RubrikHook {
+    const CLASS: &'static str = "RubrikLogger";
 
-impl RubrikHook {
-    async fn apply<'call>(
+    fn apply<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
         data: &'call mut Object,
         input_type: GuardrailInputType,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        let had_texts = inputs.texts.is_some();
-        let had_messages = inputs.structured_messages.is_some();
-        let original_images = inputs.images.clone();
-        let original_tool_calls = inputs.tool_calls.clone();
-        let original_stream = inputs.stream_holdback_chars.clone();
-        let mut sources: Vec<ToolCallSource> = Vec::new();
-        if let Some(calls) = &inputs.tool_calls {
-            for call in calls {
-                let encoded = serde_json::to_value(call).map_err(json_failure)?;
-                let json: Json = serde_json::from_value(encoded).map_err(json_failure)?;
-                sources.push(ToolCallSource::Raw(json));
-            }
-        }
-        let structured_messages: Vec<Json> = match &inputs.structured_messages {
-            None => Vec::new(),
-            Some(messages) => {
-                let mut converted: Vec<Json> = Vec::with_capacity(messages.len());
-                for message in messages {
-                    let encoded = serde_json::to_value(message).map_err(json_failure)?;
-                    converted.push(serde_json::from_value(encoded).map_err(json_failure)?);
-                }
-                converted
-            }
-        };
-        let tools: Option<Json> = match &inputs.tools {
-            None => None,
-            Some(tools) => {
-                let encoded = serde_json::to_value(tools).map_err(json_failure)?;
-                Some(serde_json::from_value(encoded).map_err(json_failure)?)
-            }
-        };
-        let guard_inputs = GuardrailInputs {
-            texts: inputs.texts.unwrap_or_default(),
-            tool_calls: sources,
-            structured_messages,
-            model: inputs.model,
-            tools,
-        };
-        let encoded = serde_json::to_value(&*data).map_err(json_failure)?;
-        let fields = serde_json::from_value(encoded).map_err(json_failure)?;
-        let mut request_data = RubrikRequestData {
-            fields,
-            logging_obj: LoggingObjectStash::Missing,
-        };
-        let returned = apply_rubrik(
-            &self.logger,
-            guard_inputs,
-            &mut request_data,
-            moderation_type(input_type),
-            None,
-        )
-        .await
-        .map_err(rubrik_failure)?;
-        let texts = if returned.texts.is_empty() && !had_texts {
-            None
-        } else {
-            Some(returned.texts)
-        };
-        let structured_messages: Option<Vec<GuardrailMessage>> =
-            if returned.structured_messages.is_empty() {
-                if had_messages { Some(Vec::new()) } else { None }
-            } else {
-                let mut converted: Vec<GuardrailMessage> =
-                    Vec::with_capacity(returned.structured_messages.len());
-                for message in &returned.structured_messages {
-                    let encoded = serde_json::to_value(message).map_err(json_failure)?;
-                    converted.push(serde_json::from_value(encoded).map_err(json_failure)?);
-                }
-                Some(converted)
+    ) -> HookFuture<'call, GuardrailApiInputs> {
+        Box::pin(async move {
+            let original = inputs.clone();
+            let guard_inputs = rubrik_inputs(inputs)?;
+            let fields = convert(&*data)?;
+            let mut request_data = RubrikRequestData {
+                fields,
+                logging_obj: LoggingObjectStash::Missing,
             };
-        let tools: Option<Vec<GuardrailToolParam>> = match returned.tools {
-            None => None,
-            Some(tools) => {
-                let encoded = serde_json::to_value(&tools).map_err(json_failure)?;
-                Some(serde_json::from_value(encoded).map_err(json_failure)?)
-            }
-        };
-        Ok(GuardrailApiInputs {
-            texts,
-            images: original_images,
-            tools,
-            tool_calls: original_tool_calls,
-            structured_messages,
-            model: returned.model,
-            stream_holdback_chars: original_stream,
+            let returned = apply_rubrik(
+                &self.0,
+                guard_inputs,
+                &mut request_data,
+                moderation_type(input_type),
+                None,
+            )
+            .await
+            .map_err(rubrik_failure)?;
+            restored_inputs(returned, &original)
         })
     }
 }
-
-impl VendorHook for RubrikHook {
-    fn class_name(&self) -> &'static str {
-        "RubrikLogger"
-    }
-
-    fn overrides(&self) -> HookOverrides {
-        APPLY_ONLY
-    }
-
-    fn apply_guardrail<'call>(
-        &'call self,
-        inputs: GuardrailApiInputs,
-        data: &'call mut Object,
-        input_type: GuardrailInputType,
-        _log: Option<&'call mut GuardrailLogTarget>,
-    ) -> HookFuture<'call, GuardrailApiInputs> {
-        Box::pin(self.apply(inputs, data, input_type))
-    }
-}
-
-fn event_hook(args: &RubrikArgs) -> RubrikEventHook {
-    let names = mode_names(&args.event_hook);
-    if names.iter().any(|name| name == "pre_call") {
-        RubrikEventHook::PreCall
-    } else {
-        RubrikEventHook::PostCall
-    }
-}
-
 pub(super) fn build(
     ports: &ClassPorts,
     args: &RubrikArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
+    let hook = if mode_names(&args.event_hook)
+        .iter()
+        .any(|name| name == "pre_call")
+    {
+        RubrikEventHook::PreCall
+    } else {
+        RubrikEventHook::PostCall
+    };
     let init = RubrikInit {
         api_key: args.api_key.clone(),
         api_base: args.api_base.clone(),
-        event_hook: Some(event_hook(args)),
+        event_hook: Some(hook),
         default_on: Some(args.default_on),
         guardrail_name: Some(args.name.clone()),
         timeout: duration_from_seconds(args.timeout, "timeout")?,
@@ -211,8 +165,14 @@ pub(super) fn build(
     let settings = RubrikSettings::resolve(&init, environment).map_err(ScanVendorError::from)?;
     let transport =
         HttpTransport::new(&ports.client.policy, &settings).map_err(ScanVendorError::from)?;
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let logger = RubrikLogger::new(&init, environment, Arc::new(transport), clock)
-        .map_err(ScanVendorError::from)?;
-    Ok(LiveGuardrail::Vendor(Box::new(RubrikHook { logger })))
+    let logger = RubrikLogger::new(
+        &init,
+        environment,
+        Arc::new(transport),
+        Arc::new(SystemClock),
+    )
+    .map_err(ScanVendorError::from)?;
+    Ok(LiveGuardrail::Vendor(Box::new(VendorApply(RubrikHook(
+        logger,
+    )))))
 }

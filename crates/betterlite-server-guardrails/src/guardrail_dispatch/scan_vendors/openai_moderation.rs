@@ -5,7 +5,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
@@ -18,76 +18,40 @@ use betterlite_guardrails::openai_moderation::{
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{base_builder, policy_builder};
 use indexmap::IndexMap;
-use serde::Serialize;
 
-use super::super::apply_vendors::APPLY_ONLY;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
-use super::{invalid_param, json_failure, timeout_param};
-use crate::guardrails::callback_caps::traits::HookOverrides;
+use super::super::vendor_hook::{HookFuture, SharedEnvironment};
+use super::{ApplyVendor, VendorApply, convert, invalid_param, restore_inputs, timeout_param};
 
-struct ModerationHook {
-    guard: OpenAiModerationGuardrail,
-}
+struct ModerationHook(OpenAiModerationGuardrail);
 
-impl VendorHook for ModerationHook {
-    fn class_name(&self) -> &'static str {
-        "OpenAIModerationGuardrail"
-    }
+impl ApplyVendor for ModerationHook {
+    const CLASS: &'static str = "OpenAIModerationGuardrail";
 
-    fn overrides(&self) -> HookOverrides {
-        APPLY_ONLY
-    }
-
-    fn apply_guardrail<'call>(
+    fn apply<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
         data: &'call mut Object,
         _input_type: GuardrailInputType,
-        _log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move {
             let had_texts = inputs.texts.is_some();
             let had_messages = inputs.structured_messages.is_some();
-            let encoded = serde_json::to_value(&inputs).map_err(json_failure)?;
-            let guard_inputs: ModerationInputs =
-                serde_json::from_value(encoded).map_err(json_failure)?;
-            let encoded = serde_json::to_value(&*data).map_err(json_failure)?;
-            let mut request_data: ModerationRequestData =
-                serde_json::from_value(encoded).map_err(json_failure)?;
+            let guard_inputs: ModerationInputs = convert(&inputs)?;
+            let mut request_data: ModerationRequestData = convert(&*data)?;
             let outcome = self
-                .guard
+                .0
                 .apply_guardrail(guard_inputs, &mut request_data)
                 .await;
-            let encoded = serde_json::to_value(&request_data).map_err(json_failure)?;
-            let updated: Object = serde_json::from_value(encoded).map_err(json_failure)?;
+            let updated: Object = convert(&request_data)?;
             *data = updated;
             let returned = outcome.map_err(moderation_failure)?;
-            let encoded = serde_json::to_value(&returned).map_err(json_failure)?;
-            let mut restored: GuardrailApiInputs =
-                serde_json::from_value(encoded).map_err(json_failure)?;
-            if !had_texts && restored.texts.as_ref().is_some_and(Vec::is_empty) {
-                restored.texts = None;
-            }
-            if !had_messages
-                && restored
-                    .structured_messages
-                    .as_ref()
-                    .is_some_and(Vec::is_empty)
-            {
-                restored.structured_messages = None;
-            }
-            Ok(restored)
+            let restored: GuardrailApiInputs = convert(&returned)?;
+            Ok(restore_inputs(restored, had_texts, had_messages))
         })
     }
 }
-
-fn json_value<T: Serialize>(value: &T) -> Result<GuardrailValue, GuardrailFailure> {
-    let encoded = serde_json::to_value(value).map_err(json_failure)?;
-    serde_json::from_value(encoded).map_err(json_failure)
-}
-
 fn moderation_failure(error: ModerationError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
     let text = error.to_string();
@@ -109,25 +73,22 @@ fn moderation_failure(error: ModerationError) -> GuardrailFailure {
         );
     }
     if let Some(result) = detail.moderation_result {
-        match json_value(result) {
-            Ok(value) => {
-                object.insert("moderation_result".to_owned(), value);
-            }
+        let value = match convert(result) {
+            Ok(value) => value,
             Err(failure) => return failure,
-        }
+        };
+        object.insert("moderation_result".to_owned(), value);
     }
     GuardrailFailure::HttpObject {
         status,
         detail: object,
     }
 }
-
 fn unix_now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
 }
-
 fn moderation_model(value: Option<&str>) -> Result<Option<ModerationModel>, ScanVendorError> {
     match value {
         None => Ok(None),
@@ -136,7 +97,6 @@ fn moderation_model(value: Option<&str>) -> Result<Option<ModerationModel>, Scan
         Some(other) => Err(invalid_param("model", other.to_owned())),
     }
 }
-
 fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendorError> {
     value
         .map(|rate| {
@@ -174,5 +134,7 @@ pub(super) fn build(
         unix_now,
     )
     .map_err(ScanVendorError::from)?;
-    Ok(LiveGuardrail::Vendor(Box::new(ModerationHook { guard })))
+    Ok(LiveGuardrail::Vendor(Box::new(VendorApply(
+        ModerationHook(guard),
+    ))))
 }

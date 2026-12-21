@@ -22,7 +22,7 @@ use serde::Deserialize;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::PRE_CALL_ONLY;
+use super::{PRE_CALL_ONLY, convert, object_text};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 
 #[derive(Default, Deserialize)]
@@ -41,20 +41,12 @@ struct AuthWire {
 struct JwtSignerHook {
     signer: Arc<JwtSigner>,
 }
-
 fn sign_failure(error: SignError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
     let detail = error.detail();
     let detail = IndexMap::from([("error".to_owned(), GuardrailValue::Text(detail.error))]);
     GuardrailFailure::HttpObject { status, detail }
 }
-
-fn auth_wire(key: &UserAPIKeyAuth) -> Result<AuthWire, GuardrailFailure> {
-    let encoded =
-        serde_json::to_value(key).map_err(|error| GuardrailFailure::Other(error.to_string()))?;
-    serde_json::from_value(encoded).map_err(|error| GuardrailFailure::Other(error.to_string()))
-}
-
 fn extra_headers(data: &Object) -> Option<BTreeMap<String, String>> {
     let Some(GuardrailValue::Object(headers)) = data.get("extra_headers") else {
         return None;
@@ -67,50 +59,65 @@ fn extra_headers(data: &Object) -> Option<BTreeMap<String, String>> {
     }
     Some(converted)
 }
-
-fn bearer_token(data: &Object) -> Option<SecretString> {
-    match data.get("incoming_bearer_token") {
-        Some(GuardrailValue::Text(text)) if !text.is_empty() => {
-            Some(SecretString::from(text.clone()))
-        }
-        None
-        | Some(
-            GuardrailValue::Null
-            | GuardrailValue::Boolean(_)
-            | GuardrailValue::SignedInteger(_)
-            | GuardrailValue::UnsignedInteger(_)
-            | GuardrailValue::Decimal(_)
-            | GuardrailValue::Text(_)
-            | GuardrailValue::Array(_)
-            | GuardrailValue::Object(_),
-        ) => None,
-    }
-}
-
-fn tool_name(data: &Object) -> Option<String> {
-    match data.get("mcp_tool_name") {
-        Some(GuardrailValue::Text(text)) => Some(text.clone()),
-        None
-        | Some(
-            GuardrailValue::Null
-            | GuardrailValue::Boolean(_)
-            | GuardrailValue::SignedInteger(_)
-            | GuardrailValue::UnsignedInteger(_)
-            | GuardrailValue::Decimal(_)
-            | GuardrailValue::Array(_)
-            | GuardrailValue::Object(_),
-        ) => None,
-    }
-}
-
 fn unix_now() -> i64 {
-    let seconds = SystemTime::now()
+    let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    i64::try_from(seconds).unwrap_or(i64::MAX)
+        .unwrap_or_default();
+    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }
-
+fn write_back(data: &mut Object, signed: HookData) {
+    if let Some(name) = signed.tool_name {
+        data.insert("mcp_tool_name".to_owned(), GuardrailValue::Text(name));
+    }
+    if let Some(headers) = signed.extra_headers {
+        let converted = headers
+            .into_iter()
+            .map(|(name, value)| (name, GuardrailValue::Text(value)))
+            .collect();
+        data.insert(
+            "extra_headers".to_owned(),
+            GuardrailValue::Object(converted),
+        );
+    }
+}
+impl JwtSignerHook {
+    async fn sign_with(
+        &self,
+        key: &UserAPIKeyAuth,
+        data: &Object,
+        call_type: McpCallType,
+    ) -> Result<HookData, GuardrailFailure> {
+        let bearer = object_text(data, "incoming_bearer_token")
+            .filter(|text| !text.is_empty())
+            .map(SecretString::from);
+        let hook_data = HookData {
+            tool_name: match call_type {
+                McpCallType::ListMcpTools => None,
+                McpCallType::CallMcpTool => object_text(data, "mcp_tool_name"),
+            },
+            incoming_bearer_token: bearer,
+            extra_headers: extra_headers(data),
+        };
+        let wire: AuthWire = convert(key)?;
+        let auth = AuthFields {
+            user_id: wire.user_id,
+            user_email: wire.user_email,
+            end_user_id: wire.end_user_id,
+            team_id: wire.team_id,
+            org_id: wire.org_id,
+            token: wire.token.map(SecretString::from),
+            api_key: wire.api_key.map(SecretString::from),
+        };
+        let input = PreCallInput {
+            auth: &auth,
+            jwt_claims: wire.jwt_claims.as_ref(),
+            data: &hook_data,
+            call_type: Some(call_type),
+            now: unix_now(),
+        };
+        sign(&self.signer, &input).await.map_err(sign_failure)
+    }
+}
 impl VendorHook for JwtSignerHook {
     fn class_name(&self) -> &'static str {
         "MCPJWTSigner"
@@ -132,54 +139,17 @@ impl VendorHook for JwtSignerHook {
                 "list_mcp_tools" => McpCallType::ListMcpTools,
                 _other => return Ok(PreCallOutcome::Unchanged),
             };
-            if mcp_call_type == McpCallType::ListMcpTools && !data.contains_key("extra_headers") {
-                return Ok(PreCallOutcome::Unchanged);
-            }
             if mcp_call_type == McpCallType::ListMcpTools {
+                if !data.contains_key("extra_headers") {
+                    return Ok(PreCallOutcome::Unchanged);
+                }
                 data.insert(
                     "mcp_tool_name".to_owned(),
                     GuardrailValue::Text(String::new()),
                 );
             }
-            let hook_data = HookData {
-                tool_name: match mcp_call_type {
-                    McpCallType::ListMcpTools => None,
-                    McpCallType::CallMcpTool => tool_name(data),
-                },
-                incoming_bearer_token: bearer_token(data),
-                extra_headers: extra_headers(data),
-            };
-            let wire = auth_wire(key)?;
-            let auth = AuthFields {
-                user_id: wire.user_id,
-                user_email: wire.user_email,
-                end_user_id: wire.end_user_id,
-                team_id: wire.team_id,
-                org_id: wire.org_id,
-                token: wire.token.map(SecretString::from),
-                api_key: wire.api_key.map(SecretString::from),
-            };
-            let input = PreCallInput {
-                auth: &auth,
-                jwt_claims: wire.jwt_claims.as_ref(),
-                data: &hook_data,
-                call_type: Some(mcp_call_type),
-                now: unix_now(),
-            };
-            let signed = sign(&self.signer, &input).await.map_err(sign_failure)?;
-            if let Some(name) = signed.tool_name {
-                data.insert("mcp_tool_name".to_owned(), GuardrailValue::Text(name));
-            }
-            if let Some(headers) = signed.extra_headers {
-                let converted = headers
-                    .into_iter()
-                    .map(|(name, value)| (name, GuardrailValue::Text(value)))
-                    .collect();
-                data.insert(
-                    "extra_headers".to_owned(),
-                    GuardrailValue::Object(converted),
-                );
-            }
+            let signed = self.sign_with(key, data, mcp_call_type).await?;
+            write_back(data, signed);
             Ok(PreCallOutcome::Data(data.clone()))
         })
     }
@@ -193,9 +163,4 @@ pub(super) fn build(
     Ok(LiveGuardrail::Vendor(Box::new(JwtSignerHook {
         signer: Arc::clone(signer),
     })))
-}
-
-#[cfg(test)]
-pub(super) fn hook_from_signer(signer: Arc<JwtSigner>) -> LiveGuardrail {
-    LiveGuardrail::Vendor(Box::new(JwtSignerHook { signer }))
 }
