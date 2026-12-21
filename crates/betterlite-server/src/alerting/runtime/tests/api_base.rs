@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_logging::outage_alerts::ports::{OutageApiBase as _, OutageDeployments as _};
 use betterlite_models::catalog::ModelCatalog;
@@ -16,7 +17,12 @@ fn deployment_base(config: &Config, id: &str) -> Option<String> {
     let views = RouterViews {
         handle: Arc::new(RouterHandle::default()),
     };
-    assert!(views.handle.install_from_config(config, false).unwrap());
+    assert!(
+        views
+            .handle
+            .install_from_config(config, false, RouterConstruction::default())
+            .unwrap()
+    );
     let outage = RouterOutagePorts {
         view: views.current(),
         catalog: Arc::new(ModelCatalog::default()),

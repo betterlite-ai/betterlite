@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_logging::latency_alerts::api_base::ApiBaseResolver as _;
 use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
@@ -16,7 +17,12 @@ use crate::proxy_router::router::ProxyRouter;
 mod deployments;
 
 fn deployment_base(config: &Config, id: &str) -> Option<String> {
-    let router = ProxyRouter::build(RouterParts::from_config(config, false)).unwrap();
+    let router = ProxyRouter::build(RouterParts::from_config(
+        config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .unwrap();
     let snapshot = router.catalog_snapshot();
     let queries = router.catalog_queries(&snapshot);
     let deployment = queries.lookup.get_deployment(id).unwrap()?;

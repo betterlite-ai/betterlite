@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, Weak};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
@@ -440,7 +441,7 @@ async fn hook_ports_deployments_read_the_router_installed_later() {
     }
     .load(CONFIG)
     .unwrap();
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     parts.entries = [GUARDED, PLAIN]
         .iter()
         .map(|entry| serde_json::from_str::<ModelEntry>(entry).unwrap())
@@ -474,7 +475,11 @@ async fn hook_ports_deployments_list_the_config_s_deployment() {
     .load(CONFIG)
     .unwrap();
     let handle = Arc::new(RouterHandle::default());
-    assert!(handle.install_from_config(&config, false).unwrap());
+    assert!(
+        handle
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
     let deployments = RouterGuardrails { router: handle };
     let listed = deployments.get_model_list("g", None);
     assert_eq!(listed.len(), 1);
