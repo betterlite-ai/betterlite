@@ -28,17 +28,19 @@ use betterlite_http::proxy::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 
 use super::{bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 fn configured(name: &str) -> Arc<ServerState> {
     let source = format!(
-        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: https://deployment.test, timeout: 120}}\n    model_info: {{id: fixed, team_id: studio, team_public_model_name: public}}\n"
+        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: https://deployment.test, timeout: 120}}\n    model_info: {{id: fixed}}\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -46,15 +48,19 @@ fn configured(name: &str) -> Arc<ServerState> {
     .load(&source)
     .unwrap();
     let state = state_for(&config);
-    if state.shared.router.get().is_none() {
-        assert!(
-            state
-                .shared
-                .router
-                .install_from_config(&config, false)
-                .unwrap()
-        );
-    }
+    let mut parts = RouterParts::from_config(&config, false);
+    let info = &mut parts.entries.first_mut().unwrap().model_info;
+    info.insert("team_id".to_owned(), Json::Text("studio".to_owned()));
+    info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("public".to_owned()),
+    );
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
     state
 }
 

@@ -17,14 +17,18 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{Endpoint, Routes, mount, prepare};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::auth::auth_context_sources::rewrite::Markers;
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::{router, tests::state_for};
 use crate::state::ServerState;
@@ -37,21 +41,37 @@ const PROMPT: &str = r#"{"prompt":"new"}"#;
 
 fn state(base: &str, defaults: &str) -> Arc<ServerState> {
     let yaml = format!(
-        "general_settings:\n  master_key: sk-master\n{defaults}model_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}', timeout: 120, extra_headers: {{x-deploy: one}}}}\n    model_info: {{id: fixed}}\n"
+        "general_settings:\n  master_key: sk-master\n{defaults}model_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}', timeout: 120}}\n    model_info: {{id: fixed}}\n"
     );
+    catalog_state(&yaml, |parts| {
+        let row = parts.entries.first_mut().unwrap();
+        let headers = [("x-deploy".to_owned(), Json::Text("one".to_owned()))];
+        row.litellm_params.insert(
+            "extra_headers".to_owned(),
+            Json::Object(headers.into_iter().collect()),
+        );
+    })
+}
+
+// Database rows can carry extra_headers and blocked, which the YAML loader does not accept.
+fn catalog_state<F>(yaml: &str, configure: F) -> Arc<ServerState>
+where
+    F: FnOnce(&mut RouterParts),
+{
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load(&yaml)
+    .load(yaml)
     .unwrap();
     let state = state_for(&config);
-    if state.shared.router.get().is_none() {
+    let mut parts = RouterParts::from_config(&config, false);
+    configure(&mut parts);
+    assert!(
         state
             .shared
             .router
-            .install_from_config(&config, false)
-            .unwrap();
-    }
+            .install(ProxyRouter::build(parts).unwrap())
+    );
     state
 }
 
@@ -163,6 +183,8 @@ async fn remix_route_behavior(#[case] path: &str, #[case] model: Option<&str>, #
     assert!(headers.contains_key("x-litellm-call-id"));
     let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(result.get("status").unwrap(), "queued");
+    let requested = model.map(|_| "cinema");
+    assert_eq!(result.get("model").unwrap(), &JsonValue::from(requested));
     let new_id = encode_video_id_with_provider("video_new", "openai", None);
     assert_eq!(result.get("id").unwrap(), new_id.as_str());
     assert_eq!(
@@ -371,23 +393,26 @@ async fn rejects_credentials(
 }
 
 #[rstest]
-#[case::content(CONTENT, Method::POST)]
-#[case::v1_content("/v1/videos/video_123/content", Method::POST)]
-#[case::remix(REMIX, Method::GET)]
-#[case::v1_remix("/v1/videos/video_123/remix", Method::GET)]
+#[case::content(CONTENT, Method::POST, "GET")]
+#[case::v1_content("/v1/videos/video_123/content", Method::POST, "GET")]
+#[case::remix(REMIX, Method::GET, "POST")]
+#[case::v1_remix("/v1/videos/video_123/remix", Method::GET, "POST")]
 #[tokio::test]
-async fn method_not_allowed(#[case] path: &str, #[case] method: Method) {
+async fn method_not_allowed(#[case] path: &str, #[case] method: Method, #[case] allow: &str) {
+    // The edge installs a default 405 after the route middleware has been applied.
     let app = router(
         state("http://127.0.0.1:9", ""),
         Router::new(),
         Router::new(),
-    );
-    let (_, bytes) = send(
+    )
+    .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED });
+    let (headers, bytes) = send(
         app,
         request(method, path, ""),
         StatusCode::METHOD_NOT_ALLOWED,
     )
     .await;
+    assert_eq!(headers.get("allow").unwrap(), allow);
     assert_eq!(bytes.as_ref(), br#"{"detail":"Method Not Allowed"}"#);
 }
 
@@ -529,6 +554,40 @@ async fn caller_credentials() {
     assert!(!headers.contains("x-deploy"));
 }
 
+#[rstest]
+#[case::requested(None, "", "cinema")]
+#[case::alias(Some("public"), "", "public")]
+#[case::raw(
+    None,
+    r#","metadata":{"_complexity_router_return_raw_model_name":true}"#,
+    "provider"
+)]
+#[case::raw_litellm(
+    None,
+    r#","litellm_metadata":{"_complexity_router_return_raw_model_name":true}"#,
+    "provider"
+)]
+#[tokio::test]
+async fn remix_response_model(
+    #[case] alias: Option<&str>,
+    #[case] metadata: &str,
+    #[case] expected: &str,
+) {
+    let upstream = r#"{"id":"video_new","status":"queued","object":"video","model":"provider"}"#;
+    let (app, server) = fixture("200 OK", upstream, "");
+    let body = format!(r#"{{"model":"cinema","prompt":"new"{metadata}}}"#);
+    let mut input = request(Method::POST, REMIX, &body);
+    input.extensions_mut().insert(Markers {
+        client_model: alias.map(str::to_owned),
+        ..Markers::default()
+    });
+    let (_, bytes) = send(app, input, StatusCode::OK).await;
+    let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(result.get("model").unwrap(), expected);
+    let sent = captured(server).await.unwrap();
+    assert!(sent.head.to_lowercase().contains("x-deploy: one"));
+}
+
 #[tokio::test]
 async fn null_base_is_admitted() {
     // Exercise admission without connecting to the default OpenAI endpoint.
@@ -544,8 +603,28 @@ async fn null_base_is_admitted() {
     ));
 }
 
-const PAUSED_MEMBER: &str = "  - model_name: cinema\n    litellm_params: {model: openai/paused, api_key: paused, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: cinema, blocked: true}\n";
+const PAUSED_MEMBER: &str = "  - model_name: cinema\n    litellm_params: {model: openai/paused, api_key: paused, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: cinema}\n";
 const OTHER_GROUP: &str = "  - model_name: foreign\n    litellm_params: {model: openai/other, api_key: other, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: cinema}\n";
+
+fn deployment_app(base: &str, sibling: &str, blocked: bool) -> Router {
+    let source = format!(
+        "general_settings: {{master_key: sk-master}}\nmodel_list:\n{sibling}  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}'}}\n    model_info: {{id: fixed}}\n"
+    );
+    let server = catalog_state(&source, |parts| {
+        let (primary, siblings) = parts.entries.split_last_mut().unwrap();
+        primary
+            .model_info
+            .insert("blocked".to_owned(), Json::Bool(blocked));
+        if sibling == PAUSED_MEMBER {
+            siblings
+                .first_mut()
+                .unwrap()
+                .model_info
+                .insert("blocked".to_owned(), Json::Bool(true));
+        }
+    });
+    router(server, Router::new(), Router::new())
+}
 
 #[rstest]
 #[case::active(
@@ -627,16 +706,7 @@ async fn specific_deployment(
         Duration::ZERO,
     )
     .unwrap();
-    let source = format!(
-        "general_settings: {{master_key: sk-master}}\nmodel_list:\n{sibling}  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{}'}}\n    model_info: {{id: fixed, blocked: {blocked}}}\n",
-        mock.address
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .unwrap();
-    let app = router(state_for(&config), Router::new(), Router::new());
+    let app = deployment_app(&format!("http://{}", mock.address), sibling, blocked);
     let (_, bytes) = send(app, request(Method::POST, REMIX, body), status).await;
     match expected {
         Err(kind) => {
