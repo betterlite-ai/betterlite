@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -72,11 +72,6 @@ impl IntoResponse for ModelInfoV2Error {
             Self::Internal(_) => unhandled(&self),
         }
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Json,
 }
 
 #[derive(Serialize)]

@@ -6,9 +6,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
 use axum::{Json, Router};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::{AuthenticationFailure, authentication_error};
-use serde::Serialize;
 
 use super::request::decode_request;
 use super::state::OrganizationPatchState;
@@ -20,11 +20,6 @@ pub fn mount(state: Arc<OrganizationPatchState>) -> Router {
     Router::new()
         .route(ORGANIZATION_PATH, patch(update))
         .with_state(state)
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
 }
 
 async fn update(
@@ -41,7 +36,7 @@ async fn update(
         Err(error) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody {
+                Json(DetailBody {
                     detail: error.to_string(),
                 }),
             )

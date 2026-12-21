@@ -3,6 +3,7 @@ pub mod builtin_kinds;
 pub mod callback;
 pub mod classes;
 pub(crate) mod collected;
+pub mod decisions;
 pub mod error;
 pub mod hook_errors;
 pub mod legacy_presidio;
