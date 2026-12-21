@@ -12,12 +12,11 @@ use betterlite_secret_managers::custom_interface::{
 use betterlite_secret_managers::custom_loader::{
     CustomSecretManagerRuntime, load_custom_secret_manager,
 };
-use pyo3::types::PyAnyMethods as _;
 use pyo3::{Py, PyAny, PyResult, Python};
 use secrecy::SecretString;
 
 use self::calls::{
-    call_error, decode_secret_answer, instantiate_manager, load_manager_class, operation_failure,
+    call_error, decode_async_answer, instantiate_manager, load_manager_class, operation_failure,
     optional_params_json, prepare_async_call, sync_read_in_hooks,
 };
 use super::deadline::HOOK_DEADLINE;
@@ -44,7 +43,7 @@ pub struct PythonManagerRuntime {
 
 impl PythonManagerRuntime {
     #[must_use]
-    pub fn new(host: PythonHost, tracker: Arc<WorkTracker>, deadline: Duration) -> Self {
+    pub const fn new(host: PythonHost, tracker: Arc<WorkTracker>, deadline: Duration) -> Self {
         Self {
             host,
             tracker,
@@ -137,11 +136,7 @@ impl CustomSecretManager for PythonSecretManager {
                 )
                 .await
                 .map_err(|error| call_error(CustomSecretOperation::AsyncRead, error))?;
-            self.host.attach(|py| {
-                decode_secret_answer("async_read_secret", returned.bind(py)).map_err(|error| {
-                    operation_failure(py, CustomSecretOperation::AsyncRead, &error)
-                })
-            })
+            self.host.attach(|py| decode_async_answer(py, &returned))
         })
     }
 
@@ -158,43 +153,41 @@ impl CustomSecretManager for PythonSecretManager {
     }
 }
 
-impl PythonHooks {
-    pub fn load_secret_manager(
-        &self,
-        config_file_path: Option<&Path>,
-        class_path: Option<&str>,
-    ) -> Result<PythonSecretManager, HooksError> {
-        let runtime = self.ensure_runtime()?;
-        let mut python_runtime = PythonManagerRuntime::new(
-            runtime.host.clone(),
-            Arc::clone(&runtime.tracker),
-            HOOK_DEADLINE,
-        );
-        load_custom_secret_manager(config_file_path, class_path, &mut python_runtime)
-            .map_err(|source| HooksError::SecretManager { source })
-    }
+pub(super) fn load_secret_manager_for(
+    hooks: &PythonHooks,
+    config_file_path: Option<&Path>,
+    class_path: Option<&str>,
+) -> Result<PythonSecretManager, HooksError> {
+    let runtime = ensure_runtime(hooks)?;
+    let mut python_runtime = PythonManagerRuntime::new(
+        runtime.host.clone(),
+        Arc::clone(&runtime.tracker),
+        HOOK_DEADLINE,
+    );
+    load_custom_secret_manager(config_file_path, class_path, &mut python_runtime)
+        .map_err(|source| HooksError::SecretManager { source })
+}
 
-    fn ensure_runtime(&self) -> Result<&HooksRuntime, HooksError> {
-        if let Some(existing) = self.inner.get() {
-            return Ok(existing);
-        }
-        let Some(claim) = StartClaim::acquire(&self.starting) else {
-            return Err(HooksError::RuntimeStarting);
-        };
-        if let Some(installed) = self.inner.get() {
-            return Ok(installed);
-        }
-        let host = PythonHost::start(&self.host_config())
-            .map_err(|source| HooksError::Interpreter { source })?;
-        let runtime = self.runtime_with_host(host);
-        match self.inner.set(runtime) {
-            Ok(()) => self.inner.get().ok_or(HooksError::RuntimeStarting),
-            Err(_runtime) => {
-                if let Some(started) = self.inner.get() {
-                    return Ok(started);
-                }
-                Err(HooksError::RuntimeStarting)
+fn ensure_runtime(hooks: &PythonHooks) -> Result<&HooksRuntime, HooksError> {
+    if let Some(existing) = hooks.inner.get() {
+        return Ok(existing);
+    }
+    let Some(_claim) = StartClaim::acquire(&hooks.starting) else {
+        return Err(HooksError::RuntimeStarting);
+    };
+    if let Some(installed) = hooks.inner.get() {
+        return Ok(installed);
+    }
+    let host = PythonHost::start(&hooks.host_config())
+        .map_err(|source| HooksError::Interpreter { source })?;
+    let runtime = hooks.runtime_with_host(host);
+    match hooks.inner.set(runtime) {
+        Ok(()) => hooks.inner.get().ok_or(HooksError::RuntimeStarting),
+        Err(_runtime) => {
+            if let Some(started) = hooks.inner.get() {
+                return Ok(started);
             }
+            Err(HooksError::RuntimeStarting)
         }
     }
 }

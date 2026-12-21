@@ -14,7 +14,7 @@ use betterlite_secret_managers::custom_loader::{CustomLoaderError, load_custom_s
 use secrecy::ExposeSecret as _;
 use tempfile::{TempDir, tempdir};
 
-use super::{PythonManagerRuntime, PythonManagerRuntimeError, PythonSecretManager};
+use super::{PythonManagerRuntime, PythonManagerRuntimeError, PythonSecretManager, ensure_runtime};
 use crate::python_hooks::deadline::HOOK_DEADLINE;
 use crate::python_hooks::test_support;
 use crate::python_hooks::{HooksError, PythonHooks};
@@ -129,7 +129,7 @@ const NOT_SUBCLASS: &str = "class Manager:\n    pass\n";
 const NOT_A_CLASS: &str = "value = 3\n";
 
 struct Fixture {
-    _directory: TempDir,
+    directory: TempDir,
     config_path: PathBuf,
     service: PythonHooks,
 }
@@ -150,19 +150,19 @@ impl Fixture {
         fs::write(package.join("custom_secret_manager.py"), BASE_CLASS).unwrap();
         let service = test_support::service(Some(config_path.clone()));
         Self {
-            _directory: directory,
+            directory,
             config_path,
             service,
         }
     }
 
     fn module(&self, name: &str, source: &str) -> String {
-        fs::write(self._directory.path().join(format!("{name}.py")), source).unwrap();
+        fs::write(self.directory.path().join(format!("{name}.py")), source).unwrap();
         name.to_owned()
     }
 
     fn marker(&self) -> PathBuf {
-        self._directory.path().join("marker.txt")
+        self.directory.path().join("marker.txt")
     }
 
     fn load_path(&self, class_path: &str) -> Result<PythonSecretManager, HooksError> {
@@ -232,7 +232,7 @@ fn secret_manager_load_answers_the_named_manager() {
 async fn secret_manager_runtime_starting_is_a_named_error() {
     let fixture = Fixture::new();
     fixture.service.starting.store(true, Ordering::Release);
-    let ensure_error = match fixture.service.ensure_runtime() {
+    let ensure_error = match ensure_runtime(&fixture.service) {
         Ok(_runtime) => panic!("a held start claim must not start a second runtime"),
         Err(error) => error,
     };

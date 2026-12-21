@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future as _;
 use std::future::ready;
 use std::io;
 use std::task::{Context, Poll, Waker};

@@ -15,6 +15,8 @@ use secrecy::SecretString;
 const CUSTOM_MANAGER_MODULE: &str = "betterlite.integrations.custom_secret_manager";
 const CUSTOM_MANAGER_CLASS: &str = "CustomSecretManager";
 
+pub(super) type PreparedAsyncCall = (Py<PyAny>, BTreeMap<String, Py<PyAny>>);
+
 pub(super) fn load_manager_class(
     py: Python<'_>,
     location: &str,
@@ -50,7 +52,7 @@ pub(super) fn prepare_async_call(
     object: &Py<PyAny>,
     secret_name: &str,
     optional_params: &JsonValue,
-) -> PyResult<(Py<PyAny>, BTreeMap<String, Py<PyAny>>)> {
+) -> PyResult<PreparedAsyncCall> {
     let method = object.bind(py).getattr("async_read_secret")?;
     let mut keywords: BTreeMap<String, Py<PyAny>> = BTreeMap::new();
     keywords.insert(
@@ -97,6 +99,14 @@ pub(super) fn decode_secret_answer(
     Err(PyTypeError::new_err(format!(
         "{method} returned {type_name}, expected str or None"
     )))
+}
+
+pub(super) fn decode_async_answer(
+    py: Python<'_>,
+    returned: &Py<PyAny>,
+) -> Result<Option<SecretString>, CustomSecretError> {
+    decode_secret_answer("async_read_secret", returned.bind(py))
+        .map_err(|error| operation_failure(py, CustomSecretOperation::AsyncRead, &error))
 }
 
 pub(super) fn optional_params_json(optional_params: Option<&CustomParams>) -> JsonValue {

@@ -18,7 +18,9 @@ use tokio::task::{JoinError, JoinSet};
 
 use self::bucket_fetcher::{BucketFetchError, BucketModuleFetcher};
 use self::load::CustomProviderItem;
-use self::secret_manager::PythonManagerRuntimeError;
+use self::secret_manager::{
+    PythonManagerRuntimeError, PythonSecretManager, load_secret_manager_for,
+};
 use self::slots::{HookSlot, ListKey, LoadedCallback, LoadedHook};
 
 pub mod bucket_fetcher;
@@ -54,17 +56,13 @@ struct StartClaim<'hooks> {
 
 impl<'hooks> StartClaim<'hooks> {
     fn acquire(starting: &'hooks AtomicBool) -> Option<Self> {
-        if starting
+        starting
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
-        {
-            Some(Self {
+            .then(|| Self {
                 starting,
                 release: true,
             })
-        } else {
-            None
-        }
     }
 }
 
@@ -196,6 +194,14 @@ impl PythonHooks {
         if let Some(runtime) = self.inner.get() {
             runtime.tracker.shutdown().await;
         }
+    }
+
+    pub fn load_secret_manager(
+        &self,
+        config_file_path: Option<&Path>,
+        class_path: Option<&str>,
+    ) -> Result<PythonSecretManager, HooksError> {
+        load_secret_manager_for(self, config_file_path, class_path)
     }
 }
 
