@@ -1,4 +1,5 @@
-use super::{MessagesDispatcher, errors::failure_context};
+use super::MessagesDispatcher;
+use crate::completion_ports::error_classes::context;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -113,7 +114,11 @@ fn other_typed(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
 }
 fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
     let message = redactor.redact_string(&failure.message);
-    let ctx = failure_context(message, failure.model.clone(), failure.provider.clone());
+    let ctx = context(
+        message,
+        failure.model.as_deref(),
+        failure.provider.as_deref(),
+    );
     let status = failure.status;
     match failure.class.as_str() {
         "AuthenticationError" => ErrorClass::Authentication(Box::new(

@@ -26,7 +26,7 @@ use crate::call_ports::chains::{
     refusal_available, refusal_chain,
 };
 use crate::call_ports::errors::{
-    failure_context, fallback_error, generic_from_router, retry_skip_id, router_from_generic,
+    fallback_error, generic_from_router, retry_skip_id, router_from_generic,
 };
 use crate::call_ports::timeouts::{
     apply_defaults, blocking_timeout, is_effective, passthrough_timeout,
@@ -132,10 +132,10 @@ fn provider_names_exposed() {
 
 #[test]
 fn failure_context_fields() {
-    let context = failure_context(
+    let context = crate::completion_ports::error_classes::context(
         String::from("boom"),
-        Some(String::from("chat")),
-        Some(String::from("openai")),
+        Some("chat"),
+        Some("openai"),
     );
     assert_eq!(context.message, "boom");
     assert_eq!(context.model.as_deref(), Some("chat"));

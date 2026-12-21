@@ -58,7 +58,7 @@ pub(super) fn provider_failure(error: RouterError) -> ProviderFailure {
     }
 }
 
-pub(super) fn fallback_error(error: FallbackError) -> RouterError {
+pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
     match error {
         FallbackError::Provider(class) => RouterError::from(*class),
         FallbackError::Routing(routing) => routing_error(*routing),
