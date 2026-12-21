@@ -18,10 +18,11 @@ fn settings(source: &str, lookup: BTreeMap<String, String>) -> Result<Settings, 
 #[case::on("router_settings:\n  enable_pre_call_checks: true\n", true)]
 fn static_eligibility_enable_pre_call_checks_loads(#[case] source: &str, #[case] expected: bool) {
     assert_eq!(
-        settings(source, BTreeMap::new())
-            .unwrap()
-            .enable_pre_call_checks,
-        expected
+        settings(source, BTreeMap::new()).unwrap(),
+        Settings {
+            enable_pre_call_checks: expected,
+            deployment_regions: Vec::new(),
+        }
     );
 }
 
