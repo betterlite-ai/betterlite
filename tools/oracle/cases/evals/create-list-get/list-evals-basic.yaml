@@ -8,7 +8,8 @@ config: |-
 env: {}
 request:
   method: GET
-  path: /v1/evals?model=judge&limit=3&order=asc&order_by=created_at
+  # B9370 must send limit before after on the provider URL.
+  path: /v1/evals?model=judge&limit=3&after=ev_20&order=asc&order_by=created_at
   headers: {authorization: Bearer sk-master}
   body: null
 upstream:

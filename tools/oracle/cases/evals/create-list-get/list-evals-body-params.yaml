@@ -8,9 +8,9 @@ config: |-
 env: {}
 request:
   method: GET
-  path: /v1/evals?model=judge&after=ev_20
+  path: /v1/evals?model=judge
   headers: {authorization: Bearer sk-master, content-type: application/json}
-  body: {limit: null, after: ev_32, before: ev_56, order: desc, order_by: updated_at}
+  body: {limit: 7, after: ev_32, before: ev_56, order: desc, order_by: updated_at}
 upstream:
   - status: 200
     headers: {content-type: application/json}
