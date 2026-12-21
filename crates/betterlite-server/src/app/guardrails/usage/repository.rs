@@ -45,28 +45,25 @@ fn configured(item: Guardrail) -> GuardrailRecord {
 
 async fn guardrails(db: &Database, id: Option<&str>) -> Result<Vec<GuardrailRecord>, UsageError> {
     let client = reader(db, GuardrailsTable).await?;
+    // The dashboard reads mappings only, even when the registry stored a JSON string.
     let sql = format!(
-        r#"SELECT guardrail_id, guardrail_name, litellm_params->>'guardrail', guardrail_info
+        r#"SELECT jsonb_build_object(
+            'guardrail_id', guardrail_id,
+            'guardrail_name', guardrail_name,
+            'litellm_params', jsonb_build_object('guardrail', litellm_params->>'guardrail'),
+            'guardrail_info', CASE WHEN jsonb_typeof(guardrail_info) = 'object'
+                                   THEN guardrail_info END
+        )
         FROM "{}" WHERE $1::text IS NULL OR guardrail_id=$1"#,
         GuardrailsTable::TABLE
     );
-    client
-        .query(&sql, &[&id])
-        .await?
-        .iter()
-        .map(|row| {
-            Ok(GuardrailRecord {
-                guardrail_id: row.try_get(0)?,
-                guardrail_name: row.try_get(1)?,
-                litellm_params: UsageGuardrailParams {
-                    guardrail: row.try_get(2)?,
-                },
-                guardrail_info: row
-                    .try_get::<_, Option<Json<_>>>(3)?
-                    .and_then(|value| value.0),
-            })
-        })
-        .collect()
+    let rows = client.query(&sql, &[&id]).await?;
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Json(record) = row.try_get(0)?;
+        records.push(record);
+    }
+    Ok(records)
 }
 
 impl Dashboard {

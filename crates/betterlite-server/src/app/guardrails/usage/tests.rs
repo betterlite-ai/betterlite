@@ -417,6 +417,29 @@ async fn postgres_precedence() {
 }
 
 #[tokio::test]
+async fn postgres_stored_guardrail_fields() {
+    let (fixture, pool, app) = database(
+        r#"
+        INSERT INTO "LiteLLM_GuardrailsTable"
+            (guardrail_id, guardrail_name, litellm_params, guardrail_info, updated_at)
+        VALUES ('object', 'one', '{"guardrail":"tool_policy"}',
+                '{"type":"Tool","description":"check"}', now()),
+               ('encoded', 'two', to_jsonb('{"guardrail":"tool_policy"}'::text),
+                to_jsonb('{"type":"Tool","description":"check"}'::text), now());
+        "#,
+    )
+    .await;
+    let object = get(&app, "/guardrails/usage/detail/object", StatusCode::OK).await;
+    assert!(object.contains(r#""type":"Tool","provider":"tool_policy""#));
+    assert!(object.contains(r#""description":"check""#));
+    let encoded = get(&app, "/guardrails/usage/detail/encoded", StatusCode::OK).await;
+    assert!(encoded.contains(r#""type":"Guardrail","provider":"Unknown""#));
+    assert!(encoded.contains(r#""description":null"#));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn postgres_units_column_error() {
     let sql = r#"ALTER TABLE "LiteLLM_DailyGuardrailUsageUnits" DROP COLUMN date"#;
     let (fixture, pool, app) = database(sql).await;
