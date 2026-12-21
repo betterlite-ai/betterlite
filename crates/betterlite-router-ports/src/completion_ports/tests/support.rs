@@ -486,6 +486,12 @@ fn completion_parts(
         }),
         compaction: Arc::new(CompactionAdapter {
             source: Arc::clone(source),
+            tool_calls: Arc::new(OneCache(Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap(),
+            ))),
+            tokens: Arc::new(Uncounted),
+            enable_pre_call_checks: true,
+            turn_off_message_logging: false,
         }),
         scheduler: Arc::new(scheduler),
         metrics: Arc::new(MetricsAdapter {
