@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -22,11 +23,6 @@ pub enum BannerError {
 }
 
 #[derive(Serialize)]
-struct Detail<T> {
-    detail: T,
-}
-
-#[derive(Serialize)]
 struct Issue {
     loc: Vec<String>,
     msg: String,
@@ -40,7 +36,7 @@ impl IntoResponse for BannerError {
             Self::Input(error) => {
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(Detail {
+                    Json(DetailBody {
                         detail: vec![issue(&error)],
                     }),
                 )
@@ -59,7 +55,7 @@ impl IntoResponse for BannerError {
                 "banner persistence failed",
             ),
         };
-        (status, Json(Detail { detail })).into_response()
+        (status, Json(DetailBody { detail })).into_response()
     }
 }
 

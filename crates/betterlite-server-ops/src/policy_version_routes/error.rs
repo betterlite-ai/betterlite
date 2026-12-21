@@ -4,28 +4,19 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_db::policy_versions::error::PolicyVersionError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
-use super::request::{Issue, PolicyVersionRequestError};
+use super::request::PolicyVersionRequestError;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::caller_identity::caller_identity;
 
 pub(super) const DATABASE_NOT_CONNECTED: &str = "Database not connected";
 
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [Issue; 1],
-}
-
 pub(super) fn validation_response(error: PolicyVersionRequestError) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: [error.issue],
         }),
     )

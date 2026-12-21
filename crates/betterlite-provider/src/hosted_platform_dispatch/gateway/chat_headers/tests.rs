@@ -28,6 +28,7 @@ fn chat_content_type(#[case] supplied: Option<&str>, #[case] expected: &[&str]) 
         .map(|value| value.to_str().unwrap())
         .collect();
     assert_eq!(content_types, expected);
-    assert_eq!(headers.keys_len(), 2);
+    assert_eq!(headers.keys_len(), 3);
+    assert_eq!(headers.get("accept").unwrap(), "application/json");
     assert_eq!(headers.get("Authorization").unwrap(), "Bearer key");
 }

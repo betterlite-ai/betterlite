@@ -1,0 +1,9 @@
+kind: helper
+name: semantic-filter-startup-enabled-without-router
+# no router: initialize_from_config gives nothing back and the slot stays empty
+call:
+  b138:
+    litellm_settings: {mcp_semantic_tool_filter: {enabled: true}}
+    router: false
+env: {}
+compare: {ignore: []}

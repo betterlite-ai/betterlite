@@ -192,6 +192,7 @@ fn debug_text_names_only_the_runtime() {
 
 const MODEL_COSTS: &str = r#"{
     "minimax/MiniMax-M2": {"litellm_provider": "minimax", "mode": "chat", "supports_reasoning": true},
+    "tencent/minimax-m3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true, "supports_adaptive_thinking": true},
     "minimax/speech-02-hd": {"litellm_provider": "minimax", "mode": "audio_speech"}
 }"#;
 
@@ -202,8 +203,18 @@ fn the_cost_map_answers_supports_reasoning() {
         .expect("the model cost map");
     let runtime =
         RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime");
-    assert!(runtime.supports_reasoning("MiniMax-M2", "minimax"));
-    assert!(!runtime.supports_reasoning("speech-02-hd", "minimax"));
+    let reasoning = runtime.reasoning_flags("MiniMax-M2", "minimax");
+    assert!(reasoning.supports_reasoning);
+    assert!(!reasoning.supports_adaptive_thinking);
+    let adaptive = runtime.reasoning_flags("minimax-m3", "tencent");
+    assert!(adaptive.supports_reasoning);
+    assert!(adaptive.supports_adaptive_thinking);
+    let speech = runtime.reasoning_flags("speech-02-hd", "minimax");
+    assert!(!speech.supports_reasoning);
+    assert!(!speech.supports_adaptive_thinking);
+    let unmapped = runtime.reasoning_flags("missing", "tencent");
+    assert!(!unmapped.supports_reasoning);
+    assert!(!unmapped.supports_adaptive_thinking);
 }
 
 fn original_reply() -> ChatResponse {
@@ -230,6 +241,7 @@ fn original_choice() -> ChatChoice {
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
         finish_reason: Some(String::from("stop")),

@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 // FastAPI's RequestValidationError renders one detail element per body parameter, in this shape
@@ -12,11 +13,6 @@ struct ValidationIssue {
     loc: Vec<&'static str>,
     msg: &'static str,
     input: JsonValue,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
 }
 
 pub enum BodyError {
@@ -69,7 +65,7 @@ impl IntoResponse for BodyError {
         };
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ValidationBody {
+            Json(DetailBody {
                 detail: vec![issue],
             }),
         )

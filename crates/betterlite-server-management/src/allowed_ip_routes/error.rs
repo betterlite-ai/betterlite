@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_config::sections::settings::ConfigOwnedKeyError;
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -31,11 +31,6 @@ pub enum AllowedIpError {
     ConfigOverlay(#[from] ConfigOverlayPortError),
     #[error("the allowed IP change could not be served")]
     Internal,
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

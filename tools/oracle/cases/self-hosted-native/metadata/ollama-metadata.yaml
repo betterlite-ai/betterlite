@@ -1,0 +1,46 @@
+name: ollama-metadata
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: runtime
+      litellm_params: {model: ollama/test-runtime, api_base: "{{upstream}}"}
+      model_info: {id: runtime-ollama}
+env: {OLLAMA_API_BASE: "{{upstream}}"}
+upstream:
+  # Registration reads /api/show once. Both aliases inherit those limits.
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model_info: {llama.context_length: 8192}
+      template: '{{ if .Tools }}Use the supplied functions.{{ end }}'
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: ollama-info}
+      body: null
+    compare: &info
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/model_info/max_tokens
+          reference: 8192
+          rust: 8192
+          why: &limits The runtime context length supplies all three limits.
+          link: &source https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L214-L216
+        - {pointer: /data/0/model_info/max_input_tokens, reference: 8192, rust: 8192, why: *limits, link: *source}
+        - {pointer: /data/0/model_info/max_output_tokens, reference: 8192, rust: 8192, why: *limits, link: *source}
+        - pointer: /data/0/model_info/supports_function_calling
+          reference: true
+          rust: true
+          why: Ollama advertises tools through its template.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L159
+  - request:
+      method: GET
+      path: /v1/model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: ollama-info-v1}
+      body: null
+    compare: *info
