@@ -19,7 +19,7 @@ fn deployment_base(config: &Config, id: &str) -> Option<String> {
     let router = ProxyRouter::build(RouterParts::from_config(config, false)).unwrap();
     let snapshot = router.catalog_snapshot();
     let queries = router.catalog_queries(&snapshot);
-    let deployment = queries.lookup.get_deployment(id).unwrap().unwrap();
+    let deployment = queries.lookup.get_deployment(id).unwrap()?;
     let model = litellm_model(deployment);
     RuntimeApiBase::bundled().api_base(model, &deployment.litellm_params)
 }

@@ -21,6 +21,6 @@ fn deployment_base(config: &Config, id: &str) -> Option<String> {
         view: views.current(),
         catalog: Arc::new(ModelCatalog::default()),
     };
-    let deployment = outage.deployment(id).unwrap().unwrap();
+    let deployment = outage.deployment(id).unwrap()?;
     outage.api_base(&deployment.model, id).unwrap()
 }
