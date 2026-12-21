@@ -24,6 +24,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redact::error::RedactionError;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_vertex::gemini_response::logging::transform;
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
@@ -35,6 +36,7 @@ use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::{ProductionBudget, build};
 #[cfg(any(test, feature = "testing"))]
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::router_views::RouterViews;
 use crate::routing::routing_value_store::wall_clock;
 use crate::server::inputs::StartupOutputs;
@@ -123,6 +125,15 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
 
 #[expect(clippy::too_many_lines, reason = "one line per Shared field")]
 fn assemble(values: SharedValues, derived: Derived) -> Shared {
+    // the lifespan port's slot when the runner installed one, else an empty one nothing fills
+    let logging = &values.startup.proxy_logging;
+    let semantic_filter = logging
+        .core
+        .semantic_filter
+        .get()
+        .map(Arc::clone)
+        .unwrap_or_default();
+    add_proxy_callbacks(logging, Arc::<SemanticFilterSlot>::clone(&semantic_filter));
     Shared {
         bundled_catalog: values.catalog,
         http: values.client.clone(),
@@ -147,6 +158,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,
+        semantic_filter,
         guardrails: SharedGuardrails {
             runtime: values.startup.guardrail_runtime,
             router_list: values.startup.router_guardrails,

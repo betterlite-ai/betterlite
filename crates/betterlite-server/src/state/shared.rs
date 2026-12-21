@@ -18,6 +18,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::redis_cache_wiring::build::{
     RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
 };
@@ -106,6 +107,8 @@ pub struct Shared {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    // the one holder of the semantic tool filter hook, listed by proxy_logging as litellm.callbacks lists it
+    pub semantic_filter: Arc<SemanticFilterSlot>,
     pub guardrails: SharedGuardrails,
     pub policy_registry: Arc<Mutex<PolicyRegistry>>,
     pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
