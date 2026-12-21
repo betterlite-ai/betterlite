@@ -26,6 +26,7 @@ use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, LegacyPlan};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -113,6 +114,7 @@ fn ports() -> ClassPortInputs {
         tool_cache: tool_cache(),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
+        global_keys: GlobalApiKeys::default(),
         strict_modes: false,
         aws,
         vertex: VertexCredentials {

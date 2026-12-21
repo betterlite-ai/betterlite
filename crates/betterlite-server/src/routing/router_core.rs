@@ -34,6 +34,7 @@ use crate::routing::deployment_affinity;
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs, build};
 use crate::routing::request_scheduler;
 
+pub mod startup;
 mod tests;
 
 // the callback name LiteLLM reports for the check, its class name
@@ -70,6 +71,12 @@ impl RouterServices {
             deployment_affinity: deployment_affinity::from_config(config),
             cooldowns: None,
         })
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10548 hands the assembly the queue from_config built
+    pub fn scheduler(&self) -> Option<Arc<RequestScheduler>> {
+        self.request_scheduler.clone()
     }
 
     // Router.add_optional_pre_call_checks registers the model rate-limit check beside the prompt caching one

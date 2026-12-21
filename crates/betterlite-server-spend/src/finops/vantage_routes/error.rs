@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::finops::settings_row::SettingsRowError;
 use betterlite_db::finops::vantage_settings::VANTAGE_API_KEY;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::error_body::unauthenticated;
 use serde::Serialize;
@@ -114,23 +115,13 @@ fn detail_response(status: StatusCode, detail: String) -> Response {
 }
 
 fn issues_response(issue: Issue) -> Response {
-    let body = IssuesBody {
+    let body = DetailBody {
         detail: vec![issue],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: DetailError,
-}
-
-#[derive(Serialize)]
 struct DetailError {
     error: String,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
 }

@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 use serde_json::error::Category;
@@ -52,16 +53,6 @@ pub enum ValidationFailure {
     LimitTooLarge,
     #[error("the query string does not decode")]
     Query,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
 }
 
 #[derive(Serialize)]
@@ -136,7 +127,7 @@ impl ValidationFailure {
 
 impl IntoResponse for ValidationFailure {
     fn into_response(self) -> Response {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: [self.issue()],
         };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

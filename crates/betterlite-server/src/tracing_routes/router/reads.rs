@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::trace_types::TraceScope;
 use betterlite_tracing::storage::trace_store::SpanErrorTarget;
 use serde::{Deserialize, Serialize};
@@ -13,8 +14,7 @@ use crate::tracing_routes::TraceRoutesState;
 use crate::tracing_routes::access::{TraceAuth, provide_trace_access};
 use crate::tracing_routes::receiver::{TraceReadError, TraceRuntime};
 use crate::tracing_routes::router::{
-    DetailBody, TraceRefQuery, ValidationBody, ValidationIssue, access_failure, read_failure,
-    unauthenticated,
+    TraceRefQuery, ValidationIssue, access_failure, read_failure, unauthenticated,
 };
 
 const MAX_CURSOR_CHARS: usize = 512;
@@ -131,7 +131,7 @@ fn cursor_limit(cursor: Option<&str>) -> Option<Response> {
             loc: vec!["query".to_owned(), "cursor".to_owned()],
             msg: "String should have at most 512 characters",
         };
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![issue],
         };
         return Some((StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response());

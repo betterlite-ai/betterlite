@@ -9,6 +9,7 @@ use self::builtin_error::BuiltinBuildError;
 use self::model_armor_error::ModelArmorBuildError;
 use self::pillar_error::PillarBuildError;
 use self::router_kind_error::RouterKindError;
+use self::scan_vendor_error::ScanVendorError;
 use super::callback::GuardrailCallback;
 use crate::decision_model_guard::init::StartError;
 use crate::presidio_actions::error::PresidioActionsError;
@@ -27,6 +28,7 @@ pub mod builtin_error;
 pub mod model_armor_error;
 pub mod pillar_error;
 pub mod router_kind_error;
+pub mod scan_vendor_error;
 
 pub trait ClassBuilder: Send + Sync {
     fn build(
@@ -78,6 +80,8 @@ pub enum ClassBuildError {
     RouterKind(#[from] RouterKindError),
     #[error(transparent)]
     DecisionModel(#[from] StartError),
+    #[error(transparent)]
+    ScanVendor(#[from] ScanVendorError),
 }
 
 impl ClassBuildError {
@@ -114,6 +118,7 @@ impl ClassBuildError {
             Self::ApplyVendor(error) => error.skips_startup(),
             Self::Pillar(error) => error.skips_startup(),
             Self::RouterKind(error) => error.skips_startup(),
+            Self::ScanVendor(error) => error.skips_startup(),
         }
     }
 }

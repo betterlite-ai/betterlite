@@ -2,6 +2,7 @@ use super::runner::Operation;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::server_payload::RequestError;
 use betterlite_prompts::arguments::json::Json as Input;
 use serde::Serialize;
@@ -9,14 +10,6 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub(super) struct Detail<Text> {
     pub error: Text,
-}
-#[derive(Serialize)]
-pub(super) struct Refusal<Text> {
-    pub detail: Detail<Text>,
-}
-#[derive(Serialize)]
-struct Validation {
-    detail: [Issue; 1],
 }
 #[derive(Serialize)]
 struct Issue {
@@ -33,7 +26,7 @@ pub(super) fn validation_response(error: RequestError, input: Input) -> Response
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(Validation {
+        Json(DetailBody {
             detail: [Issue {
                 r#type: kind,
                 loc: ["body"],
@@ -56,7 +49,7 @@ pub(super) fn denied(operation: Operation) -> Response {
     };
     (
         StatusCode::FORBIDDEN,
-        Json(Refusal {
+        Json(DetailBody {
             detail: Detail { error },
         }),
     )

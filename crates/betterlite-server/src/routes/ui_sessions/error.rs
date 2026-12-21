@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_db::database_availability::projection::ServiceUnavailable;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::password_policy::error::{
     ERROR_TYPE as PASSWORD_ERROR_TYPE, PARAM as PASSWORD_PARAM, STATUS as PASSWORD_STATUS,
 };
@@ -60,7 +61,7 @@ fn detail_response(status: StatusCode, message: String) -> Response {
 }
 
 fn schema_response(kind: &'static str, message: String) -> Response {
-    let body = SchemaBody {
+    let body = DetailBody {
         detail: vec![SchemaIssue {
             kind,
             loc: vec!["body".to_owned()],
@@ -95,11 +96,6 @@ fn unavailable_response(unavailable: &ServiceUnavailable) -> Response {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: DetailError,
-}
-
-#[derive(Serialize)]
 struct DetailError {
     error: String,
 }
@@ -116,11 +112,6 @@ struct ProxyError {
     error_type: &'static str,
     param: &'static str,
     code: String,
-}
-
-#[derive(Serialize)]
-struct SchemaBody {
-    detail: Vec<SchemaIssue>,
 }
 
 #[derive(Serialize)]

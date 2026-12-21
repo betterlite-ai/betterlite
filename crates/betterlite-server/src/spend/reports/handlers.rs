@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::key_digest::hashing::hash_token;
 use serde::Serialize;
 
@@ -11,7 +12,7 @@ use crate::tracing_routes::router::unauthenticated;
 
 use super::caller::ReportCaller;
 use super::dates::{SpendReportDates, spend_report_dates};
-use super::error::{DB_NOT_CONNECTED_ERROR, TextDetail, internal_error};
+use super::error::{DB_NOT_CONNECTED_ERROR, internal_error};
 use super::query::{ScopedReportQuery, decode_scoped_report_query};
 use super::scope::{ScopeCaller, ScopeColumn, resolve_scope};
 use super::store::{
@@ -51,7 +52,7 @@ pub(super) async fn report_respond(
     let Some(store) = handle.as_deref() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(TextDetail {
+            Json(DetailBody {
                 detail: DB_NOT_CONNECTED_ERROR,
             }),
         )
@@ -71,7 +72,9 @@ pub(super) async fn report_respond(
             let detail = error.to_string();
             (
                 StatusCode::BAD_REQUEST,
-                Json(TextDetail { detail: &detail }),
+                Json(DetailBody {
+                    detail: detail.as_str(),
+                }),
             )
                 .into_response()
         }
@@ -175,7 +178,7 @@ async fn organization_report(
     else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(TextDetail {
+            Json(DetailBody {
                 detail: NO_ORGANIZATION_DETAIL,
             }),
         )

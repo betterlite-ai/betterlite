@@ -35,7 +35,7 @@ use self::ports::{CredentialRead, RedirectTrust, SessionReader};
 use crate::mcp::oauth_routes::ports::{FlowError, OauthFlows};
 use crate::mcp::oauth_routes::register_route::FieldMismatch;
 use crate::mcp::oauth_routes::{
-    BODY_TOO_LARGE, Detail, body_failure, missing_query_response, text_response,
+    BODY_TOO_LARGE, body_failure, missing_query_response, text_response,
 };
 use betterlite_server_base::request_form::{FormError, ValidationDetail};
 use betterlite_server_guardrails::failure_hook::ports::Clock;
@@ -168,9 +168,11 @@ impl IntoResponse for OauthBrowserError {
             }
             Self::Flow(error) => {
                 let FlowError { status, detail } = *error;
-                (status, Json(Detail { detail })).into_response()
+                (status, Json(DetailBody { detail })).into_response()
             }
-            Self::Rejected { status, detail } => (status, Json(Detail { detail })).into_response(),
+            Self::Rejected { status, detail } => {
+                (status, Json(DetailBody { detail })).into_response()
+            }
         }
     }
 }

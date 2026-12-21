@@ -1,6 +1,7 @@
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::toolset_scope::ToolsetScopeError;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use serde::Serialize;
@@ -144,11 +145,6 @@ where
         HeaderValue::from_static("application/json"),
     );
     response
-}
-
-#[derive(Serialize)]
-struct DetailBody<'detail> {
-    detail: &'detail JsonValue,
 }
 
 #[derive(Serialize)]

@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use axum::http::header::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
-use crate::api::mcp_rest_tools::reply::{DetailBody, ToolListReply};
+use crate::api::mcp_rest_tools::reply::ToolListReply;
 
 #[derive(Serialize)]
 pub(super) struct ParameterDetail<'detail> {

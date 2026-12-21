@@ -1,0 +1,422 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::fallback_attempts::hops::HopSource as _;
+use betterlite_router::fallback_plans::attempts::AttemptedTargets;
+use betterlite_router::router_core::services::RouteServices;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
+use betterlite_sdk::router_completion::ports::FallbackRuns as _;
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
+};
+use rstest::rstest;
+use serde_json::Number;
+
+use super::support::{
+    Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
+    two_deployments, with_backup,
+};
+use crate::completion_ports::chains::{ParsedChains, resolve};
+use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
+use crate::completion_ports::fallback_support::NameTables;
+use crate::proxy_router::router::ProxyRouter;
+
+fn json(source: &str) -> Json {
+    serde_json::from_str(source).unwrap()
+}
+
+fn context(message: &str) -> ErrorContext {
+    ErrorContext {
+        message: message.to_owned(),
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    }
+}
+
+fn rate_limited() -> ErrorClass {
+    ErrorClass::RateLimit(Box::new(RateLimitDetails {
+        context: context("the deployment is over its limit"),
+        category: RateLimitCategory::VendorRateLimit,
+        dimension: None,
+        headers: BTreeMap::new(),
+    }))
+}
+
+fn too_long() -> ErrorClass {
+    let details = ResponseDetails::<400>::from(context("the prompt is too long"));
+    ErrorClass::ContextWindowExceeded(Box::new(details))
+}
+
+fn filtered() -> ErrorClass {
+    let details = ResponseDetails::<400>::from(context("the content was filtered"));
+    ErrorClass::ContentPolicyViolation(Box::new(details))
+}
+
+type Failure = fn(&RequestMap) -> Option<ErrorClass>;
+
+// One deployment call per hop: the failure the case scripts for the hop's request, recorded with that request.
+struct Scripted {
+    seen: Mutex<Vec<RequestMap>>,
+    failure: Failure,
+}
+
+#[async_trait]
+impl AsyncAttempt for Scripted {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.seen).push(request.clone());
+        if let Some(class) = (self.failure)(&request) {
+            return Err(RouterError::from(class));
+        }
+        let model = request.get("model").cloned().unwrap_or(Json::Null);
+        let body = JsonObject::from([(String::from("model"), model)]);
+        Ok(AsyncAnswer::Response(Box::new(Json::Object(body))))
+    }
+}
+
+struct Walked {
+    models: Vec<Json>,
+    seen: Vec<RequestMap>,
+    answer: Result<AsyncAnswer, RouterError>,
+}
+
+fn run_of(request: RequestMap, chains: [&str; 3]) -> FallbackRun {
+    let [fallbacks, window, policy] = chains;
+    FallbackRun {
+        request,
+        fallbacks: json(fallbacks),
+        context_window_fallbacks: json(window),
+        content_policy_fallbacks: json(policy),
+        include_fallback_errors: false,
+    }
+}
+
+async fn walk(
+    router: Arc<ProxyRouter>,
+    services: Arc<dyn RouteServices>,
+    run: FallbackRun,
+    failure: Failure,
+) -> Walked {
+    let attempt = Arc::new(Scripted {
+        seen: Mutex::new(Vec::new()),
+        failure,
+    });
+    let handed: Arc<dyn AsyncAttempt> = Arc::<Scripted>::clone(&attempt);
+    let answer = cooled_walk(router, services)
+        .run(Box::new(run), handed)
+        .await;
+    let seen = lock(&attempt.seen).clone();
+    let models = seen
+        .iter()
+        .map(|request| request.get("model").cloned().unwrap_or(Json::Null))
+        .collect();
+    Walked {
+        models,
+        seen,
+        answer,
+    }
+}
+
+fn models(names: &[&str]) -> Vec<Json> {
+    names.iter().map(|name| text(name)).collect()
+}
+
+fn chat_fails_rate_limited(request: &RequestMap) -> Option<ErrorClass> {
+    (request.get("model") == Some(&text("chat"))).then(rate_limited)
+}
+
+fn chat_fails_too_long(request: &RequestMap) -> Option<ErrorClass> {
+    (request.get("model") == Some(&text("chat"))).then(too_long)
+}
+
+fn chat_fails_filtered(request: &RequestMap) -> Option<ErrorClass> {
+    (request.get("model") == Some(&text("chat"))).then(filtered)
+}
+
+fn chat_fails_down(request: &RequestMap) -> Option<ErrorClass> {
+    (request.get("model") == Some(&text("chat"))).then(server_error)
+}
+
+fn first_order_fails(request: &RequestMap) -> Option<ErrorClass> {
+    (!request.contains_key("_target_order")).then(server_error)
+}
+
+const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
+
+#[test]
+fn policy_receives_backup_target() {
+    let tables = NameTables::new(&with_backup().catalog_snapshot());
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let chains = ParsedChains::new(&run).unwrap();
+    let resolved = resolve(
+        chains.fallbacks.as_deref(),
+        &["chat"],
+        &tables.names(),
+        &AttemptedTargets::default(),
+    );
+    let [target] = resolved.decided() else {
+        panic!("the order policy needs the external fallback after the last order");
+    };
+    assert_eq!(target.model, "backup");
+    assert_eq!(target.target_order, None);
+    assert!(target.excluded_deployment_ids.is_empty());
+}
+
+#[test]
+fn hop_counts_keep_the_snapshot() {
+    let router = with_backup();
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let source = Source {
+        kind: AttemptKind::Async(Arc::new(Scripted {
+            seen: Mutex::new(Vec::new()),
+            failure: chat_fails_down,
+        })),
+        snapshot: router.catalog_snapshot(),
+        stash: Mutex::new(None),
+        router,
+        services: Arc::new(Services),
+        chains: Arc::new(ParsedChains::new(&run).unwrap()),
+    };
+    *source.router.catalog.write().unwrap() = two_deployments().catalog_snapshot();
+    assert_eq!(source.model_group_size("chat"), 2);
+    assert_eq!(source.model_group_size("backup"), 1);
+    assert_eq!(source.model_group_size("missing"), 0);
+}
+
+fn paused(id: &str, model: &str, blocked: bool) -> ModelEntry {
+    let mut deployment = entry("chat", id, model);
+    let flag = Json::Bool(blocked);
+    deployment.model_info.insert(String::from("blocked"), flag);
+    deployment
+}
+
+// should_retry_this_error: a rate limit with no healthy deployment and a fallback chain stops retrying; a paused deployment is not healthy.
+#[rstest]
+#[case::cooled(true, false, &["chat", "backup"])]
+#[case::healthy(false, false, &["chat", "chat", "backup"])]
+#[case::blocked(false, true, &["chat", "backup"])]
+#[tokio::test]
+async fn availability_counts_cooling_deployments(
+    #[case] cooled: bool,
+    #[case] blocked: bool,
+    #[case] expected: &[&str],
+) {
+    let services: Arc<dyn RouteServices> = if cooled {
+        Arc::new(Cooling(Vec::new()))
+    } else {
+        Arc::new(Services)
+    };
+    let entries = vec![
+        paused("dep-a", "openai/gpt-4o", blocked),
+        paused("dep-b", "openai/gpt-4o-mini", blocked),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(router, services, run, chat_fails_rate_limited).await;
+    assert_eq!(walked.models, models(expected));
+    walked.answer.unwrap();
+}
+
+// common_utils: a category chain answers its own failure, an absent one falls through, an unresolved one raises.
+#[rstest]
+#[case::window_chain(chat_fails_too_long, ["null", CHAT_TO_BACKUP, "null"], &["chat", "backup"], true)]
+#[case::window_falls_through(chat_fails_too_long, [CHAT_TO_BACKUP, "null", "null"], &["chat", "backup"], true)]
+#[case::window_unresolved(
+    chat_fails_too_long,
+    [CHAT_TO_BACKUP, r#"[{"other":["backup"]}]"#, "null"],
+    &["chat"],
+    false
+)]
+#[case::policy_chain(chat_fails_filtered, ["null", "null", CHAT_TO_BACKUP], &["chat", "backup"], true)]
+#[case::policy_unresolved(
+    chat_fails_filtered,
+    [CHAT_TO_BACKUP, "null", r#"[{"other":["backup"]}]"#],
+    &["chat"],
+    false
+)]
+#[case::client_fallbacks(chat_fails_down, [r#"["backup"]"#, "null", "null"], &["chat", "chat", "backup"], true)]
+#[case::no_chain(chat_fails_down, ["null", "null", "null"], &["chat", "chat"], false)]
+#[tokio::test]
+async fn successors_follow_the_failure(
+    #[case] failure: Failure,
+    #[case] chains: [&str; 3],
+    #[case] expected: &[&str],
+    #[case] answered: bool,
+) {
+    let run = run_of(chat_request("chat"), chains);
+    let walked = walk(with_backup(), Arc::new(Services), run, failure).await;
+    assert_eq!(walked.models, models(expected));
+    assert_eq!(walked.answer.is_ok(), answered);
+}
+
+fn assert_attempt_metadata(attempt: &RequestMap, bucket: Option<&str>) {
+    assert!(!attempt.contains_key("disable_fallbacks"));
+    if let Some(key) = bucket {
+        let Some(Json::Object(fields)) = attempt.get(key) else {
+            panic!("the original metadata bucket must survive each attempt");
+        };
+        assert_eq!(fields.get("_disable_fallbacks"), Some(&Json::Bool(true)));
+    } else {
+        assert!(!attempt.contains_key("metadata"));
+        assert!(!attempt.contains_key("litellm_metadata"));
+    }
+}
+
+#[rstest]
+#[case::no_metadata(None)]
+#[case::metadata(Some("metadata"))]
+#[case::litellm_metadata(Some("litellm_metadata"))]
+#[tokio::test]
+async fn disabled_fallbacks_raise_the_failure(#[case] bucket: Option<&str>) {
+    let mut request = chat_request("chat");
+    if let Some(key) = bucket {
+        request.insert(key.to_owned(), Json::Object(JsonObject::new()));
+    }
+    request.insert(String::from("disable_fallbacks"), Json::Bool(true));
+    let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
+    assert_eq!(walked.models, models(&["chat", "chat"]));
+    let [initial, retry] = walked.seen.as_slice() else {
+        panic!("expected the initial attempt and one retry");
+    };
+    assert_attempt_metadata(initial, bucket);
+    assert_attempt_metadata(retry, bucket);
+    let Err(error) = walked.answer else {
+        panic!("a request that turns fallbacks off gets the deployment's failure");
+    };
+    assert_eq!(error.to_string(), "the deployment is down");
+    assert!(matches!(error.class, ErrorClass::InternalServer(_)));
+}
+
+#[rstest]
+#[case::enabled(Json::Bool(false))]
+#[case::defaulted(Json::Null)]
+#[tokio::test]
+async fn stale_flags_allow_fallbacks(#[case] control: Json) {
+    let mut request = chat_request("chat");
+    request.insert(String::from("disable_fallbacks"), control);
+    request.insert(
+        String::from("metadata"),
+        json(r#"{"_disable_fallbacks":true}"#),
+    );
+    let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
+    walked.answer.unwrap();
+}
+
+// the hop a fallback starts carries every key the walk already tried, so the next content-policy gate can read it
+#[tokio::test]
+async fn fallback_hops_carry_attempted_targets() {
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
+    let first = walked.seen.first().unwrap();
+    assert!(!first.contains_key(ATTEMPTED_TARGETS));
+    let hop = walked.seen.last().unwrap();
+    assert_eq!(
+        hop.get(ATTEMPTED_TARGETS),
+        Some(&Json::List(vec![text("chat")]))
+    );
+}
+
+fn backup_fails_down(request: &RequestMap) -> Option<ErrorClass> {
+    (request.get("model") == Some(&text("backup"))).then(server_error)
+}
+
+// a mid-stream fallback re-enters the walk with its hop's request: the tried groups stay tried and chat's chain still resolves
+#[tokio::test]
+async fn reentered_hops_keep_the_walk() {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+        entry("backup", "dep-d", "openai/gpt-4.1-mini"),
+        entry("third", "dep-e", "openai/gpt-4.1-nano"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let chains = [r#"[{"chat":["backup","third"]}]"#, "null", "null"];
+    let services: Arc<dyn RouteServices> = Arc::new(Services);
+    let first_run = run_of(chat_request("chat"), chains);
+    let first = walk(
+        Arc::clone(&router),
+        Arc::clone(&services),
+        first_run,
+        chat_fails_down,
+    )
+    .await;
+    assert_eq!(first.models, models(&["chat", "chat", "backup"]));
+    let hop = first.seen.last().unwrap().clone();
+    let walked = walk(router, services, run_of(hop, chains), backup_fails_down).await;
+    assert_eq!(walked.models, models(&["backup", "backup", "third"]));
+    let third = walked.seen.last().unwrap();
+    assert_eq!(
+        third.get(ATTEMPTED_TARGETS),
+        Some(&Json::List(vec![text("backup"), text("chat")]))
+    );
+    walked.answer.unwrap();
+}
+
+fn ordered(id: &str, order: u8, in_model_info: bool) -> ModelEntry {
+    let mut deployment = entry("chat", id, "openai/gpt-4o");
+    let level = Json::Number(Number::from(order));
+    let fields = if in_model_info {
+        &mut deployment.model_info
+    } else {
+        &mut deployment.litellm_params
+    };
+    fields.insert(String::from("order"), level);
+    deployment
+}
+
+// ORDER-BASED FALLBACKS: the next order level of the same group runs before any chain, read from litellm_params or else model_info.
+#[rstest]
+#[tokio::test]
+async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info: bool) {
+    let entries = vec![
+        ordered("dep-a", 1, in_model_info),
+        ordered("dep-b", 2, in_model_info),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(router, Arc::new(Services), run, first_order_fails).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "chat"]));
+    let level = walked.seen.last().unwrap().get("_target_order");
+    assert_eq!(level, Some(&Json::Number(Number::from(2_u8))));
+    walked.answer.unwrap();
+}
+
+// a fallback list is list | None, so any other value is the caller's 400 that names the field
+#[rstest]
+#[case::fallbacks([r#"{"chat":"backup"}"#, "null", "null"], "fallbacks")]
+#[case::window(["null", r#""backup""#, "null"], "context_window_fallbacks")]
+#[case::policy(["null", "null", "3"], "content_policy_fallbacks")]
+#[tokio::test]
+async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] field: &str) {
+    let run = run_of(chat_request("chat"), chains);
+    let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
+    assert!(walked.models.is_empty());
+    let Err(error) = walked.answer else {
+        panic!("a malformed chain never starts the walk");
+    };
+    assert_eq!(error.class.metadata().status_code, 400);
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("{field} is not a valid fallback list"))
+    );
+}
