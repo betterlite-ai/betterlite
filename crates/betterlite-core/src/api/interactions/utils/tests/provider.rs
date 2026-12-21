@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use rstest::rstest;
 
 use crate::api::interactions::utils::selection::{
-    InteractionsProvider, select_interactions_provider,
+    InteractionConfigs, InteractionsProvider, select_interactions_provider,
 };
 
 #[rstest]
@@ -27,4 +29,32 @@ fn gemini_and_vertex_select_different_providers() {
         select_interactions_provider(Some("gemini")),
         select_interactions_provider(Some("vertex_ai"))
     );
+}
+
+#[test]
+fn config_pair_for_provider_answers_studio_for_google_ai_studio() {
+    let studio = Arc::new(String::from("studio"));
+    let vertex = Arc::new(String::from("vertex"));
+    let configs = InteractionConfigs {
+        studio: Arc::clone(&studio),
+        vertex: Arc::clone(&vertex),
+    };
+    assert!(Arc::ptr_eq(
+        configs.for_provider(InteractionsProvider::GoogleAiStudio),
+        &studio
+    ));
+}
+
+#[test]
+fn config_pair_for_provider_answers_vertex_for_vertex_ai() {
+    let studio = Arc::new(String::from("studio"));
+    let vertex = Arc::new(String::from("vertex"));
+    let configs = InteractionConfigs {
+        studio: Arc::clone(&studio),
+        vertex: Arc::clone(&vertex),
+    };
+    assert!(Arc::ptr_eq(
+        configs.for_provider(InteractionsProvider::VertexAi),
+        &vertex
+    ));
 }
