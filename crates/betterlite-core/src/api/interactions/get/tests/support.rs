@@ -34,6 +34,7 @@ use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use crate::api::agents::item::error::ProviderFailure;
+use crate::api::interactions::utils::selection::InteractionConfigs;
 
 use super::super::{InteractionGetDeps, InteractionGetRequest};
 
@@ -108,6 +109,16 @@ pub(super) fn fixture() -> Config {
         calls: Mutex::new(Vec::new()),
         headers: RequestHeaders::new(),
     }
+}
+
+pub(super) fn pair_of_fixtures() -> (InteractionConfigs<Config>, Arc<Config>, Arc<Config>) {
+    let studio = Arc::new(fixture());
+    let vertex = Arc::new(fixture());
+    let configs = InteractionConfigs {
+        studio: Arc::clone(&studio),
+        vertex: Arc::clone(&vertex),
+    };
+    (configs, studio, vertex)
 }
 
 impl Config {

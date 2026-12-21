@@ -25,6 +25,7 @@ use betterlite_redact::error::RedactionError;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
+use betterlite_server_guardrails::guardrail_dispatch::decisions::DecisionsSlot;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
     ClassPorts, StreamPartsError, VertexCredentials, load_stream_parts,
 };
@@ -113,6 +114,7 @@ pub(super) fn ports(
         add_function_to_prompt: sections.legacy_guardrails.add_function_to_prompt,
         legacy_guardrails: sections.legacy_guardrails,
         completion: CompletionSlot::new(),
+        decisions: Arc::new(DecisionsSlot::new()),
     })
 }
 
