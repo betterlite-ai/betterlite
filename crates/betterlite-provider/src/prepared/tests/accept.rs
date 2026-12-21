@@ -90,11 +90,7 @@ fn sdk_defaults_accept_json_on_a_buffered_call() {
 #[case::anonymous_plain(false, false)]
 #[case::anonymous_extra(false, true)]
 fn sdk_headers_accept_json_on_every_call(#[case] keyed: bool, #[case] caller_header: bool) {
-    let key = if keyed {
-        Some(SecretString::from(String::from("deployment-key")))
-    } else {
-        None
-    };
+    let key = keyed.then(|| SecretString::from(String::from("deployment-key")));
     let mut entries = IndexMap::new();
     if caller_header {
         entries.insert(String::from("x-trace"), String::from("visible"));
