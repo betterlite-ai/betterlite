@@ -142,28 +142,30 @@ where
 
 // LiteLLM keeps every default_litellm_params key; routing_timeouts validates the map and resolves only its two timeout keys.
 fn default_params(value: Option<ConfigValue>) -> Result<RawDefaultParams, ConfigError> {
-    match value {
-        None | Some(ConfigValue::Null) => Ok(RawDefaultParams::default()),
-        Some(ConfigValue::Object(fields)) => Ok(RawDefaultParams {
-            timeout: raw_number(
-                fields.get("timeout"),
-                "router_settings.default_litellm_params.timeout",
-            )?,
-            stream_timeout: raw_number(
-                fields.get("stream_timeout"),
-                "router_settings.default_litellm_params.stream_timeout",
-            )?,
-        }),
-        Some(
-            ConfigValue::Bool(_)
-            | ConfigValue::Number(_)
-            | ConfigValue::Text(_)
-            | ConfigValue::List(_),
-        ) => Err(ConfigError::InvalidScalar {
+    let Some(inner) = value else {
+        return Ok(RawDefaultParams::default());
+    };
+    if matches!(inner, ConfigValue::Null) {
+        return Ok(RawDefaultParams::default());
+    }
+    let ConfigValue::Object(fields) = inner else {
+        return Err(ConfigError::InvalidScalar {
             path: "router_settings.default_litellm_params".to_owned(),
             value: false,
-        }),
-    }
+        });
+    };
+    let timeout = raw_number(
+        fields.get("timeout"),
+        "router_settings.default_litellm_params.timeout",
+    )?;
+    let stream_timeout = raw_number(
+        fields.get("stream_timeout"),
+        "router_settings.default_litellm_params.stream_timeout",
+    )?;
+    Ok(RawDefaultParams {
+        timeout,
+        stream_timeout,
+    })
 }
 
 fn raw_number(value: Option<&ConfigValue>, path: &str) -> Result<Option<RawNumber>, ConfigError> {
