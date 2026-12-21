@@ -19,6 +19,7 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_redact::error::RedactionError;
@@ -108,6 +109,7 @@ pub(super) fn ports(
         clock: Arc::new(Offline),
         sink: Arc::new(NoSpans),
         environment: Arc::new(environment),
+        global_keys: GlobalApiKeys::default(),
         strict_modes: sections.guardrail_modes.strict,
         presidio: sections.presidio_runtime,
         xecguard: sections.xecguard_runtime,
