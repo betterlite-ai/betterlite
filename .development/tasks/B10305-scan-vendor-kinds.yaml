@@ -142,5 +142,5 @@ pitfalls:
   - "The JWT signer's pre_call must write the data back even when sign fails, as LiveCallback's pre_call does for the other hooks."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0
