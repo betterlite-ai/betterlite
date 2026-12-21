@@ -6,6 +6,7 @@ mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
 mod subscription;
+mod tool_call_scopes;
 
 use self::create_stream_failure_and_security::{Pace, Terminal, parse_events};
 
@@ -20,6 +21,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::responses_tool_namespaces::records::{
     CacheWrite, FunctionRecord, ToolCallRecord,
 };
@@ -37,9 +39,12 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
+use crate::auth_context::testing::master_caller;
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::spend::estimates::counter::TokenizerCounter;
+use crate::state::ServerState;
 use std::sync::Arc;
 
 const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","phase":null,"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":null}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
@@ -536,6 +541,21 @@ fn cached_call_write() -> CacheWrite {
     }
 }
 
+fn master_view(state: &ServerState) -> Arc<DualLocalCache> {
+    let caller = master_caller();
+    let auth = caller
+        .principal
+        .source_key
+        .0
+        .as_ref()
+        .expect("the master record");
+    caller_tool_calls(
+        &state.shared.tool_calls,
+        state.config.general_settings.master_key.is_some(),
+        Some(auth),
+    )
+}
+
 async fn post_events(app: Router, body: &str) -> Vec<Json> {
     let response = app
         .oneshot(
@@ -560,7 +580,7 @@ async fn input_tokens_route_reads_the_shared_tool_calls_cache() {
     .load("general_settings:\n  master_key: sk-test-master\n")
     .unwrap();
     let state = state_for(&config);
-    store_tool_calls(state.shared.tool_calls.as_ref(), vec![cached_call_write()]);
+    store_tool_calls(master_view(&state).as_ref(), vec![cached_call_write()]);
     let app = router(state, Router::new(), Router::new());
     let response = app
         .oneshot(
@@ -594,7 +614,7 @@ async fn stream_estimate_reads_the_shared_tool_calls_cache() {
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
     let state = state_for(&config);
-    store_tool_calls(state.shared.tool_calls.as_ref(), vec![cached_call_write()]);
+    store_tool_calls(master_view(&state).as_ref(), vec![cached_call_write()]);
     let counter = Arc::new(
         runtime_counter(
             &config,

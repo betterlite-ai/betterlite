@@ -83,7 +83,7 @@ pub(crate) mod organization_members;
 mod organization_patch_v2;
 mod organization_read;
 mod organization_update;
-mod prompt_tools;
+pub(crate) mod prompt_tools;
 mod prompts;
 mod realtime;
 mod realtime_secret;
@@ -174,6 +174,7 @@ macro_rules! stub_router {
             .merge(model_management::routes($state))
             .merge(model_write::routes($state))
             .merge(organization_create::routes($state))
+            .merge(prompt_tools::routes($state))
             .merge(organization_update::routes($state))
             .merge(rerank::routes($state))
             .merge(responses_ws_auth::routes($state))

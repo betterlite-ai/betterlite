@@ -14,7 +14,7 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::startup::process_environment;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_config::types::Config;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
@@ -77,7 +77,7 @@ struct SharedValues {
 struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
-    tool_calls: Arc<DualLocalCache>,
+    tool_calls: Arc<ToolCallStore>,
     router_views: Arc<RouterViews>,
     agents: Arc<SharedAgents>,
     budget: Arc<BudgetServices>,
@@ -95,7 +95,7 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
         .map_err(|source| SharedStateError::Cache(Box::new(source)))?;
     let settings = DualCacheSettings::from_environment(&values.environment);
     let cache = DualCache::new(Arc::new(memory), startup.redis.usage.clone(), settings);
-    let tool_calls = DualLocalCache::with_clock(wall_clock())
+    let tool_calls = ToolCallStore::new(wall_clock())
         .map_err(|source| SharedStateError::ToolCalls(Box::new(source)))?;
     let budget = build(ProductionBudget {
         db: startup.db.clone(),

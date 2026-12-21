@@ -237,6 +237,7 @@ pub(super) fn cache(now: i64) -> Result<CredentialCache, Box<HelperError>> {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).map_err(failure)?),
             emit: Arc::new(|_| {}),
