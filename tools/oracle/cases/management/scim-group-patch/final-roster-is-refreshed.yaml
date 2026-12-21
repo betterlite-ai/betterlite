@@ -1,7 +1,7 @@
 name: scim-group-patch-final-roster-is-refreshed
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-refresh}
 env: {}
 upstream: []
 database:
@@ -22,7 +22,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-refresh, content-type: application/scim+json}
       body: {Operations: [{op: remove, path: members, value: [old]}, {op: add, path: members, value: next}]}
     compare:
       headers: [content-type]

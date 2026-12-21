@@ -1,7 +1,7 @@
 name: scim-group-patch-auth-missing-group-and-invalid-op
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-auth}
 env: {}
 upstream: []
 database:
@@ -20,7 +20,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-auth, content-type: application/scim+json}
       body: {Operations: []}
     compare:
       headers: [content-type]
@@ -30,7 +30,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-auth, content-type: application/scim+json}
       body: {Operations: [{op: move, path: members}]}
     compare:
       headers: [content-type]

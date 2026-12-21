@@ -1,7 +1,7 @@
 name: scim-group-patch-rename-recomputes-retained-admin
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-rename}
   litellm_settings: {scim_admin_group: Admins}
 env: {}
 upstream: []
@@ -23,7 +23,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-rename, content-type: application/scim+json}
       body: {Operations: [{op: replace, path: DisplayName, value: Staff}]}
     compare:
       headers: [content-type]
@@ -33,7 +33,7 @@ steps:
   - request:
       method: GET
       path: /user/list?user_ids=old
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-rename, content-type: application/scim+json}
       body: null
     compare:
       headers: [content-type]

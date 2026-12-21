@@ -1,7 +1,7 @@
 name: scim-group-patch-ambiguous-removal-fails-before-roster-write
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-ambiguous}
 env: {}
 upstream: []
 database:
@@ -23,7 +23,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-ambiguous, content-type: application/scim+json}
       body: {Operations: [{op: add, path: members, value: next}, {op: remove, path: members, value: shadow}]}
     compare:
       headers: [content-type]
@@ -33,7 +33,7 @@ steps:
   - request:
       method: GET
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-ambiguous, content-type: application/scim+json}
       body: null
     compare:
       headers: [content-type]

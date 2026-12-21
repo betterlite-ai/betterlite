@@ -1,7 +1,7 @@
 name: scim-group-patch-pathless-object-is-metadata
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-pathless}
 env: {}
 upstream: []
 database:
@@ -22,7 +22,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-pathless, content-type: application/scim+json}
       body: {Operations: [{op: replace, value: {displayName: Unexpected, externalId: alias, members: []}}]}
     compare:
       headers: [content-type]

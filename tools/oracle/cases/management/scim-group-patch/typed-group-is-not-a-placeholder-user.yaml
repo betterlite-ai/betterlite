@@ -1,7 +1,7 @@
 name: scim-group-patch-typed-group-is-not-a-placeholder-user
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-nested}
 env: {}
 upstream: []
 database:
@@ -22,7 +22,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-nested, content-type: application/scim+json}
       body: {Operations: [{op: add, path: members, value: [{value: nested, type: Group}]}]}
     compare:
       headers: [content-type]
@@ -32,7 +32,7 @@ steps:
   - request:
       method: GET
       path: /scim/v2/Users/nested
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-nested, content-type: application/scim+json}
       body: null
     compare:
       headers: [content-type]

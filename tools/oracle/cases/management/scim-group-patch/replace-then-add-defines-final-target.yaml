@@ -1,7 +1,7 @@
 name: scim-group-patch-replace-then-add-defines-final-target
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-group-patch}
+  general_settings: {master_key: oracle-group-patch-replace}
 env: {}
 upstream: []
 database:
@@ -22,7 +22,7 @@ steps:
   - request:
       method: PATCH
       path: /scim/v2/Groups/ops
-      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      headers: {authorization: Bearer oracle-group-patch-replace, content-type: application/scim+json}
       body: {Operations: [{op: replace, path: members, value: [{value: first}]}, {op: Add, path: MEMBERS, value: [second]}]}
     compare:
       headers: [content-type]
