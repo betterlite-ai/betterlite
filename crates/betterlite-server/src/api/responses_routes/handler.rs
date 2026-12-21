@@ -58,21 +58,13 @@ pub(crate) struct CreateState {
 
 pub(super) fn request_tool_calls(
     server: &ServerState,
-    context: Option<&AuthContext>,
+    source_key: Option<&UserAPIKeyAuth>,
 ) -> Arc<DualLocalCache> {
-    let source_key = caller_source_key(context);
     caller_tool_calls(
         &server.shared.tool_calls,
         server.config.general_settings.master_key.is_some(),
         source_key,
     )
-}
-
-fn caller_source_key(context: Option<&AuthContext>) -> Option<&UserAPIKeyAuth> {
-    match context {
-        Some(caller) => caller.principal.source_key.0.as_ref(),
-        None => None,
-    }
 }
 
 pub(super) async fn execute(
@@ -82,7 +74,9 @@ pub(super) async fn execute(
     client_model: Option<String>,
     counter: Option<Arc<Counter>>,
 ) -> ProducedResponse {
-    let source_key = caller_source_key(context.as_ref());
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
     let mut headers = match processing::headers(&state.read.version, &prepared, source_key) {
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
@@ -102,7 +96,7 @@ pub(super) async fn execute(
         server: Arc::clone(&state.server),
         deployment,
         chat: state.chat.clone(),
-        tool_calls: request_tool_calls(&state.server, context.as_ref()),
+        tool_calls: request_tool_calls(&state.server, source_key),
     };
     let request = AnswerRequest {
         context: context.as_ref(),
@@ -112,13 +106,7 @@ pub(super) async fn execute(
         counter: counter.as_ref(),
     };
     let created = dispatch::execute(provider, call, prepared.logging).await;
-    let mut response = complete(state, created, &mut headers, &request).await;
-    let target = match &mut response {
-        ProducedResponse::Plain(plain) => plain.headers_mut(),
-        ProducedResponse::Streaming(streamed) => &mut streamed.headers,
-    };
-    target.extend(custom_headers(&headers, state.read.detailed_timing));
-    response
+    complete(state, created, &mut headers, &request).await
 }
 
 async fn complete(
@@ -127,21 +115,35 @@ async fn complete(
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
-    match result {
+    let mut response = match result {
         Ok(created) => {
-            if let ResponsesResult::Responses(stamped) = &created {
-                headers.hidden_params = match transcode(&stamped.hidden) {
-                    Ok(hidden) => hidden,
-                    Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
-                };
+            let hidden = if let ResponsesResult::Responses(stamped) = &created {
+                match transcode(&stamped.hidden) {
+                    Ok(hidden) => {
+                        headers.hidden_params = hidden;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                Ok(())
+            };
+            match hidden {
+                Ok(()) => answer(state, created, request, &headers.hidden_params).await,
+                Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
             }
-            answer(state, created, request, &headers.hidden_params).await
         }
         Err(error) => ProducedResponse::Plain(dispatch_failure(
             error,
             headers.call_id.as_deref().unwrap_or_default(),
         )),
-    }
+    };
+    let target = match &mut response {
+        ProducedResponse::Plain(plain) => plain.headers_mut(),
+        ProducedResponse::Streaming(streamed) => &mut streamed.headers,
+    };
+    target.extend(custom_headers(headers, state.read.detailed_timing));
+    response
 }
 
 fn prepare_call(

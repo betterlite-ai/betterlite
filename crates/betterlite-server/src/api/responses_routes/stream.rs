@@ -151,10 +151,12 @@ fn events(
     context: Option<AuthContext>,
     counter: Option<Arc<Counter>>,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
-    let setup = live.setup;
-    let tool_calls = request_tool_calls(&server, context.as_ref());
+    let CreateLive { setup, mut source } = live;
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let tool_calls = request_tool_calls(&server, source_key);
     let cost = StreamCost::new(&server, &setup, counter, tool_calls);
-    let mut source = live.source;
     async_stream::stream! {
         let mut state = stream_state(&setup);
         let failure = |message| StreamFailure {
