@@ -15,6 +15,7 @@ mod enforcement;
 mod transport;
 
 use crate::generic_guardrail_contracts::{GuardrailInputType, UnreachableFallback};
+use crate::hook_initializers::secret_lookup::SecretLookup;
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
@@ -67,7 +68,7 @@ pub struct AliceGuardrail {
 impl AliceGuardrail {
     pub fn new(
         params: AliceGuardrailParams,
-        get_secret_str: fn(&str) -> String,
+        secrets: &dyn SecretLookup,
         client: reqwest::Client,
         timeout: Duration,
     ) -> Result<Self, AliceError> {
@@ -75,16 +76,19 @@ impl AliceGuardrail {
             .api_key
             .filter(|key| !key.expose_secret().is_empty())
             .or_else(|| {
-                let from_env = get_secret_str("ALICE_API_KEY");
-                (!from_env.is_empty()).then_some(SecretString::from(from_env))
+                secrets
+                    .get_secret_str("ALICE_API_KEY")
+                    .filter(|key| !key.expose_secret().is_empty())
             })
             .ok_or(AliceError::MissingSecrets)?;
         let base = params
             .api_base
             .filter(|base| !base.is_empty())
             .or_else(|| {
-                let from_env = get_secret_str("ALICE_API_BASE");
-                (!from_env.is_empty()).then_some(from_env)
+                secrets
+                    .get_secret_str("ALICE_API_BASE")
+                    .map(|base| base.expose_secret().to_owned())
+                    .filter(|base| !base.is_empty())
             })
             .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
         Ok(Self {

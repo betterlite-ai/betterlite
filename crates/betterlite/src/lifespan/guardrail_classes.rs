@@ -11,6 +11,7 @@ use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -100,6 +101,10 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         clock: Arc::new(SystemClock),
         sink: Arc::new(NoSpans),
         environment: Arc::new(inputs.environment.clone()),
+        global_keys: GlobalApiKeys {
+            api_key: sections.resource_sdk_settings.api_key.clone(),
+            openai_key: sections.resource_sdk_settings.openai_key.clone(),
+        },
         strict_modes: sections.guardrail_modes.strict,
         aws: inputs.aws.clone(),
         vertex: VertexCredentials { clock, executor },
