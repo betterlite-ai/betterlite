@@ -41,6 +41,7 @@ impl Operation {
 pub(crate) struct Prepared {
     pub(crate) provider: ProviderId,
     pub(crate) provider_name: String,
+    pub(crate) kind: InteractionsProvider,
     pub(crate) params: Params,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) deadline: Duration,
@@ -89,6 +90,7 @@ where
     Ok(Prepared {
         provider,
         provider_name,
+        kind: selected,
         params,
         api_key,
         deadline,

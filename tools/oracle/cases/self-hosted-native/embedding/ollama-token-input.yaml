@@ -1,0 +1,43 @@
+name: ollama-token-input
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: arrays
+      litellm_params: {model: ollama/test-embed, api_base: "{{upstream}}", api_key: ollama-embed-key}
+      model_info: {id: test-embed}
+env: {OLLAMA_API_BASE: "{{upstream}}"}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: token-array}
+      # Nested arrays would be decoded into text by the proxy before dispatch.
+      body: {model: arrays, input: [42, 7]}
+    compare: &rejected
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message.}
+      expected_difference:
+        - pointer: /error/code
+          reference: "400"
+          rust: "400"
+          why: &invalid The provider rejects token IDs before sending the embedding request.
+          link: &source https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6946-L6951
+        - {pointer: /error/type, reference: invalid_request_error, rust: invalid_request_error, why: *invalid, link: *source}
+        - {pointer: /error/param, reference: null, rust: null, why: *invalid, link: *source}
+  - request:
+      method: POST
+      path: /engines/arrays/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: engine-tokens}
+      body: {input: [42, 7]}
+    compare: *rejected
+  - request:
+      method: POST
+      path: /openai/deployments/arrays/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: deployment-tokens}
+      body: {input: [42, 7]}
+    compare: *rejected
