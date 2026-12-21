@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::prepared::body::headers::{
     HostedAuth, compatible_headers, openai_headers, sdk_accept, sdk_headers_from_entries,
-    wire_headers,
+    validated_wire_headers, wire_headers,
 };
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -250,4 +250,7 @@ fn self_hosted_streams_send_no_accept_of_their_own() {
         keyed_basic.get(AUTHORIZATION).unwrap(),
         "Basic dXNlcjpwYXNz"
     );
+    let validated = validated_wire_headers(&key, &empty).unwrap();
+    assert!(validated.get(ACCEPT).is_none());
+    assert_eq!(validated.get(CONTENT_TYPE).unwrap(), "application/json");
 }
