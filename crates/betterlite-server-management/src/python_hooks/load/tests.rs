@@ -347,10 +347,8 @@ async fn a_failing_hook_reports_litellms_line_and_stops_the_later_specs() {
     }
     assert_eq!(recorded(&service, &module), vec!["failed".to_owned()]);
     let logs = captured.text();
-    assert!(
-        logs.contains(&format!("Worker startup hook '{}' failed: boom", specs[0])),
-        "logs were: {logs}"
-    );
+    let failure = format!("Worker startup hook '{}' failed: boom", specs[0]);
+    assert!(logs.contains(&failure), "logs were: {logs}");
     assert!(!logs.contains("executed successfully"), "logs were: {logs}");
 }
 
