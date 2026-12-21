@@ -635,6 +635,47 @@ fn region_skips_without_allowed_region() {
     assert!(result.causes.is_empty());
 }
 
+// docs/deviations/B10276.yaml: LiteLLM skips the region check on a failed count; betterlite keeps filtering
+#[test]
+fn a_missing_token_count_still_drops_another_region() {
+    let facts = region_facts(Some("eu"));
+    let windowed = with_param(
+        spec("gpt", "eu", "openai/gpt-4o", r#"{"max_input_tokens":10}"#),
+        "region_name",
+        Json::Text("eu".to_owned()),
+    );
+    let result = run(
+        pool(vec![windowed, regional("us", Some("us"))]),
+        &facts,
+        true,
+        &support(),
+    )
+    .unwrap();
+    assert_eq!(ids(&result.deployments), ["eu"]);
+}
+
+// a window rejection in a deployment the region filter also drops still raises the context error
+#[test]
+fn context_window_rejection_survives_region_filtering() {
+    let facts = RequestFacts {
+        input_token_count: Some(9),
+        ..region_facts(Some("eu"))
+    };
+    let over = with_param(
+        spec("gpt", "over", "openai/gpt-4o", r#"{"max_input_tokens":4}"#),
+        "region_name",
+        Json::Text("us".to_owned()),
+    );
+    let error = run(
+        pool(vec![over, regional("apac", Some("apac"))]),
+        &facts,
+        true,
+        &support(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, EligibilityError::ContextWindow(_)));
+}
+
 // LiteLLM raises the context error when every pre-call candidate is invalid and one left over its window.
 fn context_error_when_params_remove_the_rest() {
     let facts = RequestFacts {
