@@ -27,7 +27,11 @@ where
     let own_client = supplied.is_none();
     let client = async_client_for(clients, request.provider, request.litellm_params, supplied)
         .map_err(GetInteractionError::Client)?;
-    let (headers, prepared) = prepare(config, logging, request)?;
+    let access = config
+        .access(request.litellm_params)
+        .await
+        .map_err(GetInteractionError::Provider)?;
+    let (headers, prepared) = prepare(config, logging, request, access.as_ref())?;
     let proxy = own_client.then_some(&*clients.proxy);
     let response = send_async(&client, proxy, &prepared, &headers)
         .await

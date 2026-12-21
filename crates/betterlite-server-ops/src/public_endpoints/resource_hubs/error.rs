@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_core::api::claude_plugin_policy::ClaudePluginPolicyError;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -23,11 +23,6 @@ pub enum ResourceHubsError {
 }
 
 // the skill route's except stringifies even its own HTTPException, so failures answer a string detail
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
 impl IntoResponse for ResourceHubsError {
     fn into_response(self) -> Response {
         tracing::warn!(error = %self, "public resource hub failed");

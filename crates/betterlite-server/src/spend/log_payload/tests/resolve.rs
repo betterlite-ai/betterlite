@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_core::api::responses_session_history::ColdStorageReader as _;
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 

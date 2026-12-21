@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::callback::LiveCallback;
+use super::decisions::DecisionsSlot;
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::router_kinds::completion::CompletionSlot;
@@ -122,6 +123,12 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::completion so B8790's start can set the slot
     pub fn completion(&self) -> &CompletionSlot {
         &self.store.ports.completion
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::decisions so B10603's start can set the slot
+    pub fn decisions(&self) -> &DecisionsSlot {
+        &self.store.ports.decisions
     }
 
     #[must_use]
