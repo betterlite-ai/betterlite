@@ -5,8 +5,9 @@ mod support;
 
 use std::error::Error as _;
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use betterlite_context::call_context::{BillingPolicy, CallState, Phase};
 use betterlite_http::interactions::base::Params;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -17,12 +18,13 @@ use serde_json::Number;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use super::error::InteractionCreateError;
 use super::native::provider_id;
 use super::polling::{PollSchedule, schedule};
 use super::prepare::{PrepareOptions, PreparedConfig, prepare};
-use super::request::{InteractionEndpoint, PollingDeps};
+use super::request::{InteractionConfigLookup, InteractionEndpoint, PollingDeps};
 use super::{CreateAnswer, acreate, create};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::interactions::create::tests::fakes::{Operation, Plan, RESPONSES_POLLABLE_BODY};
@@ -30,7 +32,7 @@ use crate::api::interactions::create::tests::support::{
     AsyncHarness, Config, FixtureRequest, INTERACTION_BODY, Lookup, ResolutionFixture, SyncHarness,
     fetch_error, fetch_terminal, long_poll_settings, reservation, reservation_kwargs, text,
 };
-use crate::api::interactions::utils::selection::InteractionsProvider;
+use crate::api::interactions::utils::selection::{InteractionConfigs, InteractionsProvider};
 use betterlite_error::error::ErrorClass;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::interaction::InteractionInput;
@@ -802,4 +804,70 @@ fn native_provider_id_follows_the_selected_kind(
     #[case] expected: ProviderId,
 ) {
     assert_eq!(provider_id(kind, name), expected);
+}
+
+#[rstest]
+#[case::gemini_with_model(InteractionsProvider::GoogleAiStudio, Some("gemini-2.5-flash"), false)]
+#[case::gemini_without_model(InteractionsProvider::GoogleAiStudio, None, false)]
+#[case::vertex_with_gemini_model(InteractionsProvider::VertexAi, Some("gemini-2.5-flash"), true)]
+#[case::vertex_without_model(InteractionsProvider::VertexAi, None, true)]
+fn config_pair_lookup_answers_by_provider(
+    #[case] provider: InteractionsProvider,
+    #[case] model: Option<&str>,
+    #[case] vertex: bool,
+) {
+    let studio = Arc::new(Config::default());
+    let vertex_fixture = Arc::new(Config::default());
+    let configs = InteractionConfigs {
+        studio: Arc::clone(&studio),
+        vertex: Arc::clone(&vertex_fixture),
+    };
+    let call_state = CallState {
+        id: Uuid::nil(),
+        deadline: None,
+        parent_id: None,
+        billing: BillingPolicy::Include,
+        privacy: false,
+        phase: Phase::Request,
+        billing_time: SystemTime::UNIX_EPOCH,
+    };
+    let chosen = configs
+        .config_for_call(provider, model, Some(call_state))
+        .expect("every interactions provider has a config");
+    let expected = if vertex { &vertex_fixture } else { &studio };
+    assert!(Arc::ptr_eq(&chosen, expected));
+}
+
+#[test]
+fn config_pair_create_picks_by_provider() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let studio = Arc::new(Config::default());
+    let vertex = Arc::new(Config::default());
+    let configs = InteractionConfigs {
+        studio: Arc::clone(&studio),
+        vertex: Arc::clone(&vertex),
+    };
+    let serving = native_fixture(INTERACTION_BODY);
+    let api_base = format!("http://{}", serving.address);
+    harness.set_endpoint(&api_base, "fixture-key");
+    let mut request = FixtureRequest::default().model("vertex_ai/gemini-2.5-flash");
+    request.background = Some(false);
+
+    let answer = create(
+        harness.deps(&context),
+        &configs,
+        &Operation::new(),
+        String::from("pair context"),
+        &request.request(),
+    )
+    .expect("the vertex config returns a response");
+
+    assert!(matches!(answer, CreateAnswer::Complete(_)));
+    assert_native_request_line(serving);
+    assert!(studio.environments().is_empty());
+    assert!(studio.calls().is_empty());
+    assert_eq!(vertex.environments().len(), 1);
+    assert_native_response_seen(&vertex);
 }
