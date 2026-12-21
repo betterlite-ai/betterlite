@@ -6,8 +6,8 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_core::email_date::python_int;
 use betterlite_db::daily_activity_repository::USAGE_KEY_SEARCH_MAX;
 use betterlite_db::daily_activity_sql::USAGE_TOP_API_KEYS_MAX;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::user_activity::query::QueryIssue;
-use serde::Serialize;
 
 use crate::daily_activity_entities::query::{
     AgentQueryParams, CustomerQueryParams, EntityQueryParams, OrganizationQueryParams,
@@ -251,12 +251,7 @@ fn issue(kind: &'static str, name: &'static str, message: &str) -> QueryIssue {
 pub(super) fn validation(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues }),
+        Json(DetailBody { detail: issues }),
     )
         .into_response()
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<QueryIssue>,
 }

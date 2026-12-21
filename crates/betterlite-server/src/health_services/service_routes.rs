@@ -10,6 +10,7 @@ use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
 use betterlite_config::sections::health_services::Settings;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::exporter_options::health::HealthState;
 use serde::Serialize;
@@ -25,7 +26,7 @@ use crate::health_services::service_probes::{
     CallbackSource, Caller, IntegrationChecks, Probes, ServiceError, dispatch,
 };
 use crate::list_api::plan::query::decode_list_query;
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::{ValidationIssue, unauthenticated};
 
 #[derive(Debug, Serialize)]
 pub struct SuccessBody {
@@ -162,7 +163,7 @@ fn missing_service_response() -> Response {
         loc: vec!["query".to_owned(), "service".to_owned()],
         msg: "Field required",
     };
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![issue],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-mod api_base;
 mod cache;
 mod construction;
 mod delivery;

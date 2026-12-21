@@ -20,12 +20,9 @@ use betterlite_logging::latency_alerts::settings::{
     RequestAlertSettings, RequestAlertSettingsSource,
 };
 use betterlite_logging::latency_alerts::sink::AlertSink;
-use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::resolution::CatalogTables;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::api_base::RuntimeApiBase;
 use super::clock::EpochDigestClock;
 use super::delivery::{LiveAlertSettings, LiveCompletionStatus, RuntimeAlertSink};
 use super::email::LegacyEmailPort;
@@ -35,6 +32,7 @@ use super::hanging::RuntimeHangingCacheFactory;
 use super::options::RuntimeOptions;
 use super::settings::RuntimeSettings;
 use super::update::environment_frequency;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const SETTINGS_VARIABLES: [&str; 3] = [
@@ -170,9 +168,7 @@ where
     });
     Arc::new(AlertingHangingRequestCheck::new(HangingCheckParts {
         sink,
-        api_base: Arc::new(RuntimeApiBase {
-            tables: CatalogTables::new(BundledCatalog::default().get()),
-        }),
+        api_base: Arc::new(RuntimeApiBase::bundled()),
         settings,
         completed,
         caches,

@@ -6,6 +6,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
@@ -15,6 +16,7 @@ use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 
 use super::errors::{GuardrailGateError, HttpException, ProxyHookError};
+use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream::error::StreamLoopError;
@@ -213,6 +215,14 @@ pub trait GuardrailCallback: Send + Sync {
     // the CustomGuardrail attribute that keeps an Override iterator from being translated
     fn mask_response_content(&self) -> bool {
         false
+    }
+    // the CustomGuardrail settings a pipeline step and the invocation record read
+    fn base(&self) -> Option<Arc<GuardrailBase>> {
+        None
+    }
+    // B8666's held class, which answers the pipeline step's facts and runs its hooks
+    fn as_live(&self) -> Option<&LiveCallback> {
+        None
     }
 }
 

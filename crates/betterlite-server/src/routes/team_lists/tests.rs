@@ -5,6 +5,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::team_list_query::conditions::TeamIdSearchMatch;
 use betterlite_server_management::team_list_query::{TeamListQueryError, TeamListRejection};
 use rstest::rstest;
@@ -14,10 +15,10 @@ use super::query::{decode_legacy_query, decode_ui_query, decode_v2_query, query_
 use super::wrapper::{managed_route, management_failure};
 use super::*;
 use crate::routes::tests::{empty_config, state_for};
-use crate::tracing_routes::router::ValidationBody;
+use crate::tracing_routes::router::ValidationIssue;
 
-// the decode helpers' error body carries no Debug, so a failed decode reports its serialized JSON
-fn decoded<T>(result: Result<T, ValidationBody>) -> T {
+// report a failed decode as the validation body's serialized JSON
+fn decoded<T>(result: Result<T, DetailBody<Vec<ValidationIssue>>>) -> T {
     match result {
         Ok(params) => params,
         Err(body) => panic!(

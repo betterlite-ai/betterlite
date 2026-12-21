@@ -7,28 +7,23 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_ops::callback_replay::records::{CallbackLogsError, decode_callback_logs};
 use betterlite_server_ops::callback_replay::replayer::{CallbackReplayer, replay_batch};
 use chrono::Utc;
-use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::CALLBACK_LOGS_PATH;
 use crate::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
 use crate::error_handlers::request::{LocationPart, ValidationIssue};
 use crate::state::ServerState;
-use crate::tracing_routes::router::{DetailBody, unauthenticated};
+use crate::tracing_routes::router::unauthenticated;
 
 mod build;
 mod tests;
 
 const ADMIN_ONLY_DETAIL: &str =
     "/v1/rust_control_plane/logs is admin-only (proxy admin key required).";
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -79,7 +74,7 @@ fn validation(error: &CallbackLogsError) -> Response {
         loc: vec![LocationPart::Field("body".to_owned())],
         msg: error.to_string(),
     };
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![issue],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

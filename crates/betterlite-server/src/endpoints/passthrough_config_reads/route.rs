@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Deserialize;
 use serde::Serialize;
@@ -158,11 +159,6 @@ pub enum ReadFailure {
     Endpoint(#[from] EndpointRecordError),
     #[error(transparent)]
     Team(#[from] TeamFilterError),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailError,
 }
 
 #[derive(Serialize)]
