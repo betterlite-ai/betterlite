@@ -1,25 +1,20 @@
-use std::sync::Arc;
-
+use super::chains::{ProviderTables, RefusalCall, refusal_available};
+use crate::router_source::RouterSource;
 use betterlite_config::sections::fallback_plans;
 use betterlite_core::api::messages_options::refusal::safeguard_refusal_stop_details;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_categories::contracts::RefusalResponse;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_generic::ports::RefusalChecks;
-
-use super::chains::{ProviderTables, refusal_available};
-use crate::router_source::RouterSource;
-
+use std::sync::Arc;
 #[derive(Default)]
 pub struct RefusalConfig {
     pub settings: fallback_plans::Settings,
 }
-
 pub struct RefusalChecksAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<RefusalConfig>,
 }
-
 impl RefusalChecks for RefusalChecksAdapter {
     fn raises(
         &self,
@@ -35,16 +30,9 @@ impl RefusalChecks for RefusalChecksAdapter {
             Some(_) => RefusalResponse::RefusalWithStopDetails,
             None => RefusalResponse::NotRefusal,
         };
-        let snapshot = router.catalog_snapshot();
-        let tables = ProviderTables::build(&snapshot);
+        let tables = ProviderTables::new(router.as_ref());
         let names = tables.provider_names();
-        refusal_available(
-            request,
-            model,
-            &self.config.settings,
-            &names,
-            kind,
-            function_name,
-        )
+        let call = RefusalCall(function_name, kind);
+        refusal_available(request, model, &self.config.settings, &names, call)
     }
 }

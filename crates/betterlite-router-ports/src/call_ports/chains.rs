@@ -1,17 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-
+use crate::proxy_router::router::ProxyRouter;
 use betterlite_config::sections::fallback_plans;
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
-use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::fallback_categories::contracts::{
-    FallbackChain, FallbackTarget as PolicyTarget, OrdinaryFallbacks, RefusalRequest,
-    RefusalResponse,
+    FallbackChain, OrdinaryFallbacks, RefusalRequest, RefusalResponse,
 };
 use betterlite_router::fallback_categories::gates::raises_anthropic_refusal;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
@@ -22,46 +16,33 @@ use betterlite_router::fallback_plans::groups::{
 use betterlite_router::fallback_plans::plan::resolve_chain;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-
-use super::support::enabled_flag;
-
-pub(super) struct ProviderTables {
-    catalog: Arc<ModelCatalog>,
-    registry: JSONProviderRegistry,
-    known: BTreeSet<String>,
-    custom: BTreeSet<String>,
-    environment: BTreeMap<String, String>,
+use std::collections::BTreeSet;
+pub(super) struct ProviderTables<'router> {
+    resolution: ResolutionContext<'router>,
 }
-
-impl ProviderTables {
-    pub(super) fn build(snapshot: &DeploymentCatalog) -> Self {
+impl<'router> ProviderTables<'router> {
+    pub(super) fn new(router: &'router ProxyRouter) -> Self {
         Self {
-            catalog: BundledCatalog::default().get(),
-            registry: JSONProviderRegistry::load(),
-            known: snapshot.name_index.keys().cloned().collect(),
-            custom: BTreeSet::default(),
-            environment: BTreeMap::default(),
+            resolution: router.lookup.resolution(),
         }
     }
-
     pub(super) fn provider_names(&self) -> ProviderNames<'_> {
         ProviderNames {
-            catalog: self.catalog.as_ref(),
-            known_model_names: &self.known,
-            custom_providers: &self.custom,
-            environment: &self.environment,
-            registry: &self.registry,
+            catalog: self.resolution.catalog,
+            known_model_names: self.resolution.known_model_names,
+            custom_providers: self.resolution.custom_providers,
+            environment: self.resolution.environment,
+            registry: &self.resolution.registry,
         }
     }
 }
-
+pub(super) struct RefusalCall<'call>(pub(super) &'call str, pub(super) RefusalResponse);
 pub(super) fn decode_chain(value: &Json) -> Vec<FallbackChainEntry> {
     let Ok(wire) = serde_json::to_string(value) else {
         return Vec::new();
     };
     serde_json::from_str::<Vec<FallbackChainEntry>>(&wire).unwrap_or_default()
 }
-
 pub(super) fn override_chain(request: &RequestMap, key: &str) -> Option<Vec<FallbackChainEntry>> {
     match request.get(key) {
         None => None,
@@ -69,24 +50,17 @@ pub(super) fn override_chain(request: &RequestMap, key: &str) -> Option<Vec<Fall
         Some(value) => Some(decode_chain(value)),
     }
 }
-
 pub(super) fn refusal_chain(
     request: &RequestMap,
     key: &str,
     configured: &[FallbackChainEntry],
 ) -> Option<Vec<FallbackChainEntry>> {
-    let Some(value) = request.get(key) else {
-        if configured.is_empty() {
-            return None;
-        }
-        return Some(configured.to_vec());
-    };
-    if matches!(value, Json::Null) {
-        return None;
+    match request.get(key) {
+        None => (!configured.is_empty()).then_some(configured.to_vec()),
+        Some(Json::Null) => None,
+        Some(value) => Some(decode_chain(value)),
     }
-    Some(decode_chain(value))
 }
-
 pub(super) fn attempted_from(request: &RequestMap, model: &str) -> Option<AttemptedTargets> {
     let Some(Json::List(entries)) = request.get(ATTEMPTED_TARGETS) else {
         return None;
@@ -100,73 +74,45 @@ pub(super) fn attempted_from(request: &RequestMap, model: &str) -> Option<Attemp
     keys.insert(model.to_owned());
     Some(AttemptedTargets { keys })
 }
-
-pub(super) enum ChainView {
-    Absent,
-    Unresolved,
-    Resolved {
-        targets: Vec<PolicyTarget>,
-        has_unattempted: bool,
-    },
-}
-
-impl ChainView {
-    pub(super) fn as_chain(&self) -> FallbackChain<'_> {
-        match self {
-            Self::Absent => FallbackChain::Absent,
-            Self::Unresolved => FallbackChain::Unresolved,
-            Self::Resolved {
-                targets,
-                has_unattempted,
-            } => FallbackChain::Resolved {
-                targets,
-                has_unattempted: *has_unattempted,
-            },
-        }
-    }
-}
-
-pub(super) fn resolve_view(
-    entries: Option<&[FallbackChainEntry]>,
+fn chain_of<'plan>(
+    entries: Option<&'plan [FallbackChainEntry]>,
     lookup: &[&str],
     names: &ProviderNames<'_>,
     attempted: Option<&AttemptedTargets>,
-) -> ChainView {
+) -> FallbackChain<'plan> {
     let Some(chain) = entries else {
-        return ChainView::Absent;
+        return FallbackChain::Absent;
     };
     let empty = AttemptedTargets::default();
-    let keys = attempted.unwrap_or(&empty);
-    let Some(found) = resolve_chain(chain, lookup, names, keys) else {
-        return ChainView::Unresolved;
-    };
-    let targets = found
-        .targets
-        .iter()
-        .map(|target| PolicyTarget {
-            model: target_model_group(target).to_owned(),
-            target_order: None,
-            excluded_deployment_ids: Vec::new(),
-        })
-        .collect();
-    let has_unattempted = attempted.is_none() || found.has_unattempted;
-    ChainView::Resolved {
-        targets,
-        has_unattempted,
+    match resolve_chain(chain, lookup, names, attempted.unwrap_or(&empty)) {
+        Some(found) => FallbackChain::Resolved {
+            targets: &[],
+            has_unattempted: attempted.is_none() || found.has_unattempted,
+        },
+        None => FallbackChain::Unresolved,
     }
 }
-
+fn fallback_group_names(entries: &[FallbackChainEntry]) -> Vec<&str> {
+    let mut groups = Vec::new();
+    for entry in entries {
+        if let FallbackChainEntry::Group(group) = entry {
+            groups.extend(group.keys().map(String::as_str));
+        }
+    }
+    groups
+}
 pub(super) fn refusal_available(
     request: &RequestMap,
     model: &str,
     settings: &fallback_plans::Settings,
     names: &ProviderNames<'_>,
-    response: RefusalResponse,
-    function_name: &str,
+    call: RefusalCall<'_>,
 ) -> bool {
     let metadata = request_metadata(request);
-    let disabled =
-        fallbacks_disabled_for_request(&metadata, enabled_flag(request, "disable_fallbacks"));
+    let disabled = fallbacks_disabled_for_request(
+        &metadata,
+        matches!(request.get("disable_fallbacks"), Some(Json::Bool(true))),
+    );
     let content = refusal_chain(
         request,
         "content_policy_fallbacks",
@@ -175,36 +121,22 @@ pub(super) fn refusal_available(
     let ordinary_entries = refusal_chain(request, "fallbacks", &settings.fallbacks);
     let lookup = fallback_lookup_groups(&metadata, Some(model));
     let attempted = attempted_from(request, model);
-    let content_view = resolve_view(content.as_deref(), &lookup, names, attempted.as_ref());
-    let ordinary_view = resolve_view(
-        ordinary_entries.as_deref(),
-        &lookup,
-        names,
-        attempted.as_ref(),
-    );
-    let ordinary = if ordinary_entries.is_none() {
-        OrdinaryFallbacks::Absent
-    } else {
-        OrdinaryFallbacks::Standard(ordinary_view.as_chain())
-    };
-    let mut groups: Vec<String> = Vec::new();
-    for entry in &settings.fallbacks {
-        if let FallbackChainEntry::Group(group) = entry {
-            for name in group.keys() {
-                groups.push(name.clone());
-            }
+    let content_policy = chain_of(content.as_deref(), &lookup, names, attempted.as_ref());
+    let ordinary = match ordinary_entries.as_deref() {
+        None => OrdinaryFallbacks::Absent,
+        Some(chain) => {
+            OrdinaryFallbacks::Standard(chain_of(Some(chain), &lookup, names, attempted.as_ref()))
         }
-    }
-    let group_refs: Vec<&str> = groups.iter().map(String::as_str).collect();
+    };
+    let groups = fallback_group_names(&settings.fallbacks);
     let gate = RefusalRequest {
         fallbacks_disabled: disabled,
-        content_policy: content_view.as_chain(),
+        content_policy,
         ordinary: &ordinary,
-        router_fallbacks: &group_refs,
+        router_fallbacks: &groups,
     };
-    raises_anthropic_refusal(function_name, response, &gate)
+    raises_anthropic_refusal(call.0, call.1, &gate)
 }
-
 pub(super) fn chain_json(entries: &[FallbackChainEntry]) -> Json {
     if entries.is_empty() {
         return Json::Null;

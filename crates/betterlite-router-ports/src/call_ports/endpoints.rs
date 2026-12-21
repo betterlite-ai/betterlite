@@ -1,5 +1,5 @@
-use std::sync::Arc;
-
+use super::support::text_of;
+use crate::router_source::RouterSource;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
 use betterlite_router::deployment_identity::passthrough::{
@@ -8,14 +8,10 @@ use betterlite_router::deployment_identity::passthrough::{
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_generic::ports::EndpointModels;
 use secrecy::SecretString;
-
-use super::support::text_of;
-use crate::router_source::RouterSource;
-
+use std::sync::Arc;
 pub struct EndpointModelsAdapter {
     pub source: Arc<dyn RouterSource>,
 }
-
 fn strip_provider(
     model: &str,
     custom_llm_provider: Option<&str>,
@@ -32,7 +28,6 @@ fn strip_provider(
         .ok()
         .map(|found| found.model)
 }
-
 impl EndpointModels for EndpointModelsAdapter {
     fn rewrite(
         &self,
@@ -51,9 +46,9 @@ impl EndpointModels for EndpointModelsAdapter {
             model,
             model_name,
         };
-        match endpoint_for_deployment(&call, strip_provider) {
-            Some(rewritten) => rewritten,
-            None => endpoint.to_owned(),
-        }
+        let Some(rewritten) = endpoint_for_deployment(&call, strip_provider) else {
+            return endpoint.to_owned();
+        };
+        rewritten
     }
 }

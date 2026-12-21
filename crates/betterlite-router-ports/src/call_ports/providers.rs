@@ -1,12 +1,9 @@
-use std::sync::Arc;
-
+use super::support::text_of;
+use crate::router_source::RouterSource;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_generic::ports::GenericProviders;
-
-use super::support::text_of;
-use crate::router_source::RouterSource;
-
+use std::sync::Arc;
 const REGISTRY_ONLY: [ProviderId; 8] = [
     ProviderId::Abliteration,
     ProviderId::Aihubmix,
@@ -17,11 +14,9 @@ const REGISTRY_ONLY: [ProviderId; 8] = [
     ProviderId::Sarvam,
     ProviderId::Veniceai,
 ];
-
 pub struct GenericProvidersAdapter {
     pub source: Arc<dyn RouterSource>,
 }
-
 impl GenericProviders for GenericProvidersAdapter {
     fn provider(&self, litellm_params: &JsonObject) -> Option<String> {
         let router = self.source.current().ok()?;

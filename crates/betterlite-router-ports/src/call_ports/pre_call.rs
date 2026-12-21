@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
+use super::errors::failure_context;
+use super::support::text_of;
+use crate::router_source::RouterSource;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::RateLimitDetails;
 use betterlite_error::rate_limit::RateLimitCategory;
@@ -11,25 +11,21 @@ use betterlite_router::static_eligibility::optional::{
 };
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_single_calls::ports::PreCallChecks as PreCallChecksPort;
-
-use super::errors::failure_context;
-use super::support::text_of;
-use crate::router_source::RouterSource;
-
+use std::collections::BTreeMap;
+use std::sync::Arc;
 #[derive(Default)]
 pub struct PreCallConfig {
     pub checks: Vec<Arc<dyn DeploymentPreCallCheck>>,
 }
-
 pub struct PreCallChecksAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<PreCallConfig>,
 }
-
-fn pre_call_error(error: PreCallError, model: &str) -> RouterError {
+fn pre_call_error(error: &PreCallError, model: &str) -> RouterError {
+    let message = error.to_string();
     match error {
         PreCallError::RateLimited { .. } => {
-            let context = failure_context(error.to_string(), Some(model.to_owned()), String::new());
+            let context = failure_context(message, Some(model.to_owned()), Some(String::new()));
             RouterError::from(ErrorClass::RateLimit(Box::new(RateLimitDetails {
                 context,
                 category: RateLimitCategory::VendorRateLimit,
@@ -37,10 +33,9 @@ fn pre_call_error(error: PreCallError, model: &str) -> RouterError {
                 headers: BTreeMap::new(),
             })))
         }
-        PreCallError::Failed { .. } => RouterError::from(error.to_string()),
+        PreCallError::Failed { .. } => RouterError::from(message),
     }
 }
-
 impl PreCallChecksPort for PreCallChecksAdapter {
     fn check(&self, deployment: &Deployment) -> Result<(), RouterError> {
         let _router = self.source.current()?;
@@ -54,14 +49,12 @@ impl PreCallChecksPort for PreCallChecksAdapter {
         .map_err(|error| RouterError::from(error.to_string()))?;
         let checks: Vec<&dyn DeploymentPreCallCheck> =
             self.config.checks.iter().map(Arc::as_ref).collect();
+        let model = text_of(&deployment.litellm_params, "model").unwrap_or_default();
         PreCallChecks {
             deployment: &spec,
             checks: &checks,
         }
         .run()
-        .map_err(|error| {
-            let model = text_of(&deployment.litellm_params, "model").unwrap_or_default();
-            pre_call_error(error, model)
-        })
+        .map_err(|error| pre_call_error(&error, model))
     }
 }

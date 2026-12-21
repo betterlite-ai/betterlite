@@ -1,5 +1,6 @@
-use std::sync::Arc;
-
+use super::support::{RETRY_SKIPPED, list_of, object_of, text_of};
+use super::timeouts::{apply_defaults, blocking_timeout, passthrough_timeout};
+use crate::router_source::RouterSource;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
@@ -8,14 +9,9 @@ use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_generic::ports::GenericDeployments;
-
-use super::support::{RETRY_SKIPPED, list_of, object_of, text_of};
-use super::timeouts::{apply_defaults, blocking_timeout, passthrough_timeout};
-use crate::router_source::RouterSource;
-
+use std::sync::Arc;
 const GENERIC_FUNCTION: &str = "_ageneric_api_call_with_fallbacks";
 const ALIAS_MARKER_KEY: &str = "_alias_marker_forwarded_params";
-
 #[derive(Default)]
 pub struct DeploymentsConfig {
     pub default_litellm_params: JsonObject,
@@ -26,30 +22,42 @@ pub struct DeploymentsConfig {
     pub configured_request_timeout: Option<f64>,
     pub pass_through_timeout: Option<f64>,
 }
-
 pub struct GenericDeploymentsAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<DeploymentsConfig>,
 }
-
 fn string_tags(value: Option<&Json>) -> Vec<String> {
-    match value {
-        Some(Json::List(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                Json::Text(tag) => Some(tag.clone()),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    None
-                }
-            })
-            .collect(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            Vec::new()
-        }
-    }
+    let Some(Json::List(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Json::Text(tag) => Some(tag.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        })
+        .collect()
 }
-
+fn apply_deployment(deployment: &Deployment, context: &mut RequestContext) {
+    let model = text_of(&deployment.litellm_params, "model").unwrap_or_default();
+    let tags = string_tags(deployment.litellm_params.get("tags"));
+    let tools = list_of(&deployment.litellm_params, "tools");
+    let view = DeploymentView {
+        model_name: &deployment.model_name,
+        model,
+        api_base: deployment.litellm_params.get("api_base"),
+        model_info: &deployment.model_info,
+        tags: &tags,
+        credential_name: text_of(&deployment.litellm_params, "litellm_credential_name")
+            .filter(|name| !name.is_empty()),
+        tools: &tools,
+        tool_choice: deployment
+            .litellm_params
+            .get("tool_choice")
+            .filter(|value| !matches!(*value, Json::Null)),
+    };
+    context.update(&view);
+}
 fn update_metadata(deployment: &Deployment, request: &mut RequestMap, metadata_key: &str) {
     let metadata = object_of(request, metadata_key);
     let request_tags = string_tags(metadata.get("tags"));
@@ -61,20 +69,7 @@ fn update_metadata(deployment: &Deployment, request: &mut RequestMap, metadata_k
         tools: if tools.is_empty() { None } else { Some(tools) },
         tool_choice: request.get("tool_choice").cloned(),
     };
-    let model = text_of(&deployment.litellm_params, "model").unwrap_or_default();
-    let deployment_tags = string_tags(deployment.litellm_params.get("tags"));
-    let deployment_tools = list_of(&deployment.litellm_params, "tools");
-    let view = DeploymentView {
-        model_name: &deployment.model_name,
-        model,
-        api_base: deployment.litellm_params.get("api_base"),
-        model_info: &deployment.model_info,
-        tags: &deployment_tags,
-        credential_name: text_of(&deployment.litellm_params, "litellm_credential_name"),
-        tools: &deployment_tools,
-        tool_choice: deployment.litellm_params.get("tool_choice"),
-    };
-    context.update(&view);
+    apply_deployment(deployment, &mut context);
     if !context.metadata.contains_key(ROUTING_REQUEST_TAGS_KEY) {
         let tags = request_tags.into_iter().map(Json::Text).collect();
         context
@@ -90,7 +85,6 @@ fn update_metadata(deployment: &Deployment, request: &mut RequestMap, metadata_k
         request.insert(String::from("tool_choice"), choice);
     }
 }
-
 impl GenericDeployments for GenericDeploymentsAdapter {
     fn update(
         &self,
@@ -105,7 +99,7 @@ impl GenericDeployments for GenericDeploymentsAdapter {
         let timeout = if function_name == GENERIC_FUNCTION {
             passthrough_timeout(request, &deployment.litellm_params, &self.config)?
         } else {
-            blocking_timeout(request, &deployment.litellm_params, &self.config)
+            blocking_timeout(request, &deployment.litellm_params, &self.config)?
         };
         request.insert(String::from("timeout"), timeout);
         apply_defaults(request, metadata_key, &self.config.default_litellm_params)?;

@@ -4773,6 +4773,7 @@ dependencies = [
  "betterlite-models",
  "betterlite-openai",
  "betterlite-provider",
+ "betterlite-redact",
  "betterlite-redis",
  "betterlite-router",
  "betterlite-sdk",
