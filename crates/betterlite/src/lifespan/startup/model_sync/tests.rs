@@ -12,7 +12,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
 use betterlite_config::spend_queue::{DEFAULT_LOCK_TTL_ENV, DEFAULT_LOCK_TTL_SECONDS};
-use betterlite_config::spend_storage::ENV_PRECREATE_AHEAD;
 use betterlite_config::types::{GeneralSettings, ProxyTrust};
 use betterlite_core::model_catalog_fetch::FetchError;
 use betterlite_db::table_ops::TableOpsError;
@@ -32,6 +31,7 @@ use crate::lifespan::sync_wiring::values::sync_values;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, start_handoff};
 
 const CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
+const BAD_LOOK_AHEAD_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  SPEND_LOG_PARTITION_PRECREATE_AHEAD: \"soon\"\n";
 const STAGGER_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  scheduled_job_stagger:\n    identity: pod-config\n";
 const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
 const MISSING_SYNC: &str = "subscriber stop without a deployment sync";
@@ -254,7 +254,7 @@ async fn handoff_model_sync_deployment_job_settings_read_the_stagger_identity(
 #[tokio::test]
 async fn handoff_model_sync_deployment_stops_start_on_a_bad_partition_look_ahead() {
     let setup = HandoffSetup {
-        environment: &[(ENV_PRECREATE_AHEAD, "soon")],
+        config: BAD_LOOK_AHEAD_CONFIG,
         ..PLAIN
     };
     let handoff = start_handoff(setup).await;
