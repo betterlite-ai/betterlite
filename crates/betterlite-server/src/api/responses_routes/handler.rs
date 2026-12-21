@@ -69,7 +69,10 @@ pub(super) fn request_tool_calls(
 }
 
 fn caller_source_key(context: Option<&AuthContext>) -> Option<&UserAPIKeyAuth> {
-    context.and_then(|caller| caller.principal.source_key.0.as_ref())
+    match context {
+        Some(caller) => caller.principal.source_key.0.as_ref(),
+        None => None,
+    }
 }
 
 pub(super) async fn execute(
