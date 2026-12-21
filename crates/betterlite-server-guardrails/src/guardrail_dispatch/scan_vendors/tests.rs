@@ -248,7 +248,7 @@ fn scan_port_helpers_distinguish_absent_null_and_invalid_values() {
 }
 
 #[test]
-fn scan_shared_helpers_preserve_values_and_tagged_modes() {
+fn scan_shared_helpers_preserve_values() {
     assert_eq!(super::duration_from_seconds(None, "timeout").unwrap(), None);
     assert_eq!(
         super::duration_from_seconds(Some(2.5_f64), "timeout").unwrap(),
@@ -277,7 +277,7 @@ fn scan_shared_helpers_preserve_values_and_tagged_modes() {
 }
 
 #[test]
-fn scan_shared_helpers_preserve_tagged_modes_and_empty_input_shapes() {
+fn scan_mode_names_collect_one_many_and_tagged_targets() {
     assert_eq!(
         super::mode_names(&LitellmParamsMode::One("pre_call".to_owned())),
         ["pre_call"]
@@ -304,7 +304,10 @@ fn scan_shared_helpers_preserve_tagged_modes_and_empty_input_shapes() {
         super::mode_names(&mode),
         ["pre_call", "post_call", "during_call", "fallback"]
     );
+}
 
+#[test]
+fn scan_restore_inputs_drops_only_empty_lists_the_caller_did_not_send() {
     let restored = super::restore_inputs(
         api_inputs(Some(Vec::new()), Some(Vec::new()), None),
         &api_inputs(None, None, None),
