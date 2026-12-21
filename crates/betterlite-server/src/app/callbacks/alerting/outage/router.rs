@@ -4,15 +4,13 @@ use std::sync::Arc;
 use betterlite_logging::outage_alerts::ports::{
     OutageApiBase, OutageDeployment, OutageDeployments, OutageProviders, ProviderResolution,
 };
-use betterlite_models::api_base_lookup::{
-    ApiBaseContext, ApiBaseError, ApiBaseHooks, ApiBaseParams, LoginFreeProvider, get_api_base,
-};
+use betterlite_models::api_base_lookup::{ApiBaseContext, ApiBaseParams, get_api_base};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
-use betterlite_vertex::model_urls::base_url::get_vertex_base_url;
+use betterlite_router_ports::completion_ports::api_base::VertexHooks;
 use secrecy::SecretString;
 use serde::Deserialize;
 
@@ -137,7 +135,7 @@ impl OutageApiBase for RouterOutagePorts {
         let resolution = self.resolution(&inputs);
         let context = ApiBaseContext {
             model_alias_map: &inputs.aliases,
-            hooks: self,
+            hooks: &VertexHooks,
             resolution: &resolution,
         };
         let lookup = ApiBaseParams {
@@ -150,33 +148,5 @@ impl OutageApiBase for RouterOutagePorts {
             stream: params.stream == Some(true),
         };
         get_api_base(model, &lookup, &context).map_err(OutageError::ApiBase)
-    }
-}
-
-impl ApiBaseHooks for RouterOutagePorts {
-    // litellm reads the login-free base from the provider's auth file on disk, which the gateway never reads
-    fn login_free_api_base(&self, _provider: LoginFreeProvider) -> Option<String> {
-        None
-    }
-
-    fn vertex_claude_url(
-        &self,
-        location: &str,
-        project: &str,
-        model: &str,
-        stream: bool,
-    ) -> Result<String, ApiBaseError> {
-        let action = if stream {
-            "streamRawPredict"
-        } else {
-            "rawPredict"
-        };
-        get_vertex_base_url(Some(location))
-            .map(|base| {
-                format!("{base}/v1/projects/{project}/locations/{location}/publishers/anthropic/models/{model}:{action}")
-            })
-            .map_err(|error| ApiBaseError::InvalidVertexLocation {
-                message: error.to_string(),
-            })
     }
 }

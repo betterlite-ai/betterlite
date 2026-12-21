@@ -13,6 +13,7 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::model_management::deprecation::deprecations;
 use betterlite_server_management::model_management::group_info::{
     GroupInfoRequest, ModelGroupInfoProxy, model_group_info as group_info_rows,
@@ -29,7 +30,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::lens_access::scope::caller_key;
 use crate::model_query::read_query;
 use crate::state::ServerState;
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::{ValidationIssue, unauthenticated};
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -138,7 +139,7 @@ const INTEGER_MESSAGE: &str =
     "Input should be a valid integer, unable to parse string as an integer";
 
 fn validation(message: &'static str) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ValidationIssue {
             kind: "int_parsing",
             loc: vec!["query".to_owned(), "warn_within_days".to_owned()],

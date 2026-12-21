@@ -19,6 +19,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
@@ -292,11 +293,6 @@ impl TeamObjectCache for NoTeamCache {
     ) -> Result<(), InvalidationError> {
         Ok(())
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
 }
 
 mod tests;

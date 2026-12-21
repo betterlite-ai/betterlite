@@ -72,8 +72,10 @@ pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
 ) -> Result<Resolved, LifespanError> {
+    let stored = Arc::clone(&runner.secrets);
     let inputs = &mut *runner.inputs;
     let secrets = bootstrap_secrets(
+        stored,
         &inputs.config,
         config_path.map(Path::new),
         &inputs.environment,

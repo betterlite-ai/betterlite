@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use serde_json::error::Category;
 use serde_path_to_error::Segment;
@@ -145,7 +146,7 @@ fn internal_response(error: &PassthroughWriteError) -> Response {
 }
 
 fn issue_response(issue: Issue) -> Response {
-    let body = IssuesBody {
+    let body = DetailBody {
         detail: vec![issue],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
@@ -213,18 +214,8 @@ fn body_issue(source: &serde_path_to_error::Error<serde_json::Error>) -> Issue {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: DetailError,
-}
-
-#[derive(Serialize)]
 struct DetailError {
     error: String,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
 }
 
 #[derive(Serialize)]

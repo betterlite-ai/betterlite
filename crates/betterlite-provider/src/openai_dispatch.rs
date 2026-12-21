@@ -16,6 +16,7 @@ use crate::prepared::body::{authorization_value, chat_fields, encode, parse, req
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 use betterlite_models::controls::json_value::JsonValue;
 
@@ -134,16 +135,27 @@ fn chat_request(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let body = encode(chat_fields(
-        &chat.request,
-        &chat.model,
-        catalog,
-        deployment,
-    )?)?;
+    let absent = !chat.request.stream
+        && chat
+            .request
+            .passthrough
+            .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
+    let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
+    fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
+    // LiteLLM's experimental OpenAI handler writes the stream flag it got; the SDK pops it for buffered calls
+    if !absent
+        && deployment
+            .regional
+            .as_deref()
+            .is_some_and(|runtime| runtime.hosted.experimental_handler)
+    {
+        fields.insert(String::from("stream"), JsonValue::Bool(chat.request.stream));
+    }
+    let body = encode(fields)?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: openai_headers(deployment, stream, Some(&chat.request))?,
+        headers: openai_headers(deployment, Some(&chat.request))?,
         body,
         deadline: deployment.timeout,
         body_limit: None,

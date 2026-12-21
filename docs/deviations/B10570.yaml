@@ -1,0 +1,14 @@
+task: B10570
+deviations:
+  - what: >-
+      The Responses tool-call cache stores and reads each call under its caller's scope: the authenticated key
+      (its verified digest, the master key's alias, or a fingerprint of another credential), else the key's user id,
+      else its team id. A caller with none of them shares LiteLLM's one cache on a proxy without
+      general_settings.master_key, where nothing authenticates it, and gets no replay on a proxy with one. LiteLLM's TOOL_CALLS_CACHE is one module-level cache keyed by
+      the bare call id, so any caller who sends another caller's call_id gets that call's name and arguments replayed
+      upstream and counted.
+    why: >-
+      Security fix: one tenant must not read another tenant's tool calls through a guessed or leaked call id. A caller
+      that replays its own calls with the same key, user or team sees LiteLLM's behavior unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
+kept_bugs: []

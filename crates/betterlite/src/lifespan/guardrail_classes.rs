@@ -11,6 +11,7 @@ use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -74,32 +75,23 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     let sections = &inputs.config.sections;
     let chat = inputs.chat;
     let (clock, executor) = credential_parts(inputs.config, &chat.client, inputs.aws);
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
-        emit: Arc::new(|event| tracing::debug!("{}", event.message)),
-    };
-    let cache = DualLocalCache::new(
-        None,
-        None,
-        &sections.local_ttl_cache,
-        wall_clock(),
-        diagnostics,
-    );
+    let services = shared_services(inputs)?;
     Ok(ClassPortInputs {
         client: chat.client.clone(),
         tls: TlsPolicy::resolve(inputs.config, inputs.environment, None)?,
         token: PreCallToken(Uuid::new_v4().simple().to_string()),
-        secrets: Arc::new(StartedSecrets {
-            lookup: Arc::clone(inputs.secrets),
-            environment: Arc::clone(inputs.live_environment),
-        }),
+        secrets: services.secrets,
         embedder: Arc::default(),
-        tool_cache: Arc::new(cache),
+        tool_cache: services.tool_cache,
         presidio: sections.presidio_runtime,
         xecguard: sections.xecguard_runtime.clone(),
         clock: Arc::new(SystemClock),
         sink: Arc::new(NoSpans),
-        environment: Arc::new(inputs.environment.clone()),
+        environment: services.environment,
+        global_keys: GlobalApiKeys {
+            api_key: sections.resource_sdk_settings.api_key.clone(),
+            openai_key: sections.resource_sdk_settings.openai_key.clone(),
+        },
         strict_modes: sections.guardrail_modes.strict,
         aws: inputs.aws.clone(),
         vertex: VertexCredentials { clock, executor },
@@ -109,6 +101,34 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         legacy_guardrails: sections.legacy_guardrails.clone(),
         add_function_to_prompt: inputs.worker_prompt
             || sections.legacy_guardrails.add_function_to_prompt,
+    })
+}
+
+struct SharedServices {
+    secrets: Arc<StartedSecrets>,
+    environment: Arc<Env>,
+    tool_cache: Arc<DualLocalCache>,
+}
+
+fn shared_services(inputs: ClassInputs<'_>) -> Result<SharedServices, ClassPortsError> {
+    let diagnostics = Diagnostics {
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
+        emit: Arc::new(|event| tracing::debug!("{}", event.message)),
+    };
+    let cache = DualLocalCache::new(
+        None,
+        None,
+        &inputs.config.sections.local_ttl_cache,
+        wall_clock(),
+        diagnostics,
+    );
+    Ok(SharedServices {
+        secrets: Arc::new(StartedSecrets {
+            lookup: Arc::clone(inputs.secrets),
+            environment: Arc::clone(inputs.live_environment),
+        }),
+        environment: Arc::new(inputs.environment.clone()),
+        tool_cache: Arc::new(cache),
     })
 }
 

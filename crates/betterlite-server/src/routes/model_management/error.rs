@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::model_management::error::DependencyError;
 use serde::Serialize;
 use thiserror::Error;
@@ -43,11 +44,6 @@ fn dependency_response(error: &DependencyError) -> Response {
     }
     tracing::error!(error = %error, "the model management read failed");
     internal_error()
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[derive(Serialize)]

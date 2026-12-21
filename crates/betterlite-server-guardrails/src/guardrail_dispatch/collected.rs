@@ -2,6 +2,10 @@ use std::sync::Arc;
 
 use betterlite_guardrails::judge::apply::LLMAsAJudgeGuardrail;
 use betterlite_guardrails::judge::initialize::CallbackRegistry;
+use betterlite_guardrails::noma_v2::CallbackRegistry as NomaV2Registry;
+use betterlite_guardrails::noma_v2::guardrail::NomaV2Guardrail;
+use betterlite_guardrails::ovalix::session_identity::Clock;
+use betterlite_guardrails::ovalix::{CallbackRegistry as OvalixRegistry, OvalixGuardrail};
 
 use super::router_kinds::error::GuardCompletionError;
 
@@ -12,6 +16,18 @@ impl CallbackRegistry<GuardCompletionError>
     for Collected<LLMAsAJudgeGuardrail<GuardCompletionError>>
 {
     fn add_litellm_callback(&mut self, guardrail: Arc<LLMAsAJudgeGuardrail<GuardCompletionError>>) {
+        self.0 = Some(guardrail);
+    }
+}
+
+impl NomaV2Registry for Collected<NomaV2Guardrail> {
+    fn add_litellm_callback(&mut self, guardrail: Arc<NomaV2Guardrail>) {
+        self.0 = Some(guardrail);
+    }
+}
+
+impl<C: Clock> OvalixRegistry<C> for Collected<OvalixGuardrail<C>> {
+    fn add_litellm_callback(&mut self, guardrail: Arc<OvalixGuardrail<C>>) {
         self.0 = Some(guardrail);
     }
 }

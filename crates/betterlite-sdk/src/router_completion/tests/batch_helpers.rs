@@ -37,7 +37,16 @@ async fn batch_one_model_multiple_requests_keeps_order_and_errors() {
     };
     assert_eq!(
         answer.as_ref(),
-        &Json::Object(object(&[("first", Json::Bool(true))]))
+        &Json::Object(object(&[
+            ("first", Json::Bool(true)),
+            (
+                "_hidden_params",
+                Json::Object(object(&[
+                    ("model_id", text("dep-1")),
+                    ("api_base", text("https://dep.example"))
+                ]))
+            )
+        ]))
     );
     let Err(error) = &results[1] else {
         panic!("the second call fails");
