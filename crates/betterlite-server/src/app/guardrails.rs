@@ -5,17 +5,19 @@ pub mod routes;
 pub mod submit_mount;
 pub mod usage;
 
-use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use axum::Router;
 
+use self::routes::GuardrailRouteState;
 use crate::state::ServerState;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let route_state = GuardrailRouteState::new(state);
+    let admin = routes::mount_admin(router, state, &route_state);
+    let submissions = submit_mount::mount(admin, state, &route_state);
+    let policies = policy_mount::mount(submissions, state, &route_state);
+    policy_tools::mount(policies, state, &route_state)
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -25,7 +27,7 @@ pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
-    ready(())
+pub async fn start(state: &Arc<ServerState>) {
+    // Only the policy tools have startup work in this area.
+    policy_tools::start(state).await;
 }

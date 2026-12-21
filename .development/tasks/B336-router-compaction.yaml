@@ -115,6 +115,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: '(test(/::router_compaction_behaviors(::|$)/) - test(/replays_the_.*_corpus/)) | (test(/::router_compaction_boundaries(::|$)/) - test(/replays_the_.*_corpus/))'
   commands:
   - id: router-compaction-behaviors
     why: the task-specific behavior test is absent or fails

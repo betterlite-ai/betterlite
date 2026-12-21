@@ -28,6 +28,7 @@ pub mod outbound;
 pub mod pool;
 mod redirect;
 pub(crate) mod routing;
+pub mod self_hosted_metadata;
 pub mod stream;
 pub mod transport_error;
 
