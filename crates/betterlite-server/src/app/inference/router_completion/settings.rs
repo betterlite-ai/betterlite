@@ -26,7 +26,7 @@ pub(super) fn router_settings(state: &ServerState) -> Result<RouterSettings, Rou
         fallbacks: chains_json(&plans.fallbacks)?,
         context_window_fallbacks: chains_json(&plans.context_window_fallbacks)?,
         content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
-        expose_router_debug_in_errors: timeouts.expose_router_debug_in_errors,
+        expose_router_debug_in_errors: plans.expose_router_debug_in_errors,
     })
 }
 

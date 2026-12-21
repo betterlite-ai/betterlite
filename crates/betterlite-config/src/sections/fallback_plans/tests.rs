@@ -201,24 +201,19 @@ fn litellm_settings_max_fallbacks_are_used_when_the_router_names_none() {
 #[test]
 fn expose_router_debug_in_errors_loads() {
     let absent = load("{}", &[]).unwrap();
-    assert!(
-        !absent
-            .sections
-            .routing_timeouts
-            .expose_router_debug_in_errors
-    );
+    assert!(!absent.sections.fallback_plans.expose_router_debug_in_errors);
     let enabled = debug_flag("true").unwrap();
     assert!(
         enabled
             .sections
-            .routing_timeouts
+            .fallback_plans
             .expose_router_debug_in_errors
     );
     let disabled = debug_flag("false").unwrap();
     assert!(
         !disabled
             .sections
-            .routing_timeouts
+            .fallback_plans
             .expose_router_debug_in_errors
     );
     let text = debug_flag("maybe").unwrap_err();
@@ -244,7 +239,7 @@ fn expose_router_debug_in_errors_reads_environment() {
     assert!(
         from_env
             .sections
-            .routing_timeouts
+            .fallback_plans
             .expose_router_debug_in_errors
     );
 }

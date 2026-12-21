@@ -1,11 +1,10 @@
 use betterlite_models::model_registration::JsonObject;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::env_integer::timeout::RequestTimeout;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, resolve_number, resolve_string};
+use crate::resolve::{parse_float, resolve_number};
 use crate::sections::Section;
 
 mod defaults;
@@ -39,15 +38,6 @@ struct RawRouter {
     timeout: Option<RawNumber>,
     stream_timeout: Option<RawNumber>,
     default_litellm_params: Option<defaults::RawDefaultMap>,
-    expose_router_debug_in_errors: Option<RawFlag>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawFlag {
-    Boolean(bool),
-    Text(String),
-    Other(IgnoredAny),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -77,7 +67,6 @@ pub struct Settings {
     pub router: RouterTimeouts,
     pub deployments: Vec<DeploymentTimeouts>,
     pub default_litellm_params: JsonObject,
-    pub expose_router_debug_in_errors: bool,
 }
 
 impl Default for Settings {
@@ -90,7 +79,6 @@ impl Default for Settings {
             router: RouterTimeouts::default(),
             deployments: Vec::new(),
             default_litellm_params: JsonObject::new(),
-            expose_router_debug_in_errors: false,
         }
     }
 }
@@ -102,8 +90,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let (router, default_litellm_params, expose_router_debug_in_errors) =
-            router_settings(self.router_settings, lookup)?;
+        let (router, default_litellm_params) = router_settings(self.router_settings, lookup)?;
         Ok(Settings {
             global: RequestTimeout::resolve_configured(
                 self.litellm_settings.request_timeout,
@@ -112,7 +99,6 @@ impl Section for Raw {
             router,
             deployments: deployment_settings(self.model_list, lookup)?,
             default_litellm_params,
-            expose_router_debug_in_errors,
         })
     }
 }
@@ -120,7 +106,7 @@ impl Section for Raw {
 fn router_settings<L>(
     raw: RawRouter,
     lookup: &L,
-) -> Result<(RouterTimeouts, JsonObject, bool), ConfigError>
+) -> Result<(RouterTimeouts, JsonObject), ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -132,11 +118,6 @@ where
         parse_float,
     )?;
     let defaults = defaults::resolve(raw.default_litellm_params, lookup)?;
-    let expose_router_debug_in_errors = expose_flag(
-        raw.expose_router_debug_in_errors,
-        "router_settings.expose_router_debug_in_errors",
-        lookup,
-    )?;
     Ok((
         RouterTimeouts {
             timeout,
@@ -145,35 +126,7 @@ where
             default_stream_timeout: defaults.stream_timeout,
         },
         defaults.values,
-        expose_router_debug_in_errors,
     ))
-}
-
-// ProxyConfig resolves os.environ/ strings in router_settings before Router init; the text is then read as a flag.
-fn expose_flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    match value {
-        None => Ok(false),
-        Some(RawFlag::Boolean(flag)) => Ok(flag),
-        Some(RawFlag::Text(text)) => {
-            let variable = text.strip_prefix("os.environ/").map(str::to_owned);
-            let resolved = resolve_string(text, path, lookup)?;
-            let Some(variable) = variable else {
-                return Err(ConfigError::InvalidScalar {
-                    path: path.to_owned(),
-                    value: false,
-                });
-            };
-            let enabled = betterlite_env::flag(&variable, &resolved)?;
-            Ok(matches!(enabled, Some(true)))
-        }
-        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
 }
 
 fn deployment_settings<L>(

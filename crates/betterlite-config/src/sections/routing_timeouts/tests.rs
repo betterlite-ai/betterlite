@@ -150,7 +150,7 @@ fn default_litellm_params_keeps_every_key() {
         Some(&Json::Object(IndexMap::from([
             (
                 String::from("retries"),
-                Json::Number(serde_json::Number::from(2)),
+                Json::Number(serde_json::Number::from(2_i64)),
             ),
             (
                 String::from("tags"),

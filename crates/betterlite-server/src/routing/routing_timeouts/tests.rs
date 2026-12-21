@@ -26,7 +26,6 @@ fn section(
         router,
         deployments,
         default_litellm_params: JsonObject::new(),
-        expose_router_debug_in_errors: false,
     }
 }
 
