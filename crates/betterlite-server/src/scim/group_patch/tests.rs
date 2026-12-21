@@ -397,6 +397,17 @@ async fn invalid_envelopes(#[case] input: &str, #[case] kind: &str) {
 }
 
 #[tokio::test]
+async fn syntax_location_spans_lines() {
+    let app = authenticated(&state_for(&empty_config()));
+    let bytes = send(&app, "{\n  ?", StatusCode::UNPROCESSABLE_ENTITY).await;
+    let expected: Payload = serde_json::from_str(
+        r#"{"detail":[{"type":"json_invalid","loc":["body",4],"msg":"JSON decode error"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(serde_json::from_slice::<Payload>(&bytes).unwrap(), expected);
+}
+
+#[tokio::test]
 async fn required_name_cannot_be_lost() {
     let db = Database::open().await;
     db.failure(

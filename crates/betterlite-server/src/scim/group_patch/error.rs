@@ -1,11 +1,8 @@
 use crate::error_body::json_error;
-use crate::error_handlers::request::ValidationIssue;
-use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
-use betterlite_error::envelope::DetailBody;
 use betterlite_logging::private_json::error::PrivateJsonError;
 use betterlite_server_management::scim_access_reconciliation::membership::error::ScimRosterSyncError;
 use betterlite_server_management::scim_member_identity::error::ScimMemberIdentityError;
@@ -15,8 +12,6 @@ use betterlite_server_management::scim_role_settings::recompute::ScimRoleError;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PatchError {
-    #[error("Invalid patch request")]
-    Validation(ValidationIssue),
     #[error("displayName is required for a SCIM group")]
     RequiredName,
     #[error("Invalid patch value")]
@@ -44,10 +39,6 @@ pub(super) enum PatchError {
 impl IntoResponse for PatchError {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::Validation(issue) => {
-                let body = DetailBody { detail: [issue] };
-                return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
-            }
             Self::RequiredName | Self::Value(_) => StatusCode::BAD_REQUEST,
             Self::Group(error) => error.status_code(),
             Self::Removal(error) => error.status_code(),

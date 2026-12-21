@@ -2,11 +2,11 @@ mod error;
 mod members;
 mod operations;
 mod tests;
-mod validation;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::routes::{team_member_delete, team_member_writes, user_management};
+use crate::scim_user_patch::validation::decode;
 use crate::state::ServerState;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
@@ -66,7 +66,10 @@ async fn patch_group(
     if context.is_none() && key.is_none() {
         return Ok(unauthenticated());
     }
-    let request = validation::decode(&body)?;
+    let request = match decode(&body) {
+        Ok(decoded) => decoded,
+        Err(response) => return Ok(*response),
+    };
     tracing::debug!(operations = request.operations.len(), "SCIM group PATCH");
     let store = services
         .users
