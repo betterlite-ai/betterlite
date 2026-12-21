@@ -121,49 +121,49 @@ fn openai_headers_accept_json_on_a_stream() {
     );
 }
 
-#[test]
-fn experimental_headers_send_no_accept_of_their_own() {
+#[rstest]
+#[case::buffered(false)]
+#[case::streamed(true)]
+fn experimental_headers_send_no_accept_of_their_own(#[case] streamed: bool) {
     let entry = experimental_deployment();
     let key = SecretString::from(String::from("deployment-key"));
-    for streamed in [false, true] {
-        let body: &[u8] = if streamed {
-            br#"{"model":"g","messages":[],"stream":true}"#
-        } else {
-            br#"{"model":"g","messages":[]}"#
-        };
-        let chat = parse_request(body);
-        let entries = chat.supplied_header_entries().unwrap();
-        let compatible = compatible_headers(Some(&key), &entries, &entry).unwrap();
-        assert!(
-            compatible.get(ACCEPT).is_none(),
-            "compatible_headers streamed={streamed}"
-        );
-        assert_eq!(
-            compatible.get(AUTHORIZATION).unwrap(),
-            "Bearer deployment-key",
-            "compatible_headers streamed={streamed}"
-        );
-        assert_eq!(
-            compatible.get(CONTENT_TYPE).unwrap(),
-            "application/json",
-            "compatible_headers streamed={streamed}"
-        );
-        let openai = openai_headers(&entry, Some(&chat)).unwrap();
-        assert!(
-            openai.get(ACCEPT).is_none(),
-            "openai_headers streamed={streamed}"
-        );
-        assert_eq!(
-            openai.get(AUTHORIZATION).unwrap(),
-            "Bearer deployment-key",
-            "openai_headers streamed={streamed}"
-        );
-        assert_eq!(
-            openai.get(CONTENT_TYPE).unwrap(),
-            "application/json",
-            "openai_headers streamed={streamed}"
-        );
-    }
+    let body: &[u8] = if streamed {
+        br#"{"model":"g","messages":[],"stream":true}"#
+    } else {
+        br#"{"model":"g","messages":[]}"#
+    };
+    let chat = parse_request(body);
+    let entries = chat.supplied_header_entries().unwrap();
+    let compatible = compatible_headers(Some(&key), &entries, &entry).unwrap();
+    assert!(
+        compatible.get(ACCEPT).is_none(),
+        "compatible_headers streamed={streamed}"
+    );
+    assert_eq!(
+        compatible.get(AUTHORIZATION).unwrap(),
+        "Bearer deployment-key",
+        "compatible_headers streamed={streamed}"
+    );
+    assert_eq!(
+        compatible.get(CONTENT_TYPE).unwrap(),
+        "application/json",
+        "compatible_headers streamed={streamed}"
+    );
+    let openai = openai_headers(&entry, Some(&chat)).unwrap();
+    assert!(
+        openai.get(ACCEPT).is_none(),
+        "openai_headers streamed={streamed}"
+    );
+    assert_eq!(
+        openai.get(AUTHORIZATION).unwrap(),
+        "Bearer deployment-key",
+        "openai_headers streamed={streamed}"
+    );
+    assert_eq!(
+        openai.get(CONTENT_TYPE).unwrap(),
+        "application/json",
+        "openai_headers streamed={streamed}"
+    );
 }
 
 #[test]
@@ -176,14 +176,24 @@ fn a_caller_accept_replaces_the_sdk_default() {
     let sdk = sdk_headers_from_entries(Some(&key), &entries).unwrap();
     let openai = openai_headers(&deployment(), Some(&chat)).unwrap();
     let compatible = compatible_headers(Some(&key), &entries, &deployment()).unwrap();
-    for (name, headers) in [("sdk", sdk), ("openai", openai), ("compatible", compatible)] {
-        let values: Vec<_> = headers
-            .get_all(ACCEPT)
-            .iter()
-            .map(|value| value.to_str().unwrap())
-            .collect();
-        assert_eq!(values, ["application/x-caller"], "{name}");
-    }
+    let sdk_values: Vec<_> = sdk
+        .get_all(ACCEPT)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(sdk_values, ["application/x-caller"], "sdk");
+    let openai_values: Vec<_> = openai
+        .get_all(ACCEPT)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(openai_values, ["application/x-caller"], "openai");
+    let compatible_values: Vec<_> = compatible
+        .get_all(ACCEPT)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(compatible_values, ["application/x-caller"], "compatible");
 }
 
 #[rstest]

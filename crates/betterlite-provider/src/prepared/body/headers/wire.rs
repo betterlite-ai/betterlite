@@ -116,14 +116,6 @@ pub(crate) fn sdk_headers_from_entries(
     Ok(headers)
 }
 
-fn experimental_headers(
-    api_key: Option<&SecretString>,
-    entries: &HeaderEntries,
-) -> Result<HeaderMap, OperationError> {
-    let validated = validated_sources(api_key, merged_sources(Headers::new(), entries));
-    sources_map(validated)
-}
-
 pub(crate) fn compatible_headers(
     api_key: Option<&SecretString>,
     entries: &HeaderEntries,
@@ -134,7 +126,10 @@ pub(crate) fn compatible_headers(
         .as_deref()
         .is_some_and(|runtime| runtime.hosted.experimental_handler);
     let headers = if experimental {
-        experimental_headers(api_key, entries)?
+        sources_map(validated_sources(
+            api_key,
+            merged_sources(Headers::new(), entries),
+        ))?
     } else {
         sdk_headers_from_entries(api_key, entries)?
     };
@@ -188,8 +183,10 @@ pub(crate) fn validated_wire_headers(
     key: &SecretString,
     entries: &HeaderEntries,
 ) -> Result<HeaderMap, OperationError> {
-    let validated = validated_sources(Some(key), merged_sources(Headers::new(), entries));
-    sources_map(validated)
+    sources_map(validated_sources(
+        Some(key),
+        merged_sources(Headers::new(), entries),
+    ))
 }
 
 pub(crate) fn sdk_accept(headers: &mut Headers, deployment: &Deployment) {
