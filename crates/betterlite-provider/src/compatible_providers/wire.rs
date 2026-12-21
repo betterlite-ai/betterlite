@@ -86,6 +86,7 @@ fn special_endpoint(
     Ok(deployment.endpoint.clone())
 }
 
+// text-completion-inception always uses the SDK text client, even under the experimental handler
 pub(super) fn headers(
     provider: ProviderId,
     chat: &ChatOperation,
@@ -121,7 +122,11 @@ pub(super) fn headers(
     headers
         .entry(String::from("content-type"))
         .or_insert_with(|| String::from("application/json"));
-    if !matches!(
+    if provider == ProviderId::TextCompletionInception {
+        let mut sdk = deployment.clone();
+        sdk.regional = None;
+        sdk_accept(&mut headers, &sdk);
+    } else if !matches!(
         provider,
         ProviderId::Cometapi
             | ProviderId::Compactifai
@@ -130,14 +135,7 @@ pub(super) fn headers(
             | ProviderId::GradientAi
             | ProviderId::Heroku
     ) {
-        if provider == ProviderId::TextCompletionInception {
-            // text-completion-inception always uses the SDK text client, even under the experimental handler
-            let mut sdk = deployment.clone();
-            sdk.regional = None;
-            sdk_accept(&mut headers, &sdk);
-        } else {
-            sdk_accept(&mut headers, deployment);
-        }
+        sdk_accept(&mut headers, deployment);
     }
     sensitive_headers(&headers)
 }
