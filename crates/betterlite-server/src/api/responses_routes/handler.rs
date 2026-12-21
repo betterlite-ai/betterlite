@@ -118,13 +118,7 @@ async fn complete(
     let mut response = match result {
         Ok(created) => {
             let hidden = if let ResponsesResult::Responses(stamped) = &created {
-                match transcode(&stamped.hidden) {
-                    Ok(hidden) => {
-                        headers.hidden_params = hidden;
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
+                transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
             } else {
                 Ok(())
             };
