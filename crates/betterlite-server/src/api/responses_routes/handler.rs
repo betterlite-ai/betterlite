@@ -8,6 +8,7 @@ use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
 use axum::response::Response;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
@@ -55,6 +56,22 @@ pub(crate) struct CreateState {
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
 }
 
+pub(super) fn request_tool_calls(
+    server: &ServerState,
+    context: Option<&AuthContext>,
+) -> Arc<DualLocalCache> {
+    let source_key = caller_source_key(context);
+    caller_tool_calls(
+        &server.shared.tool_calls,
+        server.config.general_settings.master_key.is_some(),
+        source_key,
+    )
+}
+
+fn caller_source_key(context: Option<&AuthContext>) -> Option<&UserAPIKeyAuth> {
+    context.and_then(|caller| caller.principal.source_key.0.as_ref())
+}
+
 pub(super) async fn execute(
     state: &CreateState,
     mut prepared: PreCallOutput,
@@ -62,9 +79,7 @@ pub(super) async fn execute(
     client_model: Option<String>,
     counter: Option<Arc<Counter>>,
 ) -> ProducedResponse {
-    let source_key = context
-        .as_ref()
-        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let source_key = caller_source_key(context.as_ref());
     let mut headers = match processing::headers(&state.read.version, &prepared, source_key) {
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
@@ -80,16 +95,11 @@ pub(super) async fn execute(
     headers.api_base = Some(deployment.api_base.clone());
     headers.model_id = Some(deployment.model_id.clone());
     headers.timeout = Some(deployment.timeout_seconds);
-    let tool_calls = caller_tool_calls(
-        &state.server.shared.tool_calls,
-        state.server.config.general_settings.master_key.is_some(),
-        source_key,
-    );
     let provider = Provider {
         server: Arc::clone(&state.server),
         deployment,
         chat: state.chat.clone(),
-        tool_calls,
+        tool_calls: request_tool_calls(&state.server, context.as_ref()),
     };
     let request = AnswerRequest {
         context: context.as_ref(),

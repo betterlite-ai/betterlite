@@ -42,9 +42,9 @@ const CHAT_TOOL_STREAM: &str = concat!(
 );
 
 fn config_for(address: Option<SocketAddr>, master_key: bool) -> Config {
-    let model = address.map_or_else(String::new, |address| {
+    let model = address.map_or_else(String::new, |endpoint| {
         format!(
-            "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
+            "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{endpoint}/v1', api_key: sk-provider}}\n"
         )
     });
     let general = if master_key {
@@ -104,10 +104,9 @@ fn assistant_call_ids(body: &str) -> Vec<String> {
             continue;
         };
         for call in calls {
-            let Json::Object(call) = call else {
-                continue;
-            };
-            if let Some(Json::Text(id)) = call.get("id") {
+            if let Json::Object(call_fields) = call
+                && let Some(Json::Text(id)) = call_fields.get("id")
+            {
                 ids.push(id.clone());
             }
         }
