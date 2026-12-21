@@ -1,0 +1,13 @@
+id: B10621
+milestone: M8 platform
+title: The MCP semantic tool filter embeds through the proxy router and ranks the gateway's MCP tools
+status: todo
+depends_on: [B138, B8620, B9654, B8631, B10419, B140]
+file: tasks/B10621-semantic-filter-runtime.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

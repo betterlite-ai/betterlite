@@ -1,9 +1,11 @@
 use axum::Json;
+use axum::http::HeaderValue;
 use axum::http::StatusCode;
-use axum::http::header::InvalidHeaderValue;
+use axum::http::header::{ALLOW, InvalidHeaderValue};
 use axum::response::{IntoResponse, Response};
 use betterlite_core::api::stored_skill_reads::error::StoredSkillReadError;
 use betterlite_error::envelope::DetailBody;
+use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -25,6 +27,33 @@ pub(crate) enum AgentSkillsError {
     Build(#[source] JoinError),
     #[error("the archive download header is not valid")]
     Header(#[source] InvalidHeaderValue),
+}
+
+#[derive(Serialize)]
+struct InternalErrorBody {
+    error: InternalError,
+}
+
+#[derive(Serialize)]
+struct InternalError {
+    message: &'static str,
+    #[serde(rename = "type")]
+    error_type: &'static str,
+}
+
+// Starlette's default 405 carries Allow: GET; setting the header keeps axum's added HEAD out of it
+pub(super) async fn method_not_allowed() -> Response {
+    let mut response = (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(DetailBody {
+            detail: "Method Not Allowed".to_owned(),
+        }),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("GET"));
+    response
 }
 
 impl IntoResponse for AgentSkillsError {
@@ -50,9 +79,18 @@ impl IntoResponse for AgentSkillsError {
             | Self::MissingBuild
             | Self::Build(_)
             | Self::Header(_)) => {
-                // Starlette answers an unhandled exception with a plain 500 body
+                // LiteLLM's otel_unhandled_exception_handler answers 500 with only error.message and error.type
                 tracing::warn!(error = %internal, "agent skills route failed");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(InternalErrorBody {
+                        error: InternalError {
+                            message: "Internal server error",
+                            error_type: "internal_server_error",
+                        },
+                    }),
+                )
+                    .into_response()
             }
         }
     }

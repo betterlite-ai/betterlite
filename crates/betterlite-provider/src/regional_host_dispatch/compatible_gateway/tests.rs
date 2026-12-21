@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +13,10 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use secrecy::SecretString;
+use serde_json::Number;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
@@ -22,7 +25,7 @@ use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
-use super::super::gateway::{Call, Regional};
+use super::super::gateway::{Call, CompatibleCall, Regional};
 
 fn config() -> Config {
     ConfigLoader {
@@ -88,7 +91,10 @@ const PARTS: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":[{"ty
 const CUSTOM: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":7,"route_marker":"kept"}"#;
 const REASONING: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#;
-const REASONING_COSTS: &str = r#"{"tencent/deepseek-v3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true}}"#;
+const REASONING_COSTS: &str = r#"{
+    "tencent/deepseek-v3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true},
+    "tencent/minimax-m3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true, "supports_adaptive_thinking": true}
+}"#;
 
 // Every compatible arm posts the provider's own chat body to get_llm_provider's base with the deployment's bearer.
 #[rstest]
@@ -163,12 +169,7 @@ fn compatible_slugs(
     let prepared = Provider::Regional(regional)
         .prepare(&request(body), &entry, &catalog())
         .expect("the prepared compatible call");
-    let PreparedRequest::Regional(regional_prepared) = prepared else {
-        panic!("a regional prepared request");
-    };
-    let Call::Compatible(call) = &regional_prepared.call else {
-        panic!("a compatible call");
-    };
+    let call = compatible_call(&prepared);
     assert_eq!(call.chat.http.url.as_str(), url);
     assert_eq!(
         call.chat
@@ -195,15 +196,41 @@ fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deploym
     entry
 }
 
-// The compatible body after the client widened it with the caller's own provider names.
-fn sent_compatible(prepared: PreparedRequest) -> String {
+fn compatible_call(prepared: &PreparedRequest) -> &CompatibleCall {
     let PreparedRequest::Regional(regional) = prepared else {
         panic!("a regional prepared request");
     };
     let Call::Compatible(call) = &regional.call else {
         panic!("a compatible call");
     };
-    String::from_utf8(call.chat.http.body.clone()).expect("the body text")
+    call
+}
+
+#[test]
+fn compatible_calls_accept_json() {
+    let deployment = entry("qwen-plus", "https://host");
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(&request(PLAIN), &deployment, &catalog())
+        .unwrap();
+    let headers = &compatible_call(&prepared).chat.http.headers;
+    assert_eq!(headers.get("accept").unwrap(), "application/json");
+}
+
+#[test]
+fn volcengine_auto_thinking_reaches_the_body() {
+    let input = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"auto"},"max_completion_tokens":96}"#;
+    let deployment = entry("doubao-1.5", "https://host");
+    let prepared = Provider::Regional(Regional::Volcengine)
+        .prepare(&request(input), &deployment, &catalog())
+        .unwrap();
+    let body: Object = serde_json::from_slice(&compatible_call(&prepared).chat.http.body).unwrap();
+    assert_eq!(
+        body["thinking"],
+        serde_json::from_str::<Json>(r#"{"type":"auto"}"#).unwrap()
+    );
+    assert_eq!(body["max_tokens"], Json::Number(Number::from(96_u8)));
+    assert!(!body.contains_key("max_completion_tokens"));
+    assert!(!body.contains_key("extra_body"));
 }
 
 // add_provider_specific_params_to_optional_params: an unknown caller name travels under extra_body and is lifted before the post.
@@ -213,7 +240,7 @@ fn a_provider_parameter_reaches_the_body_top_level() {
     let prepared = Provider::Regional(Regional::Volcengine)
         .prepare(&request(CUSTOM), &entry, &catalog())
         .expect("the prepared call");
-    let sent = sent_compatible(prepared);
+    let sent = from_utf8(&compatible_call(&prepared).chat.http.body).unwrap();
     assert!(sent.contains("\"route_marker\":\"kept\""), "{sent}");
     assert!(!sent.contains("extra_body"), "{sent}");
 }
@@ -228,11 +255,43 @@ fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(REASONING), &entry, &catalog())
         .expect("the prepared call");
-    let sent = sent_compatible(prepared);
+    let sent = from_utf8(&compatible_call(&prepared).chat.http.body).unwrap();
     assert!(
         sent.contains("\"thinking\":{\"type\":\"enabled\"}"),
         "{sent}"
     );
+}
+
+fn tencent_thinking_body(model: &str) -> Object {
+    let input = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":128},"reasoning_effort":"none"}"#;
+    let deployment = with_runtime(
+        entry(model, "https://host"),
+        reasoning_runtime(REASONING_COSTS),
+    );
+    let prepared = Provider::Regional(Regional::Tencent)
+        .prepare(&request(input), &deployment, &catalog())
+        .unwrap();
+    serde_json::from_slice(&compatible_call(&prepared).chat.http.body).unwrap()
+}
+
+#[test]
+fn tencent_adaptive_model_sends_enabled_thinking_as_adaptive() {
+    let body = tencent_thinking_body("minimax-m3");
+    let expected =
+        serde_json::from_str::<Json>(r#"{"type":"adaptive","budget_tokens":128}"#).unwrap();
+    assert_eq!(body["thinking"], expected);
+    assert!(!body.contains_key("reasoning_effort"));
+    assert!(!body.contains_key("extra_body"));
+}
+
+#[test]
+fn tencent_adaptive_flag_absent_keeps_enabled() {
+    let body = tencent_thinking_body("deepseek-v3");
+    let expected =
+        serde_json::from_str::<Json>(r#"{"type":"enabled","budget_tokens":128}"#).unwrap();
+    assert_eq!(body["thinking"], expected);
+    assert!(!body.contains_key("reasoning_effort"));
+    assert!(!body.contains_key("extra_body"));
 }
 
 // Without the cost map's flag the effort is not one of the model's names, and the mapping answers 400.

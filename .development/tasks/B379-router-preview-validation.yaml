@@ -80,6 +80,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: '(test(/::router_preview_validation_behaviors(::|$)/) - test(/replays_the_.*_corpus/)) | (test(/::router_preview_validation_boundaries(::|$)/) - test(/replays_the_.*_corpus/))'
   commands:
   - id: router-preview-validation-behaviors
     why: the task-specific behavior test is absent or fails

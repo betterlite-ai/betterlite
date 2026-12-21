@@ -19,11 +19,6 @@ pub(super) enum HoursFailure {
 }
 
 #[derive(Serialize)]
-pub(super) struct ValidationBody {
-    pub(super) detail: [ValidationIssue; 1],
-}
-
-#[derive(Serialize)]
 pub(super) struct ValidationIssue {
     #[serde(rename = "type")]
     pub(super) kind: &'static str,

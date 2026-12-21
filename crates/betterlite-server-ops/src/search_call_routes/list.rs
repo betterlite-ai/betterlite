@@ -4,13 +4,13 @@ use axum::Json as AxumJson;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::unauthenticated;
 use serde::Serialize;
 
-use super::errors::DetailBody;
 use super::ports::SearchCallState;
 
 pub(super) async fn list_search_tools(

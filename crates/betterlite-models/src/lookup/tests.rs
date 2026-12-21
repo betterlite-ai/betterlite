@@ -228,6 +228,26 @@ fn resolve(
     find_info(catalog, names, &query(model, provider)).unwrap()
 }
 
+#[test]
+fn adaptive_thinking_flag_reaches_the_view() {
+    let models = catalog();
+    let adaptive = resolve(&models, &IDENTITY, "minimax-m3", Some("tencent"))
+        .unwrap()
+        .capabilities;
+    let absent = resolve(&models, &IDENTITY, "deepseek-v4-pro", Some("tencent"))
+        .unwrap()
+        .capabilities;
+    assert_eq!(adaptive.supports_adaptive_thinking, Some(true));
+    assert_eq!(absent.supports_adaptive_thinking, None);
+    assert_eq!(absent.or(adaptive).supports_adaptive_thinking, Some(true));
+    let mut disabled = absent;
+    disabled.supports_adaptive_thinking = Some(false);
+    assert_eq!(
+        disabled.or(adaptive).supports_adaptive_thinking,
+        Some(false)
+    );
+}
+
 fn known_model() {
     let catalog = catalog();
     let found = resolve(&catalog, &IDENTITY, "gpt-4o", Some("openai")).unwrap();

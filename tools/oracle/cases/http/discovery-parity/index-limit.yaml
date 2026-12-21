@@ -1,0 +1,22 @@
+name: index-limit
+config: |
+  general_settings:
+    master_key: discovery-limit
+  litellm_settings:
+    public_skills_index: true
+env:
+  PROXY_BASE_URL: https://skills.example.test
+database:
+  seed:
+    discovery_skills: limit
+upstream: []
+request:
+  method: GET
+  path: /.well-known/agent-skills/index.json
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []
