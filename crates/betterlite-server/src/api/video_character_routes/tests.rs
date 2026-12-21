@@ -92,49 +92,55 @@ async fn send(app: Router, call: Request<Body>, status: StatusCode) -> (HeaderMa
 }
 
 #[rstest]
-#[case::post(Method::POST, CREATE, "POST /v1/videos/characters", None)]
-#[case::post_short(Method::POST, "/videos/characters", "POST /v1/videos/characters", None)]
+#[case::post(Method::POST, CREATE, Some("POST /v1/videos/characters"), None)]
+#[case::post_short(
+    Method::POST,
+    "/videos/characters",
+    Some("POST /v1/videos/characters"),
+    None
+)]
 #[case::get(
     Method::GET,
     "/v1/videos/characters/char_1",
-    "GET /v1/videos/characters/char_1",
+    Some("GET /v1/videos/characters/char_1"),
     None
 )]
 #[case::content(
     Method::GET,
     "/videos/characters/content",
-    "GET /v1/videos/characters/content",
+    Some("GET /v1/videos/characters/content"),
     None
 )]
 #[case::get_short(
     Method::GET,
     "/videos/characters/char_1",
-    "GET /v1/videos/characters/char_1",
+    Some("GET /v1/videos/characters/char_1"),
     None
 )]
 #[case::unknown_create(
     Method::POST,
     CREATE,
-    "POST /v1/videos/characters",
+    Some("POST /v1/videos/characters"),
     Some("my-custom-model")
 )]
 #[case::unknown_lookup(
     Method::GET,
     GET,
-    "GET /v1/videos/characters/char_9",
+    Some("GET /v1/videos/characters/char_9"),
     Some("my-custom-model")
 )]
 #[case::unknown_prefix(
     Method::GET,
     GET,
-    "GET /v1/videos/characters/char_9",
+    Some("GET /v1/videos/characters/char_9"),
     Some("foo/sora-2")
 )]
+#[case::no_openai_alias(Method::POST, "/openai/v1/videos/characters", None, None)]
 #[tokio::test]
 async fn character_route_aliases(
     #[case] method: Method,
     #[case] path: &str,
-    #[case] expected: &str,
+    #[case] expected: Option<&str>,
     #[case] unresolved: Option<&str>,
 ) {
     let mut call = request(method.clone(), path);
@@ -146,6 +152,15 @@ async fn character_route_aliases(
             unresolved_gateway(model)
         },
     );
+    let Some(line) = expected else {
+        let (_, body) = send(app, call, StatusCode::NOT_FOUND).await;
+        assert_eq!(
+            body.get("detail").and_then(JsonValue::as_str),
+            Some("Not Found")
+        );
+        assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+        return;
+    };
     let (headers, body) = send(app, call, StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
     assert!(headers.contains_key("x-litellm-call-id"));
@@ -154,14 +169,18 @@ async fn character_route_aliases(
         headers.get("x-litellm-version").unwrap(),
         env!("CARGO_PKG_VERSION")
     );
+    check_upstream(server, line, method == Method::POST).await;
+}
+
+async fn check_upstream(server: Serving, line: &str, upload: bool) {
     let wire = finish(server).await.unwrap();
-    assert_eq!(wire.line, format!("{expected} HTTP/1.1"));
+    assert_eq!(wire.line, format!("{line} HTTP/1.1"));
     assert!(
         wire.head
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-upstream")
     );
-    if method == Method::POST {
+    if upload {
         assert!(wire.body.contains("filename=\"star.mp4\""));
         assert!(wire.body.contains("\r\n\r\nmovie bytes\r\n"));
         assert!(wire.body.contains("\r\n\r\nhero\r\n"));
@@ -171,7 +190,7 @@ async fn character_route_aliases(
 #[rstest]
 #[case::get(Method::GET, CREATE, 405)]
 #[case::post(Method::POST, GET, 405)]
-#[case::openai(Method::POST, "/openai/v1/videos/characters", 404)]
+#[case::openai(Method::GET, "/openai/v1/videos/characters/char_1", 404)]
 #[tokio::test]
 async fn wrong_method(#[case] method: Method, #[case] path: &str, #[case] status: u16) {
     let (app, server) = gateway("200 OK", HERO);
