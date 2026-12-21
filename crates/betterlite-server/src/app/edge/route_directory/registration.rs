@@ -99,24 +99,25 @@ struct Mounted {
     routes: Vec<Route>,
 }
 
+fn probe_status(request: &Request) -> StatusCode {
+    let exact = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|path| path.as_str() == request.uri().path());
+    if exact {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
 impl Mounted {
     fn over(application: &Router) -> Self {
         // Replace every service on a private copy, including fallbacks. No probe can run auth or a handler.
         let matcher = application
             .clone()
             .layer(layer_fn(|_inner| {
-                service_fn(|request: Request| {
-                    let exact = request
-                        .extensions()
-                        .get::<MatchedPath>()
-                        .is_some_and(|path| path.as_str() == request.uri().path());
-                    let status = if exact {
-                        StatusCode::OK
-                    } else {
-                        StatusCode::NOT_FOUND
-                    };
-                    ready(Ok::<_, Infallible>(status))
-                })
+                service_fn(|request: Request| ready(Ok::<_, Infallible>(probe_status(&request))))
             }))
             .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED });
         Self {
