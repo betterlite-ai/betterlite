@@ -6,12 +6,13 @@ use std::future::ready;
 use std::io;
 use std::task::{Context, Poll, Waker};
 
-use betterlite_pyhost::json_values::{JsonObject, JsonValue};
+use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
 
+use super::CustomValue::{Array, Bool, Integer, Null, Number, Object, String as Text};
 use super::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
-    CustomSecretManagerName, CustomSecretOperation, CustomSecretWrite, CustomValue,
+    CustomSecretManagerName, CustomSecretOperation, CustomSecretWrite,
 };
 
 struct ReadsOnly {
@@ -46,67 +47,45 @@ fn custom_interface_behaviors() {
     read_methods_are_required_and_callable();
     unsupported_writes_and_deletes_are_reported();
     custom_values_convert_to_json();
-    custom_nested_values_convert_to_json();
     host_call_failures_keep_their_operation();
 }
 
 fn custom_values_convert_to_json() {
     let cases = [
-        (CustomValue::Null, JsonValue::Null),
-        (CustomValue::Bool(true), JsonValue::Bool(true)),
-        (CustomValue::Integer(-3), JsonValue::from(-3_i64)),
+        (Null, JsonValue::Null),
+        (Bool(true), JsonValue::Bool(true)),
+        (Integer(-3), JsonValue::from(-3_i64)),
         (
-            CustomValue::String("value".to_owned()),
+            Text("value".to_owned()),
             JsonValue::String("value".to_owned()),
         ),
+        (Number("42".to_owned()), JsonValue::from(42_i64)),
+        (Number("1.5".to_owned()), JsonValue::from(1.5_f64)),
         (
-            CustomValue::Number("42".to_owned()),
-            JsonValue::from(42_i64),
-        ),
-        (
-            CustomValue::Number("not-a-number".to_owned()),
+            Number("not-a-number".to_owned()),
             JsonValue::String("not-a-number".to_owned()),
         ),
     ];
     for (value, expected) in cases {
         assert_eq!(JsonValue::from(&value), expected);
     }
-    assert_eq!(
-        JsonValue::from(&CustomValue::Number("1.5".to_owned())).as_f64(),
-        Some(1.5_f64)
-    );
-}
-
-fn custom_nested_values_convert_to_json() {
-    let array = CustomValue::Array(vec![
-        CustomValue::String("entry".to_owned()),
-        CustomValue::Array(vec![CustomValue::Bool(false)]),
-    ]);
-    assert_eq!(
-        JsonValue::from(&array),
-        JsonValue::Array(vec![
-            JsonValue::String("entry".to_owned()),
-            JsonValue::Array(vec![JsonValue::Bool(false)]),
-        ])
-    );
-    let object = CustomValue::Object(BTreeMap::from([
-        ("count".to_owned(), CustomValue::Integer(7)),
-        ("flag".to_owned(), CustomValue::Bool(true)),
-        ("inner".to_owned(), CustomValue::Object(BTreeMap::new())),
-        ("none".to_owned(), CustomValue::Null),
+    let array = JsonValue::from(&Array(vec![
+        Text("entry".to_owned()),
+        Array(vec![Bool(false)]),
     ]));
     assert_eq!(
-        JsonValue::from(&object),
-        JsonValue::Object(
-            [
-                ("count".to_owned(), JsonValue::from(7_i64)),
-                ("flag".to_owned(), JsonValue::Bool(true)),
-                ("inner".to_owned(), JsonValue::Object(JsonObject::new())),
-                ("none".to_owned(), JsonValue::Null),
-            ]
-            .into_iter()
-            .collect()
-        )
+        serde_json::to_string(&array).unwrap(),
+        r#"["entry",[false]]"#
+    );
+    let object = JsonValue::from(&Object(BTreeMap::from([
+        ("count".to_owned(), Integer(7)),
+        ("flag".to_owned(), Bool(true)),
+        ("inner".to_owned(), Object(BTreeMap::new())),
+        ("none".to_owned(), Null),
+    ])));
+    assert_eq!(
+        serde_json::to_string(&object).unwrap(),
+        r#"{"count":7,"flag":true,"inner":{},"none":null}"#
     );
 }
 

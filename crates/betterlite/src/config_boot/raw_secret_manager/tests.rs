@@ -116,7 +116,11 @@ fn load_custom_state(
     let (directory, config_path, marker) = custom_workspace(CUSTOM_MANAGER_MODULE);
     let projection = project(source, environment);
     let hooks = Arc::new(PythonHooks::new(Some(config_path.clone())));
-    let mut state = RawSecretManager::with_hooks(secret_lookup(None), hooks);
+    let mut state = RawSecretManager {
+        lookup: secret_lookup(None),
+        settings: None,
+        python_hooks: hooks,
+    };
     state
         .initialize(&projection, Some(&config_path), environment, None)
         .unwrap();

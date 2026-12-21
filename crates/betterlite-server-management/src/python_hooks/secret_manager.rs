@@ -55,10 +55,10 @@ impl PythonManagerRuntime {
         }
     }
 
-    fn run<T>(
-        &self,
-        body: impl for<'py> FnOnce(Python<'py>) -> PyResult<T>,
-    ) -> Result<T, PythonManagerRuntimeError> {
+    fn run<T, F>(&self, body: F) -> Result<T, PythonManagerRuntimeError>
+    where
+        F: for<'py> FnOnce(Python<'py>) -> PyResult<T>,
+    {
         self.host.attach(|py| {
             body(py).map_err(|error| {
                 PythonManagerRuntimeError::Python(PythonError::from_pyerr(py, &error))
@@ -77,9 +77,9 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .ok_or_else(|| PythonManagerRuntimeError::PathNotUtf8 {
                 path: module.to_path_buf(),
             })?;
-        let (class, is_subclass) = self.run(|py| load_manager_class(py, location, class_name))?;
-        self.class = Some(class);
-        Ok(is_subclass)
+        let loaded = self.run(|py| load_manager_class(py, location, class_name))?;
+        self.class = Some(loaded.0);
+        Ok(loaded.1)
     }
 
     fn instantiate_without_arguments(
@@ -91,12 +91,15 @@ impl CustomSecretManagerRuntime for PythonManagerRuntime {
             .class
             .as_ref()
             .ok_or(PythonManagerRuntimeError::ClassNotLoaded)?;
-        let (object, name) = self.run(|py| {
+        let object = self.run(|py| {
             let instance = class.bind(py).call0()?;
-            let name = instance
-                .getattr("secret_manager_name")
-                .and_then(|value| value.extract::<String>())?;
-            Ok((instance.unbind(), name))
+            Ok(instance.unbind())
+        })?;
+        let name = self.run(|py| {
+            object
+                .bind(py)
+                .getattr("secret_manager_name")?
+                .extract::<String>()
         })?;
         Ok(PythonSecretManager {
             object,

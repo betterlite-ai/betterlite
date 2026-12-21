@@ -16,10 +16,11 @@ pub fn bootstrap_secrets(
     environment: &BTreeMap<String, String>,
     python_hooks: &Arc<PythonHooks>,
 ) -> Result<Arc<SecretLookup>, ConfigLoadError> {
-    let mut manager = RawSecretManager::with_hooks(
-        SecretLookup::clone(secrets.as_ref()),
-        Arc::clone(python_hooks),
-    );
+    let mut manager = RawSecretManager {
+        lookup: SecretLookup::clone(secrets.as_ref()),
+        settings: None,
+        python_hooks: Arc::clone(python_hooks),
+    };
     manager
         .initialize(
             &config.sections.secret_manager_bootstrap,
