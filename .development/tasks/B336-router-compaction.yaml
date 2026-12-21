@@ -63,6 +63,7 @@ scope:
   - tools/oracle/src/helpers/router/b336/**
   - crates/betterlite-router-ports/src/completion_ports.rs
   - crates/betterlite-router-ports/src/completion_ports/**
+  - tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L68-L170
@@ -167,5 +168,5 @@ pitfalls:
 - "The gateway view comes from the authenticated key through caller_tool_calls, never from request metadata a caller can write; a view held from startup would be one caller's or the unscoped cache of a proxy without a master key."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
