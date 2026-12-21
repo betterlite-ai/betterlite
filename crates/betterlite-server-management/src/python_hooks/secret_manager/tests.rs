@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use betterlite_pyhost::instance_loader::LoadError;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretManager as _, CustomSecretOperation, CustomValue,
 };
@@ -188,15 +187,10 @@ impl Fixture {
 }
 
 fn loader_error(error: &HooksError) -> &CustomLoaderError<PythonManagerRuntimeError> {
-    let HooksError::Load { source, .. } = error else {
-        panic!("expected a load error, got {error:?}");
+    let HooksError::SecretManager { source } = error else {
+        panic!("expected a custom secret manager load error, got {error:?}");
     };
-    let LoadError::External(cause) = &**source else {
-        panic!("expected an external custom loader error");
-    };
-    cause
-        .downcast_ref::<CustomLoaderError<PythonManagerRuntimeError>>()
-        .expect("the load error carries the custom loader error")
+    source
 }
 
 fn optional_params() -> CustomParams {
@@ -232,6 +226,28 @@ fn secret_manager_load_answers_the_named_manager() {
     assert_eq!(manager.secret_manager_name(), "oracle_manager");
     assert_eq!(manager.deadline, HOOK_DEADLINE);
     assert!(!fixture.service.starting.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn secret_manager_runtime_starting_is_a_named_error() {
+    let fixture = Fixture::new();
+    fixture.service.starting.store(true, Ordering::Release);
+    let ensure_error = match fixture.service.ensure_runtime() {
+        Ok(_runtime) => panic!("a held start claim must not start a second runtime"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(ensure_error, HooksError::RuntimeStarting),
+        "got: {ensure_error}"
+    );
+    let start_error = match fixture.service.start_runtime().await {
+        Ok(_runtime) => panic!("a held start claim must not start a second runtime"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(start_error, HooksError::RuntimeStarting),
+        "got: {start_error}"
+    );
 }
 
 #[test]

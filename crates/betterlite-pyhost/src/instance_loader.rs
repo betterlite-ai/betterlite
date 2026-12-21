@@ -30,8 +30,6 @@ pub enum LoadError<E: Error> {
         #[source]
         source: Box<RemoteError<E>>,
     },
-    #[error(transparent)]
-    External(#[from] Box<dyn Error + Send + Sync>),
 }
 
 #[derive(Debug, thiserror::Error)]

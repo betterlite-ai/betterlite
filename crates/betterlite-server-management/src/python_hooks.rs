@@ -1,5 +1,3 @@
-use std::error::Error as StdError;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +11,14 @@ use betterlite_pyhost::host::{DEFAULT_SHUTDOWN_GRACE, HostConfig, HostError, Pyt
 use betterlite_pyhost::instance_loader::{InstanceLoader, LoadError};
 use betterlite_pyhost::remote_module::ModuleFetcher;
 use betterlite_pyhost::return_check::ReturnCheckError;
+use betterlite_secret_managers::custom_loader::CustomLoaderError;
 use thiserror::Error;
 use tokio::sync::OnceCell;
 use tokio::task::{JoinError, JoinSet};
 
 use self::bucket_fetcher::{BucketFetchError, BucketModuleFetcher};
 use self::load::CustomProviderItem;
+use self::secret_manager::PythonManagerRuntimeError;
 use self::slots::{HookSlot, ListKey, LoadedCallback, LoadedHook};
 
 pub mod bucket_fetcher;
@@ -76,17 +76,6 @@ impl Drop for StartClaim<'_> {
     }
 }
 
-fn runtime_starting_error() -> HooksError {
-    let cause: Box<dyn StdError + Send + Sync> = Box::new(io::Error::other(
-        "the Python hooks runtime is already starting",
-    ));
-    HooksError::Load {
-        slot: "python_hooks",
-        value: "runtime".to_owned(),
-        source: Box::new(LoadError::External(cause)),
-    }
-}
-
 impl PythonHooks {
     #[must_use]
     pub fn new(config_file_path: Option<PathBuf>) -> Self {
@@ -119,7 +108,7 @@ impl PythonHooks {
 
     async fn start_runtime(&self) -> Result<HooksRuntime, HooksError> {
         let Some(mut claim) = StartClaim::acquire(&self.starting) else {
-            return Err(runtime_starting_error());
+            return Err(HooksError::RuntimeStarting);
         };
         let config = self.host_config();
         let mut tasks = JoinSet::new();
@@ -231,12 +220,19 @@ pub enum HooksError {
     },
     #[error("starting the Python interpreter returned no result")]
     InterpreterMissing,
+    #[error("the Python hooks runtime is already starting")]
+    RuntimeStarting,
     #[error("could not load the {slot} hook {value:?}: {source}")]
     Load {
         slot: &'static str,
         value: String,
         #[source]
         source: Box<LoadError<BucketFetchError>>,
+    },
+    #[error("could not load the custom secret manager: {source}")]
+    SecretManager {
+        #[source]
+        source: CustomLoaderError<PythonManagerRuntimeError>,
     },
     #[error(
         "litellm_settings.callbacks entry '{entry}' resolved to the class {module}.{qualname}, which is neither a CustomLogger instance nor a callable, so the proxy would never run it. Point it at an instance instead, e.g. add `proxy_handler_instance = {name}()` to {module_path} and set `callbacks: [\"{module_path}.proxy_handler_instance\"]`."

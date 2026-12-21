@@ -156,11 +156,13 @@ async fn a_load_error_names_the_slot_and_the_value() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }
         | HooksError::Call(_)
         | HooksError::StartupSpec { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::Startup { .. }) => panic!("expected a load error, got {other:?}"),
     }
 }
@@ -249,7 +251,9 @@ async fn custom_validate_refuses_a_function_without_literal_true() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::Load { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Call(_)
@@ -332,7 +336,9 @@ async fn a_failing_hook_reports_litellms_line_and_stops_the_later_specs() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::Load { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }
@@ -368,7 +374,9 @@ async fn a_startup_hook_that_cannot_be_imported_reports_the_python_message() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::Load { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }

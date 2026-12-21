@@ -1,4 +1,3 @@
-use std::error::Error as StdError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +6,6 @@ use betterlite_pyhost::blocking_work::WorkTracker;
 use betterlite_pyhost::call_error::PythonError;
 use betterlite_pyhost::callable_handle::CallableHandle;
 use betterlite_pyhost::host::PythonHost;
-use betterlite_pyhost::instance_loader::LoadError;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager, CustomSecretOperation,
 };
@@ -23,7 +21,7 @@ use self::calls::{
     optional_params_json, prepare_async_call, sync_read_in_hooks,
 };
 use super::deadline::HOOK_DEADLINE;
-use super::{HooksError, HooksRuntime, PythonHooks, StartClaim, runtime_starting_error};
+use super::{HooksError, HooksRuntime, PythonHooks, StartClaim};
 
 mod calls;
 
@@ -172,16 +170,8 @@ impl PythonHooks {
             Arc::clone(&runtime.tracker),
             HOOK_DEADLINE,
         );
-        load_custom_secret_manager(config_file_path, class_path, &mut python_runtime).map_err(
-            |error| {
-                let source: Box<dyn StdError + Send + Sync> = Box::new(error);
-                HooksError::Load {
-                    slot: "custom_secret_manager",
-                    value: class_path.unwrap_or_default().to_owned(),
-                    source: Box::new(LoadError::External(source)),
-                }
-            },
-        )
+        load_custom_secret_manager(config_file_path, class_path, &mut python_runtime)
+            .map_err(|source| HooksError::SecretManager { source })
     }
 
     fn ensure_runtime(&self) -> Result<&HooksRuntime, HooksError> {
@@ -189,7 +179,7 @@ impl PythonHooks {
             return Ok(existing);
         }
         let Some(claim) = StartClaim::acquire(&self.starting) else {
-            return Err(runtime_starting_error());
+            return Err(HooksError::RuntimeStarting);
         };
         if let Some(installed) = self.inner.get() {
             return Ok(installed);
@@ -198,12 +188,12 @@ impl PythonHooks {
             .map_err(|source| HooksError::Interpreter { source })?;
         let runtime = self.runtime_with_host(host);
         match self.inner.set(runtime) {
-            Ok(()) => self.inner.get().ok_or_else(runtime_starting_error),
+            Ok(()) => self.inner.get().ok_or(HooksError::RuntimeStarting),
             Err(_runtime) => {
                 if let Some(started) = self.inner.get() {
                     return Ok(started);
                 }
-                Err(runtime_starting_error())
+                Err(HooksError::RuntimeStarting)
             }
         }
     }

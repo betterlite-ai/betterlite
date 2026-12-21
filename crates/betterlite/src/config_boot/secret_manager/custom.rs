@@ -2,10 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use betterlite_config::sections::key_management_settings::Settings;
-use betterlite_pyhost::instance_loader::LoadError;
 use betterlite_secret_managers::custom_loader::CustomLoaderError;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_server_management::python_hooks::secret_manager::PythonManagerRuntimeError;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 
 use super::super::error::ConfigBootError;
@@ -27,25 +25,11 @@ pub(super) fn custom_client(
     let manager = file
         .python_hooks
         .load_secret_manager(Some(file.path), settings.custom_secret_manager.as_deref())
-        .map_err(|error| {
-            if is_missing_manager(&error) {
-                ConfigBootError::CustomManagerField
-            } else {
-                step_error("loading the custom secret manager", error)
-            }
+        .map_err(|error| match error {
+            HooksError::SecretManager {
+                source: CustomLoaderError::MissingManager,
+            } => ConfigBootError::CustomManagerField,
+            other => step_error("loading the custom secret manager", other),
         })?;
     Ok(Some(SecretManagerClient::Custom(Arc::new(manager))))
-}
-
-fn is_missing_manager(error: &HooksError) -> bool {
-    let HooksError::Load { source, .. } = error else {
-        return false;
-    };
-    let LoadError::External(cause) = &**source else {
-        return false;
-    };
-    matches!(
-        cause.downcast_ref::<CustomLoaderError<PythonManagerRuntimeError>>(),
-        Some(CustomLoaderError::MissingManager)
-    )
 }
