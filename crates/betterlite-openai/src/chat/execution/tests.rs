@@ -432,7 +432,7 @@ async fn stream_distinguishes_status(#[case] status: u16) {
         provider(listener, status, body, Duration::ZERO),
         chat.stream(chat.deployments.first().unwrap(), &request)
     );
-    assert!(sent.contains("accept: text/event-stream"));
+    assert!(sent.contains("accept: application/json"));
     if status == 200 {
         let response = result
             .unwrap()

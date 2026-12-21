@@ -15,7 +15,7 @@ use std::error::Error as StdError;
 
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::operation::OperationError;
@@ -170,6 +170,7 @@ fn provider_framework_tests_behavior(
     check(&Deployment::from_params(given));
 }
 
+mod accept;
 mod drop_policy;
 mod identity;
 
@@ -374,27 +375,11 @@ fn content_type_values(headers: &HeaderMap) -> Vec<&str> {
         .collect()
 }
 
-#[rstest]
-#[case::buffered(false, "application/json")]
-#[case::stream(true, "text/event-stream")]
-fn sdk_defaults_accept_json_on_a_buffered_call(#[case] stream: bool, #[case] expected: &str) {
-    let defaults = body_headers::sdk_headers_from_entries(None, &IndexMap::new(), stream).unwrap();
-    assert_eq!(defaults.get(ACCEPT).unwrap(), expected);
-    let entries = IndexMap::from([(String::from("Accept"), String::from("text/plain"))]);
-    let replaced = body_headers::sdk_headers_from_entries(None, &entries, stream).unwrap();
-    let values: Vec<_> = replaced
-        .get_all(ACCEPT)
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .collect();
-    assert_eq!(values, ["text/plain"]);
-}
-
 #[test]
 fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     let key = SecretString::from(String::from("deployment-key"));
     let lowercase = IndexMap::from([(String::from("content-type"), String::from("text/plain"))]);
-    let sdk_lower = body_headers::sdk_headers_from_entries(Some(&key), &lowercase, false).unwrap();
+    let sdk_lower = body_headers::sdk_headers_from_entries(Some(&key), &lowercase).unwrap();
     assert_eq!(
         content_type_values(&sdk_lower),
         ["application/json", "text/plain"]
@@ -402,8 +387,7 @@ fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     assert!(sdk_lower.get(AUTHORIZATION).unwrap().is_sensitive());
     assert!(!format!("{sdk_lower:?}").contains("deployment-key"));
     let canonical = IndexMap::from([(String::from("Content-Type"), String::from("text/plain"))]);
-    let sdk_canonical =
-        body_headers::sdk_headers_from_entries(Some(&key), &canonical, false).unwrap();
+    let sdk_canonical = body_headers::sdk_headers_from_entries(Some(&key), &canonical).unwrap();
     assert_eq!(content_type_values(&sdk_canonical), ["text/plain"]);
     let base_lower = body_headers::validated_wire_headers(&key, &lowercase).unwrap();
     assert_eq!(content_type_values(&base_lower), ["text/plain"]);

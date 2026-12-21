@@ -27,6 +27,7 @@ mod keys;
 mod ports;
 mod principal;
 mod support;
+mod tool_call_callers;
 
 use self::support::{
     BUDGET_AGENT, ClosedGate, FREE_AGENT, HALF_BUDGET_AGENT, INVALID_BUDGET_AGENT,

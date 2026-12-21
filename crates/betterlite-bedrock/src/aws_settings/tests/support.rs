@@ -87,6 +87,7 @@ pub(super) fn cache(clock: Arc<AtomicU32>) -> CredentialCache {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).unwrap()),
             emit: Arc::new(|_| {}),

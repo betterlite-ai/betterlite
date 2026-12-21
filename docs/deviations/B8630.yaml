@@ -1,0 +1,33 @@
+task: B8630
+deviations:
+  - what: The prompt factory's direct leg turns the target's answer into a router answer through the same step a router attempt uses, so it also runs the router's content filter, counts a router success for the compiled model, and wraps a stream in the router's fallback stream.
+    why: The task asks for one outcome step shared by both paths. LiteLLM's direct leg is plain litellm.acompletion, which does none of the three; the filter only raises when content_policy_fallbacks names the compiled model, and the counter is internal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4612-L4615
+  - what: The routing adapter's blocking selection awaits the same selection as the async one.
+    why: betterlite-router has no synchronous facade over B016's selection, and the sdk's select_sync port is itself async, so no blocking caller waits on the runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2533-L2654
+  - what: The router's RouterRateLimitError comes back as a 429 with the router error type, but without the retry-after header the proxy adds from its cooldown_time.
+    why: No error class can carry both. ApiDetails (crates/betterlite-error/src/error/details.rs:124) has no header field, and RateLimitDetails carries headers but always reports the type throttling_error (crates/betterlite-error/src/error/metadata.rs:75-91), which would lose the all_deployments_in_cooldown or rate_limit_error type the proxy answers with. Both live in betterlite-error, outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3623
+  - what: A routing group's selector runs on its strategy's default arguments; the group's routing_strategy_args are not decoded.
+    why: No typed decoder for per-strategy args exists in betterlite-router yet, and every strategy has defaults that LiteLLM also uses when the args are empty.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1338-L1362
+  - what: Weighted intra-group failover is never chosen; the successor decision runs with it off.
+    why: The failed deployment id does not reach the successor port, and the engine reports a weighted successor as unsupported, so the walk stays on the ordinary fallback flow that LiteLLM uses when enable_weighted_failover is False, its default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7195-L7260
+  - what: A guardrail intervention that stops the fallback walk is recognized only as the GuardrailRaised error class.
+    why: The other exceptions is_guardrail_intervention names (Presidio, sensitive-data reroute, block-signalling HTTPException, ModifyResponseException) have no class of their own in betterlite's error taxonomy yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L77-L100
+  - what: A request or configured content_policy_fallbacks that is not a list of fallback entries never raises the content-filter error from a response; a malformed fallbacks, context_window_fallbacks or content_policy_fallbacks in the fallback walk is a 400 that names the field.
+    why: The fields are list | None in LiteLLM's signatures; any other value only works there by accident of duck typing, and docs/compatibility.md makes a wrong-typed value an error that names the field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3451-L3482
+  - what: The content-filter gate on a fallback hop counts the hop's model group as attempted, where LiteLLM records the exact fallback target key, so a hop started by a parameterized fallback entry is gated as if its bare group had been tried.
+    why: The hop request carries the walk's attempted keys but not the key of the entry that started it; the bare group is the same key for every plain string or single-model entry.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L600-L625
+  - what: 'A parameterized "*" default fallback (fallbacks [{"*": [{"model": "chat", "api_base": "..."}]}]) routes a model no group serves to the entry''s model group, without the entry''s other parameters.'
+    why: LiteLLM's _get_first_default_fallback returns the dict itself and _common_checks_available_deployment hands it to _get_all_deployments as the model name, so the request fails with a TypeError and a 500. No working setup relies on that crash; the model group is the one value the entry routes by.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7997-L8008
+  - what: The same parameterized "*" entry reaches the selection as its model group, where LiteLLM passes the dict on as the model.
+    why: Same fix as above, seen at the call that consumes the default fallback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12875-L12883
+kept_bugs: []

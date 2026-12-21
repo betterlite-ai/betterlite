@@ -13,6 +13,7 @@ use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::error::RedactionError;
@@ -39,6 +40,8 @@ pub struct ClassPortInputs {
     pub clock: Arc<dyn InvocationClock>,
     pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     pub environment: Arc<dyn EnvironmentLookup>,
+    // litellm_settings.api_key and openai_key, the globals OpenAI moderation falls back to
+    pub global_keys: GlobalApiKeys,
     // LITELLM_STRICT_GUARDRAIL_MODES, which the vendor constructors hand to GuardrailBase
     pub strict_modes: bool,
     pub aws: AwsCredentialChain,
@@ -64,6 +67,8 @@ pub struct ClassPorts {
     pub clock: Arc<dyn InvocationClock>,
     pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     pub environment: Arc<dyn EnvironmentLookup>,
+    // litellm_settings.api_key and openai_key, the globals OpenAI moderation falls back to
+    pub global_keys: GlobalApiKeys,
     // LITELLM_STRICT_GUARDRAIL_MODES, which the vendor constructors hand to GuardrailBase
     pub strict_modes: bool,
     pub aws: AwsCredentialChain,
@@ -96,6 +101,7 @@ impl ClassPortInputs {
             clock: self.clock,
             sink: self.sink,
             environment: self.environment,
+            global_keys: self.global_keys,
             strict_modes: self.strict_modes,
             aws: self.aws,
             vertex: self.vertex,
