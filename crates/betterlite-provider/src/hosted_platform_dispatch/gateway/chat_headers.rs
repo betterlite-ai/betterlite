@@ -72,3 +72,23 @@ fn wire_headers(
     insert_sources(&mut headers, merged_sources(Headers::new(), &wire))?;
     Ok(headers)
 }
+
+#[cfg(test)]
+mod accept_tests {
+    use betterlite_openai::request::HeaderEntries;
+    use secrecy::SecretString;
+
+    use super::{HostedPlatform, wire_headers};
+
+    #[test]
+    fn experimental_handler_sends_no_accept_of_its_own() {
+        let headers = wire_headers(
+            HostedPlatform::Perplexity,
+            &HeaderEntries::new(),
+            &SecretString::from("key"),
+            true,
+        )
+        .expect("the experimental handler headers");
+        assert!(headers.get("accept").is_none());
+    }
+}
