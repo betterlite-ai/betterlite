@@ -263,7 +263,7 @@ async fn a_native_child_must_fit_its_compactor(
     if let Some(key) = conflict {
         payload.insert(key.to_owned(), Json::Text("auto".to_owned()));
     }
-    let outcome = native_compaction_call(None, None, fixture.run_stateless(payload.clone())).await;
+    let outcome = native_compaction_call(None, None, fixture.run_with(payload.clone(), None)).await;
     if passes {
         assert_eq!(outcome.unwrap(), payload);
     } else {

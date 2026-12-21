@@ -12,9 +12,10 @@ use crate::compaction_history::contracts::{
 };
 use crate::compaction_history::error::{CompactionError, CompactionSource, ErrorKind};
 use crate::compaction_history::history::portable_history;
+use crate::router_compaction::error::refusal;
 use crate::router_predicates::JsonMap;
 
-// the compactor input and the payload items kept around it: the leading instructions and the latest turn
+// the compactor input, the leading instructions and the latest turn it keeps
 pub struct Older<'payload> {
     pub request: SummaryRequest,
     pub instructions: &'payload [Json],
@@ -23,12 +24,8 @@ pub struct Older<'payload> {
 
 // LiteLLM's str(payload["model"]) raises a plain KeyError, never a compaction error
 pub fn payload_model(payload: &JsonMap) -> Result<&str, CompactionError> {
-    field_text(payload, "model").ok_or_else(|| CompactionError {
-        kind: ErrorKind::Conversion,
-        model: String::new(),
-        reason: "the compaction payload has no text model".to_owned(),
-        source: None,
-    })
+    let reason = "the compaction payload has no text model";
+    field_text(payload, "model").ok_or_else(|| refusal(ErrorKind::Conversion, "", reason))
 }
 
 #[must_use]
@@ -39,7 +36,7 @@ pub const fn conversation_key(surface: Surface) -> &'static str {
     }
 }
 
-// pydantic's validate_python over a payload field: a value of the wrong shape is a plain exception
+// pydantic's validate_python: a value of the wrong shape is a plain exception
 pub fn read<Source, Value>(source: &Source, field: &str) -> Result<Value, CompactionError>
 where
     Source: Serialize + ?Sized,
@@ -66,12 +63,8 @@ fn items<'payload>(
     if let Some(Json::Text(text)) = payload.get(key) {
         portable_history(&Conversation::Text(text), model)?;
     }
-    Err(CompactionError {
-        kind: ErrorKind::Conversion,
-        model: model.to_owned(),
-        reason: format!("the compaction payload field {key} must be a list"),
-        source: None,
-    })
+    let reason = format!("the compaction payload field {key} must be a list");
+    Err(refusal(ErrorKind::Conversion, model, &reason))
 }
 
 fn chat_request(
@@ -107,47 +100,42 @@ fn chat_request(
     Ok((history.instruction_count, history.prefix_count, request))
 }
 
+fn responses_tools<'payload>(
+    payload: &'payload JsonMap,
+    model: &str,
+) -> Result<&'payload [Json], CompactionError> {
+    match payload.get("tools") {
+        Some(Json::List(tools)) => Ok(tools),
+        Some(Json::Null) | None => Ok(&[]),
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+            let reason = "the compaction payload field tools must be a list";
+            Err(refusal(ErrorKind::Conversion, model, reason))
+        }
+    }
+}
+
 fn responses_request(
     payload: &JsonMap,
-    conversation: &[Json],
+    items: &[Json],
     prefix: &dyn ResponsesPrefix,
     model: &str,
     max_tokens: i64,
 ) -> Result<(usize, usize, SummaryRequest), CompactionError> {
-    let tools = match payload.get("tools") {
-        Some(Json::List(tools)) => tools.as_slice(),
-        Some(Json::Null) | None => &[],
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            return Err(CompactionError {
-                kind: ErrorKind::Conversion,
-                model: model.to_owned(),
-                reason: "the compaction payload field tools must be a list".to_owned(),
-                source: None,
-            });
-        }
-    };
-    let history = portable_history(
-        &Conversation::Responses {
-            items: conversation,
-            tools,
-        },
-        model,
-    )?;
-    let request = Json::Object(payload.clone());
-    let parent = ResponsesPayload {
-        model,
-        items: conversation,
-        tools,
-        request: &request,
-        system: payload.get("system"),
-        user: payload.get("user"),
-    };
+    let tools = responses_tools(payload, model)?;
+    let history = portable_history(&Conversation::Responses { items, tools }, model)?;
     let input = ResponsesInput {
-        payload: &parent,
+        payload: &ResponsesPayload {
+            model,
+            items,
+            tools,
+            request: &Json::Object(payload.clone()),
+            system: payload.get("system"),
+            user: payload.get("user"),
+        },
         converter: prefix,
     };
-    let older = compactor_input(&ParentInput::Responses(&input), &history, max_tokens)?;
-    Ok((history.instruction_count, history.prefix_count, older))
+    compactor_input(&ParentInput::Responses(&input), &history, max_tokens)
+        .map(|older| (history.instruction_count, history.prefix_count, older))
 }
 
 // _portable_history, then _compactor_input over the older items
@@ -173,7 +161,6 @@ pub fn older<'payload>(
     })
 }
 
-// the payload with its conversation replaced, keeping every other key where it was
 #[must_use]
 pub fn with_conversation(payload: &JsonMap, surface: Surface, parts: &[&[Json]]) -> JsonMap {
     let mut replaced = payload.clone();

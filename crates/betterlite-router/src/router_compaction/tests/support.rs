@@ -291,31 +291,26 @@ impl Fixture {
         payload: JsonMap,
         executor: Option<&dyn CompactionExecutor>,
     ) -> Result<JsonMap, RouterCompactionError<FakeError>> {
-        let call = CompactionCall {
-            port: &self.port,
-            target: self.target,
-            privacy: self.privacy,
-            summarizing: Some(Summarizing {
-                state: &self.state,
-                dispatch: &self.dispatch,
-                executor,
-                prefix: &self.prefix,
-            }),
+        let summarizing = Summarizing {
+            state: &self.state,
+            dispatch: &self.dispatch,
+            executor,
+            prefix: &self.prefix,
         };
-        self.service
-            .compact_to_fit(&call, payload, self.surface)
-            .await
+        self.run_with(payload, Some(summarizing)).await
     }
 
-    pub(super) async fn run_stateless(
+    // summarizing None is a router whose compaction state was never armed
+    pub(super) async fn run_with(
         &self,
         payload: JsonMap,
+        summarizing: Option<Summarizing<'_, FakeError>>,
     ) -> Result<JsonMap, RouterCompactionError<FakeError>> {
         let call = CompactionCall {
             port: &self.port,
             target: self.target,
             privacy: self.privacy,
-            summarizing: None,
+            summarizing,
         };
         self.service
             .compact_to_fit(&call, payload, self.surface)

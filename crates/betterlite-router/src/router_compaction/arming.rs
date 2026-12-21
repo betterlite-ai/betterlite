@@ -1,3 +1,4 @@
+use std::slice;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
@@ -18,7 +19,7 @@ use crate::compaction_history::contracts::{
 };
 use crate::compaction_history::error::{CompactionError, ErrorKind};
 use crate::compaction_state::{SharedCompactionState, client_managed};
-use crate::router_compaction::error::RouterCompactionError;
+use crate::router_compaction::error::{RouterCompactionError, refusal};
 use crate::router_compaction::parent::{older, read};
 use crate::router_compaction::port::CompactionPort;
 use crate::router_predicates::JsonMap;
@@ -35,17 +36,12 @@ pub fn surface_for_call(function_name: &str) -> Option<Surface> {
 
 pub fn reject_recursive_compactor(model: &str) -> Result<(), CompactionError> {
     if is_native_compaction_call() {
-        return Err(CompactionError {
-            kind: ErrorKind::Rejected,
-            model: model.to_owned(),
-            reason: "The compactor must be a regular model group, not an auto-router".to_owned(),
-            source: None,
-        });
+        let reason = "The compactor must be a regular model group, not an auto-router";
+        return Err(refusal(ErrorKind::Rejected, model, reason));
     }
     Ok(())
 }
 
-// the count _compactor_model starts from, taken through the port before the selection runs
 struct Counted(i64);
 
 #[async_trait]
@@ -55,7 +51,7 @@ impl CompactionCounter for Counted {
     }
 }
 
-// get_model_list for each name, with the native compaction flags of every deployment
+// get_model_list for each name with the native compaction flags of its deployments
 async fn candidates<Port: CompactionPort>(port: &Port, names: &[String]) -> Vec<Candidate> {
     let provider = AnthropicCompaction {
         lookup: port.lookup(),
@@ -96,7 +92,7 @@ async fn candidates<Port: CompactionPort>(port: &Port, names: &[String]) -> Vec<
     found
 }
 
-// _compactor_model: the configured compactor, else the first candidate that fits, counted over the given request
+// _compactor_model over the configured compactor, else the candidates
 pub async fn select_compactor<Port: CompactionPort>(
     port: &Port,
     config: &ContextCompactionConfig,
@@ -108,16 +104,8 @@ pub async fn select_compactor<Port: CompactionPort>(
         .count(request)
         .await
         .map_err(RouterCompactionError::Count)?;
-    let configured = config.model.iter().cloned().collect::<Vec<String>>();
-    let groups = candidates(
-        port,
-        if configured.is_empty() {
-            names
-        } else {
-            &configured
-        },
-    )
-    .await;
+    let chosen = config.model.as_ref().map_or(names, slice::from_ref);
+    let groups = candidates(port, chosen).await;
     let selector = CompactorConfig {
         model: config.model.as_deref(),
         max_tokens: older.max_tokens,

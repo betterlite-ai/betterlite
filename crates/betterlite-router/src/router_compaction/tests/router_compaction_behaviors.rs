@@ -43,7 +43,7 @@ async fn a_call_without_state_passes_unchanged() {
     let fixture = fixture(config(), Surface::Chat);
     let payload = chat_payload(100, 15);
     assert_eq!(
-        fixture.run_stateless(payload.clone()).await.unwrap(),
+        fixture.run_with(payload.clone(), None).await.unwrap(),
         payload
     );
     assert!(fixture.dispatched().is_empty());
@@ -245,7 +245,7 @@ async fn a_native_child_within_its_budget_passes_unchanged() {
         "model".to_owned(),
         Json::Text("anthropic/claude-x".to_owned()),
     );
-    let call = fixture.run_stateless(payload.clone());
+    let call = fixture.run_with(payload.clone(), None);
     assert_eq!(
         native_compaction_call(None, None, call).await.unwrap(),
         payload

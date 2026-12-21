@@ -10,10 +10,10 @@ use indexmap::IndexMap;
 use tokio::sync::OnceCell;
 
 use crate::compaction_history::contracts::{SummaryRequest, Surface};
-use crate::compaction_history::error::{CompactionError, ErrorKind};
+use crate::compaction_history::error::ErrorKind;
 use crate::router_compaction::arming::select_compactor;
-use crate::router_compaction::error::RouterCompactionError;
-use crate::router_compaction::parent::{Older, older, payload_model, read, with_conversation};
+use crate::router_compaction::error::{RouterCompactionError, refusal};
+use crate::router_compaction::parent::{older, payload_model, read, with_conversation};
 use crate::router_compaction::port::{CompactionCall, CompactionPort, Summarizing};
 use crate::router_compaction::summary::{
     SUMMARY_PREFIX, Summary, SummaryCall, generate_summary, identity, summary_privacy,
@@ -21,7 +21,6 @@ use crate::router_compaction::summary::{
 };
 use crate::router_predicates::JsonMap;
 
-// the armed call over its budget: one summary of the older history, then the request rebuilt around it
 pub(super) struct Rewrite<'rewrite, 'call, Port: CompactionPort> {
     pub(super) call: &'rewrite CompactionCall<'call, Port>,
     pub(super) summarizing: &'rewrite Summarizing<'call, Port::Error>,
@@ -30,7 +29,6 @@ pub(super) struct Rewrite<'rewrite, 'call, Port: CompactionPort> {
     pub(super) turn_off_message_logging: bool,
 }
 
-// the summary request sent to the picked compactor, with the parent's group for attribution
 struct Child {
     request: JsonMap,
     compactor: String,
@@ -44,7 +42,18 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         surface: Surface,
     ) -> Result<JsonMap, RouterCompactionError<Port::Error>> {
         let model = payload_model(payload)?;
-        let input = self.room(payload, surface, model).await?;
+        let prefix = self.summarizing.prefix;
+        let input = older(payload, surface, prefix, self.config.max_tokens)?;
+        let retained = with_conversation(payload, surface, &[input.instructions, input.tail]);
+        if self.call.count(&retained).await? >= self.available {
+            let reason =
+                "Retained instructions, tools and the latest turn leave no room for a summary";
+            return Err(RouterCompactionError::Compaction(refusal(
+                ErrorKind::Unavailable,
+                model,
+                reason,
+            )));
+        }
         let protocol = match surface {
             Surface::Messages => CompactionProtocol::Messages,
             Surface::Chat | Surface::Responses => CompactionProtocol::Chat,
@@ -59,58 +68,17 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
                 Json::Text(format!("{SUMMARY_PREFIX}{summary}")),
             ),
         ]));
-        let compacted = with_conversation(
-            payload,
-            surface,
-            &[input.instructions, &[message], input.tail],
-        );
-        let total = self
-            .call
-            .port
-            .count(&compacted)
-            .await
-            .map_err(RouterCompactionError::Count)?;
-        if total > self.available {
-            return Err(RouterCompactionError::Compaction(CompactionError {
-                kind: ErrorKind::Unavailable,
-                model: model.to_owned(),
-                reason: "The summary and retained conversation still exceed the selected deployment's budget".to_owned(),
-                source: None,
-            }));
+        let parts = [input.instructions, &[message], input.tail];
+        let compacted = with_conversation(payload, surface, &parts);
+        if self.call.count(&compacted).await? > self.available {
+            let reason = "The summary and retained conversation still exceed the selected deployment's budget";
+            return Err(RouterCompactionError::Compaction(refusal(
+                ErrorKind::Unavailable,
+                model,
+                reason,
+            )));
         }
         Ok(compacted)
-    }
-
-    async fn room<'payload>(
-        &self,
-        payload: &'payload JsonMap,
-        surface: Surface,
-        model: &str,
-    ) -> Result<Older<'payload>, RouterCompactionError<Port::Error>> {
-        let input = older(
-            payload,
-            surface,
-            self.summarizing.prefix,
-            self.config.max_tokens,
-        )?;
-        let retained = with_conversation(payload, surface, &[input.instructions, input.tail]);
-        let kept = self
-            .call
-            .port
-            .count(&retained)
-            .await
-            .map_err(RouterCompactionError::Count)?;
-        if kept >= self.available {
-            return Err(RouterCompactionError::Compaction(CompactionError {
-                kind: ErrorKind::Unavailable,
-                model: model.to_owned(),
-                reason:
-                    "Retained instructions, tools and the latest turn leave no room for a summary"
-                        .to_owned(),
-                source: None,
-            }));
-        }
-        Ok(input)
     }
 
     async fn summary(
@@ -197,13 +165,12 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         match &held.summary {
             Some((existing, cell)) => {
                 if *existing != history {
-                    return Err(RouterCompactionError::Compaction(CompactionError {
-                        kind: ErrorKind::Rejected,
-                        model: model.to_owned(),
-                        reason: "History changed after this request's single compaction attempt"
-                            .to_owned(),
-                        source: None,
-                    }));
+                    let reason = "History changed after this request's single compaction attempt";
+                    return Err(RouterCompactionError::Compaction(refusal(
+                        ErrorKind::Rejected,
+                        model,
+                        reason,
+                    )));
                 }
                 Ok((Arc::clone(cell), self.call.privacy.message_logging_disabled))
             }

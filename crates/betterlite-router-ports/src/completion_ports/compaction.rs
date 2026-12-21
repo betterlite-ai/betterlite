@@ -158,46 +158,48 @@ impl<'router> CompactionPort for RouterPort<'router> {
     }
 }
 
-// a LiteLLM 400 exception raised with llm_provider ""
-fn status_400(class: Status400, message: String, model: &str) -> RouterError {
-    let details = ResponseDetails::<400>::from(context(message, Some(model), ""));
-    RouterError::from(class(Box::new(details)))
-}
-
 type Status400 = fn(Box<ResponseDetails<400>>) -> ErrorClass;
 
-// _reject's and the loopback's BadRequestError, _unavailable's and _pre_call_checks' ContextWindowExceededError;
-// a Conversion failure is the transform's own exception and the rest are plain exceptions
+// _reject's and the loopback's BadRequestError, _unavailable's and _pre_call_checks' ContextWindowExceededError, all with llm_provider ""
 #[must_use]
 pub(super) fn router_error(
     error: &RouterCompactionError<TokenCountError>,
     model: &str,
 ) -> RouterError {
     let compaction = match error {
-        RouterCompactionError::Compaction(compaction) => compaction,
-        RouterCompactionError::Admission(exceeded) => {
-            let message = format!("litellm._pre_call_checks: {exceeded}");
-            return status_400(ErrorClass::ContextWindowExceeded, message, model);
-        }
+        RouterCompactionError::Compaction(compaction) => Some(compaction),
         RouterCompactionError::Summary(summary) => match summary.as_ref() {
-            SummaryError::Incomplete(compaction) => compaction,
-            SummaryError::Executor(failed) => {
-                return status_400(ErrorClass::BadRequest, failed.to_string(), model);
-            }
-            SummaryError::Dispatch(_) | SummaryError::Timeout(_) | SummaryError::Response(_) => {
-                return RouterError::from(error.to_string());
-            }
+            SummaryError::Incomplete(compaction) => Some(compaction),
+            SummaryError::Executor(_)
+            | SummaryError::Dispatch(_)
+            | SummaryError::Timeout(_)
+            | SummaryError::Response(_) => None,
         },
-        RouterCompactionError::Count(_) | RouterCompactionError::Privacy(_) => {
+        RouterCompactionError::Admission(_)
+        | RouterCompactionError::Count(_)
+        | RouterCompactionError::Privacy(_) => None,
+    };
+    let (class, message, origin): (Status400, String, &str) =
+        if let RouterCompactionError::Admission(exceeded) = error {
+            let message = format!("litellm._pre_call_checks: {exceeded}");
+            (ErrorClass::ContextWindowExceeded, message, model)
+        } else if let RouterCompactionError::Summary(summary) = error
+            && let SummaryError::Executor(failed) = summary.as_ref()
+        {
+            (ErrorClass::BadRequest, failed.to_string(), model)
+        } else if let Some(found) = compaction {
+            // a Conversion failure is the transform's own plain exception
+            let class: Status400 = match found.kind {
+                ErrorKind::Rejected => ErrorClass::BadRequest,
+                ErrorKind::Unavailable => ErrorClass::ContextWindowExceeded,
+                ErrorKind::Conversion => return RouterError::from(found.reason.clone()),
+            };
+            (class, found.to_string(), found.model.as_str())
+        } else {
             return RouterError::from(error.to_string());
-        }
-    };
-    let class: Status400 = match compaction.kind {
-        ErrorKind::Rejected => ErrorClass::BadRequest,
-        ErrorKind::Unavailable => ErrorClass::ContextWindowExceeded,
-        ErrorKind::Conversion => return RouterError::from(compaction.reason.clone()),
-    };
-    status_400(class, compaction.to_string(), &compaction.model)
+        };
+    let details = ResponseDetails::<400>::from(context(message, Some(origin), ""));
+    RouterError::from(class(Box::new(details)))
 }
 
 #[async_trait]
