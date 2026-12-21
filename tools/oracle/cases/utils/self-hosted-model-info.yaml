@@ -1,4 +1,4 @@
-# Both lookups reach their configured self-hosted server, and the route answers 404 because neither runtime model is a cost map key.
+# Both runtime lookups reach their configured self-hosted server and answer 404, and a Lemonade cost-map key answers 200 with the server record merged under the raw entry.
 name: utils-self-hosted-model-info
 config: |
   general_settings:
@@ -22,6 +22,12 @@ upstream:
     body:
       recipe_options:
         ctx_size: 8192
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options:
+        ctx_size: 32768
+      context_window: 65536
 steps:
   - request:
       method: GET
@@ -37,6 +43,17 @@ steps:
   - request:
       method: GET
       path: /utils/model_info?model=lemonade/test-runtime
+      headers:
+        authorization: Bearer sk-test
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: /utils/model_info?model=lemonade/Gemma-3-4b-it-GGUF
       headers:
         authorization: Bearer sk-test
       body: null

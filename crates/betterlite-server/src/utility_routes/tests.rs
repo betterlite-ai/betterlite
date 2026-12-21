@@ -420,6 +420,32 @@ async fn self_hosted_openai_lookup_sends_nothing() {
         .expect_err("the openai lookup sends no self-hosted request");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn self_hosted_ollama_cost_map_model_sends_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    let mut server = JoinSet::new();
+    server.spawn(serve_self_hosted_reply(listener, OLLAMA_RUNTIME_REPLY));
+    let answer = model_info::lookup(&state, "ollama/codellama", None)
+        .await
+        .expect("codellama is in the cost map");
+    assert_eq!(answer.model, "ollama/codellama");
+    assert_eq!(answer.custom_llm_provider, "ollama");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("key"),
+        Some(&Json::Text(String::from("ollama/codellama")))
+    );
+    timeout(Duration::from_millis(100), server.join_next())
+        .await
+        .expect_err("the static Ollama model sends no self-hosted request");
+}
+
 fn transform_body(model: &str) -> transform::TransformRequestBody {
     transform::TransformRequestBody {
         call_type: String::from("completion"),
