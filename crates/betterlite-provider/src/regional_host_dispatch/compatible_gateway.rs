@@ -268,7 +268,7 @@ fn authorization(
         .as_deref()
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
-    compatible_headers(key, entries, false, deployment)
+    compatible_headers(key, entries, deployment)
 }
 
 // The OpenAI handler's transform_response: the reply's choices and usage, named for the model the client asked for.

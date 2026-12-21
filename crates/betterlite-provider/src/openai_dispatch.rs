@@ -143,7 +143,7 @@ fn chat_request(
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: openai_headers(deployment, stream, Some(&chat.request))?,
+        headers: openai_headers(deployment, Some(&chat.request))?,
         body,
         deadline: deployment.timeout,
         body_limit: None,
