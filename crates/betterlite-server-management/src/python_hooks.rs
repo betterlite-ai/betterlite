@@ -1,5 +1,8 @@
+use std::error::Error as StdError;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use betterlite_config::loader::startup::process_environment;
@@ -22,6 +25,7 @@ pub mod bucket_fetcher;
 pub mod callbacks;
 pub mod deadline;
 pub mod load;
+pub mod secret_manager;
 pub mod slots;
 
 mod shutdown;
@@ -34,12 +38,57 @@ pub struct PythonHooks {
     config_file_path: Option<PathBuf>,
     shutdown_grace: Duration,
     inner: OnceCell<HooksRuntime>,
+    starting: AtomicBool,
 }
 
 pub struct HooksRuntime {
     pub host: PythonHost,
     pub tracker: Arc<WorkTracker>,
     pub loader: InstanceLoader<BucketFetchError>,
+}
+
+struct StartClaim<'hooks> {
+    starting: &'hooks AtomicBool,
+    release: bool,
+}
+
+impl<'hooks> StartClaim<'hooks> {
+    fn acquire(starting: &'hooks AtomicBool) -> Option<Self> {
+        if starting
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            Some(Self {
+                starting,
+                release: true,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn keep(mut self) {
+        self.release = false;
+    }
+}
+
+impl Drop for StartClaim<'_> {
+    fn drop(&mut self) {
+        if self.release {
+            self.starting.store(false, Ordering::Release);
+        }
+    }
+}
+
+fn runtime_starting_error() -> HooksError {
+    let cause: Box<dyn StdError + Send + Sync> = Box::new(io::Error::other(
+        "the Python hooks runtime is already starting",
+    ));
+    HooksError::Load {
+        slot: "python_hooks",
+        value: "runtime".to_owned(),
+        source: Box::new(LoadError::External(cause)),
+    }
 }
 
 impl PythonHooks {
@@ -49,14 +98,34 @@ impl PythonHooks {
             config_file_path,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             inner: OnceCell::new(),
+            starting: AtomicBool::new(false),
+        }
+    }
+
+    fn host_config(&self) -> HostConfig {
+        HostConfig {
+            module_dirs: module_dirs(self.config_file_path.as_deref()),
+            shutdown_grace: self.shutdown_grace,
+        }
+    }
+
+    fn runtime_with_host(&self, host: PythonHost) -> HooksRuntime {
+        let tracker = Arc::new(WorkTracker::new(HOOK_WORKERS, self.shutdown_grace));
+        let fetcher: Arc<dyn ModuleFetcher<Error = BucketFetchError>> =
+            Arc::new(BucketModuleFetcher::production(process_environment()));
+        let loader = InstanceLoader::new(host.clone(), fetcher);
+        HooksRuntime {
+            host,
+            tracker,
+            loader,
         }
     }
 
     async fn start_runtime(&self) -> Result<HooksRuntime, HooksError> {
-        let config = HostConfig {
-            module_dirs: module_dirs(self.config_file_path.as_deref()),
-            shutdown_grace: self.shutdown_grace,
+        let Some(claim) = StartClaim::acquire(&self.starting) else {
+            return Err(runtime_starting_error());
         };
+        let config = self.host_config();
         let mut tasks = JoinSet::new();
         tasks.spawn_blocking(move || PythonHost::start(&config));
         let host = match tasks.join_next().await {
@@ -65,15 +134,8 @@ impl PythonHooks {
             Some(Err(source)) => return Err(HooksError::InterpreterTask { source }),
             None => return Err(HooksError::InterpreterMissing),
         };
-        let tracker = Arc::new(WorkTracker::new(HOOK_WORKERS, self.shutdown_grace));
-        let fetcher: Arc<dyn ModuleFetcher<Error = BucketFetchError>> =
-            Arc::new(BucketModuleFetcher::production(process_environment()));
-        let loader = InstanceLoader::new(host.clone(), fetcher);
-        Ok(HooksRuntime {
-            host,
-            tracker,
-            loader,
-        })
+        claim.keep();
+        Ok(self.runtime_with_host(host))
     }
 
     pub async fn load_hook(&self, slot: HookSlot, value: &str) -> Result<LoadedHook, HooksError> {
