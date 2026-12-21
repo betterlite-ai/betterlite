@@ -198,6 +198,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: 'test(/^api::batch_read_routes::/) | test(/^sections::batch_read_routes::tests::/)'
   commands:
   - id: behavior-tests
     why: the production domain behavior is absent in the scoped crates or only corpus replay exists
