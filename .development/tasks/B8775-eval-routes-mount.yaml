@@ -42,6 +42,7 @@ scope:
     - tools/oracle/cases/evals/create-list-get/**
     - tools/oracle/cases/evals/mutation/**
     - crates/betterlite-server/src/auth/route_match/inference.rs
+    - crates/betterlite-core/src/api/eval_http/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19979
