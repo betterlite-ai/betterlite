@@ -22,6 +22,7 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use uuid::Uuid;
 
+use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
@@ -72,6 +73,8 @@ pub struct ClassPorts {
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
+    // the proxy router the judge and the content filter call; B8790 fills it at server start
+    pub completion: CompletionSlot,
 }
 
 impl ClassPortInputs {
@@ -98,6 +101,7 @@ impl ClassPortInputs {
             routes: self.routes,
             legacy_guardrails: self.legacy_guardrails,
             add_function_to_prompt: self.add_function_to_prompt,
+            completion: CompletionSlot::new(),
         }
     }
 }

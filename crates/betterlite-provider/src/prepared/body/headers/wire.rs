@@ -115,12 +115,15 @@ pub(crate) fn sdk_headers_from_entries(
         let bearer = SecretString::from(format!("Bearer {}", key.expose_secret()));
         ordered.insert(String::from("Authorization"), HeaderSource::Secret(bearer));
     }
-    if stream {
-        ordered.insert(
-            String::from("Accept"),
-            HeaderSource::Text(Cow::Borrowed("text/event-stream")),
-        );
-    }
+    let accept = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    ordered.insert(
+        String::from("Accept"),
+        HeaderSource::Text(Cow::Borrowed(accept)),
+    );
     ordered.insert(
         String::from("Content-Type"),
         HeaderSource::Text(Cow::Borrowed("application/json")),

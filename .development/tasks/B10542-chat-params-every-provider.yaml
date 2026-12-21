@@ -92,6 +92,7 @@ dod:
   proof: [one-param-source, regressions, stream-options-check]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::chat_params::/) | test(/^app::inference::pre_call::/) | test(/^proxy_router::/) | test(/^utility_routes::/)'
   commands:
   - id: chat-params-tests
     why: a filled chat config arm answers None or the wrong family's list
