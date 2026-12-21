@@ -11,11 +11,15 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mode, ModeTarget};
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
+use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_guardrails::generic_guardrail_contracts::{GuardrailInputType, GuardrailMessage};
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
+use betterlite_guardrails::hook_registry::kind::HookKind;
 use betterlite_guardrails::hook_registry::wire;
 use betterlite_guardrails::ovalix::environment::OvalixConfigError;
 use tokio::net::TcpListener;
@@ -323,6 +327,18 @@ fn scan_restore_inputs_drops_only_empty_lists_the_caller_did_not_send() {
 }
 
 #[test]
+fn scan_build_refuses_a_kind_that_is_not_a_scan_vendor() {
+    let params: LitellmParams =
+        serde_json::from_str(r#"{"guardrail": "noma", "mode": "pre_call"}"#).unwrap();
+    let base = GuardrailBase::new(GuardrailSettings::default(), false).unwrap();
+    let refused = super::build(&ports(), &HookKind::Noma(Box::new(params)), &base).err();
+    assert!(matches!(
+        refused,
+        Some(ClassBuildError::ScanVendor(ScanVendorError::NotScanVendor))
+    ));
+}
+
+#[test]
 fn scan_vendor_errors_keep_startup_classification() {
     let invalid = ScanVendorError::InvalidParam {
         field: "model",
@@ -333,6 +349,7 @@ fn scan_vendor_errors_keep_startup_classification() {
     });
     assert!(invalid.skips_startup());
     assert!(!missing_ovalix.skips_startup());
+    assert!(!ScanVendorError::NotScanVendor.skips_startup());
     assert!(ClassBuildError::ScanVendor(invalid).skips_startup());
     assert!(!ClassBuildError::ScanVendor(missing_ovalix).skips_startup());
 }

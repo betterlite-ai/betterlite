@@ -34,6 +34,8 @@ pub enum ScanVendorError {
     PromptShield(#[from] PromptShieldError),
     #[error(transparent)]
     Agent365(#[from] Agent365Error),
+    #[error("guardrail kind is not a scan vendor")]
+    NotScanVendor,
     #[error("{field} has an invalid value: {detail}")]
     InvalidParam { field: &'static str, detail: String },
     #[error("{field} must be a nonnegative number of seconds")]
@@ -79,7 +81,7 @@ impl ScanVendorError {
                     | NomaV2Error::Base { .. }
             ),
             // OvalixGuardrailMissingSecrets is a plain Exception, outside the startup handler's ValueError catch
-            Self::Ovalix(_) | Self::RubrikClient(_) => false,
+            Self::Ovalix(_) | Self::RubrikClient(_) | Self::NotScanVendor => false,
             Self::Rubrik(error) => matches!(
                 error,
                 RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }

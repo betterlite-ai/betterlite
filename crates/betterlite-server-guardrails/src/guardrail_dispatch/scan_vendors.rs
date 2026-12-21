@@ -15,14 +15,19 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, ModeTarget};
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
+use betterlite_guardrails::hook_registry::kind::HookKind;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::apply_vendors::APPLY_ONLY;
+use super::live::LiveGuardrail;
+use super::ports::ClassPorts;
 use super::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::traits::{
     HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
@@ -90,6 +95,41 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
     ) -> HookFuture<'call, GuardrailApiInputs> {
         self.0.apply(inputs, data, input_type)
     }
+}
+// a match here would need the other 45 HookKind variants named, since wildcard arms are denied
+pub(super) fn build(
+    ports: &ClassPorts,
+    kind: &HookKind,
+    base: &GuardrailBase,
+) -> Result<LiveGuardrail, ClassBuildError> {
+    if let HookKind::Alice(args) = kind {
+        return alice::build(ports, args, base);
+    }
+    if let HookKind::Onyx(args) = kind {
+        return onyx::build(ports, args, base);
+    }
+    if let HookKind::OpenaiModeration(args) = kind {
+        return openai_moderation::build(ports, args, base);
+    }
+    if let HookKind::NomaV2(args) = kind {
+        return noma_v2::build(ports, args, base);
+    }
+    if let HookKind::Ovalix(args) = kind {
+        return ovalix::build(ports, args, base);
+    }
+    if let HookKind::McpJwtSigner(signer) = kind {
+        return Ok(jwt_signer::build(signer));
+    }
+    if let HookKind::Rubrik(args) = kind {
+        return rubrik::build(ports, args, base);
+    }
+    if let HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) = kind {
+        return azure::build(ports, args, base);
+    }
+    if let HookKind::Agent365(args) = kind {
+        return agent_365::build(ports, args, base);
+    }
+    Err(ClassBuildError::ScanVendor(ScanVendorError::NotScanVendor))
 }
 pub(super) fn timeout_param(
     value: Option<&GuardrailValue>,
