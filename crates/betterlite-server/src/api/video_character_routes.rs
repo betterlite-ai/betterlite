@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use axum::extract::{Path, Request, State};
-use axum::response::{ErrorResponse, IntoResponse as _, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Router, http::request::Parts};
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
@@ -77,27 +77,29 @@ async fn handle(
     State(state): State<Arc<Routes>>,
     path: Option<Path<String>>,
     mut request: Request,
-) -> Result<Response, ErrorResponse> {
-    let bytes = request_body_bytes(&mut request).await.map_err(|err| *err)?;
-    let (parts, _) = request.into_parts();
-    let key = caller(&parts).map_err(|err| *err)?;
-    let catalog = state.catalog().map_err(|err| *err)?;
-    let input = match path {
-        None => input::create(&parts, &bytes),
-        Some(Path(id)) => {
-            let settings = &state.server.config.sections.request_body;
-            let resolver = catalog.as_deref().map(|view| -> &dyn Resolver { view });
-            input::get(settings, &parts, &bytes, &id, resolver)
-        }
-    }
-    .map_err(|err| *err)?;
-    let call = Call {
-        state: &state,
-        parts: &parts,
-        key: &key,
-        catalog,
+) -> Response {
+    let result = async {
+        let bytes = request_body_bytes(&mut request).await?;
+        let (parts, _) = request.into_parts();
+        let key = caller(&parts)?;
+        let catalog = state.catalog()?;
+        let input = match path {
+            None => input::create(&parts, &bytes),
+            Some(Path(id)) => {
+                let settings = &state.server.config.sections.request_body;
+                let resolver = catalog.as_deref().map(|view| -> &dyn Resolver { view });
+                input::get(settings, &parts, &bytes, &id, resolver)
+            }
+        }?;
+        let call = Call {
+            state: &state,
+            parts: &parts,
+            key: &key,
+            catalog,
+        };
+        Ok(Box::pin(process(&call, input)).await)
     };
-    Ok(Box::pin(process(&call, input)).await)
+    result.await.unwrap_or_else(|err: Box<Response>| *err)
 }
 
 struct Call<'request> {

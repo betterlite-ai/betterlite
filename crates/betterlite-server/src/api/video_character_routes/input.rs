@@ -185,8 +185,9 @@ pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Rejection> {
 fn cached_body(parts: &Parts) -> Option<&ParsedBody> {
     parts
         .extensions
-        .get::<RequestBodyInput>()
-        .and_then(|input| input.cached_body.as_ref())
+        .get::<RequestBodyInput>()?
+        .cached_body
+        .as_ref()
 }
 
 fn body_provider(cfg: &Settings, parts: &Parts, raw: &[u8]) -> Result<Option<String>, Rejection> {

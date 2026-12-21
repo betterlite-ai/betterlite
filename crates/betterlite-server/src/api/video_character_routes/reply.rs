@@ -74,7 +74,7 @@ impl Call<'_> {
             custom
                 .into_iter()
                 .filter(|(name, _)| !is_unsafe_header_name(name))
-                .map(|(name, value)| (name, JsonValue::from(value))),
+                .map(|(name, text)| (name, JsonValue::from(text))),
         );
         let headers = custom_headers(&input, self.state.server.config.sections.detailed_timing);
         finish_body(&mut body, &data);
