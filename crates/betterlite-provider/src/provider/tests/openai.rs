@@ -199,6 +199,27 @@ fn experimental_buffered_chat_sends_the_stream_flag() {
     assert_eq!(body, wanted);
 }
 
+fn experimental_text_bridge_chat_omits_the_stream_flag() {
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: parse(
+            r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"text_completion_stream_absent":true}"#,
+        ),
+        control: ControlOptions::default(),
+    }));
+    let prepared = OpenAi
+        .prepare(&operation, &experimental_deployment(), &catalog())
+        .expect("prepared");
+    let PreparedRequest::Chat(chat) = &prepared else {
+        panic!("a buffered chat prepares the chat request");
+    };
+    let body: JsonValue = serde_json::from_slice(&chat.http.body).expect("body");
+    let wanted: JsonValue =
+        serde_json::from_str(r#"{"model":"up","messages":[{"role":"user","content":"hi"}]}"#)
+            .expect("expected");
+    assert_eq!(body, wanted);
+}
+
 fn embedding_request() {
     let request = EmbeddingRequest {
         model: Some(String::from("client-embed")),
@@ -316,6 +337,7 @@ fn parallel_prepares_do_not_share_state() {
 #[case::control_not_forwarded(control_not_forwarded)]
 #[case::stream_request(stream_request)]
 #[case::experimental_stream_flag(experimental_buffered_chat_sends_the_stream_flag)]
+#[case::experimental_text_bridge(experimental_text_bridge_chat_omits_the_stream_flag)]
 #[case::embedding_request(embedding_request)]
 #[case::decode_chat(decode_chat)]
 #[case::decode_error(decode_error)]
