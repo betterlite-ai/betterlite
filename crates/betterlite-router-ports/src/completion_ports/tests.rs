@@ -196,8 +196,8 @@ fn allowed_model_region_carries_from_the_request_string(
     #[case] expected: Option<&str>,
 ) {
     let mut request = chat_request("chat");
-    if let Some(value) = value {
-        request.insert(String::from("allowed_model_region"), value);
+    if let Some(field) = value {
+        request.insert(String::from("allowed_model_region"), field);
     }
     assert_eq!(facts_of(&request).allowed_model_region.as_deref(), expected);
 }

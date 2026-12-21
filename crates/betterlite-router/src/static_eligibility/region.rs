@@ -16,7 +16,7 @@ pub fn filter_region(
     let mut kept = Vec::new();
     for deployment in deployments {
         let region = match deployment.litellm_params.get("region_name") {
-            Some(Json::Text(region)) => Some(region.as_str()),
+            Some(Json::Text(name)) => Some(name.as_str()),
             Some(
                 Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
             )
