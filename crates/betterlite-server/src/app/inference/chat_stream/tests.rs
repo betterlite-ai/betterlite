@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -172,7 +173,7 @@ async fn streamed(extra: &str, body: &'static str, tail: Tail) -> (StatusCode, S
         let mut text = String::new();
         while let Some(frame) = frames.next().await {
             let chunk = frame.unwrap();
-            text.push_str(&String::from_utf8(chunk.to_vec()).unwrap());
+            text.push_str(str::from_utf8(&chunk).unwrap());
             if text.contains(r#""content":"good""#)
                 && text.contains(": ping\n\n")
                 && let Some(sender) = release_sender.take()
