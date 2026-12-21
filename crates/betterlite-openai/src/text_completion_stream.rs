@@ -87,8 +87,7 @@ pub fn chat_chunk(
     }
     let given = Some(model).filter(|name| !name.is_empty());
     let named = given.unwrap_or(chunk.model.as_str());
-    let asked = chunk.usage.clone().map(with_details);
-    let usage = serde_json::to_value(asked.filter(|_| include_usage))?;
+    let usage = serde_json::to_value(chunk.usage.as_ref().filter(|_| include_usage))?;
     let choices = chunk
         .choices
         .iter()

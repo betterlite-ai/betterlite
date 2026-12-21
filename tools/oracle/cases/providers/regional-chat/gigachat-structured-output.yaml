@@ -1,0 +1,54 @@
+name: regional-chat-gigachat-structured-output
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: giga-chat
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: os.environ/GIGACHAT_API_BASE
+      model_info: {id: giga-chat-deployment}
+env:
+  GIGACHAT_API_BASE: "{{upstream}}/api/v1"
+  GIGACHAT_ACCESS_TOKEN: giga-test-token
+request:
+  method: POST
+  path: /chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-gigachat-structured-output
+  body:
+    model: giga-chat
+    messages: [{role: user, content: Extract the city from a trip to Perm.}]
+    response_format:
+      type: json_schema
+      json_schema:
+        name: destination
+        schema:
+          type: object
+          properties: {city: {type: string}}
+          required: [city]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: gigachat-destination
+      created: 1700000002
+      model: GigaChat-2
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: ""
+            functions_state_id: destination-state
+            function_call: {name: destination, arguments: '{"city":"Perm"}'}
+          finish_reason: function_call
+      usage: {prompt_tokens: 11, completion_tokens: 4, total_tokens: 15}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

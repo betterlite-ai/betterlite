@@ -119,6 +119,7 @@ scope:
     - tools/oracle/src/helpers/provider/b5942.rs
     - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
     - crates/betterlite-logging/src/logging_privacy/openai/src/lib.rs
+    - crates/betterlite-provider/src/stream_frames/reasoning.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4458-L4573

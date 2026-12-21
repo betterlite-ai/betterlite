@@ -1,7 +1,11 @@
 use std::fmt::Display;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatUsage;
+use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -11,22 +15,31 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject, JsonValue, StreamChunk, StreamOptions, TokenDetails, Usage,
+    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
 };
+use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
-use serde_json::Number;
 use uuid::Uuid;
+
+use crate::bedrock_dispatch::frames::projection::typed_frame;
+
+mod reasoning;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
+enum Source<S> {
+    Reading(S),
+    Finishing,
+    Done,
+}
+
 struct Frames<S> {
-    stream: S,
+    source: Source<S>,
     wrapper: StreamWrapper,
     model: String,
     include_usage: bool,
-    done: bool,
     provider: &'static str,
 }
 
@@ -55,17 +68,16 @@ where
             }),
         merge_reasoning_in_choices: false,
         is_function_call: false,
-        base_hidden_params: JsonObject::new(),
+        base_hidden_params: ShapingJsonObject::new(),
         repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
         now: system_instant,
         next_id: Uuid::new_v4,
     };
     let frames = Frames {
-        stream: chunks,
+        source: Source::Reading(chunks),
         wrapper: StreamWrapper::new(provider, setup),
         model: model.to_owned(),
         include_usage,
-        done: false,
         provider,
     };
     stream::unfold(frames, |mut state| async move {
@@ -102,10 +114,12 @@ where
     S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
     E: Display,
 {
-    if frames.done {
-        return Step::End;
-    }
-    let chunk = match frames.stream.next().await {
+    let source = match &mut frames.source {
+        Source::Reading(stream) => stream,
+        Source::Finishing => return ending(frames),
+        Source::Done => return Step::End,
+    };
+    let chunk = match source.next().await {
         Some(Ok(chunk)) => chunk,
         Some(Err(error)) => return failed(frames, &error, "source"),
         None => return ending(frames),
@@ -120,7 +134,7 @@ where
 }
 
 fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
-    let counted = with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
+    let counted = reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
     match chat_chunk(
         counted.as_ref().unwrap_or(chunk),
         &frames.model,
@@ -135,92 +149,107 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
     }
 }
 
-// stream_chunk_builder fills the reasoning count into the final usage from every reasoning delta it saw.
-fn with_reasoning_details(chunk: &StreamChunk, chunks: &[StreamChunk]) -> Option<StreamChunk> {
-    let mut usage = chunk.usage.clone()?;
-    let tokens = reasoning_tokens(chunks)?;
-    apply_reasoning_tokens(&mut usage, tokens);
-    let mut counted = chunk.clone();
-    counted.usage = Some(usage);
-    Some(counted)
-}
-
-fn reasoning_tokens(chunks: &[StreamChunk]) -> Option<i64> {
-    let combined = combined_reasoning_content(chunks);
-    if combined.is_empty() {
-        return None;
-    }
-    let counter = CollectedCounter::bundled()?;
-    let tokens = counter.engine.encode(&combined).ok()?;
-    i64::try_from(tokens.len()).ok()
-}
-
-fn combined_reasoning_content(chunks: &[StreamChunk]) -> String {
-    let mut combined = String::new();
-    for chunk in chunks {
-        let selected = chunk
-            .choices
-            .first()
-            .is_some_and(|choice| choice.delta.reasoning_content.is_some());
-        if !selected {
-            continue;
-        }
-        let texts = chunk
-            .choices
-            .iter()
-            .filter_map(|choice| choice.delta.reasoning_content.as_deref());
-        for text in texts {
-            combined.push_str(text);
-        }
-    }
-    combined
-}
-
-// calculate_usage caps the reasoning count at the completion count and fills only missing details fields.
-fn apply_reasoning_tokens(usage: &mut Usage, reasoning: i64) {
-    let capped = reasoning.min(usage.completion_tokens);
-    let text = usage.completion_tokens.saturating_sub(capped);
-    let details = usage.completion_tokens_details.get_or_insert_default();
-    fill_missing_counts(details, capped, text);
-}
-
-fn fill_missing_counts(details: &mut TokenDetails, reasoning: i64, text: i64) {
-    let missing_reasoning = matches!(
-        details.extra.get("reasoning_tokens"),
-        None | Some(JsonValue::Null)
-    );
-    if !missing_reasoning {
-        return;
-    }
-    insert_count(details, "reasoning_tokens", reasoning);
-    if matches!(
-        details.extra.get("text_tokens"),
-        None | Some(JsonValue::Null)
-    ) {
-        insert_count(details, "text_tokens", text);
-    }
-}
-
-fn insert_count(details: &mut TokenDetails, field: &str, count: i64) {
-    details
-        .extra
-        .insert(field.to_owned(), JsonValue::Number(Number::from(count)));
-}
-
 fn ending<S>(frames: &mut Frames<S>) -> Step {
-    frames.done = true;
-    frames
-        .wrapper
-        .finish()
-        .map_or(Step::End, |ended| match ended {
-            Ok(chunk) => frame(frames, &chunk, "ended"),
-            Err(error) => failed(frames, &error, "ended"),
-        })
+    // The wrapper can yield a finish reason and then usage on separate polls.
+    let Some(ended) = frames.wrapper.finish() else {
+        frames.source = Source::Done;
+        return Step::End;
+    };
+    frames.source = Source::Finishing;
+    match ended {
+        Ok(chunk) => frame(frames, &chunk, "ended"),
+        Err(error) => failed(frames, &error, "ended"),
+    }
 }
 
 fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
     let provider = frames.provider;
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
-    frames.done = true;
+    frames.source = Source::Done;
     Step::Fail(HttpError::Timeout)
+}
+
+#[derive(Debug, Default)]
+pub struct StreamUsageState {
+    non_text: bool,
+    reasoning: String,
+}
+
+impl StreamUsageState {
+    pub fn observe(&mut self, chunk: &StreamRecord) {
+        let first_reasoning = chunk
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.as_ref())
+            .and_then(|delta| delta.reasoning_content.as_deref())
+            .is_some();
+        for choice in &chunk.choices {
+            let Some(delta) = choice.delta.as_ref() else {
+                continue;
+            };
+            if delta.carries_more_than_text() {
+                self.non_text = true;
+            }
+            if first_reasoning && let Some(text) = delta.reasoning_content.as_deref() {
+                self.reasoning.push_str(text);
+            }
+        }
+    }
+
+    pub fn apply(&self, usage: &mut ChatUsage) {
+        let Some(reasoning) = self.reasoning_tokens() else {
+            return;
+        };
+        let capped = reasoning.min(usage.completion_tokens);
+        let text = usage.completion_tokens.saturating_sub(capped);
+        let details = usage.completion_tokens_details.get_or_insert_default();
+        if details.get("reasoning_tokens").is_none_or(Option::is_none) {
+            details.insert(String::from("reasoning_tokens"), Some(capped));
+            if details.get("text_tokens").is_none_or(Option::is_none) {
+                details.insert(String::from("text_tokens"), Some(text));
+            }
+        }
+    }
+
+    fn reasoning_tokens(&self) -> Option<u64> {
+        if !self.non_text {
+            return Some(0);
+        }
+        if self.reasoning.is_empty() {
+            return None;
+        }
+        let counter = CollectedCounter::bundled()?;
+        let tokens = counter.engine.encode(&self.reasoning).ok()?;
+        u64::try_from(tokens.len()).ok()
+    }
+}
+
+#[derive(Debug)]
+pub struct ProviderOrigin {
+    pub slug: String,
+    pub usage: Mutex<StreamUsageState>,
+}
+
+impl ProviderOrigin {
+    #[must_use]
+    pub fn new(slug: &str) -> Self {
+        Self {
+            slug: slug.to_owned(),
+            usage: Mutex::new(StreamUsageState::default()),
+        }
+    }
+
+    pub fn project_frame(
+        &self,
+        event: &[u8],
+        model: &str,
+        include_usage: bool,
+    ) -> Result<Option<Json>, ChunkError> {
+        typed_frame(
+            event,
+            model,
+            include_usage,
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
+    }
 }
