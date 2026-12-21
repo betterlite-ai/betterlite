@@ -266,7 +266,7 @@ async fn rename_and_metadata() {
         .success(
             r#"
       {"op":"replace","value":{"displayName":"ignored","members":[]}},
-      {"op":"remove","path":"DISPLAYname"},
+      {"op":"remove","path":"DISPLAYNAME"},
       {"op":"Add","path":"DisplayName","value":"Staff"},
       {"op":"replace","path":"ExternalID","value":42},
       {"op":"remove","path":"DROP"},
