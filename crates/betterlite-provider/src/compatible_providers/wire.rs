@@ -86,7 +86,6 @@ fn special_endpoint(
     Ok(deployment.endpoint.clone())
 }
 
-// text-completion-inception always uses the SDK text client, even under the experimental handler
 pub(super) fn headers(
     provider: ProviderId,
     chat: &ChatOperation,
@@ -112,6 +111,15 @@ pub(super) fn headers(
         validated.extend(headers);
         return sensitive_headers(&validated);
     }
+    common_headers(provider, deployment, &mut headers)?;
+    sensitive_headers(&headers)
+}
+
+fn common_headers(
+    provider: ProviderId,
+    deployment: &Deployment,
+    headers: &mut Headers,
+) -> Result<(), OperationError> {
     let key = deployment
         .api_key
         .as_ref()
@@ -122,11 +130,14 @@ pub(super) fn headers(
     headers
         .entry(String::from("content-type"))
         .or_insert_with(|| String::from("application/json"));
+    // text-completion-inception always uses the SDK text client, even under the experimental handler
     if provider == ProviderId::TextCompletionInception {
         let mut sdk = deployment.clone();
         sdk.regional = None;
-        sdk_accept(&mut headers, &sdk);
-    } else if !matches!(
+        sdk_accept(headers, &sdk);
+        return Ok(());
+    }
+    if !matches!(
         provider,
         ProviderId::Cometapi
             | ProviderId::Compactifai
@@ -135,9 +146,9 @@ pub(super) fn headers(
             | ProviderId::GradientAi
             | ProviderId::Heroku
     ) {
-        sdk_accept(&mut headers, deployment);
+        sdk_accept(headers, deployment);
     }
-    sensitive_headers(&headers)
+    Ok(())
 }
 
 pub(super) fn sensitive_headers(headers: &Headers) -> Result<HeaderMap, BindingError> {
