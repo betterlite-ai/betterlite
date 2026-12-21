@@ -19,6 +19,7 @@ use secrecy::SecretString;
 use tokio::runtime::Builder as RuntimeBuilder;
 use url::Url;
 
+use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -26,7 +27,7 @@ use crate::operation::{
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
-use crate::provider::Adapter as _;
+use crate::provider::{Adapter as _, Provider};
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
@@ -220,6 +221,23 @@ fn experimental_text_bridge_chat_omits_the_stream_flag() {
     );
 }
 
+fn experimental_hosted_chat_has_no_accept() {
+    let mut entry = experimental_deployment();
+    entry.model = String::from("sonar");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("sonar"),
+        request: parse(r#"{"model":"sonar","messages":[]}"#),
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::HostedPlatform(HostedPlatform::Perplexity)
+        .prepare(&operation, &entry, &catalog())
+        .expect("prepared hosted chat");
+    let PreparedRequest::HostedPlatform(hosted) = prepared else {
+        panic!("a hosted chat prepares the hosted request");
+    };
+    assert!(hosted.chat.http.headers.get("accept").is_none());
+}
+
 fn embedding_request() {
     let request = EmbeddingRequest {
         model: Some(String::from("client-embed")),
@@ -338,6 +356,7 @@ fn parallel_prepares_do_not_share_state() {
 #[case::stream_request(stream_request)]
 #[case::experimental_stream_flag(experimental_buffered_chat_sends_the_stream_flag)]
 #[case::experimental_text_bridge(experimental_text_bridge_chat_omits_the_stream_flag)]
+#[case::experimental_hosted_accept(experimental_hosted_chat_has_no_accept)]
 #[case::embedding_request(embedding_request)]
 #[case::decode_chat(decode_chat)]
 #[case::decode_error(decode_error)]
