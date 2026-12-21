@@ -4,7 +4,7 @@ use super::routes;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::{chat_setup::chat_executor, shared_state::shared};
 use crate::state::{ServerState, auth_key_lookup::Slot};
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -13,18 +13,22 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::scim_records::group::Group;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use futures_util::future::join;
 use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
+use tracing::{Level, subscriber::set_default};
 
 const SEED: &str = r#"
 INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,members_with_roles,members,metadata)
@@ -60,7 +64,7 @@ fn authenticated(state: &Arc<ServerState>) -> Router {
     routes(state).layer(Extension(identity))
 }
 
-async fn send(app: &Router, body: &str, status: StatusCode) -> Vec<u8> {
+async fn send(app: &Router, body: &str, status: StatusCode) -> Bytes {
     let request = Request::patch("/scim/v2/Groups/ops")
         .header(header::CONTENT_TYPE, "application/scim+json")
         .body(Body::from(body.to_owned()))
@@ -74,8 +78,8 @@ async fn send(app: &Router, body: &str, status: StatusCode) -> Vec<u8> {
     assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
     let actual = response.status();
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
-    bytes.to_vec()
+    assert_eq!(actual, status, "{}", str::from_utf8(&bytes).unwrap());
+    bytes
 }
 
 impl Database {
@@ -185,9 +189,10 @@ impl Database {
             }
             writer.commit().await.unwrap();
         };
-        let (group, ()) = timeout(Duration::from_secs(15), async {
-            tokio::join!(self.success(operations), release)
-        })
+        let (group, ()) = timeout(
+            Duration::from_secs(15),
+            join(self.success(operations), release),
+        )
         .await
         .unwrap();
         group
@@ -352,6 +357,10 @@ async fn validates_before_lookup() {
     let state = state_for(&empty_config());
     let app = authenticated(&state);
     send(&routes(&state), "{}", StatusCode::UNAUTHORIZED).await;
+    let missing = send(&app, "", StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(str::from_utf8(&missing).unwrap().contains("Field required"));
+    let null = send(&app, " null ", StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(null, missing);
     let invalid = send(
         &app,
         r#"{"Operations":[{"op":"add"},{"op":"move"}]}"#,
@@ -385,4 +394,95 @@ async fn invalid_envelopes(#[case] input: &str, #[case] kind: &str) {
     let app = authenticated(&state_for(&empty_config()));
     let response = send(&app, input, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert!(str::from_utf8(&response).unwrap().contains(kind));
+}
+
+#[tokio::test]
+async fn required_name_cannot_be_lost() {
+    let db = Database::open().await;
+    db.failure(
+        r#"{"op":"add","path":"displayName","value":"Other"},{"op":"remove","path":"displayName"}"#,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    db.verify(r#"SELECT team_alias='Admins' AND metadata->>'scim_managed'='false' FROM "LiteLLM_TeamTable""#).await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn refresh_after_metadata() {
+    let db = Database::open().await;
+    db.execute(r#"CREATE FUNCTION change_roster() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      UPDATE "LiteLLM_TeamTable" SET members_with_roles='[{"role":"user","user_id":"new"}]';
+      UPDATE "LiteLLM_UserTable" SET teams=ARRAY['ops'] WHERE user_id='new';
+      RETURN NULL;
+    END $$;
+    CREATE TRIGGER change_roster AFTER UPDATE OF metadata ON "LiteLLM_TeamTable"
+    FOR EACH ROW WHEN (OLD.metadata IS DISTINCT FROM NEW.metadata) EXECUTE FUNCTION change_roster()"#).await;
+    let group = db
+        .success(r#"{"op":"replace","path":"members","value":[]}"#)
+        .await;
+    assert!(ids(group).is_empty());
+    db.verify(r#"SELECT teams='{}' FROM "LiteLLM_UserTable" WHERE user_id='new'"#)
+        .await;
+    db.close().await;
+}
+
+#[derive(Default)]
+struct Log(Mutex<Vec<u8>>);
+
+impl Write for &Log {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn metadata_stays_out_of_logs() {
+    let capture = Arc::new(Log::default());
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::clone(&capture))
+        .with_max_level(Level::DEBUG)
+        .finish();
+    let app = routes(&state_for(&empty_config())).layer(Extension(master_caller()));
+    let guard = set_default(subscriber);
+    send(
+        &app,
+        r#"{"Operations":[{"op":"add","path":"private","value":"sentinel-value"}]}"#,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    drop(guard);
+    let logged = capture.0.lock().unwrap();
+    let text = str::from_utf8(&logged).unwrap();
+    assert!(text.contains("SCIM group PATCH"));
+    assert!(!text.contains("sentinel-value"));
+}
+
+#[tokio::test]
+async fn empty_patch_marks_team() {
+    let db = Database::open().await;
+    let group = db.success("").await;
+    assert_eq!(ids(group), ["old", "same"]);
+    db.verify(r#"SELECT metadata='{"keep":1,"drop":true,"scim_managed":true}' AND members=ARRAY['legacy'] FROM "LiteLLM_TeamTable""#).await;
+    db.verify(r#"SELECT user_role='internal_user' FROM "LiteLLM_UserTable" WHERE user_id='same'"#)
+        .await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn remove_sees_previous_add() {
+    let db = Database::open().await;
+    db.execute(r#"UPDATE "LiteLLM_UserTable" SET sso_user_id='old' WHERE user_id='new'"#)
+        .await;
+    db.failure(r#"{"op":"add","path":"members[value eq 'new']"},{"op":"remove","path":"members","value":["old"]}"#,StatusCode::BAD_REQUEST).await;
+    let after = db
+        .success(r#"{"op":"remove","path":"members","value":"old"}"#)
+        .await;
+    assert_eq!(ids(after), ["same"]);
+    db.close().await;
 }
