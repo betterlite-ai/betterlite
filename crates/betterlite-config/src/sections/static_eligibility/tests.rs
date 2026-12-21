@@ -9,7 +9,7 @@ use crate::sections::static_eligibility::Settings;
 
 fn settings(source: &str, lookup: BTreeMap<String, String>) -> Result<Settings, ConfigError> {
     let config = ConfigLoader { lookup }.load(source)?;
-    Ok(config.sections.static_eligibility.clone())
+    Ok(config.sections.static_eligibility)
 }
 
 #[test]
