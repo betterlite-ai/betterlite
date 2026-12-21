@@ -27,6 +27,7 @@ use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RoutePolicy, RouteRequest,
 };
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
+use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -44,8 +45,8 @@ use rstest::rstest;
 use serde_json::Number;
 
 use self::support::{
-    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request,
-    fallbacks_adapter, lock, routing_config, server_error, text, two_deployments,
+    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
+    fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
 };
 use super::compaction::CompactionAdapter;
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
@@ -175,6 +176,52 @@ async fn selection_without_router() {
     assert!(!routing.model_names_contains("chat"));
     assert!(!routing.has_model_id("dep-a"));
     assert!(!routing.blocks("chat", &text("answer"), &request));
+}
+
+fn facts_of(request: &RequestMap) -> RequestFacts {
+    let messages = request.get("messages").cloned().unwrap();
+    facts_for(&Selection("chat", &messages, None, request, None), request)
+}
+
+#[rstest]
+#[case::string(Some(text("eu")), Some("eu"))]
+#[case::null(Some(Json::Null), None)]
+#[case::boolean(Some(Json::Bool(true)), None)]
+#[case::number(Some(Json::Number(Number::from(1_u8))), None)]
+#[case::list(Some(Json::List(Vec::new())), None)]
+#[case::object(Some(Json::Object(JsonObject::new())), None)]
+#[case::absent(None, None)]
+fn allowed_model_region_carries_from_the_request_string(
+    #[case] value: Option<Json>,
+    #[case] expected: Option<&str>,
+) {
+    let mut request = chat_request("chat");
+    if let Some(value) = value {
+        request.insert(String::from("allowed_model_region"), value);
+    }
+    assert_eq!(facts_of(&request).allowed_model_region.as_deref(), expected);
+}
+
+#[tokio::test]
+async fn allowed_model_region_narrows_the_selected_pool() {
+    let mut entries = vec![
+        entry("chat", "dep-eu", "openai/gpt-4o"),
+        entry("chat", "dep-us", "openai/gpt-4o-mini"),
+        entry("chat", "dep-none", "openai/gpt-4.1"),
+    ];
+    entries[0]
+        .litellm_params
+        .insert(String::from("region_name"), text("eu"));
+    entries[1]
+        .litellm_params
+        .insert(String::from("region_name"), text("us"));
+    let routing = adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
+    let mut request = chat_request("chat");
+    request.insert(String::from("allowed_model_region"), text("eu"));
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("chat", &messages, None, &request, None);
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-eu")));
 }
 
 fn stamped_deployment(retries: Option<Json>) -> Deployment {
