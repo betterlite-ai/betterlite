@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_block::ports::{KeyBlockStore, UpdatedToken};
@@ -18,7 +19,6 @@ use betterlite_server_management::key_block::service::{
     BlockDependencies, BlockRequest, set_blocked,
 };
 use chrono::Utc;
-use serde::Serialize;
 
 use super::deps::KeyBlockState;
 use super::failure::{facts, failure_response};
@@ -60,11 +60,6 @@ struct Change<'change> {
     route: &'change str,
     function_name: &'change str,
     blocked: bool,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -273,7 +268,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 fn unprocessable(message: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: message.to_owned(),
         }),
     )

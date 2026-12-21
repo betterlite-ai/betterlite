@@ -5,15 +5,17 @@ use betterlite_logging::latency_alerts::api_base::ApiBaseResolver;
 use betterlite_models::api_base_lookup::{
     ApiBaseContext, ApiBaseError, ApiBaseHooks, ApiBaseParams, LoginFreeProvider, get_api_base,
 };
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_sdk::router_completion::ports::ApiBaseLookup;
 use betterlite_vertex::model_urls::base_url::get_vertex_base_url;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
 // litellm.get_api_base for the hanging alert's api_base line, over the model catalog betterlite ships
-pub(crate) struct RuntimeApiBase {
-    pub(super) tables: CatalogTables,
+pub struct RuntimeApiBase {
+    tables: CatalogTables,
 }
 
 impl ApiBaseResolver for RuntimeApiBase {
@@ -59,7 +61,8 @@ fn api_base_params(params: &IndexMap<String, Json>) -> ApiBaseParams {
     }
 }
 
-struct VertexHooks;
+// The get_api_base hooks the gateway shares: no login-free base, and vertex claude urls from get_vertex_base_url
+pub struct VertexHooks;
 
 impl ApiBaseHooks for VertexHooks {
     // litellm reads the login-free base from the provider's auth file, which is not a runtime input
@@ -89,3 +92,21 @@ impl ApiBaseHooks for VertexHooks {
         ))
     }
 }
+
+impl RuntimeApiBase {
+    #[must_use]
+    pub fn bundled() -> Self {
+        let mut catalog = BundledCatalog::default();
+        Self {
+            tables: CatalogTables::new(catalog.get()),
+        }
+    }
+}
+
+impl ApiBaseLookup for RuntimeApiBase {
+    fn api_base(&self, model: &str, litellm_params: &IndexMap<String, Json>) -> Option<String> {
+        self.resolve(model, litellm_params).ok().flatten()
+    }
+}
+
+mod tests;

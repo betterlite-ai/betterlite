@@ -1,12 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
-
-#[derive(Serialize)]
-pub(crate) struct DetailBody {
-    pub(crate) detail: String,
-}
 
 #[derive(Serialize)]
 pub(crate) struct SuccessBody {

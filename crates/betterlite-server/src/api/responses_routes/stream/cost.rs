@@ -1,6 +1,7 @@
 use crate::cost_service::Call;
 use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::response_synthetic_events::billing::{UsageSource, usage_as_model};
 use betterlite_core::api::response_synthetic_events::stamping::{
@@ -51,6 +52,7 @@ impl StreamCost {
         server: &Arc<ServerState>,
         setup: &StreamSetup,
         counter: Option<Arc<Counter>>,
+        tool_calls: Arc<DualLocalCache>,
     ) -> Self {
         let tokenization =
             setup
@@ -61,7 +63,7 @@ impl StreamCost {
                     counter: TokenizerCounter {
                         counter: token_counter,
                     },
-                    cache: Arc::clone(&server.shared.tool_calls),
+                    cache: tool_calls,
                 });
         Self {
             server: Arc::clone(server),

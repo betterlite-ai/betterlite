@@ -71,6 +71,8 @@ description: >-
   prompt verdict. The booted-proxy cases for these kinds are B104, B106, B107, B109 and B9465's.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/mcp_token_claims.rs"
+    - "crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs"
     - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/**
@@ -85,6 +87,9 @@ scope:
     - crates/betterlite-guardrails/src/alice.rs
     - crates/betterlite-guardrails/src/alice/tests.rs
     - tools/oracle/src/helpers/guardrails/b3752.rs
+    - crates/betterlite-server/src/state/shared/offline.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
+    - crates/betterlite-server-mcp/src/mcp/tool_listing/prepare.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L35-L101
@@ -139,5 +144,5 @@ pitfalls:
   - "The JWT signer's pre_call must write the data back even when sign fails, as LiveCallback's pre_call does for the other hooks."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0

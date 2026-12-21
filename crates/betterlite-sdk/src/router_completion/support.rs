@@ -5,9 +5,9 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::ports::DeploymentClients;
+use super::ports::{ApiBaseLookup, DeploymentClients};
 use super::types::{Deployment, DeploymentSlot, RouterError};
-use super::{CONTENT_BLOCKED, SILENT_MODEL};
+use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
@@ -59,6 +59,7 @@ pub(crate) fn finish_arguments(
     params.insert(String::from("caching"), Json::Bool(cache_responses));
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
+    params.shift_remove(ATTEMPTED_TARGETS);
     // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
     let model_name = context.model_name.clone().unwrap_or_default();
     params.insert(String::from("model"), Json::Text(model_name));
@@ -192,18 +193,21 @@ pub(crate) fn set_hidden_param(body: &mut Json, key: &str, value: Json) {
 }
 
 // CustomStreamWrapper.__init__ seeds model_id, api_base and its own empty additional_headers.
-pub(crate) fn initial_hidden_params(deployment: &Deployment) -> JsonObject {
+pub(crate) fn initial_hidden_params(
+    deployment: &Deployment,
+    lookup: &dyn ApiBaseLookup,
+) -> JsonObject {
     let mut hidden = JsonObject::new();
     let id = deployment
         .model_info
         .get("id")
         .cloned()
         .unwrap_or(Json::Null);
-    let base = deployment
-        .litellm_params
-        .get("api_base")
-        .cloned()
-        .unwrap_or(Json::Null);
+    let params = &deployment.litellm_params;
+    let model = text_field(params, "model").unwrap_or_default();
+    let base = lookup
+        .api_base(model, params)
+        .map_or(Json::Null, Json::Text);
     hidden.insert(String::from("model_id"), id);
     hidden.insert(String::from("api_base"), base);
     hidden.insert(
@@ -211,6 +215,15 @@ pub(crate) fn initial_hidden_params(deployment: &Deployment) -> JsonObject {
         Json::Object(JsonObject::new()),
     );
     hidden
+}
+
+pub(super) fn with_identity(mut body: Json, mut hidden: JsonObject) -> Json {
+    // The stream seed's empty headers must never replace a provider's response headers.
+    hidden.shift_remove("additional_headers");
+    for (name, value) in hidden {
+        set_hidden_param(&mut body, &name, value);
+    }
+    body
 }
 
 // kwargs.setdefault(name, {}).update(metadata_defaults): the defaults win over the request's own metadata keys.

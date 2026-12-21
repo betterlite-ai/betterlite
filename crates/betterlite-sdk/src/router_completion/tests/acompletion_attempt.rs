@@ -10,6 +10,7 @@ use super::support::{
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::{CallError, plain_error};
+use crate::router_completion::ATTEMPTED_TARGETS;
 use crate::router_completion::types::{CallCounts, RouterService};
 
 #[tokio::test]
@@ -23,6 +24,11 @@ async fn acompletion_attempt_builds_arguments_in_litellm_order() {
     call.insert(String::from("include_fallback_errors"), Json::Bool(true));
     call.insert(String::from("silent_model"), text("shadow"));
     call.insert(String::from("specific_deployment"), text("dep-1"));
+    // the fallback walk's attempted keys ride on the hop request for the router's own gates, never to the provider
+    call.insert(
+        String::from(ATTEMPTED_TARGETS),
+        Json::List(vec![text("group")]),
+    );
     harness
         .router
         .acompletion_attempt(call)
@@ -61,6 +67,7 @@ fn assert_argument_keys(seen: &[RequestMap]) {
     assert!(!arguments.contains_key("include_fallback_errors"));
     assert!(!arguments.contains_key("specific_deployment"));
     assert!(!arguments.contains_key("reasoning_effort"));
+    assert!(!arguments.contains_key(ATTEMPTED_TARGETS));
 }
 
 fn assert_reasoning_and_compaction(harness: &Harness) {

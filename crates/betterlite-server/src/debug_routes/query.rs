@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -28,18 +29,13 @@ struct QueryIssueBody {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct QueryIssuesBody {
-    detail: [QueryIssueBody; 1],
-}
-
 impl QueryError {
-    const fn body(&self) -> QueryIssuesBody {
+    const fn body(&self) -> DetailBody<[QueryIssueBody; 1]> {
         let (kind, name, msg) = match self {
             Self::NotAnInteger { name } => ("int_parsing", *name, INTEGER_MESSAGE),
             Self::NotABoolean { name } => ("bool_parsing", *name, BOOLEAN_MESSAGE),
         };
-        QueryIssuesBody {
+        DetailBody {
             detail: [QueryIssueBody {
                 kind,
                 loc: ["query", name],

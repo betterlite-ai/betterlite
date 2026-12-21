@@ -11,6 +11,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
@@ -20,7 +21,6 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use chrono::Utc;
-use serde::Serialize;
 use uuid::Uuid;
 
 use crate::auth::auth_identity::AuthContext;
@@ -52,11 +52,6 @@ struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
     globals: GlobalCredentials,
     anthropic: AnthropicSettings,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[cfg_attr(test, mutants::skip)]

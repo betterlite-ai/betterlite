@@ -1,9 +1,15 @@
 #![cfg(test)]
+use crate::routes::router;
+use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
 use crate::server::run;
 use crate::server::test_support::port_in_line;
 use crate::server::tests::run_with_listener;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -21,6 +27,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 #[tokio::test]
 async fn run_serves_requests_with_the_chat_executor_it_was_given() {
@@ -350,4 +358,72 @@ async fn real_server_batch_tests_behavior() {
             .all(|answer| answer.contains("\"content\":\"hi\""))
     );
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn model_window_is_422() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let request = Request::get("/model/deprecations?warn_within_days=abc")
+        .header("authorization", "Bearer sk-test-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        br#"{"detail":[{"type":"int_parsing","loc":["query","warn_within_days"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn key_service_detail_is_500() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new())
+        .layer(Extension(TaskTracker::new()));
+    let request = Request::post("/key/service-account/generate")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        br#"{"detail":{"error":"DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"}}"#
+    );
+}
+
+#[tokio::test]
+async fn callback_body_is_422() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let request = Request::post("/team/team-1/callback")
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"callback_name":"langfuse","callback_vars":[]}"#,
+        ))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        br#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Input should be a valid dictionary"}]}"#
+    );
 }

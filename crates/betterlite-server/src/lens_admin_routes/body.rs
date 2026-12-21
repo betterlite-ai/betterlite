@@ -3,6 +3,7 @@ use std::num::ParseIntError;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use garde::{Report, Validate};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -17,11 +18,6 @@ pub struct Issue {
     pub(crate) kind: &'static str,
     pub(crate) loc: Vec<String>,
     pub(crate) msg: String,
-}
-
-#[derive(Serialize)]
-pub(crate) struct ValidationBody {
-    pub(crate) detail: Vec<Issue>,
 }
 
 #[derive(Debug, Error)]
@@ -103,7 +99,7 @@ impl IntoResponse for BodyFailure {
             Self::Json(error) => error.into_response(),
             Self::Fields(detail) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody { detail }),
+                Json(DetailBody { detail }),
             )
                 .into_response(),
         }

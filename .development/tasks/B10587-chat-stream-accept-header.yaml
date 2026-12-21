@@ -70,6 +70,9 @@ description: >-
   providers/self-hosted-route/hosted-vllm-stream.yaml (*/* on both sides).
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/chat/tests/stream/tests.rs"
+    - "crates/betterlite-server/src/routes/completions/tests/self_hosted.rs"
+    - "crates/betterlite-provider/src/legacy_dispatch/tests.rs"
     - crates/betterlite-provider/src/prepared/body/headers/wire.rs
     - crates/betterlite-provider/src/prepared/body/headers.rs
     - crates/betterlite-provider/src/prepared/tests.rs
@@ -93,6 +96,7 @@ scope:
     - tools/oracle/cases/providers/compatible-m-z/moonshot-chat-stream-accept.yaml
     - tools/oracle/cases/chat/openai-stream-accept.yaml
     - tools/oracle/cases/chat/openai-experimental-accept.yaml
+    - crates/betterlite-server/src/routes/completions/bridge.rs
   lint_tables: false
 references:
   - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L714-L722

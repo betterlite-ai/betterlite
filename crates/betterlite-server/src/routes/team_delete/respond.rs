@@ -2,15 +2,12 @@ use crate::error_body::json_error;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_management::team_delete::error::{
     FailureStatus, TeamDeleteError, TeamDeleteRejection,
 };
 use serde::Serialize;
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
-}
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,

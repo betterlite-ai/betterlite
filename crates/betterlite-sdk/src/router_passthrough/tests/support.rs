@@ -1,3 +1,4 @@
+use crate::router_completion::tests::TestLookup;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -46,8 +47,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_generic::ports::{
@@ -448,6 +449,7 @@ pub(crate) fn router_with(
 fn completion_parts() -> RouterCompletionParts {
     RouterCompletionParts {
         routing: Arc::new(NoDeployment),
+        api_base: Arc::new(TestLookup),
         stamps: Arc::new(Unused),
         fallbacks: Arc::new(Unused),
         helpers: Arc::new(Unused),
@@ -683,8 +685,10 @@ impl DeploymentClients for Unused {
         &self,
         _deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
-        panic!("the passthrough route selects no deployment")
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
+        Err(RouterError::from(
+            "the passthrough route selects no deployment",
+        ))
     }
 }
 
@@ -694,7 +698,11 @@ impl PromptManagement for Unused {
         panic!("the passthrough route never reaches prompt management")
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         panic!("the passthrough route never reaches prompt management")
     }
 }

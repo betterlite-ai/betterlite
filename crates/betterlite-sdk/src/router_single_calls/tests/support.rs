@@ -1,3 +1,4 @@
+use crate::router_completion::tests::TestLookup;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -31,8 +32,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_single_calls::RouterSingleCalls;
@@ -243,15 +244,15 @@ impl DeploymentClients for FakeClients {
         &self,
         deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         if !self.give_slot.load(Ordering::SeqCst) {
-            return None;
+            return Ok(None);
         }
         lock(&self.slots).push(deployment.model_name.clone());
         let held = FakeSlot {
             released: Arc::clone(&self.released),
         };
-        Some(Box::new(held))
+        Ok(Some(Box::new(held)))
     }
 }
 
@@ -560,7 +561,11 @@ impl PromptManagement for StubPrompts {
         false
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         Err(RouterError::from(
             "no prompt management model is configured",
         ))
@@ -705,6 +710,7 @@ impl Fakes {
         let clients = Arc::clone(&self.clients);
         RouterCompletionParts {
             routing,
+            api_base: Arc::new(TestLookup),
             stamps: Arc::new(StubStamps),
             fallbacks,
             helpers: Arc::new(StubHelpers),
