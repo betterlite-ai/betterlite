@@ -7,6 +7,7 @@ use std::error::Error as _;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_server::shared_ports::secrets::production_secret_lookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 
 use super::super::environment::resolve_environment;
 use super::super::error::ConfigLoadError;
@@ -43,7 +44,8 @@ async fn bootstrap_secrets_initializes_the_manager_before_the_overlay_resolves_a
         ]),
     );
     let stored = Arc::new(production_secret_lookup(&process_env));
-    let secrets = bootstrap_secrets(Arc::clone(&stored), &config, None, &process_env)
+    let hooks = Arc::new(PythonHooks::new(None));
+    let secrets = bootstrap_secrets(Arc::clone(&stored), &config, None, &process_env, &hooks)
         .expect("the vault manager initializes");
     assert!(Arc::ptr_eq(&stored, &secrets));
     assert!(
@@ -100,11 +102,13 @@ async fn resolve_environment_falls_back_to_the_process_environment_without_a_man
         "environment_variables",
         object(vec![("OPENAI_API_KEY", text("os.environ/OPENAI_API_KEY"))]),
     );
+    let hooks = Arc::new(PythonHooks::new(None));
     let secrets = bootstrap_secrets(
         Arc::new(production_secret_lookup(&process_env)),
         &config,
         None,
         &process_env,
+        &hooks,
     )
     .expect("bootstrap succeeds");
     assert!(
@@ -143,11 +147,13 @@ async fn bootstrap_secrets_resolves_an_environment_reference_for_the_manager_nam
         "environment_variables",
         object(vec![("OPENAI_API_KEY", text("os.environ/OPENAI_API_KEY"))]),
     );
+    let hooks = Arc::new(PythonHooks::new(None));
     let secrets = bootstrap_secrets(
         Arc::new(production_secret_lookup(&process_env)),
         &config,
         None,
         &process_env,
+        &hooks,
     )
     .expect("the vault manager initializes");
     assert!(
@@ -179,11 +185,13 @@ fn bootstrap_secrets_reports_an_invalid_key_management_system() {
         .secret_manager_bootstrap
         .key_management_system = Some("not_a_system".to_owned());
     let process_env = environment(&[]);
+    let hooks = Arc::new(PythonHooks::new(None));
     let error = bootstrap_secrets(
         Arc::new(production_secret_lookup(&process_env)),
         &config,
         None,
         &process_env,
+        &hooks,
     )
     .err()
     .expect("the system is refused");
@@ -202,11 +210,13 @@ async fn resolve_environment_reports_a_non_mapping_environment_variables_value()
     let process_env = environment(&[]);
     let mut config = config_from("model_list: []\n");
     inject(&mut config, "environment_variables", text("not-a-mapping"));
+    let hooks = Arc::new(PythonHooks::new(None));
     let secrets = bootstrap_secrets(
         Arc::new(production_secret_lookup(&process_env)),
         &config,
         None,
         &process_env,
+        &hooks,
     )
     .expect("bootstrap succeeds");
     let error = resolve_environment(&config, &process_env, secrets.as_ref())

@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup, parse_view};
@@ -10,13 +12,15 @@ use betterlite_config::sections::secret_manager_bootstrap::Raw as BootstrapRaw;
 use betterlite_config::sections::secret_manager_bootstrap::Settings as BootstrapSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::{ExposeSecret as _, SecretString};
+use tempfile::{TempDir, tempdir};
 
 use super::{RawSecretManager, RawSecretManagerError};
 use crate::config_boot::error::ConfigBootError;
@@ -49,6 +53,119 @@ fn initialize_with(
     state
         .initialize(&projection, None, environment, None)
         .unwrap();
+}
+
+const CUSTOM_MANAGER_BASE: &str = r#"class CustomSecretManager:
+    def __init__(self, secret_manager_name=None, **kwargs):
+        self.secret_manager_name = (
+            "custom_secret_manager" if secret_manager_name is None else secret_manager_name
+        )
+"#;
+
+const CUSTOM_MANAGER_MODULE: &str = r#"
+from betterlite.integrations.custom_secret_manager import CustomSecretManager
+
+class Manager(CustomSecretManager):
+    async def async_read_secret(self, secret_name, optional_params=None, timeout=None):
+        return self.sync_read_secret(secret_name, optional_params)
+
+    def sync_read_secret(self, secret_name, optional_params=None, timeout=None):
+        with open("__MARKER__", "a") as marker:
+            marker.write(secret_name + "\n")
+        if secret_name == "ORACLE_KEY":
+            return "sk-python-oracle"
+        return None
+"#;
+
+const CUSTOM_SETTINGS: &str = "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: custom_manager.Manager\n";
+
+const CUSTOM_WRITE_ONLY_SETTINGS: &str = "general_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: custom_manager.Manager\n    access_mode: write_only\n";
+
+fn custom_workspace(module: &str) -> (TempDir, PathBuf, PathBuf) {
+    let directory = tempdir().unwrap();
+    let config_path = directory.path().join("config.yaml");
+    fs::write(&config_path, "model_list: []\n").unwrap();
+    let package = directory.path().join("betterlite").join("integrations");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(directory.path().join("betterlite/__init__.py"), "").unwrap();
+    fs::write(
+        directory.path().join("betterlite/integrations/__init__.py"),
+        "",
+    )
+    .unwrap();
+    fs::write(
+        package.join("custom_secret_manager.py"),
+        CUSTOM_MANAGER_BASE,
+    )
+    .unwrap();
+    let marker = directory.path().join("calls.txt");
+    let marker_path = marker.to_str().unwrap();
+    let marker_literal = format!("{marker_path:?}");
+    fs::write(
+        directory.path().join("custom_manager.py"),
+        module.replace("__MARKER__", &marker_literal),
+    )
+    .unwrap();
+    (directory, config_path, marker)
+}
+
+fn load_custom_state(
+    source: &str,
+    environment: &BTreeMap<String, String>,
+) -> (TempDir, PathBuf, RawSecretManager) {
+    let (directory, config_path, marker) = custom_workspace(CUSTOM_MANAGER_MODULE);
+    let projection = project(source, environment);
+    let hooks = Arc::new(PythonHooks::new(Some(config_path.clone())));
+    let mut state = RawSecretManager::with_python_hooks(secret_lookup(None), hooks);
+    state
+        .initialize(&projection, Some(&config_path), environment, None)
+        .unwrap();
+    (directory, marker, state)
+}
+
+#[test]
+fn python_custom_reads_through_installed_manager() {
+    let environment = env(&[("ORACLE_KEY", "from-environment")]);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment);
+    let value = state
+        .lookup
+        .get_secret(&environment, "os.environ/ORACLE_KEY", None)
+        .unwrap();
+    let Some(SecretValue::Text(secret)) = value else {
+        panic!("expected the manager's text secret");
+    };
+    assert_eq!(secret.expose_secret(), "sk-python-oracle");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "ORACLE_KEY\n");
+}
+
+#[test]
+fn python_custom_none_answer_reads_environment() {
+    let environment = env(&[("ENV_ONLY", "env-value")]);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_SETTINGS, &environment);
+    let value = state
+        .lookup
+        .get_secret(&environment, "os.environ/ENV_ONLY", None)
+        .unwrap();
+    let Some(SecretValue::Text(secret)) = value else {
+        panic!("expected the environment text secret");
+    };
+    assert_eq!(secret.expose_secret(), "env-value");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "ENV_ONLY\n");
+}
+
+#[test]
+fn python_custom_write_only_access_reads_environment_without_manager() {
+    let environment = env(&[("ORACLE_KEY", "from-environment")]);
+    let (_directory, marker, state) = load_custom_state(CUSTOM_WRITE_ONLY_SETTINGS, &environment);
+    let value = state
+        .lookup
+        .get_secret(&environment, "os.environ/ORACLE_KEY", None)
+        .unwrap();
+    let Some(SecretValue::Text(secret)) = value else {
+        panic!("expected the environment text secret");
+    };
+    assert_eq!(secret.expose_secret(), "from-environment");
+    assert!(!marker.exists());
 }
 
 fn primary_secret_name(state: &RawSecretManager) -> Option<&str> {
