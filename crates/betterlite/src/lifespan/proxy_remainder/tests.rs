@@ -26,7 +26,7 @@ async fn audit_disabled_dotted_config_updates_the_shared_service_once() {
         assert!(
             matches!(callbacks.as_slice(), [AuditCallbackEntry::Python(hook)] if hook.value == "logging.Logger")
         );
-    }
+    };
     handoff.stop().await;
 }
 
