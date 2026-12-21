@@ -94,6 +94,7 @@ scope:
     - tools/oracle/cases/providers/compatible-m-z/moonshot-chat-stream-accept.yaml
     - tools/oracle/cases/chat/openai-stream-accept.yaml
     - tools/oracle/cases/chat/openai-experimental-accept.yaml
+    - crates/betterlite-server/src/routes/completions/bridge.rs
   lint_tables: false
 references:
   - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L714-L722
