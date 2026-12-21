@@ -4,8 +4,7 @@ use super::common::{
     BTreeSet, ClassBuildError, ClassPorts, GuardrailBase, GuardrailEventHooks, GuardrailFailure,
     GuardrailValue, HookFuture, IndexMap, InspectVendorError, LiveGuardrail, MOD, Object, POST,
     PRE, PreCallOutcome, STREAM, UserAPIKeyAuth, VendorHook, VendorStream, convert_json,
-    detail_map, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
-    hook_streaming_iterator,
+    hook_identity, hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator,
 };
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_guardrails::cisco_configuration::event_hooks::is_mcp_call_type;
@@ -129,7 +128,7 @@ fn outcome_failure(outcome: Option<FinalizeOutcome>) -> Result<(), GuardrailFail
         ) => Ok(()),
         Some(FinalizeOutcome::Blocked(payload)) => Err(GuardrailFailure::HttpObject {
             status: BlockPayload::STATUS_CODE,
-            detail: detail_map(&payload)?,
+            detail: convert_json(&payload)?,
         }),
         Some(FinalizeOutcome::ApiError(ApiErrorOutcome::Blocked(ApiErrorDetail {
             error,

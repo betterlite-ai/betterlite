@@ -41,8 +41,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::cisco::config::resolve as cisco_resolve;
 use super::super::common::{
-    APPLY, APPLY_ONLY, HookOverrides, MOD, POST, PRE, STREAM, convert_json, detail_map, has_bytes,
-    log_field, object_value, overrides, setting, text_value,
+    APPLY, APPLY_ONLY, HookOverrides, MOD, POST, PRE, STREAM, convert_json, has_bytes, log_field,
+    object_value, overrides, setting, text_value,
 };
 use super::super::panw::config::resolve as panw_resolve;
 use super::super::panw::{convert, errors, masking};
@@ -813,9 +813,9 @@ fn inspect_common_json_and_log_field_helpers() {
         GuardrailFailure::Other(ref text) if text.starts_with("guardrail JSON conversion failed")
     ));
 
-    let detail = detail_map(&42_u32).unwrap_err();
+    let detail = convert_json::<IndexMap<String, GuardrailValue>, _>(&42_u32).unwrap_err();
     assert!(matches!(detail, GuardrailFailure::Other(_)));
-    let map = detail_map(&payload).unwrap();
+    let map = convert_json::<IndexMap<String, GuardrailValue>, _>(&payload).unwrap();
     assert_eq!(map.get("a"), Some(&GuardrailValue::Text("b".to_owned())));
 
     let data: Object = serde_json::from_str(r#"{"k":"from-data"}"#).unwrap();

@@ -56,7 +56,10 @@ pub(crate) fn resolve(
     })
 }
 fn flag(args: &PanwFolderArgs, field: &'static str) -> Result<bool, InspectVendorError> {
-    Ok(param::<bool>(args, field, "a boolean")?.unwrap_or(false))
+    match param::<bool>(args, field, "a boolean")? {
+        Some(value) => Ok(value),
+        None => Ok(false),
+    }
 }
 fn param<T: DeserializeOwned>(
     args: &PanwFolderArgs,
@@ -77,17 +80,22 @@ fn param<T: DeserializeOwned>(
 }
 fn timeout_param(args: &PanwFolderArgs) -> Result<f64, InspectVendorError> {
     let value = match args.set_params.get("timeout") {
-        Some(SetParam::Value(GuardrailValue::Text(text))) => text
-            .trim()
-            .parse::<f64>()
-            .map_err(|_error| timeout_error())?,
+        Some(SetParam::Value(GuardrailValue::Text(text))) => {
+            text.trim().parse::<f64>().map_err(|_error| {
+                InspectVendorError::InvalidParam("timeout", "expected a finite number".to_owned())
+            })?
+        }
         Some(_) => param::<f64>(args, "timeout", "a number")?.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
         None => DEFAULT_TIMEOUT_SECONDS,
     };
-    value.is_finite().then_some(value).ok_or_else(timeout_error)
-}
-fn timeout_error() -> InspectVendorError {
-    InspectVendorError::InvalidParam("timeout", "expected a finite number".to_owned())
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(InspectVendorError::InvalidParam(
+            "timeout",
+            "expected a finite number".to_owned(),
+        ))
+    }
 }
 fn invalid_param(
     field: &'static str,

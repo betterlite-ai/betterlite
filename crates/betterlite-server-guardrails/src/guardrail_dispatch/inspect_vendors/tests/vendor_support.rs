@@ -63,10 +63,11 @@ pub(super) fn map_text<'map>(
     fields: &'map BTreeMap<String, GuardrailValue>,
     key: &str,
 ) -> Option<&'map str> {
-    match fields.get(key) {
-        Some(GuardrailValue::Text(text)) => Some(text),
-        _ => None,
-    }
+    let value = fields.get(key)?;
+    let GuardrailValue::Text(text) = value else {
+        return None;
+    };
+    Some(text)
 }
 
 pub(super) fn response_content(response: &GuardrailValue) -> Option<String> {

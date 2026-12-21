@@ -133,24 +133,25 @@ pub(super) fn setting(
     environment: &dyn EnvironmentLookup,
     variable: &str,
 ) -> Option<String> {
-    let configured = value.filter(|text| !text.is_empty()).map(str::to_owned);
-    configured.or_else(|| environment.lookup(variable).filter(|text| !text.is_empty()))
+    match value.filter(|text| !text.is_empty()) {
+        Some(text) => Some(text.to_owned()),
+        None => environment.lookup(variable).filter(|text| !text.is_empty()),
+    }
 }
 pub(super) fn convert_json<T: DeserializeOwned, V: Serialize>(
     value: &V,
 ) -> Result<T, GuardrailFailure> {
-    serde_json::from_str(&encode_json(value)?).map_err(|source| json_failure(&source))
-}
-pub(super) fn detail_map<T: Serialize>(
-    payload: &T,
-) -> Result<IndexMap<String, GuardrailValue>, GuardrailFailure> {
-    serde_json::from_str(&encode_json(payload)?).map_err(|source| json_failure(&source))
-}
-fn encode_json<T: Serialize>(value: &T) -> Result<String, GuardrailFailure> {
-    serde_json::to_string(value).map_err(|source| json_failure(&source))
-}
-fn json_failure(source: &serde_json::Error) -> GuardrailFailure {
-    GuardrailFailure::Other(format!("guardrail JSON conversion failed: {source}"))
+    match serde_json::to_string(value) {
+        Ok(encoded) => match serde_json::from_str(&encoded) {
+            Ok(parsed) => Ok(parsed),
+            Err(source) => Err(GuardrailFailure::Other(format!(
+                "guardrail JSON conversion failed: {source}"
+            ))),
+        },
+        Err(source) => Err(GuardrailFailure::Other(format!(
+            "guardrail JSON conversion failed: {source}"
+        ))),
+    }
 }
 pub(super) fn has_bytes(items: &[StreamItem]) -> bool {
     items

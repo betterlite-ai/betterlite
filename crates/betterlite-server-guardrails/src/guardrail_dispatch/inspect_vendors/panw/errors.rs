@@ -1,4 +1,4 @@
-use super::super::common::{GuardrailFailure, Serialize, detail_map};
+use super::super::common::{GuardrailFailure, GuardrailValue, IndexMap, Serialize, convert_json};
 use betterlite_guardrails::prisma_airs::error::UnifiedError;
 pub(crate) fn unified_failure(error: &UnifiedError) -> GuardrailFailure {
     match error.detail() {
@@ -10,7 +10,7 @@ pub(crate) fn unified_failure(error: &UnifiedError) -> GuardrailFailure {
     }
 }
 pub(crate) fn object_failure<T: Serialize>(status: u16, payload: &T) -> GuardrailFailure {
-    match detail_map(payload) {
+    match convert_json::<IndexMap<String, GuardrailValue>, _>(payload) {
         Ok(detail) => GuardrailFailure::HttpObject { status, detail },
         Err(error) => error,
     }
