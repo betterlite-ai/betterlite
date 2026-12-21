@@ -32,17 +32,15 @@ pub(super) fn router_from_generic(error: GenericError) -> RouterError {
         GenericError::UnknownCallType(call_type) => RouterError::from(format!(
             "no executor is registered for the call type {call_type}"
         )),
-        GenericError::Failed(failure) => {
-            let GenericFailure {
-                cause,
-                failed_deployment_id,
-                retry_skip_deployment_id,
-            } = *failure;
-            let mut router = generic_error_cause(cause);
-            router.failed_deployment_id = retry_skip_deployment_id.or(failed_deployment_id);
-            router
-        }
+        GenericError::Failed(failure) => generic_failure_router(*failure),
     }
+}
+fn generic_failure_router(failure: GenericFailure) -> RouterError {
+    let mut router = generic_error_cause(failure.cause);
+    router.failed_deployment_id = failure
+        .retry_skip_deployment_id
+        .or(failure.failed_deployment_id);
+    router
 }
 fn generic_error_cause(cause: FailureCause) -> RouterError {
     match cause {

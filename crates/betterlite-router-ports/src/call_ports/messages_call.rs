@@ -50,12 +50,6 @@ impl MessagesStreamSource for NoStreamFacts {
         None
     }
 }
-fn response<const DEFAULT: u16>(
-    ctx: &ErrorContext,
-    status: Option<u16>,
-) -> Box<ResponseDetails<DEFAULT>> {
-    Box::new(ResponseDetails::<DEFAULT>::with_status(ctx.clone(), status))
-}
 fn typed_class(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
     let status = failure.status;
     match failure.class.as_str() {
@@ -122,13 +116,32 @@ fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
     let ctx = failure_context(message, failure.model.clone(), failure.provider.clone());
     let status = failure.status;
     match failure.class.as_str() {
-        "AuthenticationError" => ErrorClass::Authentication(response(&ctx, status)),
-        "NotFoundError" => ErrorClass::NotFound(response(&ctx, status)),
-        "PermissionDeniedError" => ErrorClass::PermissionDenied(response(&ctx, status)),
-        "BadRequestError" => ErrorClass::BadRequest(response(&ctx, status)),
-        "UnprocessableEntityError" => ErrorClass::UnprocessableEntity(response(&ctx, status)),
-        "ContextWindowExceededError" => ErrorClass::ContextWindowExceeded(response(&ctx, status)),
-        "ContentPolicyViolationError" => ErrorClass::ContentPolicyViolation(response(&ctx, status)),
+        "AuthenticationError" => ErrorClass::Authentication(Box::new(
+            ResponseDetails::<401>::with_status(ctx.clone(), status),
+        )),
+        "NotFoundError" => ErrorClass::NotFound(Box::new(ResponseDetails::<404>::with_status(
+            ctx.clone(),
+            status,
+        ))),
+        "PermissionDeniedError" => ErrorClass::PermissionDenied(Box::new(
+            ResponseDetails::<403>::with_status(ctx.clone(), status),
+        )),
+        "BadRequestError" => ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(
+            ctx.clone(),
+            status,
+        ))),
+        "UnprocessableEntityError" => {
+            ErrorClass::UnprocessableEntity(Box::new(ResponseDetails::<422>::with_status(
+                ctx.clone(),
+                status,
+            )))
+        }
+        "ContextWindowExceededError" => ErrorClass::ContextWindowExceeded(Box::new(
+            ResponseDetails::<400>::with_status(ctx.clone(), status),
+        )),
+        "ContentPolicyViolationError" => ErrorClass::ContentPolicyViolation(Box::new(
+            ResponseDetails::<400>::with_status(ctx.clone(), status),
+        )),
         "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(ctx.clone())),
         "BadGatewayError" => ErrorClass::BadGateway(Box::new(ctx.clone())),
         "InternalServerError" => ErrorClass::InternalServer(Box::new(ctx.clone())),
