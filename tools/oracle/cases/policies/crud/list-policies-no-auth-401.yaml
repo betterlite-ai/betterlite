@@ -1,0 +1,16 @@
+name: policies-crud-list-policies-no-auth-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: GET
+  path: /policies/list
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

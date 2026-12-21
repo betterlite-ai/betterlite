@@ -7,9 +7,9 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_error::envelope::DetailBody;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Serialize;
 use url::form_urlencoded;
 
 use super::router::CommonRoutesDeps;
@@ -153,11 +153,6 @@ pub(super) fn gemini_query_params(
     }
     params.insert("key".to_owned(), api_key.expose_secret().to_owned());
     params
-}
-
-#[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: &'body str,
 }
 
 // ast-grep-ignore: no-one-line-functions - HTTPException's detail body is built once for the two 401 arms

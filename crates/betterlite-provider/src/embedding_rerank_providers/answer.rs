@@ -134,6 +134,7 @@ fn assistant_message(
             .transpose()?,
         audio: None,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     })
 }

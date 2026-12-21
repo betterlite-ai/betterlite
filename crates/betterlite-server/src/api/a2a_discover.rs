@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_core::agents::json::AgentJson;
+use betterlite_error::envelope::DetailBody;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -75,11 +76,6 @@ impl From<RawDiscoverAgentRequest> for DiscoverAgentRequest {
 struct DiscoverAgentResponse {
     url: String,
     agent_card: AgentJson,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[derive(Debug, Error)]

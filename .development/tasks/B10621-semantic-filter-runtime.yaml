@@ -243,7 +243,7 @@ dod:
     proof: [mutants]
 checks:
   optional: [mutants]
-  mutants_tests: 'test(/^app::mcp::semantic_filter::/) | test(/^app::inference::router_calls::encoder::/) | test(/^hooks::semantic_filter_proxy::runtime::/) | test(/^hooks::mcp_semantic_filter::index::/) | test(/^mcp::semantic_filter::tests::encoders::/)'
+  mutants_tests: 'test(/^app::mcp::semantic_filter::/) | test(/^app::inference::router_calls::encoder::/) | test(/^hooks::semantic_filter_proxy::runtime::/) | test(/^hooks::mcp_semantic_filter::index::/) | test(/^mcp::semantic_filter::tests::encoders::/) | (test(/^mcp::semantic_filter::/)) | (test(/^semantic_router::/)) | (test(/^app::inference::router_calls::/)) | (test(/^hooks::mcp_semantic_filter::/) | test(/^hooks::semantic_filter_proxy::/)) | (test(/^app::mcp::semantic_filter::/) | test(/^app::mcp::llm_tools::/)) | (test(/^api::responses_mcp_selection::tests::served_names_/)) | (test(/^api::responses_mcp_selection::/))'
   commands:
     - id: filter-encoders
       why: the probe, the blocking and async split or indexes_tool is missing or untested

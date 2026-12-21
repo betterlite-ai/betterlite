@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -62,11 +63,6 @@ struct ValidationIssue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
-}
-
 // FastAPI validates model_group first, then the handler checks the dates before the database
 fn chart_input(raw: &[u8]) -> Result<ChartInput, ChartFailure> {
     let query = decode_chart_query(raw);
@@ -93,7 +89,7 @@ fn chart_failure(failure: ChartFailure) -> Response {
     match failure {
         ChartFailure::MissingModelGroup => (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ValidationBody {
+            Json(DetailBody {
                 detail: [ValidationIssue {
                     kind: "missing",
                     loc: ["query", "model_group"],

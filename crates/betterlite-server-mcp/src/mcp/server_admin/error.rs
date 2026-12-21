@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::server_payload::PayloadError;
 use betterlite_mcp::server_payload::RequestError;
@@ -32,21 +33,6 @@ pub(crate) enum AdminDetail {
     Issues(Vec<Issue>),
     Validation(BodyError),
     Generic,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: BTreeMap<String, JsonValue>,
-}
-
-#[derive(Serialize)]
-struct TextBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
 }
 
 #[derive(Serialize)]
@@ -249,9 +235,9 @@ impl IntoResponse for AdminError {
             AdminDetail::Object(fields) => {
                 (status, Json(DetailBody { detail: fields })).into_response()
             }
-            AdminDetail::Text(text) => (status, Json(TextBody { detail: text })).into_response(),
+            AdminDetail::Text(text) => (status, Json(DetailBody { detail: text })).into_response(),
             AdminDetail::Issues(issues) => {
-                (status, Json(IssuesBody { detail: issues })).into_response()
+                (status, Json(DetailBody { detail: issues })).into_response()
             }
             AdminDetail::Validation(error) => error.into_response(),
             AdminDetail::Generic => (
