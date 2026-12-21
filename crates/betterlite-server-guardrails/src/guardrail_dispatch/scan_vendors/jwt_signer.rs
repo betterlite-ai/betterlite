@@ -47,7 +47,7 @@ fn sign_failure(error: SignError) -> GuardrailFailure {
     let detail = IndexMap::from([("error".to_owned(), GuardrailValue::Text(detail.error))]);
     GuardrailFailure::HttpObject { status, detail }
 }
-fn extra_headers(data: &Object) -> Option<BTreeMap<String, String>> {
+pub(super) fn extra_headers(data: &Object) -> Option<BTreeMap<String, String>> {
     let Some(GuardrailValue::Object(headers)) = data.get("extra_headers") else {
         return None;
     };
@@ -59,13 +59,13 @@ fn extra_headers(data: &Object) -> Option<BTreeMap<String, String>> {
     }
     Some(converted)
 }
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }
-fn write_back(data: &mut Object, signed: HookData) {
+pub(super) fn write_back(data: &mut Object, signed: HookData) {
     if let Some(name) = signed.tool_name {
         data.insert("mcp_tool_name".to_owned(), GuardrailValue::Text(name));
     }

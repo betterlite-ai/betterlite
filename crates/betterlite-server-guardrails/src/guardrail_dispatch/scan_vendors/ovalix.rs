@@ -83,7 +83,7 @@ fn raised_failure(raised: GuardrailRaisedException) -> GuardrailFailure {
         blocked_content: GuardrailRaisedException::BLOCKED_CONTENT,
     }
 }
-fn call_hooks(mode: &LitellmParamsMode) -> Vec<CallHook> {
+pub(super) fn call_hooks(mode: &LitellmParamsMode) -> Vec<CallHook> {
     let mut hooks = Vec::new();
     for name in mode_names(mode) {
         let hook = match name.as_str() {

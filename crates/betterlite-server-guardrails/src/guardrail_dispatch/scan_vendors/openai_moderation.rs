@@ -84,12 +84,14 @@ fn moderation_failure(error: ModerationError) -> GuardrailFailure {
         detail: object,
     }
 }
-fn unix_now() -> Duration {
+pub(super) fn unix_now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
 }
-fn moderation_model(value: Option<&str>) -> Result<Option<ModerationModel>, ScanVendorError> {
+pub(super) fn moderation_model(
+    value: Option<&str>,
+) -> Result<Option<ModerationModel>, ScanVendorError> {
     match value {
         None => Ok(None),
         Some("omni-moderation-latest") => Ok(Some(ModerationModel::OmniModerationLatest)),
@@ -100,7 +102,7 @@ fn moderation_model(value: Option<&str>) -> Result<Option<ModerationModel>, Scan
         }),
     }
 }
-fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendorError> {
+pub(super) fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendorError> {
     let Some(rate) = value else {
         return Ok(None);
     };

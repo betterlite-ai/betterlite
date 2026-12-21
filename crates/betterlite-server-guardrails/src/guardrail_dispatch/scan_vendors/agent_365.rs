@@ -23,8 +23,8 @@ use super::PRE_CALL_ONLY;
 use crate::guardrails::callback_caps::traits::HookOverrides;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock as _;
 
-struct Agent365Hook {
-    guard: Agent365Guardrail,
+pub(super) struct Agent365Hook {
+    pub(super) guard: Agent365Guardrail,
 }
 
 impl VendorHook for Agent365Hook {
