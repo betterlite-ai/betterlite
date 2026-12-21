@@ -14,29 +14,15 @@ use betterlite_guardrails::mcp_jwt_signer::JwtSigner;
 use betterlite_guardrails::mcp_jwt_signer::sign_request::{
     HookData, PreCallInput, SignError, sign,
 };
-use betterlite_guardrails::mcp_token_claims::{AuthFields, Claims};
+use betterlite_guardrails::mcp_token_claims::auth_identity;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
+use secrecy::SecretString;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::{PRE_CALL_ONLY, object_text};
 use crate::guardrails::callback_caps::traits::HookOverrides;
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct AuthWire {
-    user_id: Option<String>,
-    user_email: Option<String>,
-    end_user_id: Option<String>,
-    team_id: Option<String>,
-    org_id: Option<String>,
-    token: Option<SecretString>,
-    api_key: Option<SecretString>,
-    jwt_claims: Option<Claims>,
-}
 
 struct JwtSignerHook {
     signer: Arc<JwtSigner>,
@@ -98,24 +84,11 @@ impl JwtSignerHook {
             incoming_bearer_token: bearer,
             extra_headers: extra_headers(data),
         };
-        let encoded = SecretString::from(
-            serde_json::to_string(key)
-                .map_err(|error| GuardrailFailure::Other(error.to_string()))?,
-        );
-        let wire: AuthWire = serde_json::from_str(encoded.expose_secret())
-            .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
-        let auth = AuthFields {
-            user_id: wire.user_id,
-            user_email: wire.user_email,
-            end_user_id: wire.end_user_id,
-            team_id: wire.team_id,
-            org_id: wire.org_id,
-            token: wire.token,
-            api_key: wire.api_key,
-        };
+        let (auth, jwt_claims) =
+            auth_identity(key).map_err(|error| GuardrailFailure::Other(error.to_string()))?;
         let input = PreCallInput {
             auth: &auth,
-            jwt_claims: wire.jwt_claims.as_ref(),
+            jwt_claims: jwt_claims.as_ref(),
             data: &hook_data,
             call_type: Some(call_type),
             now: unix_now(),
