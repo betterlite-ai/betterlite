@@ -11,7 +11,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
-use http::header::ACCEPT;
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -138,9 +138,29 @@ fn experimental_headers_send_no_accept_of_their_own() {
             compatible.get(ACCEPT).is_none(),
             "compatible_headers streamed={streamed}"
         );
+        assert_eq!(
+            compatible.get(AUTHORIZATION).unwrap(),
+            "Bearer deployment-key",
+            "compatible_headers streamed={streamed}"
+        );
+        assert_eq!(
+            compatible.get(CONTENT_TYPE).unwrap(),
+            "application/json",
+            "compatible_headers streamed={streamed}"
+        );
         let openai = openai_headers(&entry, Some(&chat)).unwrap();
         assert!(
             openai.get(ACCEPT).is_none(),
+            "openai_headers streamed={streamed}"
+        );
+        assert_eq!(
+            openai.get(AUTHORIZATION).unwrap(),
+            "Bearer deployment-key",
+            "openai_headers streamed={streamed}"
+        );
+        assert_eq!(
+            openai.get(CONTENT_TYPE).unwrap(),
+            "application/json",
             "openai_headers streamed={streamed}"
         );
     }
@@ -221,4 +241,13 @@ fn self_hosted_streams_send_no_accept_of_their_own() {
     let caller = IndexMap::from([(String::from("Accept"), String::from("application/x-caller"))]);
     let kept = wire_headers(&HostedAuth::Keyed(Some(&key)), &caller, &entry).unwrap();
     assert_eq!(kept.get(ACCEPT).unwrap(), "application/x-caller");
+    let mut basic = deployment();
+    basic.authorization = Some(SecretString::from(String::from("Basic dXNlcjpwYXNz")));
+    let raw_basic = wire_headers(&HostedAuth::Raw, &empty, &basic).unwrap();
+    assert_eq!(raw_basic.get(AUTHORIZATION).unwrap(), "Basic dXNlcjpwYXNz");
+    let keyed_basic = wire_headers(&HostedAuth::Keyed(Some(&key)), &empty, &basic).unwrap();
+    assert_eq!(
+        keyed_basic.get(AUTHORIZATION).unwrap(),
+        "Basic dXNlcjpwYXNz"
+    );
 }
