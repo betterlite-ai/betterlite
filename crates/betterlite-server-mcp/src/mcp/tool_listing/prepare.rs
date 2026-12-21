@@ -9,10 +9,11 @@ use betterlite_guardrails::mcp_jwt_signer::JwtSigner;
 use betterlite_guardrails::mcp_jwt_signer::upstream_headers::{
     UpstreamRequest, inject_upstream_headers,
 };
-use betterlite_guardrails::mcp_token_claims::auth_identity;
+use betterlite_guardrails::mcp_token_claims::{AuthFields, Claims};
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub(super) async fn prepare(
@@ -57,6 +58,18 @@ pub(super) async fn prepare(
     Ok(clients.create_client(&mut input, context).await?)
 }
 
+#[derive(Deserialize)]
+struct Identity {
+    user_id: Option<String>,
+    user_email: Option<String>,
+    end_user_id: Option<String>,
+    team_id: Option<String>,
+    org_id: Option<String>,
+    token: Option<SecretString>,
+    api_key: Option<SecretString>,
+    jwt_claims: Option<Claims>,
+}
+
 async fn sign_headers(
     clients: &UpstreamClients,
     server: &MCPServer,
@@ -79,6 +92,21 @@ async fn sign_headers(
     sign(&signer, auth, request, headers, now).await
 }
 
+fn claims(auth: &UserAPIKeyAuth) -> Result<(AuthFields, Option<Claims>), Failure> {
+    let encoded = SecretString::from(serde_json::to_string(auth)?);
+    let identity: Identity = serde_json::from_str(encoded.expose_secret())?;
+    let fields = AuthFields {
+        user_id: identity.user_id,
+        user_email: identity.user_email,
+        end_user_id: identity.end_user_id,
+        team_id: identity.team_id,
+        org_id: identity.org_id,
+        token: identity.token,
+        api_key: identity.api_key,
+    };
+    Ok((fields, identity.jwt_claims))
+}
+
 async fn sign(
     signer: &JwtSigner,
     auth: &UserAPIKeyAuth,
@@ -86,7 +114,7 @@ async fn sign(
     headers: Headers,
     now: i64,
 ) -> Result<Headers, Failure> {
-    let (fields, jwt_claims) = auth_identity(auth)?;
+    let (fields, jwt_claims) = claims(auth)?;
     let extra: BTreeMap<_, _> = headers
         .iter()
         .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
