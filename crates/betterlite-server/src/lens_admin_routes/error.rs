@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::lens_repository::repository::LensRepositoryError;
 use betterlite_db::lens_repository::update::LensUpdateError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_lens::models::settings::Scope;
 use betterlite_lens::sources::source_reader::SourceError;
 use betterlite_lens::sources::storage::Storage;
@@ -17,7 +18,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::lens_access::error::{LensAccessError, failure_text};
 use crate::lens_access::scope::{caller_key, user_scope};
 use crate::lens_billing::key_validation::KeyValidationError;
-use crate::tracing_routes::router::{DetailBody, unauthenticated};
+use crate::tracing_routes::router::unauthenticated;
 
 use super::body::{BodyFailure, QueryFailure};
 

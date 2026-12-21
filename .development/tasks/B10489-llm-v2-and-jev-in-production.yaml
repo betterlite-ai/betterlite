@@ -146,7 +146,7 @@ dod:
     secrets and observer, and no classifier kind is skipped any more.
   proof: [registration-tests, oracle]
 checks:
-  mutants_tests: 'test(/^strategy_registration::/) | test(/^jev_classifier::/)'
+  mutants_tests: 'test(/^strategy_registration::/) | test(/^jev_classifier::/) | (test(/^classifier_ports::tests::solver_dispatch_/)) | (test(/^classifier_ports::tests::jev_client_/)) | (test(/^app::inference::router_calls::classifier::tests::adecisions_/)) | (test(/^app::inference::router_calls::jev_log::tests::jev_log_/)) | (test(/^routing::strategy_registration::tests::(llm_v2_|jev_)/))'
   optional: [mutants]
   commands:
   - id: solver-dispatch-tests

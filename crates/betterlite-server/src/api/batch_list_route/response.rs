@@ -4,6 +4,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::batch_list_route::BatchListRouteError;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
@@ -48,7 +49,7 @@ pub(super) fn validation_failure(
         msg: message.to_owned(),
         kind: kind.to_owned(),
     };
-    let details = DetailErrors {
+    let details = DetailBody {
         detail: vec![issue],
     };
     let mut response = Json(details).into_response();
@@ -102,10 +103,6 @@ pub(super) fn status_from_code(code: &str) -> StatusCode {
 #[derive(Serialize)]
 pub(super) struct ProxyErrorEnvelope {
     pub(super) error: ProxyErrorBody,
-}
-#[derive(Serialize)]
-struct DetailErrors {
-    detail: Vec<ValidationIssue>,
 }
 #[derive(Serialize)]
 struct ValidationIssue {

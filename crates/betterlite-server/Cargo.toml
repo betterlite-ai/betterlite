@@ -13,6 +13,7 @@ saml = ["betterlite-auth/saml"]
 testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-mcp/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
 
 [dependencies]
+arc-swap = "1.9.2"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
 axum = { workspace = true, features = ["query", "ws"] }
@@ -121,7 +122,6 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
-arc-swap = "1.9.2"
 aws-lc-rs = "1.19.0"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }

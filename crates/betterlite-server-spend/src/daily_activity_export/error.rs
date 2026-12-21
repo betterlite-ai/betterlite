@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_analytics::canonical_date::ScopeDenied;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_management::team_activity::error::TeamActivityError;
@@ -97,12 +98,6 @@ fn from_organization(error: &OrganizationActivityError) -> ExportError {
         | OrganizationActivityError::Organizations(_)
         | OrganizationActivityError::Activity(_) => ExportError::Failed(error.to_string()),
     }
-}
-
-// The {"detail": ...} envelope both this module's failures and the route's refusals answer with.
-#[derive(Serialize)]
-pub(crate) struct DetailBody<T> {
-    pub(crate) detail: T,
 }
 
 #[derive(Serialize)]

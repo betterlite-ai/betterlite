@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
@@ -56,11 +57,6 @@ fn render_service(failure: &CaughtFailure) -> Response {
 }
 
 #[derive(Serialize)]
-struct DetailError<'detail> {
-    detail: ErrorMessage<'detail>,
-}
-
-#[derive(Serialize)]
 struct ErrorMessage<'detail> {
     error: &'detail str,
 }
@@ -72,7 +68,7 @@ fn detail_response(status: u16, detail: &DetailValue) -> Response {
         DetailValue::Text(text) => ModelError::Detail(code, text.clone()).into_response(),
         DetailValue::Error(message) => (
             code,
-            Json(DetailError {
+            Json(DetailBody {
                 detail: ErrorMessage { error: message },
             }),
         )

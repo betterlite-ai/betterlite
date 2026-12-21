@@ -1,13 +1,10 @@
 use axum::Json as AxumJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::member_request_contracts::team::DeleteTeamRequest;
 use serde::Serialize;
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
 #[derive(Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
@@ -33,7 +30,7 @@ fn issue(kind: &'static str, loc: &[Location], msg: &'static str, input: Json) -
     }
 }
 fn unprocessable(problem: ValidationIssue) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![problem],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()

@@ -3,6 +3,7 @@ use std::str::from_utf8;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
@@ -31,11 +32,6 @@ pub struct BodyError {
 enum Location {
     Field(String),
     Position(usize),
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [BodyError; 1],
 }
 
 // FastAPI reads an empty or null body as a missing one, and any other bytes as JSON
@@ -171,7 +167,7 @@ impl BodyError {
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody { detail: [self] };
+        let body = DetailBody { detail: [self] };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }

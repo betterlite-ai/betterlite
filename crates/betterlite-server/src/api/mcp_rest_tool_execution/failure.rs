@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
@@ -9,7 +10,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
-use crate::api::mcp_rest_tools::reply::{DetailBody, ToolListReply};
+use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::ops_execution::logging::LogError;
 use crate::mcp::ops_execution::types::CallFailure;
@@ -97,11 +98,10 @@ impl ToolCallFailure {
     #[must_use]
     pub fn parameter(status: u16, error: &'static str, message: &str) -> Self {
         let detail = details::ParameterDetail { error, message };
-        Self::Http {
+        Self::http_failure(
             status,
-            detail: serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
-            headers: BTreeMap::new(),
-        }
+            serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
+        )
     }
 
     #[must_use]
