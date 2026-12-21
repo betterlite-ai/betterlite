@@ -1,0 +1,13 @@
+id: B10622
+milestone: M8 platform
+title: key_context and the caller_through_key_stage fixture move to betterlite-server-base, so the modules that only test with them can leave betterlite-server
+status: todo
+depends_on: []
+file: tasks/B10622-key-context-to-base.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

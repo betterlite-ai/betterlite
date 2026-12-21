@@ -106,6 +106,7 @@ pub(super) fn credential_cache() -> Result<Arc<CredentialCache>, Box<HelperError
     let cache = CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics,
     })
     .map_err(failure)?;
