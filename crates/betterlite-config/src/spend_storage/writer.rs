@@ -1,10 +1,13 @@
-use super::{DISABLE_SPEND_LOGS_PATH, MAX_BUDGET_PATH, budget_number};
+use super::DISABLE_SPEND_LOGS_PATH;
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::raw::RawNumber;
 use crate::resolve::resolve_number;
 use crate::sections::auth_model_budgets::parse_budget;
 use crate::sections::settings::JsonValue;
 use rust_decimal::Decimal;
 use serde::Deserialize;
+
+const MAX_BUDGET_PATH: &str = "litellm_settings.max_budget";
 
 // The three YAML states of general_settings.disable_spend_logs, kept apart so an absent key never reads as a null the file wrote.
 #[derive(Debug, Default, Deserialize)]
@@ -48,4 +51,17 @@ where
         parse_budget,
     )?;
     Ok(amount.unwrap_or(Decimal::ZERO))
+}
+
+fn budget_number(configured: JsonValue) -> Result<RawNumber, ConfigError> {
+    let number = match configured {
+        JsonValue::Number(number) => number.as_f64().map(RawNumber::Float),
+        JsonValue::String(text) => Some(RawNumber::Text(text)),
+        JsonValue::Bool(flag) => Some(RawNumber::Boolean(flag)),
+        JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => None,
+    };
+    number.ok_or_else(|| ConfigError::InvalidScalar {
+        path: MAX_BUDGET_PATH.to_owned(),
+        value: false,
+    })
 }

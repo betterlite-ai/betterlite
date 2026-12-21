@@ -4,21 +4,16 @@ mod defaults;
 pub mod failure;
 mod monitor;
 mod partition_switch;
-mod policy;
-mod queue;
+pub mod policy;
+pub mod queue;
 pub mod retention;
 mod tests;
 mod writer;
 use self::cold_storage::custom_logger;
-pub use self::policy::{
-    PolicyInput, SpendStorageError, decode_spend_storage_policy, load_spend_storage_policy,
-};
-pub use self::queue::logs_url;
 use self::queue::max_bytes;
 use self::retention::RetentionView;
 use self::writer::{SpendLogSwitch, disable_spend_logs, max_budget};
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view, unknown_paths};
-use crate::raw::RawNumber;
 use crate::sections::Section;
 use crate::sections::settings::JsonValue;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
@@ -28,6 +23,21 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::collections::BTreeSet;
+pub type PolicyInput = policy::PolicyInput;
+pub type SpendStorageError = policy::SpendStorageError;
+pub fn load_spend_storage_policy<L>(source: &str, lookup: &L) -> Result<Settings, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    policy::load_spend_storage_policy(source, lookup)
+}
+pub fn decode_spend_storage_policy(bytes: &[u8]) -> Result<Settings, SpendStorageError> {
+    policy::decode_spend_storage_policy(bytes)
+}
+#[must_use]
+pub fn logs_url(lookup: &dyn EnvironmentLookup) -> Option<String> {
+    queue::logs_url(lookup)
+}
 pub const ENV_STORE_PROMPTS: &str = "STORE_PROMPTS_IN_SPEND_LOGS";
 pub const ENV_MAX_PROMPT_LENGTH: &str = "MAX_STRING_LENGTH_PROMPT_IN_DB";
 pub const DEFAULT_MAX_PROMPT_LENGTH: i64 = 2048;
@@ -39,7 +49,6 @@ pub const DEFAULT_PRECREATE_AHEAD: i64 = 7;
 const MISSING_SESSION_ID_PATH: &str = "general_settings.missing_session_id";
 const USE_REDIS_BUFFER_PATH: &str = "general_settings.use_redis_transaction_buffer";
 const DISABLE_SPEND_LOGS_PATH: &str = "general_settings.disable_spend_logs";
-const MAX_BUDGET_PATH: &str = "litellm_settings.max_budget";
 const DISABLE_END_USER_PATH: &str = "litellm_settings.disable_end_user_cost_tracking";
 const ENABLE_PROMETHEUS_PATH: &str =
     "litellm_settings.enable_end_user_cost_tracking_prometheus_only";
@@ -278,17 +287,4 @@ fn partition_interval(value: Option<&str>) -> PartitionInterval {
         return PartitionInterval::Day;
     };
     interval
-}
-
-fn budget_number(configured: JsonValue) -> Result<RawNumber, ConfigError> {
-    let number = match configured {
-        JsonValue::Number(number) => number.as_f64().map(RawNumber::Float),
-        JsonValue::String(text) => Some(RawNumber::Text(text)),
-        JsonValue::Bool(flag) => Some(RawNumber::Boolean(flag)),
-        JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => None,
-    };
-    number.ok_or_else(|| ConfigError::InvalidScalar {
-        path: MAX_BUDGET_PATH.to_owned(),
-        value: false,
-    })
 }
