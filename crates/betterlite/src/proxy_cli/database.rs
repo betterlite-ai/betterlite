@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::Write as _;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::loader::startup::load_config;
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
 use betterlite_config::sections::database_urls::Settings as DatabaseSettings;
 use betterlite_config::types::Config;
@@ -17,6 +15,7 @@ use betterlite_db::database_urls::settings::{
 };
 use betterlite_db::migration_recovery::{V2_RESOLVER_ENV_VAR, resolve_v2_migration_resolver};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::shared_ports::secrets::production_secret_lookup;
 use betterlite_server_ops::database_startup::native::NativeStartup;
 use betterlite_server_ops::database_startup::serving::StartupDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -27,6 +26,8 @@ use super::deps::ports::PortError;
 use super::deps::{CliParts, Ports};
 use super::error::RunError;
 use super::style::YELLOW;
+use crate::lifespan::config_source;
+use crate::lifespan::error::LifespanError;
 use crate::terminal_styling::{color, supports_color};
 
 mod url;
@@ -47,13 +48,19 @@ pub(crate) async fn run(
     ports: &Ports<'_>,
 ) -> Result<DatabaseSetup, RunError> {
     prepare_environment(cli, environment, ports.parts).await?;
+    let secrets = production_secret_lookup(environment);
     let (config, mut settings) = if let Some(path) = cli.config.as_deref() {
-        let loaded = load_config(Path::new(path), environment.clone()).ok_or_else(|| {
-            ports.io.config_failed.store(true, Ordering::Relaxed);
-            RunError::Reported { exit_code: 1 }
-        })?;
-        let urls = loaded.sections.database_urls.clone();
-        (loaded, urls)
+        match config_source::load(path, environment, &secrets).await {
+            Ok(loaded) => {
+                let urls = loaded.sections.database_urls.clone();
+                (loaded, urls)
+            }
+            Err(LifespanError::ConfigFile { .. }) => {
+                ports.io.config_failed.store(true, Ordering::Relaxed);
+                return Err(RunError::Reported { exit_code: 1 });
+            }
+            Err(error) => return Err(RunError::from(error)),
+        }
     } else {
         let empty = ConfigLoader {
             lookup: environment.clone(),
@@ -62,7 +69,7 @@ pub(crate) async fn run(
         .map_err(failure)?;
         (empty, DatabaseSettings::default())
     };
-    apply_writer_url(&settings, environment)?;
+    apply_writer_url(&secrets, &settings, environment)?;
     let mut tasks = JoinSet::new();
     let database_configured = ["DATABASE_URL", "DIRECT_URL"]
         .iter()
@@ -143,12 +150,12 @@ fn env_flag(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, 
 }
 
 fn apply_writer_url(
+    secrets: &SecretLookup,
     settings: &DatabaseSettings,
     environment: &mut BTreeMap<String, String>,
 ) -> Result<(), RunError> {
-    let secrets = SecretLookup::environment_only();
     if let Some(url) = settings
-        .cli_writer_url(environment, &secrets)
+        .cli_writer_url(environment, secrets)
         .map_err(failure)?
         && !url.expose_secret().is_empty()
     {

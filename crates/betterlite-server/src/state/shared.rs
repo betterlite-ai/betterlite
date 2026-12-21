@@ -32,7 +32,7 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
@@ -98,7 +98,7 @@ pub struct Shared {
     pub redis: SharedRedis,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
-    pub tool_calls: Arc<DualLocalCache>,
+    pub tool_calls: Arc<ToolCallStore>,
     pub response_cache: Arc<ResponseCacheSlot>,
     pub cache_reinit: Arc<ResponseCacheReinit>,
     pub cache_settings: Arc<CacheSettingsManager>,
