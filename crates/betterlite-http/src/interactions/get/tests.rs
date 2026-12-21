@@ -36,12 +36,20 @@ enum FixtureError {
     Body(#[source] Utf8Error),
 }
 
+#[derive(Clone, Debug)]
+struct SeenKey {
+    api_key: Option<String>,
+    litellm_params: Params,
+}
+
 #[derive(Default)]
 struct Fixture {
     calls: Mutex<Vec<String>>,
     params: Params,
     headers: RequestHeaders,
     refuse_status: Option<u16>,
+    seen_environments: Mutex<Vec<SeenKey>>,
+    seen_requests: Mutex<Vec<SeenKey>>,
 }
 
 impl Fixture {
@@ -54,6 +62,33 @@ impl Fixture {
     fn calls(&self) -> Vec<String> {
         match self.calls.lock() {
             Ok(calls) => calls.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn observe(
+        target: &Mutex<Vec<SeenKey>>,
+        api_key: Option<&SecretString>,
+        params: Option<&Params>,
+    ) {
+        if let Ok(mut seen) = target.lock() {
+            seen.push(SeenKey {
+                api_key: api_key.map(|key| key.expose_secret().to_owned()),
+                litellm_params: params.cloned().unwrap_or_default(),
+            });
+        }
+    }
+
+    fn environments(&self) -> Vec<SeenKey> {
+        match self.seen_environments.lock() {
+            Ok(seen) => seen.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn requests(&self) -> Vec<SeenKey> {
+        match self.seen_requests.lock() {
+            Ok(seen) => seen.clone(),
             Err(_poisoned) => Vec::new(),
         }
     }
@@ -86,7 +121,16 @@ impl GetInteractionConfig for Fixture {
             request.headers.len(),
             request.litellm_params.map_or(0, Params::len)
         ));
-        Ok(self.headers.clone())
+        Self::observe(
+            &self.seen_environments,
+            request.api_key,
+            request.litellm_params,
+        );
+        let mut headers = self.headers.clone();
+        if let Some(api_key) = request.api_key {
+            headers.insert("x-goog-api-key".to_owned(), api_key.clone());
+        }
+        Ok(headers)
     }
 
     fn transform_get_request(
@@ -99,6 +143,11 @@ impl GetInteractionConfig for Fixture {
             request.headers.len(),
             request.litellm_params.len()
         ));
+        Self::observe(
+            &self.seen_requests,
+            request.api_key,
+            Some(request.litellm_params),
+        );
         Ok(PreparedRequest {
             url: format!(
                 "{}/v1beta/interactions/{}",
@@ -142,6 +191,7 @@ struct Call {
     provider: ProviderId,
     extra_headers: RequestHeaders,
     timeout: Option<Duration>,
+    api_key: Option<SecretString>,
 }
 
 impl Call {
@@ -156,6 +206,7 @@ impl Call {
             provider: ProviderId::Gemini,
             extra_headers: RequestHeaders::new(),
             timeout: None,
+            api_key: None,
         }
     }
 
@@ -163,6 +214,7 @@ impl Call {
         GetInteractionRequest {
             interaction_id: "int_1",
             litellm_params: &self.params,
+            api_key: self.api_key.as_ref(),
             provider: self.provider,
             extra_headers: self.extra_headers.clone(),
             timeout: self.timeout,
@@ -321,6 +373,8 @@ fn get_interaction_sends_the_transformed_query_params() {
         params: support::params(r#"{"alt": "sse"}"#),
         headers: RequestHeaders::default(),
         refuse_status: None,
+        seen_environments: Mutex::new(Vec::new()),
+        seen_requests: Mutex::new(Vec::new()),
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -376,6 +430,8 @@ fn get_interaction_passes_a_failing_status_to_the_response_transform() {
         params: Params::default(),
         headers: RequestHeaders::default(),
         refuse_status: Some(404),
+        seen_environments: Mutex::new(Vec::new()),
+        seen_requests: Mutex::new(Vec::new()),
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -623,6 +679,8 @@ async fn async_get_interaction_passes_a_failing_status_to_the_response_transform
         params: Params::default(),
         headers: RequestHeaders::default(),
         refuse_status: Some(500),
+        seen_environments: Mutex::new(Vec::new()),
+        seen_requests: Mutex::new(Vec::new()),
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -749,4 +807,79 @@ async fn async_get_interaction_skips_the_proxy_check_for_a_supplied_client() {
 
     assert_eq!(output, "{}");
     serving.finish().unwrap();
+}
+
+fn assert_typed_key_isolated(fixture: &Fixture, logging: &Logging) {
+    let environments = fixture.environments();
+    let [environment] = environments.as_slice() else {
+        panic!("expected one environment observation, got {environments:?}");
+    };
+    assert_eq!(environment.api_key.as_deref(), Some("typed-secret"));
+    let requests = fixture.requests();
+    let [request] = requests.as_slice() else {
+        panic!("expected one request observation, got {requests:?}");
+    };
+    assert_eq!(request.api_key.as_deref(), Some("typed-secret"));
+    for seen in [environment, request] {
+        assert_eq!(seen.litellm_params.len(), 1_usize);
+        assert!(!seen.litellm_params.contains_key("api_key"));
+        assert!(
+            !serde_json::to_string(&seen.litellm_params)
+                .unwrap()
+                .contains("typed-secret")
+        );
+    }
+    assert!(
+        !serde_json::to_string(&logging.model_call_details)
+            .unwrap()
+            .contains("typed-secret")
+    );
+    let recorded = logging.pre_call.as_ref().unwrap();
+    assert_eq!(recorded.api_key.expose_secret(), "");
+    assert_eq!(
+        recorded.headers["x-goog-api-key"].expose_secret(),
+        "typed-secret"
+    );
+}
+
+#[test]
+fn typed_key_get_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(support::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let fixture = Fixture::default();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+
+    get_interaction(&fixture, &mut clients, &mut logging, None, &call.request()).unwrap();
+
+    let received = serving.finish().unwrap();
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert_typed_key_isolated(&fixture, &logging);
+}
+
+#[tokio::test]
+async fn typed_key_async_get_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(support::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let fixture = Fixture::default();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+
+    async_get_interaction(&fixture, &mut clients, &mut logging, None, &call.request())
+        .await
+        .unwrap();
+
+    let received = serving.finish().unwrap();
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert_typed_key_isolated(&fixture, &logging);
 }
