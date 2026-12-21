@@ -15,8 +15,12 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::stream::chunk::Chunk;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
+use futures_util::stream::{self, BoxStream};
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -32,6 +36,7 @@ use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::self_hosted_dispatch::{SelfHosted, SelfHostedResult};
+use crate::stream_frames;
 
 const NO_SETTINGS: &str = "model_list: []\n";
 
@@ -174,13 +179,69 @@ fn header_of(wire: &str, name: &str) -> Option<String> {
         .map(|value| value.trim_start_matches(':').trim().to_owned())
 }
 
-async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> String {
-    let mut collected = String::new();
+async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Vec<String> {
+    let mut collected = Vec::new();
     while let Some(frame) = frames.next().await {
         let bytes = frame.expect("the frame");
-        collected.push_str(&String::from_utf8(bytes).expect("the frame text"));
+        collected.push(String::from_utf8(bytes).expect("the frame text"));
     }
     collected
+}
+
+fn parse_chunks(frames: &[String]) -> Vec<Chunk> {
+    frames
+        .iter()
+        .map(|frame| {
+            let payload = frame
+                .strip_prefix("data: ")
+                .and_then(|rest| rest.strip_suffix("\n\n"))
+                .expect("a data frame");
+            serde_json::from_str(payload).expect("the client chunk")
+        })
+        .collect()
+}
+
+fn usage_stream_request() -> ChatRequest {
+    ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+    )
+    .expect("the usage stream request")
+}
+
+fn usage_stream_operation() -> OperationRequest {
+    OperationRequest::Stream(Box::new(ChatOperation {
+        model: String::from("up-model"),
+        request: usage_stream_request(),
+        control: ControlOptions::default(),
+    }))
+}
+
+async fn native_usage_chunks(member: SelfHosted, path: &str, reply: &str) -> Vec<Chunk> {
+    let (result, wire) = exchange(
+        member,
+        usage_stream_operation(),
+        path,
+        reply,
+        "application/x-ndjson",
+    )
+    .await;
+    assert!(wire.starts_with("POST "), "{wire}");
+    let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
+        panic!("the native stream answers frames");
+    };
+    parse_chunks(&collect_frames(frames).await)
+}
+
+fn provider_json(source: &str) -> ProviderChunk {
+    let value: JsonValue = serde_json::from_str(source).expect("the provider chunk");
+    ProviderChunk::Json(Box::new(value))
+}
+
+async fn provider_usage_chunks(chunks: Vec<ProviderChunk>) -> Vec<Chunk> {
+    let request = usage_stream_request();
+    let source = stream::iter(chunks.into_iter().map(Ok::<ProviderChunk, String>));
+    let frames = stream_frames::frames(source, "openai", &request, "m");
+    parse_chunks(&collect_frames(frames).await)
 }
 
 #[rstest]
@@ -304,7 +365,7 @@ enum UsageCheck {
     SelfHosted::Triton,
     "/generate",
     r#"{"text_output":"hi"}"#,
-    None,
+    Some("stop"),
     UsageCheck::Exact(0, 0)
 )]
 #[case::petals(
@@ -343,6 +404,48 @@ async fn native_replies(
             );
         }
         UsageCheck::Unchecked => {}
+    }
+}
+
+#[rstest]
+#[case::ollama_chat(
+    SelfHosted::OllamaChat,
+    "",
+    r#"{"message":{"role":"assistant","thinking":"check","content":"hi"},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}"#,
+    Some("check")
+)]
+#[case::ollama_generate(
+    SelfHosted::Ollama,
+    "",
+    r#"{"response":"hi","thinking":"plan","done":true,"prompt_eval_count":2,"eval_count":1}"#,
+    Some("plan")
+)]
+#[case::triton(SelfHosted::Triton, "/generate", r#"{"text_output":"hi"}"#, None)]
+#[case::petals(SelfHosted::Petals, "/", r#"{"outputs":"hi"}"#, None)]
+#[tokio::test(flavor = "multi_thread")]
+async fn native_reasoning_content(
+    #[case] member: SelfHosted,
+    #[case] path: &str,
+    #[case] reply: &str,
+    #[case] reasoning: Option<&str>,
+) {
+    let (result, _wire) =
+        exchange(member, chat(false, member), path, reply, "application/json").await;
+    let chat = chat_of(&result);
+    assert_eq!(
+        chat.choices[0].message.reasoning_content.as_deref(),
+        reasoning
+    );
+    if let Some(expected) = reasoning {
+        assert_eq!(chat.choices[0].message.content.as_deref(), Some("hi"));
+        let encoded = serde_json::to_string(chat).expect("the serialized reply");
+        assert!(
+            encoded.contains(&format!("\"reasoning_content\":\"{expected}\"")),
+            "{encoded}"
+        );
+    } else {
+        let encoded = serde_json::to_string(chat).expect("the serialized reply");
+        assert!(!encoded.contains("reasoning_content"), "{encoded}");
     }
 }
 
@@ -391,9 +494,202 @@ async fn native_streams(
     let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
         panic!("the native stream answers frames");
     };
-    let collected = collect_frames(frames).await;
+    let collected = collect_frames(frames).await.join("");
     assert!(collected.contains(expected_content), "{collected}");
     assert!(collected.contains("data: "), "{collected}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_generate_stream_reasoning_usage() {
+    let reply = concat!(
+        "{\"model\":\"llama3.1\",\"response\":\"<think>\",\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"response\":\"Add\",\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"response\":\"</think>\",\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"response\":\"Two\",\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"response\":\"\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":10,\"eval_count\":5}\n",
+    );
+    let chunks = native_usage_chunks(SelfHosted::Ollama, "", reply).await;
+    assert_eq!(chunks.len(), 5_usize);
+    assert_eq!(
+        chunks[0].choices[0].delta.reasoning_content.as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        chunks[1].choices[0].delta.reasoning_content.as_deref(),
+        Some("Add")
+    );
+    assert_eq!(chunks[2].choices[0].delta.content.as_deref(), Some("Two"));
+    assert_eq!(chunks[3].choices[0].finish_reason.as_deref(), Some("stop"));
+    let usage = chunks[4].usage.as_ref().expect("the final usage");
+    assert_eq!(usage.prompt_tokens, 10_u64);
+    assert_eq!(usage.completion_tokens, 5_u64);
+    assert_eq!(usage.total_tokens, 15_u64);
+    let details = usage
+        .completion_tokens_details
+        .as_ref()
+        .expect("the completion details");
+    assert_eq!(
+        details.get("reasoning_tokens").copied().flatten(),
+        Some(1_u64)
+    );
+    assert_eq!(details.get("text_tokens").copied().flatten(), Some(4_u64));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_chat_stream_reasoning_usage() {
+    let reply = concat!(
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"thinking\":\"Add\",\"content\":\"\"},\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"content\":\"Two\"},\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"length\",\"prompt_eval_count\":8,\"eval_count\":3}\n",
+    );
+    let chunks = native_usage_chunks(SelfHosted::OllamaChat, "", reply).await;
+    assert_eq!(chunks.len(), 4_usize);
+    assert_eq!(
+        chunks[0].choices[0].delta.reasoning_content.as_deref(),
+        Some("Add")
+    );
+    assert_eq!(chunks[1].choices[0].delta.content.as_deref(), Some("Two"));
+    assert_eq!(
+        chunks[2].choices[0].finish_reason.as_deref(),
+        Some("length")
+    );
+    let usage = chunks[3].usage.as_ref().expect("the final usage");
+    assert_eq!(usage.prompt_tokens, 8_u64);
+    assert_eq!(usage.completion_tokens, 3_u64);
+    assert_eq!(usage.total_tokens, 11_u64);
+    let details = usage
+        .completion_tokens_details
+        .as_ref()
+        .expect("the completion details");
+    assert_eq!(
+        details.get("reasoning_tokens").copied().flatten(),
+        Some(1_u64)
+    );
+    assert_eq!(details.get("text_tokens").copied().flatten(), Some(2_u64));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_stream_reasoning_counts_multiple_tokens() {
+    let first = "alpha beta gamma delta ";
+    let second = "epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+    let reply = format!(
+        "{{\"model\":\"llama3.1\",\"message\":{{\"role\":\"assistant\",\"thinking\":\"{first}\",\"content\":\"\"}},\"done\":false}}\n{{\"model\":\"llama3.1\",\"message\":{{\"role\":\"assistant\",\"thinking\":\"{second}\",\"content\":\"\"}},\"done\":false}}\n{{\"model\":\"llama3.1\",\"message\":{{\"role\":\"assistant\",\"content\":\"\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":4,\"eval_count\":100}}\n"
+    );
+    let chunks = native_usage_chunks(SelfHosted::OllamaChat, "", &reply).await;
+    assert_eq!(chunks.len(), 4_usize);
+    let usage = chunks[3].usage.as_ref().expect("the final usage");
+    assert_eq!(usage.completion_tokens, 100_u64);
+    let details = usage
+        .completion_tokens_details
+        .as_ref()
+        .expect("the completion details");
+    let reasoning_tokens = details
+        .get("reasoning_tokens")
+        .copied()
+        .flatten()
+        .expect("the reasoning count");
+    let counter = CollectedCounter::bundled().expect("the bundled tokenizer");
+    let expected = counter
+        .engine
+        .encode(&format!("{first}{second}"))
+        .expect("the reasoning tokens");
+    assert_eq!(
+        reasoning_tokens,
+        u64::try_from(expected.len()).expect("the reasoning count")
+    );
+    assert!(reasoning_tokens > 1_u64, "{reasoning_tokens}");
+    assert_eq!(
+        details.get("text_tokens").copied().flatten(),
+        Some(100_u64.saturating_sub(reasoning_tokens))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_stream_reasoning_caps_at_completion_tokens() {
+    let reply = concat!(
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"thinking\":\"alpha beta gamma delta epsilon\",\"content\":\"\"},\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":3,\"eval_count\":2}\n",
+    );
+    let chunks = native_usage_chunks(SelfHosted::OllamaChat, "", reply).await;
+    assert_eq!(chunks.len(), 3_usize);
+    let usage = chunks[2].usage.as_ref().expect("the final usage");
+    assert_eq!(usage.completion_tokens, 2_u64);
+    let details = usage
+        .completion_tokens_details
+        .as_ref()
+        .expect("the completion details");
+    assert_eq!(
+        details.get("reasoning_tokens").copied().flatten(),
+        Some(2_u64)
+    );
+    assert_eq!(details.get("text_tokens").copied().flatten(), Some(0_u64));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_stream_reasoning_uses_all_completion_tokens() {
+    let reply = concat!(
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"thinking\":\"Add\",\"content\":\"\"},\"done\":false}\n",
+        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":4,\"eval_count\":1}\n",
+    );
+    let chunks = native_usage_chunks(SelfHosted::OllamaChat, "", reply).await;
+    assert_eq!(chunks.len(), 3_usize);
+    let usage = chunks[2].usage.as_ref().expect("the final usage");
+    assert_eq!(usage.completion_tokens, 1_u64);
+    let details = usage
+        .completion_tokens_details
+        .as_ref()
+        .expect("the completion details");
+    assert_eq!(
+        details.get("reasoning_tokens").copied().flatten(),
+        Some(1_u64)
+    );
+    assert_eq!(details.get("text_tokens").copied().flatten(), Some(0_u64));
+}
+
+#[rstest]
+#[case(r#"{"reasoning_tokens":7}"#, 7_u64, None)]
+#[case(r#"{"reasoning_tokens":null,"text_tokens":9}"#, 1_u64, Some(9_u64))]
+#[case(r#"{"text_tokens":9}"#, 1_u64, Some(9_u64))]
+#[case(r#"{"reasoning_tokens":null}"#, 1_u64, Some(4_u64))]
+#[case("{}", 1_u64, Some(4_u64))]
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_details_keep_or_fill_reasoning_counts(
+    #[case] provider_details: &str,
+    #[case] expected_reasoning: u64,
+    #[case] expected_text: Option<u64>,
+) {
+    let usage_line = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{{"prompt_tokens":1,"completion_tokens":5,"total_tokens":6,"completion_tokens_details":{provider_details}}}}}"#
+    );
+    let reasoning_chunk = provider_json(
+        r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"Add"}}]}"#,
+    );
+    let finish_chunk = provider_json(
+        r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+    );
+    let chunks = provider_usage_chunks(vec![
+        reasoning_chunk,
+        finish_chunk,
+        provider_json(&usage_line),
+    ])
+    .await;
+    let last = chunks.last().expect("the final usage chunk");
+    let usage = last.usage.as_ref().expect("the usage");
+    assert_eq!(usage.prompt_tokens, 1_u64);
+    assert_eq!(usage.completion_tokens, 5_u64);
+    assert_eq!(usage.total_tokens, 6_u64);
+    let details = usage
+        .completion_tokens_details
+        .as_ref()
+        .expect("the completion details");
+    assert_eq!(
+        details.get("reasoning_tokens").copied().flatten(),
+        Some(expected_reasoning)
+    );
+    match expected_text {
+        Some(text) => assert_eq!(details.get("text_tokens").copied().flatten(), Some(text)),
+        None => assert!(!details.contains_key("text_tokens")),
+    }
 }
 
 #[rstest]
