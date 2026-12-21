@@ -1,0 +1,24 @@
+name: index-request-root
+config: |
+  general_settings:
+    master_key: discovery-catalog
+  litellm_settings:
+    public_skills_index: true
+env:
+  PROXY_BASE_URL: https://skills.example.test
+  SERVER_ROOT_PATH: /legacy
+  SERVER_ROOT_PATHS: /tenant-a,/tenant-b
+database:
+  seed:
+    discovery_skills: catalog
+upstream: []
+request:
+  method: GET
+  path: /tenant-a/.well-known/agent-skills/index.json
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

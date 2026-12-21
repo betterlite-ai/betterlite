@@ -1,0 +1,22 @@
+name: archive-download
+config: |
+  general_settings:
+    master_key: discovery-catalog
+  litellm_settings:
+    public_skills_index: true
+env:
+  PROXY_BASE_URL: https://skills.example.test
+database:
+  seed:
+    discovery_skills: catalog
+upstream: []
+request:
+  method: GET
+  path: /v1/skills/first/archive
+  headers: {}
+  body: null
+compare:
+  headers: [content-type, content-disposition]
+  headers_present: [content-type, content-disposition]
+  upstream_headers: []
+  ignore: []
