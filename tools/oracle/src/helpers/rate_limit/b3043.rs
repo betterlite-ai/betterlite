@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::concurrency_gauges::ConcurrencyGauges;
 use betterlite_rate_limit::fail_closed::FailClosedPolicy;
@@ -169,6 +170,7 @@ fn admit(
     body: &mut RequestData,
 ) -> Result<Result<(), ProjectAdmissionError>, Box<HelperError>> {
     let stores = Stores::build(recorder, input)?;
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).or_value_error()?;
     let request = ProjectIoRequest {
         descriptors: &input.descriptors,
         requested_model: input.requested_model.as_deref(),
@@ -178,6 +180,7 @@ fn admit(
             scopes: &input.tpm_reservation_scopes,
             amount: input.tpm_reservation_amount,
         },
+        auth: &auth,
     };
     let runtime = Builder::new_current_thread().build()?;
     Ok(runtime.block_on(
