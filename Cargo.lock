@@ -5128,12 +5128,17 @@ dependencies = [
  "betterlite-auth",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-models",
+ "betterlite-prompts",
  "betterlite-server",
+ "betterlite-server-base",
  "betterlite-server-management",
  "betterlite-server-ops",
  "form_urlencoded",
  "libfuzzer-sys",
+ "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
