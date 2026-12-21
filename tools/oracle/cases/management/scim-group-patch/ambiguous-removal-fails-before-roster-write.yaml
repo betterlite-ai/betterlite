@@ -1,0 +1,42 @@
+name: scim-group-patch-ambiguous-removal-fails-before-roster-write
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-group-patch}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: old}, {user_id: shadow}, {user_id: next}]
+    teams: [{team_id: ops, team_alias: Admins}]
+    memberships: [{team_id: ops, user_id: old}, {team_id: ops, user_id: shadow}]
+    scim:
+      users:
+        - {user_id: old, teams: [ops], sso_user_id: shadow}
+        - {user_id: shadow, teams: [ops]}
+      teams:
+        - team_id: ops
+          created_at: '2025-03-04T05:06:07'
+          updated_at: '2025-03-05T05:06:07'
+          members_with_roles: [{role: user, user_id: old}, {role: user, user_id: shadow}]
+          metadata: {scim_managed: true, source: directory}
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Groups/ops
+      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      body: {Operations: [{op: add, path: members, value: next}, {op: remove, path: members, value: shadow}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message.}]
+  - request:
+      method: GET
+      path: /scim/v2/Groups/ops
+      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,39 @@
+name: scim-group-patch-auth-missing-group-and-invalid-op
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-group-patch}
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Groups/ops
+      headers: {content-type: application/scim+json}
+      body: {Operations: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message.}]
+  - request:
+      method: PATCH
+      path: /scim/v2/Groups/ops
+      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      body: {Operations: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message.}]
+  - request:
+      method: PATCH
+      path: /scim/v2/Groups/ops
+      headers: {authorization: Bearer oracle-group-patch, content-type: application/scim+json}
+      body: {Operations: [{op: move, path: members}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
