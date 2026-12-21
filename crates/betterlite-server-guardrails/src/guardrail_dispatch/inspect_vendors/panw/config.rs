@@ -1,0 +1,111 @@
+use super::super::common::{DeserializeOwned, EnvironmentLookup, InspectVendorError, setting};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::panw_prisma_airs::{
+    Configured, ContentMaskSettings, FallbackAction as Fallback, MaskingSettings,
+};
+use betterlite_guardrails::panw_prisma_airs::construct::ConstructError as PanwConstructError;
+use betterlite_guardrails::third_party_init_b::panw::{PanwFolderArgs, SetParam};
+use secrecy::{ExposeSecret as _, SecretString};
+const API_KEY_VAR: &str = "PANW_PRISMA_AIRS_API_KEY";
+const API_BASE_VAR: &str = "PANW_PRISMA_AIRS_API_BASE";
+const DEFAULT_API_BASE: &str = "https://service.api.aisecurity.paloaltonetworks.com";
+const DEFAULT_TIMEOUT_SECONDS: f64 = 10.0_f64;
+pub(crate) fn resolve(
+    args: &PanwFolderArgs,
+    environment: &dyn EnvironmentLookup,
+) -> Result<Configured, InspectVendorError> {
+    let configured_key = param::<String>(args, "api_key", "a string")?;
+    let key = setting(configured_key.as_deref(), environment, API_KEY_VAR)
+        .ok_or(InspectVendorError::Panw(PanwConstructError::MissingApiKey))?;
+    let api_key = SecretString::from(key);
+    let configured_base = param::<String>(args, "api_base", "a string")?;
+    let api_base = setting(configured_base.as_deref(), environment, API_BASE_VAR)
+        .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
+    let mask_on_block = flag(args, "mask_on_block")?;
+    let app_name = param::<String>(args, "app_name", "a string")?
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| "LiteLLM".to_owned(), |name| format!("LiteLLM-{name}"));
+    let request_content = flag(args, "mask_request_content")? || mask_on_block;
+    let response_content = flag(args, "mask_response_content")? || mask_on_block;
+    let fallback = param::<Fallback>(args, "fallback_on_error", "'block' or 'allow'")?
+        .unwrap_or(Fallback::Block);
+    let template = param::<String>(args, "violation_message_template", "a string")?;
+    let latest_role_message_only = param::<bool>(
+        args,
+        "experimental_use_latest_role_message_only",
+        "a boolean",
+    )?;
+    Ok(Configured {
+        guardrail_name: args.name.clone(),
+        api_key,
+        api_base,
+        profile_name: param::<String>(args, "profile_name", "a string")?,
+        app_name,
+        masking: MaskingSettings {
+            mask_on_block,
+            content: ContentMaskSettings {
+                request_content,
+                response_content,
+            },
+        },
+        fallback_on_error: fallback,
+        timeout: timeout_param(args)?,
+        violation_message_template: template,
+        default_on: args.default_on,
+        latest_role_message_only,
+    })
+}
+fn flag(args: &PanwFolderArgs, field: &'static str) -> Result<bool, InspectVendorError> {
+    Ok(param::<bool>(args, field, "a boolean")?.unwrap_or(false))
+}
+fn param<T: DeserializeOwned>(
+    args: &PanwFolderArgs,
+    field: &'static str,
+    expected: &'static str,
+) -> Result<Option<T>, InspectVendorError> {
+    let Some(raw) = args.set_params.get(field) else {
+        return Ok(None);
+    };
+    let encoded = match raw {
+        SetParam::Secret(secret) => serde_json::to_string(secret.expose_secret()),
+        SetParam::Value(value) => serde_json::to_string(value),
+    };
+    encoded
+        .ok()
+        .and_then(|text| serde_json::from_str::<Option<T>>(&text).ok())
+        .ok_or_else(|| invalid_param(field, expected, raw))
+}
+fn timeout_param(args: &PanwFolderArgs) -> Result<f64, InspectVendorError> {
+    let value = match args.set_params.get("timeout") {
+        Some(SetParam::Value(GuardrailValue::Text(text))) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_error| timeout_error())?,
+        Some(_) => param::<f64>(args, "timeout", "a number")?.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
+        None => DEFAULT_TIMEOUT_SECONDS,
+    };
+    value.is_finite().then_some(value).ok_or_else(timeout_error)
+}
+fn timeout_error() -> InspectVendorError {
+    InspectVendorError::InvalidParam("timeout", "expected a finite number".to_owned())
+}
+fn invalid_param(
+    field: &'static str,
+    expected: &'static str,
+    raw: &SetParam,
+) -> InspectVendorError {
+    let found = match raw {
+        SetParam::Secret(_) => "a secret string",
+        SetParam::Value(GuardrailValue::Null) => "null",
+        SetParam::Value(GuardrailValue::Boolean(_)) => "a boolean",
+        SetParam::Value(
+            GuardrailValue::SignedInteger(_)
+            | GuardrailValue::UnsignedInteger(_)
+            | GuardrailValue::Decimal(_),
+        ) => "a number",
+        SetParam::Value(GuardrailValue::Text(_)) => "a string",
+        SetParam::Value(GuardrailValue::Array(_)) => "an array",
+        SetParam::Value(GuardrailValue::Object(_)) => "an object",
+    };
+    InspectVendorError::InvalidParam(field, format!("expected {expected}, got {found}"))
+}
