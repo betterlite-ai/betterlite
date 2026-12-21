@@ -194,9 +194,7 @@ pub(crate) fn sdk_accept(headers: &mut Headers, deployment: &Deployment) {
         .regional
         .as_deref()
         .is_some_and(|runtime| runtime.hosted.experimental_handler)
-        || headers
-            .keys()
-            .any(|name| name.eq_ignore_ascii_case("accept"))
+        || headers.contains_key("Accept")
     {
         return;
     }

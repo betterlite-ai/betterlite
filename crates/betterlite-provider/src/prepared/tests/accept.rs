@@ -196,24 +196,47 @@ fn a_caller_accept_replaces_the_sdk_default() {
     assert_eq!(compatible_values, ["application/x-caller"], "compatible");
 }
 
+#[test]
+fn sdk_headers_keep_the_default_next_to_other_caller_accept_spellings() {
+    let key = SecretString::from(String::from("deployment-key"));
+    let lowercase = IndexMap::from([(String::from("accept"), String::from("text/plain"))]);
+    let sdk = sdk_headers_from_entries(Some(&key), &lowercase).unwrap();
+    let sdk_values: Vec<_> = sdk
+        .get_all(ACCEPT)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(sdk_values, ["application/json", "text/plain"]);
+    let compatible = compatible_headers(Some(&key), &lowercase, &deployment()).unwrap();
+    let compatible_values: Vec<_> = compatible
+        .get_all(ACCEPT)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(compatible_values, ["application/json", "text/plain"]);
+}
+
 #[rstest]
-#[case::lowercase("accept")]
-#[case::canonical("Accept")]
-#[case::uppercase("ACCEPT")]
-#[case::mixed("AcCePt")]
-fn sdk_accept_keeps_a_caller_accept_in_any_spelling(#[case] spelling: &str) {
+#[case::canonical("Accept", 1, "application/x-caller")]
+#[case::lowercase("accept", 2, "application/json")]
+#[case::uppercase("ACCEPT", 2, "application/json")]
+#[case::mixed("AcCePt", 2, "application/json")]
+fn sdk_accept_keeps_a_caller_accept_in_any_spelling(
+    #[case] spelling: &str,
+    #[case] expected_len: usize,
+    #[case] expected_accept: &str,
+) {
     let mut headers = Headers::new();
     headers.insert(String::from(spelling), String::from("application/x-caller"));
     sdk_accept(&mut headers, &deployment());
+    assert_eq!(headers.len(), expected_len);
     assert_eq!(
         headers.get(spelling).map(String::as_str),
         Some("application/x-caller")
     );
-    assert_eq!(headers.len(), 1);
-    assert!(
-        !headers
-            .values()
-            .any(|value| value.as_str() == "application/json")
+    assert_eq!(
+        headers.get("Accept").map(String::as_str),
+        Some(expected_accept)
     );
 }
 
