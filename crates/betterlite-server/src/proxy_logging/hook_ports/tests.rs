@@ -27,9 +27,7 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, GuardrailEvent, HookOverrides, ProxyCallback,
 };
 use crate::guardrails::hook_execution::execute::GuardrailBases as _;
-use crate::guardrails::pipeline_executor::hooks::{
-    PipelineGuardrail as _, PipelineGuardrailLookup as _,
-};
+use crate::guardrails::pipeline_executor::hooks::PipelineGuardrailLookup as _;
 use crate::guardrails::pipeline_slots::deferral::DeferralContext as _;
 use crate::guardrails::pipeline_slots::model_guardrails::DeploymentGuardrails as _;
 use crate::guardrails::pipeline_slots::streaming::{PipelineCallbacks as _, StreamingSupport};
@@ -237,10 +235,11 @@ async fn hook_ports_bases_answer_the_callback_s_own_base() {
         .unwrap();
     let base = guardrails.base(filter_callback.as_ref()).unwrap();
     assert!(Arc::ptr_eq(&base, filter.guardrail_base()));
-    let logger = listed.first().unwrap();
+    let mut registered = listed.iter();
+    let logger = registered.next().unwrap();
     assert!(logger.guardrail().is_none());
     assert!(guardrails.base(logger.as_ref()).is_none());
-    let baseless = listed.get(1).unwrap();
+    let baseless = registered.next().unwrap();
     assert!(guardrails.base(baseless.as_ref()).is_none());
     assert!(guardrails.find("baseless").is_none());
     assert!(guardrails.find("logger").is_none());
