@@ -638,8 +638,7 @@ fn deployment_app(base: &str, sibling: &str, blocked: bool) -> Router {
     router(server, Router::new(), Router::new())
 }
 
-// Exercise the inner handler with an authenticated identity. B884 rejects any
-// caller-supplied api_base at the outer HTTP boundary, including null.
+// B884 rejects api_base even when null, so test dispatch with an authenticated caller.
 #[rstest]
 #[case::null_base_is_admitted("cinema", "null", false, StatusCode::OK, None)]
 #[case::destination(
