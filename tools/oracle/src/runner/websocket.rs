@@ -1,8 +1,18 @@
 use std::fs;
 use std::io::{self, Write as _};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use rcgen::generate_simple_self_signed;
+use rustls::ServerConfig;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
+use tokio::task::JoinSet;
+use tokio_rustls::TlsAcceptor;
 
 use crate::gateway::{GatewayInput, start as start_gateway};
 use crate::websocket_driver::{
@@ -98,6 +108,7 @@ fn config_path(
     root: &Path,
     case: &WebSocketCase,
     provider: &ProviderHandle,
+    secure: SocketAddr,
 ) -> Result<PathBuf, OracleError> {
     let template = if case.config.is_empty() {
         include_str!("../../fixtures/websocket-oracle/default.yaml")
@@ -108,13 +119,49 @@ fn config_path(
         "__WEBSOCKET_PROVIDER__",
         &format!("ws://{}", provider.address),
     );
-    let config = websocket.replace("__HTTP_PROVIDER__", &format!("http://{}", provider.address));
+    let plain = websocket.replace("__HTTP_PROVIDER__", &format!("http://{}", provider.address));
+    let config = plain.replace("__HTTPS_PROVIDER__", &format!("https://{secure}"));
     let path = root.join("config.yaml");
     fs::write(&path, config).map_err(|source| OracleError::Filesystem {
         path: path.clone(),
         source,
     })?;
     Ok(path)
+}
+
+// LiteLLM's websockets refuses a ws:// URI beside its realtime SSL context, so its cases reach the provider through TLS
+async fn tls_front(
+    provider: SocketAddr,
+    tasks: &mut JoinSet<()>,
+) -> Result<SocketAddr, DriverError> {
+    let identity = generate_simple_self_signed(vec![String::from("127.0.0.1")])
+        .map_err(|error| DriverError::Transport(error.to_string()))?;
+    let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+        .map_err(|error| DriverError::Transport(error.to_string()))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let address = listener.local_addr()?;
+    tasks.spawn(accept_tls(
+        listener,
+        TlsAcceptor::from(Arc::new(config)),
+        provider,
+    ));
+    Ok(address)
+}
+
+// a case's gateway opens one upstream at a time, so the front serves its connections in turn
+async fn accept_tls(listener: TcpListener, acceptor: TlsAcceptor, provider: SocketAddr) {
+    while let Ok((socket, _peer)) = listener.accept().await {
+        let Ok(mut client) = acceptor.accept(socket).await else {
+            continue;
+        };
+        let Ok(mut upstream) = TcpStream::connect(provider).await else {
+            continue;
+        };
+        drop(copy_bidirectional(&mut client, &mut upstream).await);
+    }
 }
 
 fn attempt(
@@ -131,7 +178,9 @@ fn attempt(
         bounds.settings,
         &TokioClock,
     ))?;
-    let path = config_path(root, case, &provider)?;
+    let mut front = JoinSet::new();
+    let secure = runtime.block_on(tls_front(provider.address, &mut front))?;
+    let path = config_path(root, case, &provider, secure)?;
     let input = GatewayInput {
         options,
         group_dir: root,

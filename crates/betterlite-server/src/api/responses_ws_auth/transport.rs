@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::managed;
@@ -6,6 +7,7 @@ use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use betterlite_azure::responses::url::websocket_url;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_provider_selection::prefixes::strip_responses_routing_prefix;
 use betterlite_core::api::responses_ws_auth::{Failure, Status};
@@ -15,6 +17,7 @@ use betterlite_core::api::responses_ws_native::relay::{
 use betterlite_core::api::responses_ws_native::request::{routed_first_frame, ws_request_defaults};
 use betterlite_error::error::class_message;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_http::tls::websocket_client_config;
 use betterlite_http::websocket_client::connect;
 use betterlite_http::websocket_client::error::WebSocketClientError;
 use betterlite_http::websocket_client::request::WebSocketRequest;
@@ -132,7 +135,7 @@ pub(super) async fn dispatch(
             }
         }
     };
-    let mut backend = open(deployment, &name, provider, limits)
+    let mut backend = open(state, deployment, &name, provider, limits)
         .await
         .map_err(|error| connect_failure(&error))?;
     relay(&mut backend, provider, &name, state, call).await
@@ -175,12 +178,18 @@ pub(super) fn target_url(
 }
 
 async fn open(
+    state: &ServerState,
     deployment: &ChatDeployment,
     model: &str,
     provider: &str,
     limits: &ApiLimits,
 ) -> Result<Backend, WebSocketClientError> {
     let url = target_url(deployment, model, provider)?;
+    // LiteLLM's realtime SSL context reads only the global ssl_verify, never a deployment's
+    let policy = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
+        .map_err(|_invalid| WebSocketClientError::Tls)?;
+    let tls = websocket_client_config(&policy.verification)
+        .map_err(|_invalid| WebSocketClientError::Tls)?;
     let mut headers = Vec::new();
     if let Some(secret) = deployment.credential() {
         let mut value = HeaderValue::from_str(secret.expose_secret())
@@ -191,7 +200,7 @@ async fn open(
     let connection = connect(WebSocketRequest {
         url,
         headers: &headers,
-        tls: None,
+        tls: Some(Arc::new(tls)),
         max_message_size: limits.max_json_bytes,
         open_timeout: deployment.timeout,
         keepalive: None,
