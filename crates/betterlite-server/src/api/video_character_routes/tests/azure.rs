@@ -73,6 +73,33 @@ async fn azure_character(
     assert!(headers.contains("api-key: sk-upstream"));
 }
 
+fn token_form() -> Body {
+    let fields = [
+        ("name", "hero"),
+        ("model", "m1"),
+        ("api_version", "override"),
+        ("azure_ad_token", "caller"),
+    ];
+    Body::from(form(&fields, true))
+}
+
+#[tokio::test]
+async fn token_requires_grant() {
+    let model = "azure/sora-2, api_version: stable";
+    let (app, server) = configured_gateway("200 OK", HERO, model, "", "azure_ad_token: stored");
+    let mut call = request(Method::POST, CREATE);
+    *call.body_mut() = token_form();
+    let (_, body) = send(app, call, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(body.pointer("/error/type").unwrap(), "auth_error");
+    assert_eq!(body.pointer("/error/code").unwrap(), "401");
+    let message = body
+        .pointer("/error/message")
+        .and_then(JsonValue::as_str)
+        .unwrap();
+    assert!(message.contains("azure_ad_token"));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
 #[rstest]
 #[case::deployment(
     Method::GET,
@@ -84,7 +111,7 @@ async fn azure_character(
 #[case::request(
     Method::POST,
     CREATE,
-    "azure_ad_token: stored",
+    "azure_ad_token: stored, configurable_clientside_auth_params: [azure_ad_token]",
     "caller",
     "override/characters"
 )]
@@ -107,14 +134,7 @@ async fn azure_credentials(
     let (app, server) = configured_gateway("200 OK", HERO, model, "", credential);
     let mut call = request(method.clone(), path);
     if method == Method::POST {
-        *call.body_mut() = Body::from(form(
-            &[
-                ("name", "hero"),
-                ("api_version", "override"),
-                ("azure_ad_token", "caller"),
-            ],
-            true,
-        ));
+        *call.body_mut() = token_form();
     }
     let (_, body) = send(app, call, StatusCode::OK).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
