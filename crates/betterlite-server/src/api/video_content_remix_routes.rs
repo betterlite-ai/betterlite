@@ -37,6 +37,7 @@ const CONTENT: &str = "/videos/{video_id}/content";
 const V1_CONTENT: &str = "/v1/videos/{video_id}/content";
 const REMIX: &str = "/videos/{video_id}/remix";
 const V1_REMIX: &str = "/v1/videos/{video_id}/remix";
+const WRONG_METHOD: &str = "Method Not Allowed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Endpoint {
@@ -58,8 +59,10 @@ pub(crate) struct Routes {
 
 pub(crate) fn mount(routes: Routes) -> Router {
     // Keep the gateway's default 405 fallback from advertising axum's implicit HEAD.
-    let content = get(handle).fallback(|| async { method_error("GET") });
-    let remix = post(handle).fallback(|| async { method_error("POST") });
+    let content =
+        get(handle).fallback(|| async { ([(ALLOW, "GET")], detail_response(405, WRONG_METHOD)) });
+    let remix =
+        post(handle).fallback(|| async { ([(ALLOW, "POST")], detail_response(405, WRONG_METHOD)) });
     Router::new()
         .route(CONTENT, content.clone())
         .route(V1_CONTENT, content)
@@ -82,11 +85,6 @@ fn hint(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
         .or_else(|| provider_from_query(query).filter(|name| !name.is_empty()))
 }
 
-fn method_error(allowed: &str) -> Response {
-    let response = detail_response(405, "Method Not Allowed");
-    ([(ALLOW, allowed)], response).into_response()
-}
-
 // Authentication parses the body before the endpoint considers any provider hint.
 pub(crate) async fn admit(route: Endpoint, request: Request, next: Next) -> Response {
     let method = match route {
@@ -94,7 +92,11 @@ pub(crate) async fn admit(route: Endpoint, request: Request, next: Next) -> Resp
         Endpoint::Remix => Method::POST,
     };
     if request.method() != method {
-        return method_error(method.as_str());
+        return (
+            [(ALLOW, method.as_str())],
+            detail_response(405, WRONG_METHOD),
+        )
+            .into_response();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
         return next.run(request).await;

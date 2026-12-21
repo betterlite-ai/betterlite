@@ -578,8 +578,9 @@ async fn remix_response_model(
     let body = format!(r#"{{"model":"cinema","prompt":"new"{metadata}}}"#);
     let mut input = request(Method::POST, REMIX, &body);
     input.extensions_mut().insert(Markers {
+        normalized: false,
+        resolved: false,
         client_model: alias.map(str::to_owned),
-        ..Markers::default()
     });
     let (_, bytes) = send(app, input, StatusCode::OK).await;
     let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
