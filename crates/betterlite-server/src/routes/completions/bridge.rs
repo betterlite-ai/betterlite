@@ -72,14 +72,12 @@ fn mark_text_stream_absent(
     runtimes: Runtimes<'_>,
 ) {
     if call.request.stream.is_none()
-        && matches!(
-            Provider::from_deployment(&call.deployment, runtimes.azure),
-            Ok(
-                Provider::Regional(Regional::Gigachat | Regional::Minimax | Regional::NlpCloud)
-                    | Provider::SelfHosted(_)
-                    | Provider::HostedPlatform(_)
-            )
-        )
+        && let Ok(
+            Provider::Regional(Regional::Gigachat | Regional::Minimax | Regional::NlpCloud)
+            | Provider::SelfHosted(_)
+            | Provider::HostedPlatform(_)
+            | Provider::OpenAi(_),
+        ) = Provider::from_deployment(&call.deployment, runtimes.azure)
     {
         chat.passthrough.insert(
             String::from(TEXT_COMPLETION_STREAM_ABSENT),

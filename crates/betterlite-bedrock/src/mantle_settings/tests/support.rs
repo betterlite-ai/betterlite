@@ -91,6 +91,7 @@ pub(super) fn credential_cache() -> Arc<CredentialCache> {
         CredentialCache::new(DualLocalCache {
             memory: Arc::new(Mutex::new(memory)),
             default_in_memory_ttl: None,
+            scope: None,
             diagnostics,
         })
         .expect("the credential cache takes capacity 1000"),

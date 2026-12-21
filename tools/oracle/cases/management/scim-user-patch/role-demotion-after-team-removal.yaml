@@ -1,0 +1,36 @@
+name: scim-user-patch-role-demotion-after-team-removal
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-team-master}
+  litellm_settings: {scim_admin_group: Admins}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: subject, user_email: subject@example.org}]
+    teams: [{team_id: team-A, team_alias: Admins}]
+    memberships: [{team_id: team-A, user_id: subject}]
+    scim:
+      users: [{user_id: subject, user_role: proxy_admin, teams: [team-A], created_at: '2024-01-02T00:00:00'}]
+      teams: [{team_id: team-A, members_with_roles: [{user_id: subject, role: user}]}]
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Users/subject
+      headers: {authorization: Bearer oracle-team-master, content-type: application/scim+json}
+      body: {Operations: [{op: remove, path: 'groups[value eq "team-A"]'}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /meta/lastModified, why: each gateway timestamps its own update}]
+  - request:
+      method: GET
+      path: /user/list?user_ids=subject
+      headers: {authorization: Bearer oracle-team-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /users/0/updated_at, why: each gateway timestamps its own update}]

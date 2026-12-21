@@ -139,7 +139,7 @@ dod:
 - text: The router, utility route, proxy router source and deployment sync tests keep passing.
   proof: [regressions]
 checks:
-  mutants_tests: 'test(/^proxy_router::/) | test(/^utility_routes::/) | test(/^deployment_sync::/)'
+  mutants_tests: 'test(/^proxy_router::/) | test(/^utility_routes::/) | test(/^deployment_sync::/) | (test(/^utility_routes::/) | test(/^proxy_router::/) | test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/) | test(/^routes::model_management::/)) | (test(/^deployment_sync::/) | test(/^lifespan::router_boot::/))'
   optional: [mutants]
   commands:
   - id: registered-tests

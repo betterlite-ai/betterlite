@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::mcp_user_env_vars::error::UserEnvVarsError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
 use betterlite_models::decisions::Json as JsonValue;
@@ -101,11 +102,6 @@ where
     Sources(#[source] SourcesFailure),
     #[error("the management default auth could not be built")]
     DefaultAuth(#[source] AuthError),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: BTreeMap<String, JsonValue>,
 }
 
 #[derive(Serialize)]

@@ -83,7 +83,7 @@ pub(crate) mod organization_members;
 mod organization_patch_v2;
 mod organization_read;
 mod organization_update;
-mod prompt_tools;
+pub(crate) mod prompt_tools;
 mod prompts;
 mod realtime;
 mod realtime_secret;
@@ -147,7 +147,7 @@ use axum::error_handling::HandleErrorLayer;
 use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceBuilder;
@@ -174,6 +174,7 @@ macro_rules! stub_router {
             .merge(model_management::routes($state))
             .merge(model_write::routes($state))
             .merge(organization_create::routes($state))
+            .merge(prompt_tools::routes($state))
             .merge(organization_update::routes($state))
             .merge(rerank::routes($state))
             .merge(responses_ws_auth::routes($state))
@@ -304,7 +305,7 @@ fn base_application() -> Router {
     with_request_timeout(Router::new().fallback(|| async {
         (
             StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
+            Json(DetailBody {
                 detail: "Not Found",
             }),
         )
@@ -324,11 +325,6 @@ pub(crate) fn with_request_timeout(router: Router) -> Router {
             }))
             .layer(TimeoutLayer::new(Duration::from_secs(30))),
     )
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Router {

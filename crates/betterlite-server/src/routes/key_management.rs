@@ -6,9 +6,10 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
-use tokio::sync::RwLock;
+use tokio::sync::{OnceCell, RwLock};
 
 use crate::app::spend::cli_writer_store;
+use crate::routes::key_update::hooks::{LoadedHooks, load_hooks};
 use crate::state::ServerState;
 
 mod cache;
@@ -16,6 +17,7 @@ mod effects;
 mod errors;
 mod generation;
 mod handlers;
+mod tests;
 
 const GENERATE_PATH: &str = "/key/generate";
 const SERVICE_ACCOUNT_GENERATE_PATH: &str = "/key/service-account/generate";
@@ -26,6 +28,25 @@ pub(super) struct KeyManagementState {
     pub(super) database: Option<Arc<PostgresStore>>,
     pub(super) cipher: StoredCipher<OsNonces, TracingDiagnostics>,
     pub(super) registry: SharedRegistry,
+    hooks: OnceCell<Arc<LoadedHooks>>,
+}
+
+impl KeyManagementState {
+    pub(super) async fn loaded_hooks(&self) -> Arc<LoadedHooks> {
+        Arc::clone(
+            self.hooks
+                .get_or_init(|| async {
+                    Arc::new(
+                        load_hooks(
+                            self.server.as_ref(),
+                            self.server.shared.python_hooks.as_ref(),
+                        )
+                        .await,
+                    )
+                })
+                .await,
+        )
+    }
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -47,6 +68,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             Vec::new(),
             Vec::new(),
         ))),
+        hooks: OnceCell::new(),
     });
     Router::new()
         .route(GENERATE_PATH, post(handlers::generate))

@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -17,11 +18,6 @@ pub(super) enum UsageAiChatError {
     Body(#[from] BodyError),
     #[error(transparent)]
     Caller(#[from] ManagementGuardError),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailError,
 }
 
 #[derive(Serialize)]

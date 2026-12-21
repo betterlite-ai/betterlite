@@ -36,13 +36,15 @@ use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets}
 use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
+// a clone shares every Arc, so the pipeline can own the held class the callback list holds
+#[derive(Clone)]
 pub struct LiveCallback {
-    pub(super) live: Arc<LiveGuardrail>,
-    pub(super) base: Arc<GuardrailBase>,
-    pub(super) token: PreCallToken,
-    pub(super) scoping: CallbackScoping,
-    pub(super) stream_parts: Arc<StreamParts>,
-    pub(super) clock: Arc<dyn InvocationClock>,
+    pub live: Arc<LiveGuardrail>,
+    pub base: Arc<GuardrailBase>,
+    pub token: PreCallToken,
+    pub scoping: CallbackScoping,
+    pub stream_parts: Arc<StreamParts>,
+    pub clock: Arc<dyn InvocationClock>,
 }
 
 impl LiveCallback {
@@ -121,6 +123,12 @@ impl GuardrailCallback for LiveCallback {
     }
     fn mask_response_content(&self) -> bool {
         self.base.settings.mask_response_content
+    }
+    fn base(&self) -> Option<Arc<GuardrailBase>> {
+        Some(Arc::clone(&self.base))
+    }
+    fn as_live(&self) -> Option<&Self> {
+        Some(self)
     }
 }
 

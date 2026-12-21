@@ -43,7 +43,7 @@ impl ChatBridge<()> for Provider {
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: Arc::clone(&self.server.shared.tool_calls),
+            cache: Arc::clone(&self.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,

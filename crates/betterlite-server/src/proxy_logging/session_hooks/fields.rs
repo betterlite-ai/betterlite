@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
@@ -7,6 +8,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::{SourceIdentity, source_identity};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::{
+    ToolCallCaller, ToolCallIdentity, ToolCallStore,
+};
 use betterlite_guardrails::guardrail_base::session::session_id_from_request;
 use betterlite_logging::spend_metadata::redaction::is_non_secret_key_value;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -19,7 +24,7 @@ const CLAIM_DELIMITERS: &AsciiSet = &CONTROLS.add(b':').add(b'|').add(b'%');
 
 // typed accessors skip opaque spans and naive reset timestamps that serializing the whole auth rejects
 #[derive(Debug, Default)]
-pub(super) struct SessionPrincipal<'auth> {
+pub(crate) struct SessionPrincipal<'auth> {
     pub(super) tenant: Option<Cow<'auth, str>>,
     pub(super) user_id: Option<Cow<'auth, str>>,
     pub(super) team_id: Option<Cow<'auth, str>>,
@@ -67,6 +72,35 @@ impl<'principal> From<&'principal SessionPrincipal<'_>> for PrincipalIdentity<'p
             org_id: principal.org_id.as_deref(),
         }
     }
+}
+
+impl<'caller> From<&'caller SessionPrincipal<'_>> for ToolCallIdentity<'caller> {
+    fn from(principal: &'caller SessionPrincipal<'_>) -> Self {
+        Self {
+            tenant: principal.tenant.as_deref(),
+            user_id: principal.user_id.as_deref(),
+            team_id: principal.team_id.as_deref(),
+        }
+    }
+}
+
+pub(crate) fn caller_tool_calls(
+    store: &ToolCallStore,
+    master_key: bool,
+    auth: Option<&UserAPIKeyAuth>,
+) -> Arc<DualLocalCache> {
+    let principal = auth.map(SessionPrincipal::from).unwrap_or_default();
+    let identity = ToolCallIdentity::from(&principal);
+    let identified = [identity.tenant, identity.user_id, identity.team_id]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_empty());
+    let caller = if identified || master_key {
+        ToolCallCaller::Authenticated(identity)
+    } else {
+        ToolCallCaller::Unauthenticated
+    };
+    store.for_caller(&caller)
 }
 
 // Only authenticated virtual keys can vouch for a digest. A presented credential can itself be 64 hex digits.

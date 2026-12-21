@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::resource_repository::config::ConfigError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_roi::settings::ROISettingsUpdate;
@@ -78,11 +79,6 @@ pub struct Issue {
 enum LocPart {
     Field(String),
     Index(usize),
-}
-
-#[derive(Debug, Serialize)]
-struct DetailBody {
-    detail: Detail,
 }
 
 // otel_unhandled_exception_handler's body for an uncaught exception: no param or code fields
