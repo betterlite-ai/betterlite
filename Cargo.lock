@@ -5932,6 +5932,7 @@ dependencies = [
  "betterlite-error",
  "betterlite-http",
  "betterlite-http-fixture",
+ "betterlite-interactions",
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
