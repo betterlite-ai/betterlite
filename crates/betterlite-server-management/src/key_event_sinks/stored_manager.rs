@@ -67,6 +67,47 @@ pub struct StoredKeyManager {
     pub writer: Arc<dyn StoredKeyWriter>,
 }
 
+fn to_map<'borrowed>(
+    options: SecretOptions<'borrowed, StoredKeyParams>,
+) -> SecretOptions<'borrowed, StoredKeyMap> {
+    SecretOptions {
+        optional_params: options.optional_params.map(|params| &params.0),
+        timeout: options.timeout,
+    }
+}
+
+fn stored_write<'borrowed>(
+    write: SecretWrite<'borrowed, StoredKeyParams>,
+) -> SecretWrite<'borrowed, StoredKeyMap> {
+    SecretWrite {
+        secret_name: write.secret_name,
+        secret_value: write.secret_value,
+        description: write.description,
+        options: to_map(write.options),
+        tags: write.tags,
+    }
+}
+
+fn stored_delete<'borrowed>(
+    options: DeleteOptions<'borrowed, StoredKeyParams>,
+) -> DeleteOptions<'borrowed, StoredKeyMap> {
+    DeleteOptions {
+        recovery_window_in_days: options.recovery_window_in_days,
+        operation: to_map(options.operation),
+    }
+}
+
+fn stored_rotate<'borrowed>(
+    rotation: SecretRotation<'borrowed, StoredKeyParams>,
+) -> SecretRotation<'borrowed, StoredKeyMap> {
+    SecretRotation {
+        current_secret_name: rotation.current_secret_name,
+        new_secret_name: rotation.new_secret_name,
+        new_secret_value: rotation.new_secret_value,
+        options: to_map(rotation.options),
+    }
+}
+
 impl BaseSecretManager for StoredKeyManager {
     type Params = StoredKeyParams;
     type Response = StoredKeyMap;
@@ -77,17 +118,7 @@ impl BaseSecretManager for StoredKeyManager {
         secret_name: &'borrowed str,
         options: SecretOptions<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
-        Box::pin(async move {
-            self.writer
-                .async_read_secret(
-                    secret_name,
-                    SecretOptions {
-                        optional_params: options.optional_params.map(|params| &params.0),
-                        timeout: options.timeout,
-                    },
-                )
-                .await
-        })
+        self.writer.async_read_secret(secret_name, to_map(options))
     }
 
     fn sync_read_secret(
@@ -102,20 +133,7 @@ impl BaseSecretManager for StoredKeyManager {
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(async move {
-            self.writer
-                .async_write_secret(SecretWrite {
-                    secret_name: write.secret_name,
-                    secret_value: write.secret_value,
-                    description: write.description,
-                    options: SecretOptions {
-                        optional_params: write.options.optional_params.map(|params| &params.0),
-                        timeout: write.options.timeout,
-                    },
-                    tags: write.tags,
-                })
-                .await
-        })
+        self.writer.async_write_secret(stored_write(write))
     }
 
     fn async_delete_secret<'borrowed>(
@@ -123,41 +141,14 @@ impl BaseSecretManager for StoredKeyManager {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(async move {
-            self.writer
-                .async_delete_secret(
-                    secret_name,
-                    DeleteOptions {
-                        recovery_window_in_days: options.recovery_window_in_days,
-                        operation: SecretOptions {
-                            optional_params: options
-                                .operation
-                                .optional_params
-                                .map(|params| &params.0),
-                            timeout: options.operation.timeout,
-                        },
-                    },
-                )
-                .await
-        })
+        let stored = stored_delete(options);
+        self.writer.async_delete_secret(secret_name, stored)
     }
 
     fn async_rotate_secret<'borrowed>(
         &'borrowed self,
         rotation: SecretRotation<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>> {
-        Box::pin(async move {
-            self.writer
-                .async_rotate_secret(SecretRotation {
-                    current_secret_name: rotation.current_secret_name,
-                    new_secret_name: rotation.new_secret_name,
-                    new_secret_value: rotation.new_secret_value,
-                    options: SecretOptions {
-                        optional_params: rotation.options.optional_params.map(|params| &params.0),
-                        timeout: rotation.options.timeout,
-                    },
-                })
-                .await
-        })
+        self.writer.async_rotate_secret(stored_rotate(rotation))
     }
 }

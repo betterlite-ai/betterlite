@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_secret_managers::aws::client_init::AwsKeyManagementSettings;
 use betterlite_secret_managers::secret_contracts::options::{
-    DeleteOptions, SecretOptions, SecretWrite,
+    DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
 };
 use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyMap;
 use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyWriter as _;
@@ -48,14 +48,13 @@ impl RecordingExchange {
             .map(|(_, value)| value.expose().to_owned());
         let body = request
             .body
-            .as_ref()
             .map(|value| value.expose_secret().to_owned())
             .unwrap_or_default();
         self.sent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Sent {
-                url: request.url.clone(),
+                url: request.url,
                 target,
                 body,
             });
@@ -114,103 +113,154 @@ fn region_params() -> StoredKeyMap {
     serde_json::from_str(r#"{"aws_region_name":"eu-west-1"}"#).unwrap()
 }
 
-async fn write_alias(writer: &AwsStoredKeyWriter, params: &StoredKeyMap) -> StoredKeyMap {
+#[tokio::test]
+async fn stored_keys_writer_sends_create_with_team_params() {
+    let exchange = RecordingExchange::new(vec![Ok(reply(
+        200,
+        r#"{"ARN":"arn:one","Name":"litellm/alias","VersionId":"v1"}"#,
+    ))]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
     let value = SecretString::from("sk-stored");
-    writer
+    let written = writer
         .async_write_secret(SecretWrite {
             secret_name: "litellm/alias",
             secret_value: &value,
             description: Some("desc"),
             options: SecretOptions {
-                optional_params: Some(params),
+                optional_params: Some(&params),
                 timeout: None,
             },
             tags: None,
         })
         .await
-        .unwrap()
+        .unwrap();
+    assert_eq!(
+        written.get("Name").and_then(|value| value.as_str()),
+        Some("litellm/alias")
+    );
+    let sent = exchange.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].target.as_deref(),
+        Some("secretsmanager.CreateSecret")
+    );
+    assert_eq!(
+        sent[0].url,
+        "https://secretsmanager.eu-west-1.amazonaws.com"
+    );
+    assert!(sent[0].body.contains("\"Name\":\"litellm/alias\""));
+    assert!(sent[0].body.contains("\"SecretString\":\"sk-stored\""));
+    assert!(sent[0].body.contains("\"Description\":\"desc\""));
 }
 
-async fn read_alias(writer: &AwsStoredKeyWriter, params: &StoredKeyMap) -> SecretString {
-    writer
+#[tokio::test]
+async fn stored_keys_writer_sends_read_with_team_params() {
+    let exchange = RecordingExchange::new(vec![Ok(reply(200, r#"{"SecretString":"sk-stored"}"#))]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
+    let read = writer
         .async_read_secret(
             "litellm/alias",
             SecretOptions {
-                optional_params: Some(params),
+                optional_params: Some(&params),
                 timeout: None,
             },
         )
         .await
         .unwrap()
-        .unwrap()
+        .unwrap();
+    assert_eq!(read.expose_secret(), "sk-stored");
+    let sent = exchange.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].target.as_deref(),
+        Some("secretsmanager.GetSecretValue")
+    );
+    assert_eq!(
+        sent[0].url,
+        "https://secretsmanager.eu-west-1.amazonaws.com"
+    );
+    assert_eq!(sent[0].body, r#"{"SecretId":"litellm/alias"}"#);
 }
 
-async fn delete_alias(writer: &AwsStoredKeyWriter, params: &StoredKeyMap) -> StoredKeyMap {
-    writer
+#[tokio::test]
+async fn stored_keys_writer_sends_delete_with_team_params() {
+    let exchange = RecordingExchange::new(vec![Ok(reply(
+        200,
+        r#"{"ARN":"arn:one","DeletionDate":1}"#,
+    ))]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
+    let outcome = writer
         .async_delete_secret(
             "litellm/alias",
             DeleteOptions {
                 recovery_window_in_days: 7,
                 operation: SecretOptions {
-                    optional_params: Some(params),
+                    optional_params: Some(&params),
                     timeout: None,
                 },
             },
         )
         .await
-        .unwrap()
-}
-
-fn assert_sent_requests(exchange: &RecordingExchange) {
-    let sent = exchange.sent();
-    let targets: Vec<&str> = sent
-        .iter()
-        .map(|entry| entry.target.as_deref().unwrap_or(""))
-        .collect();
-    assert_eq!(
-        targets,
-        [
-            "secretsmanager.CreateSecret",
-            "secretsmanager.GetSecretValue",
-            "secretsmanager.DeleteSecret",
-        ]
-    );
-    assert!(
-        sent.iter()
-            .all(|entry| entry.url == "https://secretsmanager.eu-west-1.amazonaws.com")
-    );
-    assert!(sent[0].body.contains("\"Name\":\"litellm/alias\""));
-    assert!(sent[0].body.contains("\"SecretString\":\"sk-stored\""));
-    assert!(sent[0].body.contains("\"Description\":\"desc\""));
-    assert_eq!(sent[1].body, r#"{"SecretId":"litellm/alias"}"#);
-    assert!(sent[2].body.contains("\"RecoveryWindowInDays\":7"));
-}
-
-#[tokio::test]
-async fn stored_keys_writer_sends_create_read_and_delete_with_team_params() {
-    let exchange = RecordingExchange::new(vec![
-        Ok(reply(
-            200,
-            r#"{"ARN":"arn:one","Name":"litellm/alias","VersionId":"v1"}"#,
-        )),
-        Ok(reply(200, r#"{"SecretString":"sk-stored"}"#)),
-        Ok(reply(200, r#"{"ARN":"arn:one","DeletionDate":1}"#)),
-    ]);
-    let writer = writer_with(Arc::clone(&exchange));
-    let params = region_params();
-    let written = write_alias(&writer, &params).await;
-    assert_eq!(
-        written.get("Name").and_then(|value| value.as_str()),
-        Some("litellm/alias")
-    );
-    let read = read_alias(&writer, &params).await;
-    assert_eq!(read.expose_secret(), "sk-stored");
-    let outcome = delete_alias(&writer, &params).await;
+        .unwrap();
     assert_eq!(
         outcome.get("ARN").and_then(|value| value.as_str()),
         Some("arn:one")
     );
-    assert_sent_requests(&exchange);
+    let sent = exchange.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].target.as_deref(),
+        Some("secretsmanager.DeleteSecret")
+    );
+    assert_eq!(
+        sent[0].url,
+        "https://secretsmanager.eu-west-1.amazonaws.com"
+    );
+    assert!(sent[0].body.contains("\"RecoveryWindowInDays\":7"));
+}
+
+#[tokio::test]
+async fn stored_keys_writer_rotates_to_new_name_with_team_params() {
+    let exchange = RecordingExchange::new(vec![
+        Ok(reply(200, r#"{"SecretString":"old-value"}"#)),
+        Ok(reply(200, r#"{"ARN":"arn:new"}"#)),
+        Ok(reply(200, r#"{"SecretString":"new-value"}"#)),
+        Ok(reply(200, r#"{"ARN":"arn:old","DeletionDate":1}"#)),
+    ]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
+    let value = SecretString::from("new-value");
+    let outcome = writer
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions {
+                optional_params: Some(&params),
+                timeout: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.get("ARN").and_then(|value| value.as_str()),
+        Some("arn:new")
+    );
+    let sent = exchange.sent();
+    assert_eq!(sent.len(), 4);
+    assert!(
+        sent.iter()
+            .all(|entry| entry.url == "https://secretsmanager.eu-west-1.amazonaws.com")
+    );
+    assert_eq!(
+        sent[1].target.as_deref(),
+        Some("secretsmanager.CreateSecret")
+    );
+    assert!(sent[1].body.contains("\"Name\":\"litellm/new\""));
+    assert!(sent[1].body.contains("\"SecretString\":\"new-value\""));
 }
 
 #[tokio::test]

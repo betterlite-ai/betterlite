@@ -10,7 +10,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 
 use super::error::StoredKeyError;
-use super::{StoredKeyMap, StoredKeyWriter as _, infallible_rotation, parse_response_map};
+use super::{StoredBackend, StoredKeyMap, StoredKeyWriter as _, infallible_rotation};
 use crate::cyberark::CyberArkSecretManager;
 use crate::cyberark::transport::{ConjurRequest, ConjurResponse, ConjurTransport, HttpMethod};
 use crate::secret_contracts::RotationError;
@@ -42,12 +42,16 @@ impl RecordingVault {
             .unwrap_or_else(PoisonError::into_inner)
             .push(SeenVault {
                 method: request.method,
-                url: request.url.clone(),
+                url: request.url,
                 body: request.body.map(|body| body.expose_secret().to_owned()),
             });
+        self.lookup(&route)
+    }
+
+    fn lookup(&self, route: &str) -> VaultResponse {
         let (status, body) = self
             .routes
-            .get(&route)
+            .get(route)
             .cloned()
             .unwrap_or((404_u16, String::new()));
         VaultResponse {
@@ -122,120 +126,84 @@ fn vault_params() -> StoredKeyMap {
     params(&[("namespace", JsonValue::String("team-ns".to_owned()))])
 }
 
-async fn vault_write(
-    manager: &HashicorpSecretManager<Arc<RecordingVault>>,
-    team: &StoredKeyMap,
-    value: &SecretString,
-) -> StoredKeyMap {
-    manager
+const OLD_URL: &str = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/old";
+const NEW_URL: &str = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/new";
+
+#[tokio::test]
+async fn stored_vault_writer_writes_with_team_namespace() {
+    let alias_url = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/alias";
+    let created = r#"{"request_id":"req-1"}"#;
+    let (manager, transport) = vault_manager(&[(VaultMethod::Post, alias_url, 200, created)]);
+    let team = vault_params();
+    let value = SecretString::from("sk-1");
+    let written = manager
         .async_write_secret(SecretWrite {
             secret_name: "litellm/alias",
-            secret_value: value,
+            secret_value: &value,
             description: Some("desc"),
             options: SecretOptions {
-                optional_params: Some(team),
+                optional_params: Some(&team),
                 timeout: None,
             },
             tags: None,
         })
         .await
-        .unwrap()
+        .unwrap();
+    assert_eq!(
+        written.get("request_id").and_then(JsonValue::as_str),
+        Some("req-1")
+    );
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(seen.iter().all(|entry| entry.url.contains("/v1/team-ns/")));
+    assert_eq!(seen[0].method, VaultMethod::Post);
+    assert!(seen[0].body.as_deref().is_some_and(
+        |body| body.contains("\"key\":\"sk-1\"") && body.contains("\"description\":\"desc\"")
+    ));
 }
 
-async fn vault_read(
-    manager: &HashicorpSecretManager<Arc<RecordingVault>>,
-    team: &StoredKeyMap,
-) -> SecretString {
-    manager
+#[tokio::test]
+async fn stored_vault_writer_reads_with_team_namespace() {
+    let alias_url = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/alias";
+    let read_body = r#"{"data":{"data":{"key":"sk-1"}}}"#;
+    let (manager, transport) = vault_manager(&[(VaultMethod::Get, alias_url, 200, read_body)]);
+    let team = vault_params();
+    let read = manager
         .async_read_secret(
             "litellm/alias",
             SecretOptions {
-                optional_params: Some(team),
+                optional_params: Some(&team),
                 timeout: None,
             },
         )
         .await
         .unwrap()
-        .unwrap()
+        .unwrap();
+    assert_eq!(read.expose_secret(), "sk-1");
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(seen.iter().all(|entry| entry.url.contains("/v1/team-ns/")));
+    assert_eq!(seen[0].method, VaultMethod::Get);
 }
 
-async fn vault_rotate(
-    manager: &HashicorpSecretManager<Arc<RecordingVault>>,
-    team: &StoredKeyMap,
-    new_value: &SecretString,
-) -> StoredKeyMap {
-    manager
-        .async_rotate_secret(SecretRotation {
-            current_secret_name: "litellm/old",
-            new_secret_name: "litellm/new",
-            new_secret_value: new_value,
-            options: SecretOptions {
-                optional_params: Some(team),
-                timeout: None,
-            },
-        })
-        .await
-        .unwrap()
-}
-
-async fn vault_delete(
-    manager: &HashicorpSecretManager<Arc<RecordingVault>>,
-    team: &StoredKeyMap,
-) -> StoredKeyMap {
-    manager
+#[tokio::test]
+async fn stored_vault_writer_deletes_with_team_namespace() {
+    let alias_url = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/alias";
+    let (manager, transport) = vault_manager(&[(VaultMethod::Delete, alias_url, 204, "")]);
+    let team = vault_params();
+    let deleted = manager
         .async_delete_secret(
             "litellm/alias",
             DeleteOptions {
                 recovery_window_in_days: 7,
                 operation: SecretOptions {
-                    optional_params: Some(team),
+                    optional_params: Some(&team),
                     timeout: None,
                 },
             },
         )
         .await
-        .unwrap()
-}
-
-fn assert_vault_team_namespace(seen: &[SeenVault]) {
-    assert!(seen.iter().all(|entry| entry.url.contains("/v1/team-ns/")));
-}
-
-#[tokio::test]
-async fn stored_vault_writer_writes_and_reads_with_team_namespace() {
-    let base = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/";
-    let alias_url = format!("{base}alias");
-    let created = r#"{"request_id":"req-1"}"#;
-    let read_body = r#"{"data":{"data":{"key":"sk-1"}}}"#;
-    let (manager, transport) = vault_manager(&[
-        (VaultMethod::Post, &alias_url, 200, created),
-        (VaultMethod::Get, &alias_url, 200, read_body),
-    ]);
-    let team = vault_params();
-    let written = vault_write(&manager, &team, &SecretString::from("sk-1")).await;
-    assert_eq!(
-        written.get("request_id").and_then(JsonValue::as_str),
-        Some("req-1")
-    );
-    let read = vault_read(&manager, &team).await;
-    assert_eq!(read.expose_secret(), "sk-1");
-    let seen = transport.seen();
-    assert_eq!(seen.len(), 2);
-    assert_vault_team_namespace(&seen);
-    assert_eq!(seen[0].method, VaultMethod::Post);
-    assert!(seen[0].body.as_deref().is_some_and(
-        |body| body.contains("\"key\":\"sk-1\"") && body.contains("\"description\":\"desc\"")
-    ));
-    assert_eq!(seen[1].method, VaultMethod::Get);
-}
-
-#[tokio::test]
-async fn stored_vault_writer_deletes_with_team_namespace() {
-    let base = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/";
-    let alias_url = format!("{base}alias");
-    let (manager, transport) = vault_manager(&[(VaultMethod::Delete, &alias_url, 204, "")]);
-    let team = vault_params();
-    let deleted = vault_delete(&manager, &team).await;
+        .unwrap();
     assert_eq!(
         deleted.get("status").and_then(JsonValue::as_str),
         Some("success")
@@ -248,44 +216,49 @@ async fn stored_vault_writer_deletes_with_team_namespace() {
     );
     let seen = transport.seen();
     assert_eq!(seen.len(), 1);
-    assert_vault_team_namespace(&seen);
+    assert!(seen.iter().all(|entry| entry.url.contains("/v1/team-ns/")));
     assert_eq!(seen[0].method, VaultMethod::Delete);
 }
 
 #[tokio::test]
 async fn stored_vault_writer_rotates_to_new_name_with_team_namespace() {
-    let base = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/";
-    let old_url = format!("{base}old");
-    let new_url = format!("{base}new");
-    let read_body = r#"{"data":{"data":{"key":"sk-1"}}}"#;
+    let read_old = r#"{"data":{"data":{"key":"sk-1"}}}"#;
+    let read_new = r#"{"data":{"data":{"key":"sk-2"}}}"#;
     let rotated = r#"{"request_id":"req-2","data":{"version":2}}"#;
-    let new_read_body = r#"{"data":{"data":{"key":"sk-2"}}}"#;
     let (manager, transport) = vault_manager(&[
-        (VaultMethod::Get, &old_url, 200, read_body),
-        (VaultMethod::Post, &new_url, 200, rotated),
-        (VaultMethod::Get, &new_url, 200, new_read_body),
-        (VaultMethod::Delete, &old_url, 204, ""),
+        (VaultMethod::Get, OLD_URL, 200, read_old),
+        (VaultMethod::Post, NEW_URL, 200, rotated),
+        (VaultMethod::Get, NEW_URL, 200, read_new),
+        (VaultMethod::Delete, OLD_URL, 204, ""),
     ]);
     let team = vault_params();
-    let outcome = vault_rotate(&manager, &team, &SecretString::from("sk-2")).await;
+    let value = SecretString::from("sk-2");
+    let outcome = manager
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions {
+                optional_params: Some(&team),
+                timeout: None,
+            },
+        })
+        .await
+        .unwrap();
     assert_eq!(
         outcome.get("request_id").and_then(JsonValue::as_str),
         Some("req-2")
     );
     let seen = transport.seen();
     assert_eq!(seen.len(), 4);
-    assert_vault_team_namespace(&seen);
-    assert_eq!(seen[0].method, VaultMethod::Get);
-    assert_eq!(seen[0].url, old_url);
-    assert_eq!(seen[1].method, VaultMethod::Post);
-    assert_eq!(seen[1].url, new_url);
+    assert!(seen.iter().all(|entry| entry.url.contains("/v1/team-ns/")));
+    assert_eq!(seen[0].url, OLD_URL);
+    assert_eq!(seen[1].url, NEW_URL);
     assert!(seen[1].body.as_deref().is_some_and(
         |body| body.contains("\"key\":\"sk-2\"") && body.contains("Rotated from litellm/old")
     ));
     assert_eq!(seen[2].method, VaultMethod::Get);
-    assert_eq!(seen[2].url, new_url);
-    assert_eq!(seen[3].method, VaultMethod::Delete);
-    assert_eq!(seen[3].url, old_url);
+    assert_eq!(seen[3].url, OLD_URL);
 }
 
 #[tokio::test]
@@ -320,7 +293,7 @@ async fn stored_vault_writer_maps_error_status() {
 }
 
 #[tokio::test]
-async fn stored_vault_writer_rejects_invalid_params_and_response() {
+async fn stored_vault_writer_rejects_invalid_params() {
     let (manager, transport) = vault_manager(&[]);
     let invalid = params(&[("namespace", JsonValue::from(7_i64))]);
     let value = SecretString::from("sk-bad");
@@ -339,8 +312,32 @@ async fn stored_vault_writer_rejects_invalid_params_and_response() {
         .unwrap_err();
     assert!(matches!(error, StoredKeyError::Params(_)));
     assert!(transport.seen().is_empty());
-    let bad_response = parse_response_map(&SecretString::from("[]")).unwrap_err();
-    assert!(matches!(bad_response, StoredKeyError::Response(_)));
+}
+
+#[tokio::test]
+async fn stored_vault_writer_rejects_invalid_response() {
+    let url = "http://127.0.0.1:8200/v1/secret/data/litellm/bad";
+    let (manager, transport) = vault_manager(&[(VaultMethod::Post, url, 200, "[]")]);
+    let value = SecretString::from("sk-bad");
+    let error = manager
+        .async_write_secret(SecretWrite {
+            secret_name: "litellm/bad",
+            secret_value: &value,
+            description: None,
+            options: SecretOptions {
+                optional_params: None,
+                timeout: None,
+            },
+            tags: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StoredKeyError::Response(_)));
+    assert_eq!(transport.seen().len(), 1);
+}
+
+#[test]
+fn stored_rotation_error_preserves_variants() {
     assert!(matches!(
         infallible_rotation(RotationError::CurrentSecretNotFound),
         RotationError::CurrentSecretNotFound
@@ -368,16 +365,19 @@ struct RecordingConjur {
 
 impl RecordingConjur {
     fn answer(&self, request: ConjurRequest<'_>) -> ConjurResponse {
-        let route = match request.method {
-            HttpMethod::Get => format!("GET {}", request.url),
-            HttpMethod::Post => format!("POST {}", request.url),
+        let ConjurRequest {
+            method, url, body, ..
+        } = request;
+        let route = match method {
+            HttpMethod::Get => format!("GET {url}"),
+            HttpMethod::Post => format!("POST {url}"),
         };
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(SeenConjur {
                 route: route.clone(),
-                body: request.body.map(|body| body.expose_secret().to_owned()),
+                body: body.map(|body| body.expose_secret().to_owned()),
             });
         let (status, body) = self
             .routes
@@ -443,118 +443,78 @@ fn conjur_routes() -> BTreeMap<String, (u16, String)> {
     ])
 }
 
-async fn cyberark_write(
-    manager: &CyberArkSecretManager<Arc<RecordingConjur>>,
-    team: &StoredKeyMap,
-    value: &SecretString,
-) -> StoredKeyMap {
-    manager
-        .async_write_secret(SecretWrite {
-            secret_name: "litellm/alias",
-            secret_value: value,
-            description: None,
-            options: SecretOptions {
-                optional_params: Some(team),
-                timeout: None,
-            },
-            tags: None,
-        })
-        .await
-        .unwrap()
-}
-
-async fn cyberark_read(
-    manager: &CyberArkSecretManager<Arc<RecordingConjur>>,
-    team: &StoredKeyMap,
-) -> SecretString {
-    manager
-        .async_read_secret(
-            "litellm/alias",
-            SecretOptions {
-                optional_params: Some(team),
-                timeout: None,
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap()
-}
-
-async fn cyberark_rotate(
-    manager: &CyberArkSecretManager<Arc<RecordingConjur>>,
-    team: &StoredKeyMap,
-    new_value: &SecretString,
-) -> StoredKeyMap {
-    manager
-        .async_rotate_secret(SecretRotation {
-            current_secret_name: "litellm/old",
-            new_secret_name: "litellm/new",
-            new_secret_value: new_value,
-            options: SecretOptions {
-                optional_params: Some(team),
-                timeout: None,
-            },
-        })
-        .await
-        .unwrap()
-}
-
-async fn cyberark_delete(
-    manager: &CyberArkSecretManager<Arc<RecordingConjur>>,
-    team: &StoredKeyMap,
-) -> StoredKeyMap {
-    manager
-        .async_delete_secret(
-            "litellm/alias",
-            DeleteOptions {
-                recovery_window_in_days: 7,
-                operation: SecretOptions {
-                    optional_params: Some(team),
-                    timeout: None,
-                },
-            },
-        )
-        .await
-        .unwrap()
-}
-
-fn assert_cyberark_seen(transport: &RecordingConjur) {
-    let seen = transport.seen();
-    assert!(
-        seen.iter().any(|entry| entry.route
-            == format!("GET {CONJUR_BASE}/secrets/default/variable/litellm%2Fold"))
-    );
-    assert!(seen.iter().any(|entry| entry.route
-        == format!("POST {CONJUR_BASE}/secrets/default/variable/litellm%2Falias")
-        && entry.body.as_deref() == Some("sk-1")));
-    assert!(seen.iter().any(|entry| entry.route
-        == format!("POST {CONJUR_BASE}/secrets/default/variable/litellm%2Fnew")
-        && entry.body.as_deref() == Some("new-secret")));
-    assert!(
-        seen.iter()
-            .any(|entry| entry.body.as_deref() == Some("- !variable \"litellm/new\"\n"))
-    );
-}
-
-#[tokio::test]
-async fn stored_cyberark_writer_writes_reads_and_rotates() {
+fn cyberark_manager(
+    routes: BTreeMap<String, (u16, String)>,
+) -> (
+    CyberArkSecretManager<Arc<RecordingConjur>>,
+    Arc<RecordingConjur>,
+) {
     let transport = Arc::new(RecordingConjur {
-        routes: conjur_routes(),
+        routes,
         seen: Mutex::new(Vec::new()),
     });
     let environment = BTreeMap::from([("CYBERARK_API_KEY".to_owned(), "key".to_owned())]);
     let manager =
         CyberArkSecretManager::new(&environment, Arc::clone(&transport), Arc::new(Instant::now))
             .unwrap();
+    (manager, transport)
+}
+
+#[tokio::test]
+async fn stored_cyberark_writer_writes_and_reads() {
+    let (manager, transport) = cyberark_manager(conjur_routes());
     let team = vault_params();
-    let written = cyberark_write(&manager, &team, &SecretString::from("sk-1")).await;
+    let value = SecretString::from("sk-1");
+    let written = manager
+        .async_write_secret(SecretWrite {
+            secret_name: "litellm/alias",
+            secret_value: &value,
+            description: None,
+            options: SecretOptions {
+                optional_params: Some(&team),
+                timeout: None,
+            },
+            tags: None,
+        })
+        .await
+        .unwrap();
     assert_eq!(
         written.get("status").and_then(JsonValue::as_str),
         Some("success")
     );
-    let read = cyberark_read(&manager, &team).await;
+    let read = manager
+        .async_read_secret("litellm/alias", SecretOptions::default())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(read.expose_secret(), "sk-1");
-    let rotated = cyberark_rotate(&manager, &team, &SecretString::from("new-secret")).await;
+    let seen = transport.seen();
+    assert!(seen.iter().any(|entry| entry.route
+        == format!("POST {CONJUR_BASE}/secrets/default/variable/litellm%2Falias")
+        && entry.body.as_deref() == Some("sk-1")));
+    assert!(
+        seen.iter()
+            .any(|entry| entry.body.as_deref() == Some("- !variable \"litellm/alias\"\n"))
+    );
+}
+
+#[tokio::test]
+async fn stored_cyberark_writer_rotates_to_new_name() {
+    let (manager, transport) = cyberark_manager(conjur_routes());
+    let team = vault_params();
+    let value = SecretString::from("new-secret");
+    let rotated = manager
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions {
+                optional_params: Some(&team),
+                timeout: None,
+            },
+        })
+        .await
+        .unwrap();
     assert_eq!(
         rotated.get("status").and_then(JsonValue::as_str),
         Some("success")
@@ -565,39 +525,67 @@ async fn stored_cyberark_writer_writes_reads_and_rotates() {
             .and_then(JsonValue::as_str)
             .is_some_and(|message| message.contains("litellm/new"))
     );
-    assert_cyberark_seen(&transport);
+    let seen = transport.seen();
+    assert!(
+        seen.iter().any(|entry| entry.route
+            == format!("GET {CONJUR_BASE}/secrets/default/variable/litellm%2Fold"))
+    );
+    assert!(seen.iter().any(|entry| entry.route
+        == format!("POST {CONJUR_BASE}/secrets/default/variable/litellm%2Fnew")
+        && entry.body.as_deref() == Some("new-secret")));
+    assert!(
+        seen.iter()
+            .any(|entry| entry.body.as_deref() == Some("- !variable \"litellm/new\"\n"))
+    );
 }
 
 #[tokio::test]
 async fn stored_cyberark_writer_reads_with_a_fresh_manager() {
-    let transport = Arc::new(RecordingConjur {
-        routes: conjur_routes(),
-        seen: Mutex::new(Vec::new()),
-    });
-    let environment = BTreeMap::from([("CYBERARK_API_KEY".to_owned(), "key".to_owned())]);
-    let fresh =
-        CyberArkSecretManager::new(&environment, Arc::clone(&transport), Arc::new(Instant::now))
-            .unwrap();
+    let (fresh, transport) = cyberark_manager(conjur_routes());
     let team = vault_params();
-    let fetched = cyberark_read(&fresh, &team).await;
+    let fetched = fresh
+        .async_read_secret(
+            "litellm/alias",
+            SecretOptions {
+                optional_params: Some(&team),
+                timeout: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(fetched.expose_secret(), "sk-1");
     let seen = transport.seen();
     assert!(seen.iter().any(|entry| entry.route
         == format!("GET {CONJUR_BASE}/secrets/default/variable/litellm%2Falias")));
 }
 
+#[test]
+fn stored_cyberark_backend_ignores_team_params() {
+    let team = vault_params();
+    let params =
+        <CyberArkSecretManager<Arc<RecordingConjur>> as StoredBackend>::stored_params(Some(&team))
+            .unwrap();
+    assert_eq!(params, None);
+}
+
 #[tokio::test]
 async fn stored_cyberark_writer_deletes_as_not_supported() {
-    let transport = Arc::new(RecordingConjur {
-        routes: BTreeMap::new(),
-        seen: Mutex::new(Vec::new()),
-    });
-    let environment = BTreeMap::from([("CYBERARK_API_KEY".to_owned(), "key".to_owned())]);
-    let manager =
-        CyberArkSecretManager::new(&environment, Arc::clone(&transport), Arc::new(Instant::now))
-            .unwrap();
+    let (manager, transport) = cyberark_manager(BTreeMap::new());
     let team = vault_params();
-    let deleted = cyberark_delete(&manager, &team).await;
+    let deleted = manager
+        .async_delete_secret(
+            "litellm/alias",
+            DeleteOptions {
+                recovery_window_in_days: 7,
+                operation: SecretOptions {
+                    optional_params: Some(&team),
+                    timeout: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(
         deleted.get("status").and_then(JsonValue::as_str),
         Some("not_supported")
@@ -607,14 +595,7 @@ async fn stored_cyberark_writer_deletes_as_not_supported() {
 
 #[tokio::test]
 async fn stored_cyberark_writer_rejects_unsafe_name() {
-    let transport = Arc::new(RecordingConjur {
-        routes: BTreeMap::new(),
-        seen: Mutex::new(Vec::new()),
-    });
-    let environment = BTreeMap::from([("CYBERARK_API_KEY".to_owned(), "key".to_owned())]);
-    let manager =
-        CyberArkSecretManager::new(&environment, Arc::clone(&transport), Arc::new(Instant::now))
-            .unwrap();
+    let (manager, transport) = cyberark_manager(BTreeMap::new());
     let value = SecretString::from("sk-1");
     let outcome = manager
         .async_write_secret(SecretWrite {

@@ -38,6 +38,9 @@ const AZURE_URI_NOT_SET: &str =
 const AWS_KMS_STEP: &str = "initializing the AWS KMS client";
 const AWS_SECRET_MANAGER_STEP: &str = "initializing the AWS Secrets Manager client";
 
+type SelectedClient = (SecretManagerClient, Option<Arc<dyn StoredKeyWriter>>);
+type SelectedManager = Option<SelectedClient>;
+
 pub fn select_secret_manager(
     key_management_system: Option<&str>,
     key_management_settings: &Settings,
@@ -101,13 +104,15 @@ fn build_client(
     config_file: Option<ConfigFile<'_>>,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
-) -> Result<Option<(SecretManagerClient, Option<Arc<dyn StoredKeyWriter>>)>, ConfigBootError> {
+) -> Result<SelectedManager, ConfigBootError> {
     match system {
         KeyManagementSystem::HashicorpVault => {
-            reader_client(ReaderManager::Vault, env, litellm_ssl_verify)
+            reader_client(ReaderManager::Vault, env, litellm_ssl_verify).map(Some)
         }
         // CyberArk resolves its own CYBERARK_SSL_VERIFY, so it takes no litellm setting
-        KeyManagementSystem::Cyberark => reader_client(ReaderManager::Cyberark, env, None),
+        KeyManagementSystem::Cyberark => {
+            reader_client(ReaderManager::Cyberark, env, None).map(Some)
+        }
         KeyManagementSystem::AzureKeyVault => Ok(azure_client(env).map(|client| (client, None))),
         KeyManagementSystem::GoogleKms => validated_client(
             validate_google_kms(env),
@@ -143,7 +148,7 @@ fn reader_client(
     reader: ReaderManager,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
-) -> Result<Option<(SecretManagerClient, Option<Arc<dyn StoredKeyWriter>>)>, ConfigBootError> {
+) -> Result<SelectedClient, ConfigBootError> {
     let clock: Clock = Arc::new(TokioInstant::now);
     let exchange = Arc::new(ReqwestExchange::default());
     match reader {
@@ -159,7 +164,7 @@ fn reader_client(
             );
             let client: Arc<dyn SyncSecretReader> = Arc::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
-            Ok(Some((SecretManagerClient::Vault(client), Some(writer))))
+            Ok((SecretManagerClient::Vault(client), Some(writer)))
         }
         ReaderManager::Cyberark => {
             let transport = ConjurHttpTransport { exchange };
@@ -168,7 +173,7 @@ fn reader_client(
             )?);
             let client: Arc<dyn SyncSecretReader> = Arc::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
-            Ok(Some((SecretManagerClient::CyberArk(client), Some(writer))))
+            Ok((SecretManagerClient::CyberArk(client), Some(writer)))
         }
     }
 }
@@ -187,7 +192,7 @@ where
 fn validated_client<T, E>(
     validated: Result<T, E>,
     step: &'static str,
-) -> Result<Option<(SecretManagerClient, Option<Arc<dyn StoredKeyWriter>>)>, ConfigBootError>
+) -> Result<SelectedManager, ConfigBootError>
 where
     E: Error + Send + Sync + 'static,
 {

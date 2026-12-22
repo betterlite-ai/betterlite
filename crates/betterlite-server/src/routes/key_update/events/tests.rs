@@ -424,6 +424,10 @@ enum StoredCall {
     },
 }
 
+type ReadFuture<'borrowed> = SecretFuture<'borrowed, Option<SecretString>, StoredKeyError>;
+type MapFuture<'borrowed> = SecretFuture<'borrowed, StoredKeyMap, StoredKeyError>;
+type RotateFuture<'borrowed> = SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>>;
+
 struct RecordingStored {
     calls: Mutex<Vec<StoredCall>>,
 }
@@ -436,6 +440,53 @@ impl RecordingStored {
     fn calls(&self) -> Vec<StoredCall> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn finished_read(&self, call: StoredCall) -> ReadFuture<'_> {
+        self.record(call);
+        Box::pin(ready(Ok(Some(SecretString::from("sk-stored")))))
+    }
+
+    fn finished_map(&self, call: StoredCall) -> MapFuture<'_> {
+        self.record(call);
+        Box::pin(ready(Ok(StoredKeyMap::new())))
+    }
+
+    fn finished_rotation(&self, call: StoredCall) -> RotateFuture<'_> {
+        self.record(call);
+        Box::pin(ready(Ok(StoredKeyMap::new())))
+    }
+}
+
+fn read_call(secret_name: &str, options: SecretOptions<'_, StoredKeyMap>) -> StoredCall {
+    StoredCall::Read {
+        name: secret_name.to_owned(),
+        params: options.optional_params.cloned(),
+    }
+}
+
+fn write_call(write: &SecretWrite<'_, StoredKeyMap>) -> StoredCall {
+    StoredCall::Write {
+        name: write.secret_name.to_owned(),
+        value: write.secret_value.expose_secret().to_owned(),
+        params: write.options.optional_params.cloned(),
+    }
+}
+
+fn delete_call(secret_name: &str, options: DeleteOptions<'_, StoredKeyMap>) -> StoredCall {
+    StoredCall::Delete {
+        name: secret_name.to_owned(),
+        window: options.recovery_window_in_days,
+        params: options.operation.optional_params.cloned(),
+    }
+}
+
+fn rotate_call(rotation: &SecretRotation<'_, StoredKeyMap>) -> StoredCall {
+    StoredCall::Rotate {
+        current: rotation.current_secret_name.to_owned(),
+        new: rotation.new_secret_name.to_owned(),
+        value: rotation.new_secret_value.expose_secret().to_owned(),
+        params: rotation.options.optional_params.cloned(),
+    }
 }
 
 impl StoredKeyWriter for RecordingStored {
@@ -443,50 +494,30 @@ impl StoredKeyWriter for RecordingStored {
         &'borrowed self,
         secret_name: &'borrowed str,
         options: SecretOptions<'borrowed, StoredKeyMap>,
-    ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
-        self.record(StoredCall::Read {
-            name: secret_name.to_owned(),
-            params: options.optional_params.cloned(),
-        });
-        Box::pin(ready(Ok(Some(SecretString::from("sk-stored")))))
+    ) -> ReadFuture<'borrowed> {
+        self.finished_read(read_call(secret_name, options))
     }
 
     fn async_write_secret<'borrowed>(
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyMap>,
-    ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        self.record(StoredCall::Write {
-            name: write.secret_name.to_owned(),
-            value: write.secret_value.expose_secret().to_owned(),
-            params: write.options.optional_params.cloned(),
-        });
-        Box::pin(ready(Ok(StoredKeyMap::new())))
+    ) -> MapFuture<'borrowed> {
+        self.finished_map(write_call(&write))
     }
 
     fn async_delete_secret<'borrowed>(
         &'borrowed self,
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyMap>,
-    ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        self.record(StoredCall::Delete {
-            name: secret_name.to_owned(),
-            window: options.recovery_window_in_days,
-            params: options.operation.optional_params.cloned(),
-        });
-        Box::pin(ready(Ok(StoredKeyMap::new())))
+    ) -> MapFuture<'borrowed> {
+        self.finished_map(delete_call(secret_name, options))
     }
 
     fn async_rotate_secret<'borrowed>(
         &'borrowed self,
         rotation: SecretRotation<'borrowed, StoredKeyMap>,
-    ) -> SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>> {
-        self.record(StoredCall::Rotate {
-            current: rotation.current_secret_name.to_owned(),
-            new: rotation.new_secret_name.to_owned(),
-            value: rotation.new_secret_value.expose_secret().to_owned(),
-            params: rotation.options.optional_params.cloned(),
-        });
-        Box::pin(ready(Ok(StoredKeyMap::new())))
+    ) -> RotateFuture<'borrowed> {
+        self.finished_rotation(rotate_call(&rotation))
     }
 }
 
