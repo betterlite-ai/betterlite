@@ -12,7 +12,6 @@ use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
@@ -152,15 +151,12 @@ fn hook_request(input: &mut HookInput) -> HookRequest<'_> {
     }
 }
 
-async fn run_input_guardrail<G>(
+async fn run_input_guardrail(
     hooks: &InnerHooks,
-    run: &GuardrailToRun<G>,
+    run: &GuardrailToRun<StepGuardrail<'_>>,
     input: &mut HookInput,
     phase: InputHook,
-) -> Result<(), ProxyHookError>
-where
-    G: GuardrailContract + Send + Sync,
-{
+) -> Result<(), ProxyHookError> {
     let call_type = input.call_type;
     let call = InputCall {
         guardrail: Some(run),
@@ -174,16 +170,13 @@ where
     outcome.map_err(|failure| proxy_error(&failure))
 }
 
-async fn run_phase<G>(
+async fn run_phase(
     phase: HookPhase<'_>,
     hooks: &InnerHooks,
-    run: &GuardrailToRun<G>,
+    run: &GuardrailToRun<StepGuardrail<'_>>,
     input: &mut HookInput,
     data: &mut JsonMap,
-) -> Result<HookAnswer, ProxyHookError>
-where
-    G: GuardrailContract + Send + Sync,
-{
+) -> Result<HookAnswer, ProxyHookError> {
     let before = input.request.clone();
     let answer = match phase {
         HookPhase::Pre => {
