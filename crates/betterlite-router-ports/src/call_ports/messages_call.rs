@@ -84,15 +84,15 @@ fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
             current_cost: Decimal::ZERO,
             max_budget: Decimal::ZERO,
             message: Some(ctx.message),
-            provider: failure.provider.clone().unwrap_or_default(),
+            provider: failure.provider.unwrap_or_default(),
             entity_type: None,
             entity_id: None,
             status_code: status.unwrap_or(422_u16),
         })),
         "JSONSchemaValidationError" => {
             ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
-                model: failure.model.clone().unwrap_or_default(),
-                provider: failure.provider.clone().unwrap_or_default(),
+                model: failure.model.unwrap_or_default(),
+                provider: failure.provider.unwrap_or_default(),
                 raw_response: String::new(),
                 schema: String::new(),
             }))
