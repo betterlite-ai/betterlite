@@ -2,6 +2,13 @@ pub(super) mod config;
 mod streaming;
 use std::collections::BTreeSet;
 
+use super::super::vendor_hook::{HookFuture, VendorHook};
+use super::super::{live::LiveGuardrail, ports::ClassPorts};
+use super::super::{scan_vendors::convert, stream::VendorStream};
+use super::hooks::{
+    MOD, POST, PRE, STREAM, hook_identity, hook_post_success, hook_pre_call,
+    hook_streaming_iterator,
+};
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::cisco_verdict_contracts::InspectionType;
@@ -27,14 +34,6 @@ use betterlite_guardrails::guardrail_registry::classes::inspect_vendor_error::In
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::third_party_init_a::cisco::CiscoArgs;
 use indexmap::IndexMap;
-
-use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::super::{live::LiveGuardrail, ports::ClassPorts};
-use super::super::{scan_vendors::convert, stream::VendorStream};
-use super::hooks::{
-    MOD, POST, PRE, STREAM, hook_identity, hook_post_success, hook_pre_call,
-    hook_streaming_iterator,
-};
 pub(crate) fn build(
     ports: &ClassPorts,
     args: &CiscoArgs,

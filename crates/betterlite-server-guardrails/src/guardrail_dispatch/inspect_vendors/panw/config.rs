@@ -18,18 +18,14 @@ pub(crate) fn resolve(
 ) -> Result<Configured, InspectVendorError> {
     let key = param::<String>(args, "api_key", "a string")?
         .filter(|value| !value.is_empty())
-        .or_else(|| {
-            env.lookup(API_KEY_VAR)
-                .filter(|api_key| !api_key.is_empty())
-        });
+        .or_else(|| env.lookup(API_KEY_VAR))
+        .filter(|api_key| !api_key.is_empty());
     let missing = InspectVendorError::Panw(PanwConstructError::MissingApiKey);
     let api_key = SecretString::from(key.ok_or(missing)?);
     let api_base = param::<String>(args, "api_base", "a string")?
         .filter(|base_value| !base_value.is_empty())
-        .or_else(|| {
-            env.lookup(API_BASE_VAR)
-                .filter(|api_base| !api_base.is_empty())
-        })
+        .or_else(|| env.lookup(API_BASE_VAR))
+        .filter(|api_base| !api_base.is_empty())
         .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
     let mask = param::<bool>(args, "mask_on_block", "a boolean")?.unwrap_or(false);
     let app_name = param::<String>(args, "app_name", "a string")?

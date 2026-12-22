@@ -21,8 +21,8 @@ use betterlite_guardrails::third_party_init_b::panw::{
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::panw::config::resolve as panw_resolve;
-use super::super::panw::{convert, errors, masking};
+use super::super::super::panw::config::resolve as panw_resolve;
+use super::super::super::panw::{convert, errors, masking};
 use super::super::test_ports::{api_inputs, one_mode};
 use super::{environment, params};
 

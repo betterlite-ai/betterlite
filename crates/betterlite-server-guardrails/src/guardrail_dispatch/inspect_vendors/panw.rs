@@ -6,6 +6,16 @@ mod streaming;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use self::convert as request_convert;
+use self::errors::{object_failure, unified_failure};
+use super::super::vendor_hook::{HookFuture, VendorHook};
+use super::super::{live::LiveGuardrail, ports::ClassPorts};
+use super::super::{scan_vendors::convert, stream::VendorStream};
+use super::hooks::{
+    APPLY, POST, PRE, STREAM, hook_apply_guardrail, hook_identity, hook_post_success,
+    hook_pre_call, hook_streaming_iterator,
+};
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
@@ -28,17 +38,6 @@ use betterlite_guardrails::prisma_airs::unified::{self, ScanContext};
 use betterlite_guardrails::prisma_airs_masking::Response as MaskingResponse;
 use betterlite_guardrails::third_party_init_b::panw::PanwFolderArgs;
 use uuid::Uuid;
-
-use self::convert as request_convert;
-use self::errors::{object_failure, unified_failure};
-use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::super::{live::LiveGuardrail, ports::ClassPorts};
-use super::super::{scan_vendors::convert, stream::VendorStream};
-use super::hooks::{
-    APPLY, POST, PRE, STREAM, hook_apply_guardrail, hook_identity, hook_post_success,
-    hook_pre_call, hook_streaming_iterator,
-};
-use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 pub(crate) fn build(
     ports: &ClassPorts,
     args: &PanwFolderArgs,

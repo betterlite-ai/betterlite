@@ -28,7 +28,7 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
 use super::super::cisco::config::resolve as cisco_resolve;
-use super::super::fields::{log_field, text_value};
+use super::super::fields::{log_field, object_value, text_value};
 use super::super::hooks::{APPLY, MOD, POST, PRE, STREAM, overrides};
 use super::super::purview::{hook_failure, identity_of, parse_call_type, timeout_duration};
 use super::test_ports::{callback_for, key};
@@ -295,6 +295,8 @@ fn inspect_log_field_and_value_helpers() {
     );
     assert_eq!(text_value(&GuardrailValue::Text("x".to_owned())), Some("x"));
     assert_eq!(text_value(&GuardrailValue::Boolean(true)), None);
+    assert!(object_value(&GuardrailValue::Object(BTreeMap::new())).is_some());
+    assert!(object_value(&GuardrailValue::Text("x".to_owned())).is_none());
 }
 
 #[test]

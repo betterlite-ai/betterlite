@@ -19,3 +19,10 @@ pub(super) fn text_value(value: &GuardrailValue) -> Option<&str> {
     }
     None
 }
+pub(super) fn object_value(value: &GuardrailValue) -> Option<&Object> {
+    if let GuardrailValue::Object(fields) = value {
+        Some(fields)
+    } else {
+        None
+    }
+}

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use betterlite_core::api::messages_chat_output::output::MessageResponse;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::api::messages_chat_output::response::response_message;
@@ -22,6 +20,7 @@ use betterlite_guardrails::third_party_init_b::straiker::StraikerArgs;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes;
+use std::sync::Arc;
 
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
