@@ -26,9 +26,7 @@ use super::clock::SystemClock;
 use super::hooks::{ProductionUnifiedHooks, UnifiedHooksError, unified_hooks};
 use super::kind::response_kind;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, PreCallReturn, ProxyCallback,
-};
+use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
 use crate::guardrails::hook_execution::execute::{
     CallContext, GuardrailHook, HookAnswer, UnifiedCall, UnifiedHooks as _,
 };
@@ -453,7 +451,7 @@ async fn unified_hooks_shares_the_installed_registry_and_pipeline_handle() {
     let installed = translations(&state.shared.proxy_logging).expect("the registry is installed");
     let production = unified_hooks(&state).expect("the production hooks build");
     assert!(Arc::ptr_eq(&production.unified.registry, &installed));
-    let inner: Arc<dyn PipelineUnifiedHooks> = Arc::clone(&production.unified);
+    let inner: Arc<dyn PipelineUnifiedHooks> = production.unified.clone();
     assert!(Arc::ptr_eq(&production.pipeline_hooks(), &inner));
 }
 

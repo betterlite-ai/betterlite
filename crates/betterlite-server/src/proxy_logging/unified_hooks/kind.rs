@@ -25,10 +25,10 @@ fn object_kind(fields: &BTreeMap<String, GuardrailValue>) -> Option<ResponseKind
     }
 }
 
-fn first_object<'a>(
-    fields: &'a BTreeMap<String, GuardrailValue>,
+fn first_object<'fields>(
+    fields: &'fields BTreeMap<String, GuardrailValue>,
     key: &str,
-) -> Option<&'a BTreeMap<String, GuardrailValue>> {
+) -> Option<&'fields BTreeMap<String, GuardrailValue>> {
     let GuardrailValue::Array(items) = fields.get(key)? else {
         return None;
     };

@@ -22,9 +22,7 @@ use betterlite_server_guardrails::guardrails::unified_stream::round::request_log
 use super::hooks::{InnerHooks, ProductionUnifiedHooks};
 use super::kind::response_kind;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, PreCallReturn, ProxyCallback,
-};
+use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
 use crate::guardrails::hook_execution::execute::{
     CallContext, GuardrailHook, HookAnswer, UnifiedCall, UnifiedHooks,
 };
