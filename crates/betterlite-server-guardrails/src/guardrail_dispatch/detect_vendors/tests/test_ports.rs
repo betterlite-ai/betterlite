@@ -63,13 +63,10 @@ pub(super) fn key(json: &str) -> UserAPIKeyAuth {
 }
 
 pub(super) fn base_for(name: &str, mode: LitellmParamsMode) -> GuardrailBase {
-    let settings = GuardrailSettings {
-        guardrail_name: Some(name.to_owned()),
-        event_hook: Some(mode),
-        default_on: false,
-        ..GuardrailSettings::default()
-    };
-    GuardrailBase::new(settings, false).unwrap()
+    let mut base = GuardrailBase::new(GuardrailSettings::default(), false).unwrap();
+    base.settings.guardrail_name = Some(name.to_owned());
+    base.settings.event_hook = Some(mode);
+    base
 }
 
 pub(super) fn one_mode(hook: &str) -> LitellmParamsMode {
