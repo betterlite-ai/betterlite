@@ -10,8 +10,10 @@ use super::support::{
 };
 use crate::compaction_executor::native_compaction_call;
 use crate::compaction_history::contracts::Surface;
+use crate::compaction_history::error::ErrorKind;
 use crate::compaction_state::SharedCompactionState;
 use crate::router_compaction::arming::{Arming, Escalation, arm_compaction, surface_for_call};
+use crate::router_compaction::error::RouterCompactionError;
 use crate::router_compaction::summary::Summary;
 use crate::router_predicates::JsonMap;
 
@@ -298,11 +300,16 @@ async fn arming_fills_the_state(
 }
 
 #[rstest]
-#[case::compactor_fits(100_000, true)]
-#[case::compactor_too_small(600, false)]
+#[case::compactor_fits(Surface::Chat, 100_000, Some(true))]
+#[case::compactor_too_small(Surface::Chat, 600, Some(false))]
+#[case::responses_without_input(Surface::Responses, 100_000, None)]
 #[tokio::test]
-async fn escalation_keeps_arming_only_with_a_compactor(#[case] window: i64, #[case] armed: bool) {
-    let mut fixture = fixture(config(), Surface::Chat);
+async fn escalation_keeps_arming_only_with_a_compactor(
+    #[case] surface: Surface,
+    #[case] window: i64,
+    #[case] armed: Option<bool>,
+) {
+    let mut fixture = fixture(config(), surface);
     fixture.port.groups = vec![("compactor".to_owned(), vec![compactor("claude-x", window)])];
     let kwargs = json_map(r#"{"model":"auto-router"}"#);
     let history = messages(&chat_payload(100, 15));
@@ -316,8 +323,16 @@ async fn escalation_keeps_arming_only_with_a_compactor(#[case] window: i64, #[ca
         prefix: &fixture.prefix,
         messages: Some(&history),
     };
-    arm_compaction(Some(&fixture.state), &kwargs, arming, Some(escalation))
-        .await
-        .unwrap();
-    assert_eq!(armed_config(&fixture.state).is_some(), armed);
+    let outcome = arm_compaction(Some(&fixture.state), &kwargs, arming, Some(escalation)).await;
+    match armed {
+        Some(expected) => {
+            outcome.unwrap();
+            assert_eq!(armed_config(&fixture.state).is_some(), expected);
+        }
+        // _has_compactor catches only ContextWindowExceededError, so LiteLLM's KeyError on input escapes
+        None => assert!(matches!(
+            outcome,
+            Err(RouterCompactionError::Compaction(ref error)) if error.kind == ErrorKind::Conversion
+        )),
+    }
 }

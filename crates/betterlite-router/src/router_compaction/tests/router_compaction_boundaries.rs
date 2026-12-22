@@ -5,21 +5,27 @@ use betterlite_models::decisions::Json;
 use futures_util::FutureExt as _;
 use rstest::rstest;
 
+use betterlite_anthropic::native_compaction::protocol::CompactionProtocol;
+
 use super::support::{
     Reply, chat_payload, chat_reply, compaction_failure, compactor, config, executor, failure,
-    fixture, json_map,
+    fixture, json_map, messages_reply,
 };
 use crate::compaction_executor::native_compaction_call;
 use crate::compaction_history::contracts::Surface;
 use crate::compaction_history::error::ErrorKind;
 use crate::router_compaction::arming::reject_recursive_compactor;
 use crate::router_compaction::error::{RouterCompactionError, SummaryError};
+use crate::router_compaction::summary::identity;
 
 const NO_ROOM: &str =
     "Retained instructions, tools and the latest turn leave no room for a summary";
 const STILL_OVER: &str =
     "The summary and retained conversation still exceed the selected deployment's budget";
 const NO_WINDOW: &str = "A known input window and a smaller output allowance are required";
+const CHAT_TOOL: &str =
+    r#"[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]"#;
+const ANTHROPIC_TOOL: &str = r#"[{"name":"lookup","input_schema":{"type":"object"}}]"#;
 const CHILD: &str =
     "The selected compactor's effective request is incompatible or exceeds its input budget";
 
@@ -465,5 +471,67 @@ async fn a_call_without_a_surface_cannot_be_compacted() {
             "parent-model",
             "This request surface cannot be compacted"
         )
+    );
+}
+
+// the Messages surface carries Anthropic tool params, the chat surface typed chat tools
+#[rstest]
+#[case::chat_tools_on_chat(Surface::Chat, CHAT_TOOL, true)]
+#[case::anthropic_tools_on_messages(Surface::Messages, ANTHROPIC_TOOL, true)]
+#[case::anthropic_tools_on_chat(Surface::Chat, ANTHROPIC_TOOL, false)]
+#[tokio::test]
+async fn the_parent_tools_follow_the_surface(
+    #[case] surface: Surface,
+    #[case] tools: &str,
+    #[case] readable: bool,
+) {
+    let mut fixture = fixture(config(), surface);
+    let reply = if surface == Surface::Messages {
+        messages_reply("brief")
+    } else {
+        chat_reply("brief")
+    };
+    fixture.dispatch.reply = Reply::Summary(reply);
+    let mut payload = chat_payload(100, 15);
+    payload.insert("tools".to_owned(), serde_json::from_str(tools).unwrap());
+    let outcome = fixture.run(payload, None).await;
+    if readable {
+        outcome.unwrap();
+        assert!(fixture.dispatched()[0].contains_key("tools"));
+    } else {
+        assert_eq!(
+            compaction_failure(&outcome.unwrap_err()).map(|found| found.0),
+            Some(ErrorKind::Conversion)
+        );
+    }
+}
+
+#[tokio::test]
+async fn responses_tools_must_be_a_list() {
+    let fixture = fixture(config(), Surface::Responses);
+    let payload = json_map(&format!(
+        r#"{{"model":"parent-model","tools":"lookup","input":[{{"type":"message","role":"user","content":"{}"}},{{"type":"message","role":"assistant","content":"{}"}},{{"type":"message","role":"user","content":"latest"}}]}}"#,
+        "a".repeat(150),
+        "b".repeat(150)
+    ));
+    let error = fixture.run(payload, None).await.unwrap_err();
+    assert_eq!(
+        compaction_failure(&error),
+        failure(
+            ErrorKind::Conversion,
+            "parent-model",
+            "the compaction payload field tools must be a list"
+        )
+    );
+}
+
+#[test]
+fn the_history_hash_covers_the_protocol() {
+    let child = json_map(r#"{"model":"compactor","messages":[{"role":"user","content":"older"}]}"#);
+    let chat = identity(CompactionProtocol::Chat, &child).unwrap();
+    assert_eq!(identity(CompactionProtocol::Chat, &child).unwrap(), chat);
+    assert_ne!(
+        identity(CompactionProtocol::Messages, &child).unwrap(),
+        chat
     );
 }
