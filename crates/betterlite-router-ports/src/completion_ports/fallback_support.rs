@@ -71,7 +71,7 @@ pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
         FallbackError::InvalidField { field, expected } => {
             let message = format!("the request field {field} must be {expected}");
             RouterError::from(ErrorClass::BadRequest(Box::new(
-                ResponseDetails::<400>::from(context(message, None, "")),
+                ResponseDetails::<400>::from(context(message, None, Some(""))),
             )))
         }
         FallbackError::Unsupported { feature } => RouterError::from(format!(

@@ -279,8 +279,8 @@ fn fallback_error_catalog() {
     let ErrorClass::BadRequest(details) = &unhealthy.class else {
         panic!("expected a bad request error");
     };
-    assert_eq!(details.context.model.as_deref(), Some("chat"));
-    assert_eq!(details.context.provider.as_deref(), Some(""));
+    assert_eq!(details.model.as_deref(), Some("chat"));
+    assert_eq!(details.provider.as_deref(), Some(""));
     assert!(details.message.contains("model=chat"));
     let strategy = fallback_error(FallbackError::Routing(Box::new(RoutingError::Catalog(
         CatalogLookupError::OnlyStrategyMarkers {
@@ -480,7 +480,7 @@ fn passthrough_timeout_requests() {
 
 #[test]
 fn passthrough_timeout_streams() {
-    let mut config = deployments_config(JsonObject::new());
+    let config = deployments_config(JsonObject::new());
     let stream_request = RequestMap::from([
         (String::from("stream"), Json::Bool(true)),
         (
@@ -659,8 +659,8 @@ fn blocking_timeout_streams() {
     config.timeout = Some(14.0_f64);
     let no_stream = RequestMap::from([(String::from("stream"), Json::Bool(false))]);
     assert_eq!(
-        blocking_timeout(&no_stream, &JsonObject::new(), &config).unwrap(),
-        json("14")
+        seconds_of(blocking_timeout(&no_stream, &JsonObject::new(), &config).unwrap()),
+        14.0_f64
     );
     let stream_request = RequestMap::from([(String::from("stream"), Json::Bool(true))]);
     assert_eq!(

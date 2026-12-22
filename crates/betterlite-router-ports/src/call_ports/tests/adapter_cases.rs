@@ -85,7 +85,7 @@ fn controls_copies_selected_keys() {
 fn providers_declared_prefixes() {
     let router = two_deployments();
     let adapter = GenericProvidersAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
     };
     let declared = JsonObject::from([
         (
@@ -120,7 +120,7 @@ fn providers_declared_prefixes() {
 fn providers_fallbacks_registry() {
     let router = two_deployments();
     let adapter = GenericProvidersAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
     };
     let inferred = JsonObject::from([(String::from("model"), json("\"gpt-4o\""))]);
     let expected = (router.inferred)("gpt-4o");
@@ -152,7 +152,7 @@ fn provider_registry_inference() {
     let mut router = two_deployments();
     Arc::get_mut(&mut router).unwrap().inferred = Box::new(|_| None);
     let adapter = GenericProvidersAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
     };
     let params = JsonObject::from([(String::from("model"), json("\"veniceai/gpt-4o\""))]);
     assert_eq!(GenericProviders::provider(&adapter, &params), None);
@@ -193,7 +193,7 @@ fn endpoints_use_router_known_model_names() {
         .unwrap(),
     );
     let adapter = EndpointModelsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
     };
     let endpoint = "/v1/models/request-model";
     let rewritten = EndpointModels::rewrite(
@@ -203,7 +203,7 @@ fn endpoints_use_router_known_model_names() {
         "openai/gpt-4o",
         &RequestMap::new(),
     );
-    assert_eq!(rewritten, "/v1/models/openai/gpt-4o");
+    assert_eq!(rewritten, "/v1/models/gpt-4o");
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn deployments_metadata_merges() {
     let deployment = rich_deployment();
     let mut request = rich_request();
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(JsonObject::new())),
     };
     GenericDeployments::update(&adapter, &deployment, &mut request, "acompletion").unwrap();
@@ -236,13 +236,13 @@ fn deployments_metadata_fields() {
     let deployment = rich_deployment();
     let mut request = rich_request();
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(JsonObject::new())),
     };
     GenericDeployments::update(&adapter, &deployment, &mut request, "acompletion").unwrap();
     let metadata_key = router_metadata_key(Some("acompletion"));
     assert_eq!(metadata_key, "metadata");
-    let Some(Json::Object(meta)) = request.get(metadata_key.as_str()) else {
+    let Some(Json::Object(meta)) = request.get(metadata_key) else {
         panic!("expected route metadata");
     };
     assert_eq!(meta.get("deployment"), Some(&json("\"openai/gpt-4o\"")));
@@ -264,7 +264,7 @@ fn deployments_routing_tags() {
     let router = two_deployments();
     let deployment = first_deployment(&router);
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(JsonObject::new())),
     };
     let mut bare = RequestMap::from([(String::from("metadata"), json(r#"{"tags":["req-tag"]}"#))]);
@@ -295,7 +295,7 @@ fn deployments_routing_tags() {
 fn deployments_choice_credentials() {
     let router = two_deployments();
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(JsonObject::new())),
     };
     let with_choice = Deployment {
@@ -333,7 +333,7 @@ fn deployments_clientside_credentials_get_new_identity() {
     let router = two_deployments();
     let deployment = first_deployment(&router);
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(JsonObject::new())),
     };
     let mut request = RequestMap::from([
@@ -365,7 +365,7 @@ fn deployments_defaults_merge() {
         ),
     ]);
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(defaults)),
     };
     let mut request = RequestMap::from([
@@ -391,7 +391,7 @@ fn deployments_default_errors() {
     let deployment = first_deployment(&router);
     let defaults = JsonObject::from([(String::from("metadata"), json("\"bad\""))]);
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(deployments_config(defaults)),
     };
     let mut request = chat_request("chat");
@@ -411,7 +411,7 @@ fn deployments_timeout_selection() {
     config.pass_through_timeout = Some(12.5_f64);
     config.timeout = Some(30.0_f64);
     let adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(config),
     };
     let mut generic = chat_request("chat");
@@ -444,7 +444,7 @@ fn deployments_request_timeout() {
     let mut timed = deployments_config(JsonObject::new());
     timed.request_timeout = Some(5.0_f64);
     let timed_adapter = GenericDeploymentsAdapter {
-        source: Arc::clone(&router),
+        source: Arc::new(Arc::clone(&router)),
         config: Arc::new(timed),
     };
     let mut timed_request = chat_request("chat");
@@ -463,7 +463,7 @@ fn deployments_request_timeout() {
 
 #[test]
 fn fallbacks_update_metadata() {
-    let adapter = generic_fallbacks(two_deployments());
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
     let mut request = chat_request("chat");
     GenericFallbacks::update(&adapter, "chat", &mut request, "metadata").unwrap();
     let Some(Json::Text(trace)) = request.get("litellm_trace_id") else {

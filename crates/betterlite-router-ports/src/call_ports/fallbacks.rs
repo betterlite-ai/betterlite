@@ -91,6 +91,7 @@ fn finish_run(
         }
     }
 }
+#[async_trait]
 impl GenericFallbacks for GenericFallbacksAdapter {
     fn update(
         &self,
