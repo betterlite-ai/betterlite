@@ -72,7 +72,10 @@ impl Runner<'_> {
         )
         .await;
         self.stop_worker_tasks().await;
-        started?;
+        if let Err(error) = started {
+            self.join_config_workers().await?;
+            return Err(error);
+        }
         audit?;
         if database {
             self.database_early_steps().await?;
@@ -108,6 +111,14 @@ impl Runner<'_> {
         }
         step!(StopConfigSync => steps.stop_config_sync(self.started.stop.deployment_sync.as_ref()));
         step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.stop.deployment_sync.as_ref()));
+        self.join_config_workers().await?;
+        Ok(())
+    }
+
+    async fn join_config_workers(&self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        let workers = self.started.stop.config_workers.as_ref();
+        step!(JoinConfigWorkers => steps.join_config_workers(workers));
         Ok(())
     }
 

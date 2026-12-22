@@ -16,6 +16,8 @@ description: >-
 scope:
   paths:
     - tools/oracle/cases/evals/runs/**
+    - crates/betterlite-server/src/api/eval_run_create_list_routes.rs
+    - crates/betterlite-server/src/api/eval_run_create_list_routes/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19979

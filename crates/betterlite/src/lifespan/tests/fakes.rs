@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, ProxyScheduler};
@@ -658,6 +659,12 @@ impl ShutdownSteps for RecordingShutdown {
         sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.subscriber_step(ShutdownStep::StopAuthInvalidation, sync)
+    }
+
+    fn join_config_workers<'run>(&'run self, workers: &'run Workers) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::JoinConfigWorkers, async move {
+            let _joined = workers.shutdown().await;
+        })
     }
 
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
