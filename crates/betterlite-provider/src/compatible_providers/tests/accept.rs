@@ -93,6 +93,25 @@ fn experimental_handler_sends_no_accept() {
 }
 
 #[test]
+fn sdk_host_body_writes_only_a_requested_stream() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://deepinfra.test/v1","api_key":"fixture-key"}"#,
+    );
+    let buffered = prepare_chat("deepinfra", &selected, CHAT_BODY);
+    let buffered_body: Object = serde_json::from_slice(&buffered.http.body).unwrap();
+    assert!(!buffered_body.contains_key("stream"));
+    let streamed = prepare_chat(
+        "deepinfra",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+    );
+    let streamed_body: Object = serde_json::from_slice(&streamed.http.body).unwrap();
+    assert_eq!(streamed_body.get("stream"), Some(&Json::Bool(true)));
+}
+
+#[test]
 fn text_completion_inception_ignores_the_experimental_flag() {
     let selected = deployment(
         "",
