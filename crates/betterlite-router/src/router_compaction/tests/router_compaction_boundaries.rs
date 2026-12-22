@@ -199,11 +199,11 @@ async fn the_output_allowance_must_be_a_positive_integer(#[case] value: Json) {
     let error = fixture.run(payload, None).await.unwrap_err();
     assert_eq!(
         compaction_failure(&error),
-        failure(
+        Some(failure(
             ErrorKind::Rejected,
             "parent-model",
             "The output allowance must be a positive integer"
-        )
+        ))
     );
 }
 
@@ -301,11 +301,11 @@ async fn a_changed_history_is_rejected_after_the_one_attempt() {
     let error = fixture.run(chat_payload(101, 15), None).await.unwrap_err();
     assert_eq!(
         compaction_failure(&error),
-        failure(
+        Some(failure(
             ErrorKind::Rejected,
             "parent-model",
             "History changed after this request's single compaction attempt"
-        )
+        ))
     );
     assert_eq!(fixture.dispatched().len(), 1);
 }
@@ -509,11 +509,11 @@ async fn a_payload_without_a_model_is_refused() {
     let error = fixture.run(payload, None).await.unwrap_err();
     assert_eq!(
         compaction_failure(&error),
-        failure(
+        Some(failure(
             ErrorKind::Conversion,
             "",
             "the compaction payload has no text model"
-        )
+        ))
     );
 }
 
@@ -528,11 +528,11 @@ async fn a_single_text_input_cannot_be_compacted() {
     let error = fixture.run(payload, None).await.unwrap_err();
     assert_eq!(
         compaction_failure(&error),
-        failure(
+        Some(failure(
             ErrorKind::Unavailable,
             "parent-model",
             "A single user input cannot be compacted without changing the latest request"
-        )
+        ))
     );
 }
 
@@ -545,11 +545,11 @@ async fn a_call_without_a_surface_cannot_be_compacted() {
     let error = fixture.run(chat_payload(100, 100), None).await.unwrap_err();
     assert_eq!(
         compaction_failure(&error),
-        failure(
+        Some(failure(
             ErrorKind::Unavailable,
             "parent-model",
             "This request surface cannot be compacted"
-        )
+        ))
     );
 }
 
@@ -596,11 +596,11 @@ async fn responses_tools_must_be_a_list() {
     let error = fixture.run(payload, None).await.unwrap_err();
     assert_eq!(
         compaction_failure(&error),
-        failure(
+        Some(failure(
             ErrorKind::Conversion,
             "parent-model",
             "the compaction payload field tools must be a list"
-        )
+        ))
     );
 }
 

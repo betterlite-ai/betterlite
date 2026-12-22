@@ -133,8 +133,8 @@ fn armed(
             timeout_seconds: number(&request.timeout_seconds, "timeout_seconds")?,
         });
         held.candidates = vec!["compactor".to_owned()];
-        held.parent_model = Some("auto-router".to_owned());
-    }
+        held.parent_model = Some("auto-router".to_owned())
+    };
     Ok(state)
 }
 

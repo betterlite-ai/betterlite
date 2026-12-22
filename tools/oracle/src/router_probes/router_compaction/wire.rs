@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Request {
+pub(super) struct Request {
     pub(super) recursive: bool,
     pub(super) model: String,
     pub(super) messages: Vec<Json>,
@@ -23,7 +23,7 @@ pub struct Request {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Outcome {
+pub(super) enum Outcome {
     Ok,
     BadRequest,
     ContextWindowExceeded,
@@ -31,7 +31,7 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reply {
+pub(super) struct Reply {
     pub(super) outcome: Outcome,
     pub(super) messages: Option<Json>,
     pub(super) reason: Option<String>,

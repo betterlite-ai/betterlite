@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_anthropic::native_compaction::anthropic::ModelInfoLookup as _;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -27,7 +26,7 @@ use crate::completion_ports::compaction::{
     CompactionAdapter, RouterFlags, RouterPort, router_error,
 };
 use crate::completion_ports::tests::support::{
-    Absent, OneCache, chat_request, entry, parts, text, two_deployments,
+    Absent, OneCache, cache, chat_request, entry, parts, text, two_deployments,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -47,10 +46,6 @@ impl TokenCounter for Counted {
     ) -> Result<usize, TokenCountError> {
         Ok(self.0.unwrap_or(messages.len()))
     }
-}
-
-fn cache() -> Arc<DualLocalCache> {
-    Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap())
 }
 
 fn adapter(source: Arc<dyn RouterSource>, tokens: Option<usize>) -> CompactionAdapter {
@@ -234,7 +229,7 @@ fn port_lists_a_group_with_its_windows() {
         .collect();
     let limits = ModelLimits {
         max_input_tokens: Some(128_000),
-        max_output_tokens: Some(16_384),
+        max_output_tokens: Some(0x4000),
     };
     assert_eq!(
         listed,
