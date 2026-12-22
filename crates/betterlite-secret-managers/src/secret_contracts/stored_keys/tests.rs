@@ -171,7 +171,7 @@ async fn stored_cyberark_writer_preserves_new_secret_not_verified() {
         ),
         (
             format!("POST {CONJUR_BASE}/secrets/default/variable/litellm%2Fnew"),
-            (201_u16, String::new()),
+            (500_u16, String::new()),
         ),
     ]);
     let (manager, transport) = cyberark_manager(routes);
@@ -379,11 +379,11 @@ async fn stored_vault_writer_rejects_invalid_params() {
 }
 
 #[tokio::test]
-async fn stored_vault_writer_rejects_invalid_response() {
+async fn stored_vault_writer_maps_invalid_response_to_status() {
     let url = "http://127.0.0.1:8200/v1/secret/data/litellm/bad";
     let (manager, transport) = vault_manager(&[(VaultMethod::Post, url, 200, "[]")]);
     let value = SecretString::from("sk-bad");
-    let error = manager
+    let response = manager
         .async_write_secret(SecretWrite {
             secret_name: "litellm/bad",
             secret_value: &value,
@@ -395,8 +395,17 @@ async fn stored_vault_writer_rejects_invalid_response() {
             tags: None,
         })
         .await
-        .unwrap_err();
-    assert!(matches!(error, StoredKeyError::Response(_)));
+        .unwrap();
+    assert_eq!(
+        response.get("status").and_then(JsonValue::as_str),
+        Some("error")
+    );
+    assert!(
+        response
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|message| message.contains("not a JSON object"))
+    );
     assert_eq!(transport.seen().len(), 1);
 }
 
