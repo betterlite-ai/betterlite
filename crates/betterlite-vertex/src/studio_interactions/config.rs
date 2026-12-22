@@ -34,6 +34,7 @@ mod get;
 mod lifecycle;
 mod params;
 mod streaming;
+mod tests;
 
 use params::InteractionParams;
 
