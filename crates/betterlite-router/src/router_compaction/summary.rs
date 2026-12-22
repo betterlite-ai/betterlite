@@ -112,26 +112,25 @@ pub fn summary_privacy(
 
 impl<PortError: Error + Send + Sync + 'static> SummaryCall<'_, PortError> {
     async fn response(&self, child: &Mapping) -> Result<Mapping, SummaryError<PortError>> {
-        match self.executor {
-            Some(executor) => executor
-                .execute(
-                    self.protocol,
-                    child,
-                    self.parent_model,
-                    self.logging_disabled,
-                )
+        let Some(executor) = self.executor else {
+            let privacy = PrivacyContext {
+                message_logging_disabled: self.logging_disabled,
+            };
+            return self
+                .dispatch
+                .dispatch(self.protocol, child, privacy)
                 .await
-                .map_err(SummaryError::Executor),
-            None => {
-                let privacy = PrivacyContext {
-                    message_logging_disabled: self.logging_disabled,
-                };
-                self.dispatch
-                    .dispatch(self.protocol, child, privacy)
-                    .await
-                    .map_err(SummaryError::Dispatch)
-            }
-        }
+                .map_err(SummaryError::Dispatch);
+        };
+        executor
+            .execute(
+                self.protocol,
+                child,
+                self.parent_model,
+                self.logging_disabled,
+            )
+            .await
+            .map_err(SummaryError::Executor)
     }
 
     pub async fn generate_summary<Lookup>(

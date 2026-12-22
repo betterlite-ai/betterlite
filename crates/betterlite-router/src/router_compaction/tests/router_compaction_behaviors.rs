@@ -331,8 +331,8 @@ async fn escalation_keeps_arming_only_with_a_compactor(
         }
         // _has_compactor catches only ContextWindowExceededError, so LiteLLM's KeyError on input escapes
         None => assert!(matches!(
-            outcome,
-            Err(RouterCompactionError::Compaction(ref error)) if error.kind == ErrorKind::Conversion
+            &outcome,
+            Err(RouterCompactionError::Compaction(error)) if error.kind == ErrorKind::Conversion
         )),
     }
 }

@@ -111,7 +111,7 @@ async fn compaction_keeps_request() {
     let mut request = chat_request(CLAUDE);
     request.insert(String::from("max_tokens"), number(5));
     let target = deployment(CLAUDE, 10, 10);
-    let compaction = adapter(router, Some(1_000_000));
+    let compaction = adapter(Arc::new(router), Some(1_000_000));
     let compacted = compaction
         .compact(&target, request.clone(), "chat")
         .await
@@ -127,7 +127,7 @@ async fn compaction_keeps_request() {
 #[case::one_over(81, false)]
 #[tokio::test]
 async fn child_request_fits_the_compactor_budget(#[case] tokens: usize, #[case] fits: bool) {
-    let compaction = adapter(two_deployments(), Some(tokens));
+    let compaction = adapter(Arc::new(two_deployments()), Some(tokens));
     let request = chat_request(CLAUDE);
     let outcome = child(&compaction, &deployment(CLAUDE, 100, 10), request.clone()).await;
     if fits {
@@ -142,7 +142,7 @@ async fn child_request_fits_the_compactor_budget(#[case] tokens: usize, #[case] 
 #[case::not_native("openai/gpt-4o", false)]
 #[tokio::test]
 async fn child_request_needs_a_native_compactor(#[case] model: &str, #[case] tool_choice: bool) {
-    let compaction = adapter(two_deployments(), Some(1));
+    let compaction = adapter(Arc::new(two_deployments()), Some(1));
     let mut request = chat_request(model);
     if tool_choice {
         request.insert(String::from("tool_choice"), text("auto"));
@@ -155,7 +155,7 @@ async fn child_request_needs_a_native_compactor(#[case] model: &str, #[case] too
 
 #[tokio::test]
 async fn child_request_without_room_exceeds_the_window() {
-    let compaction = adapter(two_deployments(), Some(1));
+    let compaction = adapter(Arc::new(two_deployments()), Some(1));
     let error = child(
         &compaction,
         &deployment(CLAUDE, 10, 10),
@@ -174,7 +174,7 @@ async fn child_request_without_room_exceeds_the_window() {
 
 #[tokio::test]
 async fn child_request_without_model_is_a_plain_error() {
-    let compaction = adapter(two_deployments(), Some(1));
+    let compaction = adapter(Arc::new(two_deployments()), Some(1));
     let mut request = chat_request(CLAUDE);
     request.shift_remove("model");
     let error = child(&compaction, &deployment(CLAUDE, 100, 10), request)

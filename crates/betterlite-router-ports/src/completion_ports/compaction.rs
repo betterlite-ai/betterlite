@@ -92,8 +92,9 @@ pub(super) fn deployment_limits(
         litellm_params: Some(litellm_params),
     };
     let mut keys = ModelCostKeys::default();
+    let metadata = installed.metadata(&catalog);
     let read = get_router_model_info(
-        &installed.metadata(&catalog),
+        &metadata,
         Some(supplied),
         received_model_name,
         None,

@@ -138,6 +138,7 @@ pub async fn arm_compaction<Port, Summary>(
 ) -> Result<(), RouterCompactionError<Port::Error>>
 where
     Port: CompactionPort,
+    Summary: Send,
 {
     let Some(shared) = state else {
         return Ok(());
@@ -146,12 +147,13 @@ where
         Some(ContextCompaction::On(settings)) if !client_managed(kwargs) => Some(settings.clone()),
         Some(ContextCompaction::On(_) | ContextCompaction::Off) | None => None,
     };
-    let mut held = shared.lock().unwrap_or_else(PoisonError::into_inner);
-    held.config.clone_from(&config);
-    held.candidates = arming.candidates;
-    held.parent_model.clone_from(&arming.parent_model);
-    let (surface, names) = (held.surface, held.candidates.clone());
-    drop(held);
+    let (surface, names) = {
+        let mut held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        held.config.clone_from(&config);
+        held.candidates = arming.candidates;
+        held.parent_model.clone_from(&arming.parent_model);
+        (held.surface, held.candidates.clone())
+    };
     let (Some(router), Some(armed)) = (escalation, config) else {
         return Ok(());
     };

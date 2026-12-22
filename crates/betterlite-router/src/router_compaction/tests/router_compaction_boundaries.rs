@@ -55,22 +55,19 @@ async fn the_retained_turns_need_room_for_a_summary(
     fixture.dispatch.reply = Reply::Summary(chat_reply(""));
     // 101 older characters put the whole request one over the 400-token window, so nothing rescues it
     let outcome = fixture.run(chat_payload(101, latest), None).await;
+    let error = outcome.unwrap_err();
     match reason {
         Some(text) => {
-            let error = outcome.unwrap_err();
             assert_eq!(
                 compaction_failure(&error),
-                failure(ErrorKind::Unavailable, "parent-model", text)
+                Some(failure(ErrorKind::Unavailable, "parent-model", text))
             );
             assert!(fixture.dispatched().is_empty());
         }
-        None => {
-            let error = outcome.unwrap_err();
-            assert!(matches!(
-                error,
-                RouterCompactionError::Summary(ref summary) if matches!(**summary, SummaryError::Incomplete(_))
-            ));
-        }
+        None => assert!(matches!(
+            &error,
+            RouterCompactionError::Summary(summary) if matches!(**summary, SummaryError::Incomplete(_))
+        )),
     }
 }
 
@@ -96,7 +93,7 @@ async fn the_compacted_request_is_counted_again(
             let error = outcome.unwrap_err();
             assert_eq!(
                 compaction_failure(&error),
-                failure(ErrorKind::Unavailable, "parent-model", text)
+                Some(failure(ErrorKind::Unavailable, "parent-model", text))
             );
         }
     }
@@ -155,7 +152,7 @@ async fn a_missing_budget_needs_an_uncapped_config(
         None => assert_eq!(outcome.unwrap(), payload),
         Some(text) => assert_eq!(
             compaction_failure(&outcome.unwrap_err()),
-            failure(ErrorKind::Unavailable, "parent-model", text)
+            Some(failure(ErrorKind::Unavailable, "parent-model", text))
         ),
     }
 }
@@ -180,7 +177,7 @@ async fn a_child_without_budget_must_fit_its_window(
     } else {
         assert_eq!(
             compaction_failure(&outcome.unwrap_err()),
-            failure(ErrorKind::Unavailable, "parent-model", NO_WINDOW)
+            Some(failure(ErrorKind::Unavailable, "parent-model", NO_WINDOW))
         );
     }
 }
@@ -275,7 +272,7 @@ async fn a_native_child_must_fit_its_compactor(
     } else {
         assert_eq!(
             compaction_failure(&outcome.unwrap_err()),
-            failure(ErrorKind::Rejected, model, CHILD)
+            Some(failure(ErrorKind::Rejected, model, CHILD))
         );
     }
     assert!(fixture.dispatched().is_empty());
@@ -361,8 +358,8 @@ async fn a_summary_past_its_timeout_fails() {
     fixture.dispatch.reply = Reply::Pending;
     let error = fixture.run(chat_payload(100, 15), None).await.unwrap_err();
     assert!(matches!(
-        error,
-        RouterCompactionError::Summary(ref summary) if matches!(**summary, SummaryError::Timeout(_))
+        &error,
+        RouterCompactionError::Summary(summary) if matches!(**summary, SummaryError::Timeout(_))
     ));
 }
 
@@ -373,8 +370,8 @@ async fn a_dropped_call_cancels_its_summary_and_the_next_attempt_runs_it_again()
     {
         let mut call = pin!(fixture.run(chat_payload(100, 15), None));
         assert!(call.as_mut().now_or_never().is_none());
-        assert!(!fixture.dispatch.dropped.load(Ordering::SeqCst));
-    }
+        assert!(!fixture.dispatch.dropped.load(Ordering::SeqCst))
+    };
     assert!(fixture.dispatch.dropped.load(Ordering::SeqCst));
     fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
     fixture.run(chat_payload(100, 15), None).await.unwrap();
@@ -414,8 +411,8 @@ async fn a_rerun_summary_keeps_the_privacy_of_its_first_attempt(
     };
     {
         let mut call = pin!(fixture.run(payload.clone(), first));
-        assert!(call.as_mut().now_or_never().is_none());
-    }
+        assert!(call.as_mut().now_or_never().is_none())
+    };
     fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
     fixture.run(payload, second).await.unwrap();
     let seen = [&fixture.dispatch.seen, &stalled.seen, &answering.seen].map(|log| {
@@ -452,8 +449,8 @@ async fn a_summary_call_over_its_window_falls_back_to_the_parent_window(
         assert_eq!(outcome.unwrap(), payload);
     } else {
         assert!(matches!(
-            outcome,
-            Err(RouterCompactionError::Summary(ref summary)) if matches!(**summary, SummaryError::Dispatch(_))
+            &outcome,
+            Err(RouterCompactionError::Summary(summary)) if matches!(**summary, SummaryError::Dispatch(_))
         ));
     }
     assert_eq!(fixture.dispatched().len(), 1);
@@ -484,10 +481,12 @@ async fn a_failed_summary_is_answered_and_kept(#[case] reply: Reply, #[case] exe
                 "The provider did not return one complete native compaction block"
             );
         }
-        other => panic!("unexpected summary error {other}"),
+        other @ (SummaryError::Dispatch(_)
+        | SummaryError::Timeout(_)
+        | SummaryError::Response(_)) => panic!("unexpected summary error {other}"),
     }
     let again = fixture.run(chat_payload(100, 15), Some(&loopback)).await;
-    assert!(again.is_err());
+    again.unwrap_err();
     assert_eq!(loopback.seen.lock().unwrap().len(), 1);
 }
 
@@ -497,8 +496,8 @@ async fn a_failed_router_dispatch_keeps_its_error() {
     fixture.dispatch.reply = Reply::Fail;
     let error = fixture.run(chat_payload(100, 15), None).await.unwrap_err();
     assert!(matches!(
-        error,
-        RouterCompactionError::Summary(ref summary) if matches!(**summary, SummaryError::Dispatch(_))
+        &error,
+        RouterCompactionError::Summary(summary) if matches!(**summary, SummaryError::Dispatch(_))
     ));
 }
 

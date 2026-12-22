@@ -264,8 +264,8 @@ pub(super) fn fixture(settings: ContextCompactionConfig, surface: Surface) -> Fi
         let mut held = state.lock().unwrap();
         held.config = Some(settings);
         held.candidates = vec!["compactor".to_owned()];
-        held.parent_model = Some("auto-router".to_owned());
-    }
+        held.parent_model = Some("auto-router".to_owned())
+    };
     Fixture {
         port: FakePort {
             groups: vec![("compactor".to_owned(), vec![compactor("claude-x", 100_000)])],
@@ -352,10 +352,6 @@ pub(super) fn compaction_failure(
     }
 }
 
-pub(super) fn failure(
-    kind: ErrorKind,
-    model: &str,
-    reason: &str,
-) -> Option<(ErrorKind, String, String)> {
-    Some((kind, model.to_owned(), reason.to_owned()))
+pub(super) fn failure(kind: ErrorKind, model: &str, reason: &str) -> (ErrorKind, String, String) {
+    (kind, model.to_owned(), reason.to_owned())
 }
