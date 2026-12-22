@@ -61,7 +61,7 @@ pub fn parse_response_map(body: &SecretString) -> Result<StoredKeyMap, StoredKey
     serde_json::from_str::<StoredKeyMap>(body.expose_secret()).map_err(StoredKeyError::Response)
 }
 
-pub fn operation_map(operation: SecretOperation) -> StoredKeyMap {
+fn operation_map(operation: SecretOperation) -> StoredKeyMap {
     let status = match operation.status {
         OperationStatus::Success => "success",
         OperationStatus::Error => "error",
@@ -80,7 +80,7 @@ fn vault_outcome(result: VaultOperationResult) -> Result<StoredKeyMap, StoredKey
     }
 }
 
-fn infallible_rotation(error: RotationError<Infallible>) -> RotationError<StoredKeyError> {
+const fn infallible_rotation(error: RotationError<Infallible>) -> RotationError<StoredKeyError> {
     match error {
         RotationError::CurrentSecretNotFound => RotationError::CurrentSecretNotFound,
         RotationError::NewSecretNotVerified => RotationError::NewSecretNotVerified,

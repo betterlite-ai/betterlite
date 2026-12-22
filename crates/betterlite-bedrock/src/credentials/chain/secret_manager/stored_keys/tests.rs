@@ -84,11 +84,11 @@ impl HttpExchange for RecordingExchange {
     }
 }
 
-fn reply(status: u16, body: &str) -> Result<HttpResponse, HttpError> {
-    Ok(HttpResponse {
+fn reply(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
         status,
         body: body.as_bytes().to_vec(),
-    })
+    }
 }
 
 fn writer_with<Exchange>(exchange: Arc<Exchange>) -> AwsStoredKeyWriter
@@ -114,65 +114,54 @@ fn region_params() -> StoredKeyMap {
     serde_json::from_str(r#"{"aws_region_name":"eu-west-1"}"#).unwrap()
 }
 
-#[tokio::test]
-async fn stored_keys_writer_sends_create_read_and_delete_with_team_params() {
-    let created = r#"{"ARN":"arn:one","Name":"litellm/alias","VersionId":"v1"}"#;
-    let read_body = r#"{"SecretString":"sk-stored"}"#;
-    let deleted = r#"{"ARN":"arn:one","DeletionDate":1}"#;
-    let exchange = RecordingExchange::new(vec![
-        reply(200, created),
-        reply(200, read_body),
-        reply(200, deleted),
-    ]);
-    let writer = writer_with(Arc::clone(&exchange));
-    let params = region_params();
+async fn write_alias(writer: &AwsStoredKeyWriter, params: &StoredKeyMap) -> StoredKeyMap {
     let value = SecretString::from("sk-stored");
-    let written = writer
+    writer
         .async_write_secret(SecretWrite {
             secret_name: "litellm/alias",
             secret_value: &value,
             description: Some("desc"),
             options: SecretOptions {
-                optional_params: Some(&params),
+                optional_params: Some(params),
                 timeout: None,
             },
             tags: None,
         })
         .await
-        .unwrap();
-    assert_eq!(
-        written.get("Name").and_then(|value| value.as_str()),
-        Some("litellm/alias")
-    );
-    let read = writer
+        .unwrap()
+}
+
+async fn read_alias(writer: &AwsStoredKeyWriter, params: &StoredKeyMap) -> SecretString {
+    writer
         .async_read_secret(
             "litellm/alias",
             SecretOptions {
-                optional_params: Some(&params),
+                optional_params: Some(params),
                 timeout: None,
             },
         )
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(read.expose_secret(), "sk-stored");
-    let outcome = writer
+        .unwrap()
+}
+
+async fn delete_alias(writer: &AwsStoredKeyWriter, params: &StoredKeyMap) -> StoredKeyMap {
+    writer
         .async_delete_secret(
             "litellm/alias",
             DeleteOptions {
                 recovery_window_in_days: 7,
                 operation: SecretOptions {
-                    optional_params: Some(&params),
+                    optional_params: Some(params),
                     timeout: None,
                 },
             },
         )
         .await
-        .unwrap();
-    assert_eq!(
-        outcome.get("ARN").and_then(|value| value.as_str()),
-        Some("arn:one")
-    );
+        .unwrap()
+}
+
+fn assert_sent_requests(exchange: &RecordingExchange) {
     let sent = exchange.sent();
     let targets: Vec<&str> = sent
         .iter()
@@ -195,6 +184,33 @@ async fn stored_keys_writer_sends_create_read_and_delete_with_team_params() {
     assert!(sent[0].body.contains("\"Description\":\"desc\""));
     assert_eq!(sent[1].body, r#"{"SecretId":"litellm/alias"}"#);
     assert!(sent[2].body.contains("\"RecoveryWindowInDays\":7"));
+}
+
+#[tokio::test]
+async fn stored_keys_writer_sends_create_read_and_delete_with_team_params() {
+    let exchange = RecordingExchange::new(vec![
+        Ok(reply(
+            200,
+            r#"{"ARN":"arn:one","Name":"litellm/alias","VersionId":"v1"}"#,
+        )),
+        Ok(reply(200, r#"{"SecretString":"sk-stored"}"#)),
+        Ok(reply(200, r#"{"ARN":"arn:one","DeletionDate":1}"#)),
+    ]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
+    let written = write_alias(&writer, &params).await;
+    assert_eq!(
+        written.get("Name").and_then(|value| value.as_str()),
+        Some("litellm/alias")
+    );
+    let read = read_alias(&writer, &params).await;
+    assert_eq!(read.expose_secret(), "sk-stored");
+    let outcome = delete_alias(&writer, &params).await;
+    assert_eq!(
+        outcome.get("ARN").and_then(|value| value.as_str()),
+        Some("arn:one")
+    );
+    assert_sent_requests(&exchange);
 }
 
 #[tokio::test]

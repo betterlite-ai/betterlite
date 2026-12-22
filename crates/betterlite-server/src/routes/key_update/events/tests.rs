@@ -432,6 +432,10 @@ impl RecordingStored {
     fn record(&self, call: StoredCall) {
         self.calls.lock().unwrap().push(call);
     }
+
+    fn calls(&self) -> Vec<StoredCall> {
+        self.calls.lock().unwrap().clone()
+    }
 }
 
 impl StoredKeyWriter for RecordingStored {
@@ -492,12 +496,6 @@ fn recording_writer() -> (Arc<RecordingStored>, Arc<dyn StoredKeyWriter>) {
     });
     let writer: Arc<dyn StoredKeyWriter> = Arc::clone(&recorder);
     (recorder, writer)
-}
-
-impl RecordingStored {
-    fn calls(&self) -> Vec<StoredCall> {
-        self.calls.lock().unwrap().clone()
-    }
 }
 
 fn install_writer(lookup: &SecretLookup, writer: Arc<dyn StoredKeyWriter>) {
@@ -569,6 +567,32 @@ async fn deliver_generated(dispatch: &Arc<KeyEventDispatch>, request: &str, resp
     delivery
         .deliver(event, KeyEventCaller::default(), None)
         .await;
+}
+
+fn stored_delete_request() -> KeyRequest {
+    KeyRequest {
+        keys: Some(vec![String::from("sk-a")]),
+        key_aliases: None,
+    }
+}
+
+fn stored_delete_rows() -> Vec<LiteLLMVerificationToken> {
+    vec![
+        token_row(r#"{"token":"tok-a","key_alias":"alias-a"}"#),
+        token_row(r#"{"token":"tok-b"}"#),
+        token_row(r#"{"token":"tok-c","key_alias":"alias-c"}"#),
+    ]
+}
+
+fn assert_stored_write(recorder: &RecordingStored, name: &str, value: &str) {
+    assert_eq!(
+        recorder.calls(),
+        [StoredCall::Write {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            params: None,
+        }]
+    );
 }
 
 #[tokio::test]
@@ -706,15 +730,8 @@ async fn stored_deleted_removes_each_alias_row() {
         lookup_with(writer),
         empty_team_lookup(),
     );
-    let request = KeyRequest {
-        keys: Some(vec![String::from("sk-a")]),
-        key_aliases: None,
-    };
-    let rows = vec![
-        token_row(r#"{"token":"tok-a","key_alias":"alias-a"}"#),
-        token_row(r#"{"token":"tok-b"}"#),
-        token_row(r#"{"token":"tok-c","key_alias":"alias-c"}"#),
-    ];
+    let request = stored_delete_request();
+    let rows = stored_delete_rows();
     let response = JsonData::Object(Row::new());
     let caller = DeleteCaller::default();
     dispatch
@@ -768,22 +785,8 @@ async fn stored_cell_swap_uses_the_new_writer() {
         r#"{"key":"sk-two","token_id":"tok-2","key_alias":"alias-two"}"#,
     )
     .await;
-    assert_eq!(
-        first.calls(),
-        [StoredCall::Write {
-            name: "litellm/alias-one".to_owned(),
-            value: "sk-one".to_owned(),
-            params: None,
-        }]
-    );
-    assert_eq!(
-        second.calls(),
-        [StoredCall::Write {
-            name: "litellm/alias-two".to_owned(),
-            value: "sk-two".to_owned(),
-            params: None,
-        }]
-    );
+    assert_stored_write(&first, "litellm/alias-one", "sk-one");
+    assert_stored_write(&second, "litellm/alias-two", "sk-two");
 }
 
 #[tokio::test]

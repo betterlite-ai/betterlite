@@ -148,8 +148,14 @@ fn stored_manager_non_object_fails_as_params() {
     );
 }
 
-#[tokio::test]
-async fn stored_manager_forwards_operations_to_the_writer() {
+struct Recorded {
+    calls: Arc<Mutex<Vec<Call>>>,
+    response: StoredKeyMap,
+    params: StoredKeyParams,
+    manager: StoredKeyManager,
+}
+
+fn recorded_manager() -> Recorded {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let response: StoredKeyMap = serde_json::from_str(r#"{"stored":true}"#).unwrap();
     let writer: Arc<dyn StoredKeyWriter> = Arc::new(RecordingWriter {
@@ -159,11 +165,23 @@ async fn stored_manager_forwards_operations_to_the_writer() {
     });
     let manager = StoredKeyManager { writer };
     let params = StoredKeyParams::try_from(object(r#"{"region":"eu"}"#)).unwrap();
-    let expected: StoredKeyMap = serde_json::from_str(r#"{"region":"eu"}"#).unwrap();
-    let timeout = SecretTimeout::Total(Duration::from_secs(4));
-    let value = SecretString::from("sk-new");
-    let tags = SecretTags::Mapping(BTreeMap::from([("team".to_owned(), "core".to_owned())]));
-    let read = manager
+    Recorded {
+        calls,
+        response,
+        params,
+        manager,
+    }
+}
+
+fn take_calls(calls: &Mutex<Vec<Call>>) -> Vec<Call> {
+    calls.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+#[tokio::test]
+async fn stored_manager_forwards_read() {
+    let fixture = recorded_manager();
+    let read = fixture
+        .manager
         .async_read_secret(
             "litellm/alias",
             SecretOptions {
@@ -175,87 +193,123 @@ async fn stored_manager_forwards_operations_to_the_writer() {
         .unwrap()
         .unwrap();
     assert_eq!(read.expose_secret(), "sk-read");
-    let written = manager
+    assert_eq!(
+        take_calls(&fixture.calls),
+        [Call::Read {
+            name: "litellm/alias".to_owned(),
+            params: None,
+            timeout: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn stored_manager_forwards_write() {
+    let fixture = recorded_manager();
+    let value = SecretString::from("sk-new");
+    let tags = SecretTags::Mapping(BTreeMap::from([("team".to_owned(), "core".to_owned())]));
+    let written = fixture
+        .manager
         .async_write_secret(SecretWrite {
             secret_name: "litellm/alias",
             secret_value: &value,
             description: Some("desc"),
             options: SecretOptions {
-                optional_params: Some(&params),
+                optional_params: Some(&fixture.params),
                 timeout: None,
             },
             tags: Some(&tags),
         })
         .await
         .unwrap();
-    assert_eq!(written, response);
-    let deleted = manager
+    assert_eq!(written, fixture.response);
+    assert_eq!(
+        take_calls(&fixture.calls),
+        [Call::Write {
+            name: "litellm/alias".to_owned(),
+            value: "sk-new".to_owned(),
+            description: Some("desc".to_owned()),
+            tags: Some(tags),
+            params: Some(fixture.params.0.clone()),
+            timeout: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn stored_manager_forwards_delete() {
+    let fixture = recorded_manager();
+    let timeout = SecretTimeout::Total(Duration::from_secs(4));
+    let deleted = fixture
+        .manager
         .async_delete_secret(
             "litellm/alias",
             DeleteOptions {
                 recovery_window_in_days: 7,
                 operation: SecretOptions {
-                    optional_params: Some(&params),
+                    optional_params: Some(&fixture.params),
                     timeout: Some(timeout),
                 },
             },
         )
         .await
         .unwrap();
-    assert_eq!(deleted, response);
-    let rotated = manager
+    assert_eq!(deleted, fixture.response);
+    assert_eq!(
+        take_calls(&fixture.calls),
+        [Call::Delete {
+            name: "litellm/alias".to_owned(),
+            window: 7,
+            params: Some(fixture.params.0.clone()),
+            timeout: Some(timeout),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn stored_manager_forwards_rotate() {
+    let fixture = recorded_manager();
+    let value = SecretString::from("sk-new");
+    let timeout = SecretTimeout::Total(Duration::from_secs(4));
+    let rotated = fixture
+        .manager
         .async_rotate_secret(SecretRotation {
             current_secret_name: "litellm/old",
             new_secret_name: "litellm/new",
             new_secret_value: &value,
             options: SecretOptions {
-                optional_params: Some(&params),
+                optional_params: Some(&fixture.params),
                 timeout: Some(timeout),
             },
         })
         .await
         .unwrap();
-    assert_eq!(rotated, response);
-    let error = manager
+    assert_eq!(rotated, fixture.response);
+    assert_eq!(
+        take_calls(&fixture.calls),
+        [Call::Rotate {
+            current: "litellm/old".to_owned(),
+            new: "litellm/new".to_owned(),
+            value: "sk-new".to_owned(),
+            params: Some(fixture.params.0.clone()),
+            timeout: Some(timeout),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn stored_manager_rejects_sync_read() {
+    let fixture = recorded_manager();
+    let error = fixture
+        .manager
         .sync_read_secret(
             "litellm/alias",
             SecretOptions {
-                optional_params: Some(&params),
+                optional_params: Some(&fixture.params),
                 timeout: None,
             },
         )
         .unwrap_err();
     assert!(matches!(error, StoredKeyError::SyncRead));
-    let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    assert_eq!(
-        recorded,
-        [
-            Call::Read {
-                name: "litellm/alias".to_owned(),
-                params: None,
-                timeout: None,
-            },
-            Call::Write {
-                name: "litellm/alias".to_owned(),
-                value: "sk-new".to_owned(),
-                description: Some("desc".to_owned()),
-                tags: Some(tags),
-                params: Some(expected.clone()),
-                timeout: None,
-            },
-            Call::Delete {
-                name: "litellm/alias".to_owned(),
-                window: 7,
-                params: Some(expected.clone()),
-                timeout: Some(timeout),
-            },
-            Call::Rotate {
-                current: "litellm/old".to_owned(),
-                new: "litellm/new".to_owned(),
-                value: "sk-new".to_owned(),
-                params: Some(expected),
-                timeout: Some(timeout),
-            },
-        ]
-    );
+    assert!(take_calls(&fixture.calls).is_empty());
 }

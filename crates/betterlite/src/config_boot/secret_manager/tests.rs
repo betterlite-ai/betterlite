@@ -913,7 +913,7 @@ fn writer_is_installed_for_vault_cyberark_and_aws() {
 }
 
 #[test]
-fn writer_is_absent_for_unselected_and_other_systems() {
+fn writer_is_absent_for_unselected_and_azure() {
     let unselected = select_secret_manager(None, &settings(), None, &env(&[]), None).unwrap();
     assert!(unselected.writer.is_none());
     let azure = select_secret_manager(
@@ -925,6 +925,10 @@ fn writer_is_absent_for_unselected_and_other_systems() {
     )
     .unwrap();
     assert!(azure.writer.is_none());
+}
+
+#[test]
+fn writer_is_absent_for_google_kms_aws_kms_and_google_secret_manager() {
     let google_kms = select_secret_manager(
         Some("google_kms"),
         &settings(),

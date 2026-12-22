@@ -152,18 +152,20 @@ fn reader_client(
                 exchange,
                 tls: vault_tls(env, litellm_ssl_verify),
             };
-            let manager = HashicorpSecretManager::new(env, transport, clock)
-                .map_err(|source| step_error("initializing the Vault secret manager", source))?;
-            let manager = Arc::new(manager);
+            let manager = Arc::new(
+                HashicorpSecretManager::new(env, transport, clock).map_err(|source| {
+                    step_error("initializing the Vault secret manager", source)
+                })?,
+            );
             let client: Arc<dyn SyncSecretReader> = Arc::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok(Some((SecretManagerClient::Vault(client), Some(writer))))
         }
         ReaderManager::Cyberark => {
             let transport = ConjurHttpTransport { exchange };
-            let manager = CyberArkSecretManager::new(env, transport, clock)
-                .map_err(|source| step_error("initializing the CyberArk secret manager", source))?;
-            let manager = Arc::new(manager);
+            let manager = Arc::new(CyberArkSecretManager::new(env, transport, clock).map_err(
+                |source| step_error("initializing the CyberArk secret manager", source),
+            )?);
             let client: Arc<dyn SyncSecretReader> = Arc::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok(Some((SecretManagerClient::CyberArk(client), Some(writer))))
