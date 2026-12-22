@@ -332,6 +332,22 @@ async fn generic_fallback_preserves_json_list() {
     assert_eq!(answer, payload);
 }
 
+#[tokio::test]
+async fn generic_fallback_rejects_malformed_chain() {
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let error = GenericFallbacks::run(
+        &adapter,
+        Box::new(fallback_run(chat_request("chat"), r#"{"chat":"backup"}"#)),
+        PlannedAttempt::new(),
+    )
+    .await
+    .err()
+    .unwrap();
+    let failure = router_from_generic(error);
+    assert_eq!(class_name(&failure.class), "BadRequestError");
+    assert!(class_message(&failure.class).starts_with("fallbacks is not a valid fallback list"));
+}
+
 #[test]
 fn pre_call_refuses_over_limit() {
     let check: Arc<dyn DeploymentPreCallCheck> = Arc::new(OverLimit);
@@ -861,4 +877,24 @@ async fn messages_call_failure_classes(
         .unwrap();
     assert_eq!(class_name(&error), expected_name);
     assert_eq!(class_status(&error), expected_status);
+}
+
+#[tokio::test]
+async fn prompt_rejects_non_boolean_deployment_selector() {
+    let gateway = completion(
+        two_deployments(),
+        Arc::new(Target::default()),
+        Arc::new(Walks::default()),
+        Arc::new(UnmanagedPrompts),
+    );
+    let mut request = chat_request("chat");
+    request.insert(String::from("prompt_id"), json("\"greeting\""));
+    request.insert(String::from("specific_deployment"), json("\"yes\""));
+    let error = gateway.acompletion(request).await.err().unwrap();
+    assert_eq!(class_name(&error), "BadRequestError");
+    assert_eq!(class_status(&error), Some(400));
+    assert_eq!(
+        class_message(&error),
+        "specific_deployment must be a boolean"
+    );
 }
