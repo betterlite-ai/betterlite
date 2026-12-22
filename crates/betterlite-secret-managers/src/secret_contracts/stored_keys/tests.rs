@@ -339,15 +339,15 @@ async fn stored_vault_writer_rejects_invalid_response() {
 #[test]
 fn stored_rotation_error_preserves_variants() {
     assert!(matches!(
-        infallible_rotation(&RotationError::CurrentSecretNotFound),
+        infallible_rotation(RotationError::CurrentSecretNotFound),
         RotationError::CurrentSecretNotFound
     ));
     assert!(matches!(
-        infallible_rotation(&RotationError::NewSecretNotVerified),
+        infallible_rotation(RotationError::NewSecretNotVerified),
         RotationError::NewSecretNotVerified
     ));
     assert!(matches!(
-        infallible_rotation(&RotationError::SameName),
+        infallible_rotation(RotationError::SameName),
         RotationError::SameName
     ));
 }
@@ -366,7 +366,10 @@ struct RecordingConjur {
 impl RecordingConjur {
     fn answer(&self, request: ConjurRequest<'_>) -> ConjurResponse {
         let ConjurRequest {
-            method, url, body, ..
+            method,
+            url,
+            body: request_body,
+            ..
         } = request;
         let route = match method {
             HttpMethod::Get => format!("GET {url}"),
@@ -377,16 +380,16 @@ impl RecordingConjur {
             .unwrap_or_else(PoisonError::into_inner)
             .push(SeenConjur {
                 route: route.clone(),
-                body: body.map(|body| body.expose_secret().to_owned()),
+                body: request_body.map(|request| request.expose_secret().to_owned()),
             });
-        let (status, body) = self
+        let (status, response_body) = self
             .routes
             .get(&route)
             .cloned()
             .unwrap_or((404_u16, String::new()));
         ConjurResponse {
             status,
-            body: SecretString::from(body),
+            body: SecretString::from(response_body),
         }
     }
 
