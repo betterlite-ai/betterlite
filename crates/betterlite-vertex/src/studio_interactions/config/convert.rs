@@ -15,9 +15,9 @@ where
     Source: Serialize + ?Sized,
     Target: DeserializeOwned,
 {
-    let mut encoded: Vec<u8> = Vec::new();
-    serde_json::to_writer(&mut encoded, value)?;
-    serde_json::from_slice(&encoded)
+    let encoded = serde_json::to_string(value)?;
+    let decoded = serde_json::from_str(&encoded)?;
+    Ok(decoded)
 }
 
 pub(super) fn reply_headers(response: &UpstreamResponse) -> IndexMap<String, String> {
