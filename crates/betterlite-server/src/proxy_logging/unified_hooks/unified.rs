@@ -57,6 +57,12 @@ struct HookInput {
     call_type: HookCallType,
 }
 
+#[derive(Clone, Copy)]
+enum InputHook {
+    PreCall,
+    DuringCall,
+}
+
 #[async_trait]
 impl UnifiedHooks for ProductionUnifiedHooks {
     async fn run(&self, call: UnifiedCall<'_>) -> Result<HookAnswer, ProxyHookError> {
@@ -78,22 +84,23 @@ impl UnifiedHooks for ProductionUnifiedHooks {
             guardrail: Arc::new(step),
             skip_flags: PipelineGuardrail::skip_flags(held.live),
         };
+        let hooks = self.unified.as_ref();
         match hook {
             GuardrailHook::PreCall => {
-                run_pre_call(self.unified.as_ref(), &guardrail_run, &mut input, data).await
+                run_input(InputHook::PreCall, hooks, &guardrail_run, &mut input, data).await
             }
             GuardrailHook::DuringCall => {
-                run_during_call(self.unified.as_ref(), &guardrail_run, &mut input, data).await
-            }
-            GuardrailHook::PostCall(response) => {
-                run_post_call(
-                    self.unified.as_ref(),
+                run_input(
+                    InputHook::DuringCall,
+                    hooks,
                     &guardrail_run,
                     &mut input,
-                    &response,
                     data,
                 )
                 .await
+            }
+            GuardrailHook::PostCall(response) => {
+                run_post_call(hooks, &guardrail_run, &mut input, &response, data).await
             }
         }
     }
@@ -150,7 +157,8 @@ fn hook_request(input: &mut HookInput) -> HookRequest<'_> {
     }
 }
 
-async fn run_pre_call<G>(
+async fn run_input<G>(
+    phase: InputHook,
     hooks: &InnerHooks,
     run: &GuardrailToRun<G>,
     input: &mut HookInput,
@@ -166,36 +174,16 @@ where
         request: hook_request(input),
         call_type,
     };
-    hooks
-        .pre_call(call)
-        .await
-        .map_err(|failure| proxy_error(&failure))?;
-    write_request(data, &mut input.request, &before)?;
-    Ok(HookAnswer::PreCall(PreCallReturn::Unchanged))
-}
-
-async fn run_during_call<G>(
-    hooks: &InnerHooks,
-    run: &GuardrailToRun<G>,
-    input: &mut HookInput,
-    data: &mut JsonMap,
-) -> Result<HookAnswer, ProxyHookError>
-where
-    G: GuardrailContract + Send + Sync,
-{
-    let before = input.request.clone();
-    let call_type = input.call_type;
-    let call = InputCall {
-        guardrail: Some(run),
-        request: hook_request(input),
-        call_type,
+    let outcome = match phase {
+        InputHook::PreCall => hooks.pre_call(call).await,
+        InputHook::DuringCall => hooks.moderation(call).await,
     };
-    hooks
-        .moderation(call)
-        .await
-        .map_err(|failure| proxy_error(&failure))?;
+    outcome.map_err(|failure| proxy_error(&failure))?;
     write_request(data, &mut input.request, &before)?;
-    Ok(HookAnswer::DuringCall)
+    match phase {
+        InputHook::PreCall => Ok(HookAnswer::PreCall(PreCallReturn::Unchanged)),
+        InputHook::DuringCall => Ok(HookAnswer::DuringCall),
+    }
 }
 
 async fn run_post_call<G>(

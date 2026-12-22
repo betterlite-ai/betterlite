@@ -10,8 +10,7 @@ pub(super) fn response_kind(body: &GuardrailValue) -> ResponseKind {
         return ResponseKind::Other;
     };
     object_kind(fields)
-        .or_else(|| choice_kind(fields))
-        .or_else(|| data_kind(fields))
+        .or_else(|| find_list_kind(fields))
         .unwrap_or_else(|| other_kind(fields))
 }
 
@@ -26,28 +25,31 @@ fn object_kind(fields: &BTreeMap<String, GuardrailValue>) -> Option<ResponseKind
     }
 }
 
-fn choice_kind(fields: &BTreeMap<String, GuardrailValue>) -> Option<ResponseKind> {
-    let GuardrailValue::Array(choices) = fields.get("choices")? else {
+fn first_object<'a>(
+    fields: &'a BTreeMap<String, GuardrailValue>,
+    key: &str,
+) -> Option<&'a BTreeMap<String, GuardrailValue>> {
+    let GuardrailValue::Array(items) = fields.get(key)? else {
         return None;
     };
-    let GuardrailValue::Object(first) = choices.first()? else {
+    let GuardrailValue::Object(first) = items.first()? else {
         return None;
     };
-    if first.contains_key("message") || first.contains_key("delta") {
-        return Some(ResponseKind::ChatCompletion);
-    }
-    first
-        .contains_key("text")
-        .then_some(ResponseKind::TextCompletion)
+    Some(first)
 }
 
-fn data_kind(fields: &BTreeMap<String, GuardrailValue>) -> Option<ResponseKind> {
-    let GuardrailValue::Array(items) = fields.get("data")? else {
-        return None;
-    };
-    let GuardrailValue::Object(item) = items.first()? else {
-        return None;
-    };
+fn find_list_kind(fields: &BTreeMap<String, GuardrailValue>) -> Option<ResponseKind> {
+    let choices = first_object(fields, "choices");
+    let chat =
+        choices.is_some_and(|first| first.contains_key("message") || first.contains_key("delta"));
+    if chat {
+        return Some(ResponseKind::ChatCompletion);
+    }
+    let text = choices.is_some_and(|first| first.contains_key("text"));
+    if text {
+        return Some(ResponseKind::TextCompletion);
+    }
+    let item = first_object(fields, "data")?;
     if item.contains_key("embedding") {
         return Some(ResponseKind::Embedding);
     }
