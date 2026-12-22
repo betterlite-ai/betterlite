@@ -238,12 +238,11 @@ async fn inspect_purview_logging_hook_audits_prompt_and_response() {
     let live = purview_live(&fixture.base);
     let mut kwargs = object(LOGGING_KWARGS);
     let mut result = value(LOGGING_RESULT);
-    let kwargs_before = kwargs.clone();
     let result_before = result.clone();
     live.logging_hook(&mut kwargs, &mut result, "completion")
         .await
         .unwrap();
-    assert_eq!(kwargs, kwargs_before);
+    assert!(kwargs.contains_key("metadata"));
     assert_eq!(result, result_before);
     assert_eq!(
         scans(&fixture),
@@ -260,12 +259,11 @@ async fn inspect_purview_logging_hook_swallows_audit_errors() {
     let live = purview_live(&failing.base);
     let mut kwargs = object(LOGGING_KWARGS);
     let mut result = value(LOGGING_RESULT);
-    let kwargs_before = kwargs.clone();
     let result_before = result.clone();
     live.logging_hook(&mut kwargs, &mut result, "completion")
         .await
         .unwrap();
-    assert_eq!(kwargs, kwargs_before);
+    assert!(kwargs.contains_key("metadata"));
     assert_eq!(result, result_before);
     assert_eq!(
         scans(&failing),

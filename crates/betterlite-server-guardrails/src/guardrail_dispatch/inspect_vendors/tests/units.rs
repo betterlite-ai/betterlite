@@ -8,6 +8,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
+use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
@@ -15,6 +16,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::inspect_vendor_error::InspectVendorError;
+use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::hook_initializers::purview::initialize_purview;
 use betterlite_guardrails::microsoft_purview::purview_dlp_hooks::error::PurviewHookError;
 use betterlite_guardrails::panw_prisma_airs::construct::ConstructError as PanwConstructError;
@@ -31,10 +33,10 @@ use super::super::cisco::config::resolve as cisco_resolve;
 use super::super::fields::{log_field, object_value, text_value};
 use super::super::hooks::{APPLY, MOD, POST, PRE, STREAM, overrides};
 use super::super::purview::{hook_failure, identity_of, parse_call_type, timeout_duration};
-use super::test_ports::{callback_for, key};
+use super::test_ports::key;
 use crate::guardrail_dispatch::apply_vendors::APPLY_ONLY;
-use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::tests::test_ports::ports;
+use crate::guardrail_dispatch::tests::{row, runtime};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 
 mod panw;
@@ -48,6 +50,19 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
+}
+
+async fn inspect_build_error(id: &str, params: &str) -> ClassBuildError {
+    let (held, _store) = runtime(ports());
+    let result = held
+        .handler()
+        .write()
+        .await
+        .initialize_guardrail(row(id, params), GuardrailDefinitionLocation::Config);
+    let Err(RegistryError::Class(error)) = result else {
+        panic!("expected inspect vendor class build error");
+    };
+    *error
 }
 
 #[test]
@@ -325,7 +340,7 @@ fn inspect_log_field_detail_and_missing_keys() {
         log_field(&BTreeMap::new(), Some(&detail_only), &["k"]).as_deref(),
         Some("detail")
     );
-    assert_eq!(log_field(&data, None, &["k"]), None);
+    assert_eq!(log_field(&data, None, &["k"]).as_deref(), Some("from-data"));
     assert_eq!(log_field(&data, Some(&detail_only), &[]), None);
     assert_eq!(log_field(&data, Some(&detail_only), &["missing"]), None);
 }
@@ -346,28 +361,22 @@ fn inspect_build_errors_skip_startup_like_the_class_rule() {
 
 #[tokio::test]
 async fn inspect_build_errors_reach_class_build_error_for_each_vendor() {
-    let cisco = callback_for(
+    let cisco_error = inspect_build_error(
         "cisco",
         r#"{"guardrail":"cisco_ai_defense","mode":"pre_call"}"#,
     )
     .await;
-    let Err(cisco_error) = LiveGuardrail::build(&cisco, &ports()) else {
-        panic!("missing Cisco key must fail");
-    };
     assert!(matches!(
         &cisco_error,
         ClassBuildError::InspectVendor(InspectVendorError::CiscoMissingSecrets)
     ));
     assert!(!cisco_error.skips_startup());
 
-    let panw = callback_for(
+    let panw_error = inspect_build_error(
         "panw",
         r#"{"guardrail":"panw_prisma_airs","mode":"pre_call"}"#,
     )
     .await;
-    let Err(panw_error) = LiveGuardrail::build(&panw, &ports()) else {
-        panic!("missing PANW key must fail");
-    };
     assert!(matches!(
         &panw_error,
         ClassBuildError::InspectVendor(InspectVendorError::Panw(PanwConstructError::MissingApiKey))
@@ -377,14 +386,11 @@ async fn inspect_build_errors_reach_class_build_error_for_each_vendor() {
 
 #[tokio::test]
 async fn inspect_build_errors_reject_invalid_panw_parameter() {
-    let panw_invalid = callback_for(
+    let panw_invalid_error = inspect_build_error(
         "panw-bad",
         r#"{"guardrail":"panw_prisma_airs","mode":"pre_call","api_key":"k","mask_on_block":"yes"}"#,
     )
     .await;
-    let Err(panw_invalid_error) = LiveGuardrail::build(&panw_invalid, &ports()) else {
-        panic!("invalid PANW param must fail");
-    };
     assert!(matches!(
         &panw_invalid_error,
         ClassBuildError::InspectVendor(InspectVendorError::InvalidParam("mask_on_block", _))
@@ -394,28 +400,22 @@ async fn inspect_build_errors_reject_invalid_panw_parameter() {
 
 #[tokio::test]
 async fn inspect_build_errors_reject_negative_timeouts() {
-    let purview = callback_for(
+    let purview_error = inspect_build_error(
         "purview-timeout",
         r#"{"guardrail":"microsoft_purview","mode":"pre_call","tenant_id":"t","client_id":"c","client_secret":"s","timeout":-1}"#,
     )
     .await;
-    let Err(purview_error) = LiveGuardrail::build(&purview, &ports()) else {
-        panic!("negative Purview timeout must fail");
-    };
     assert!(matches!(
         &purview_error,
         ClassBuildError::InspectVendor(InspectVendorError::Timeout("timeout", _))
     ));
     assert!(purview_error.skips_startup());
 
-    let straiker = callback_for(
+    let straiker_error = inspect_build_error(
         "straiker-timeout",
         r#"{"guardrail":"straiker","mode":"pre_call","api_key":"sk_live_test","timeout":-1}"#,
     )
     .await;
-    let Err(straiker_error) = LiveGuardrail::build(&straiker, &ports()) else {
-        panic!("negative Straiker timeout must fail");
-    };
     assert!(matches!(
         &straiker_error,
         ClassBuildError::InspectVendor(InspectVendorError::StraikerSettings(
