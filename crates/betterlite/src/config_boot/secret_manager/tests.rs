@@ -875,3 +875,84 @@ fn aws_key_management_settings_copy_every_configured_field() {
     assert_eq!(aws.replica_regions, ["us-west-1"]);
     assert_eq!(aws.kms_key_id.as_deref(), Some("kms-id"));
 }
+
+#[test]
+fn writer_is_installed_for_vault_cyberark_and_aws() {
+    let vault = select_secret_manager(
+        Some("hashicorp_vault"),
+        &settings(),
+        None,
+        &env(&[("HCP_VAULT_TOKEN", "token")]),
+        None,
+    )
+    .unwrap();
+    assert!(vault.writer.is_some());
+    let cyberark = select_secret_manager(
+        Some("cyberark"),
+        &settings(),
+        None,
+        &env(&[("CYBERARK_API_KEY", "key")]),
+        None,
+    )
+    .unwrap();
+    assert!(cyberark.writer.is_some());
+    let aws = select_secret_manager(
+        Some("aws_secret_manager"),
+        &settings(),
+        None,
+        &env(&[
+            ("AWS_REGION_NAME", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "static"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]),
+        None,
+    )
+    .unwrap();
+    assert!(aws.writer.is_some());
+}
+
+#[test]
+fn writer_is_absent_for_unselected_and_other_systems() {
+    let unselected = select_secret_manager(None, &settings(), None, &env(&[]), None).unwrap();
+    assert!(unselected.writer.is_none());
+    let azure = select_secret_manager(
+        Some("azure_key_vault"),
+        &settings(),
+        None,
+        &env(&[("AZURE_KEY_VAULT_URI", "https://vault.azure.net")]),
+        None,
+    )
+    .unwrap();
+    assert!(azure.writer.is_none());
+    let google_kms = select_secret_manager(
+        Some("google_kms"),
+        &settings(),
+        None,
+        &env(&[
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/creds.json"),
+            ("GOOGLE_KMS_RESOURCE_NAME", "projects/p/cryptoKeys/k"),
+        ]),
+        None,
+    )
+    .unwrap();
+    assert!(google_kms.writer.is_none());
+    let aws_kms = select_secret_manager(
+        Some("aws_kms"),
+        &settings(),
+        None,
+        &env(&[("AWS_REGION_NAME", "eu-west-1")]),
+        None,
+    )
+    .unwrap();
+    assert!(aws_kms.writer.is_none());
+    let google_secret_manager = select_secret_manager(
+        Some("google_secret_manager"),
+        &settings(),
+        None,
+        &env(&[("GOOGLE_SECRET_MANAGER_PROJECT_ID", "proj")]),
+        None,
+    )
+    .unwrap();
+    assert!(google_secret_manager.writer.is_none());
+}
