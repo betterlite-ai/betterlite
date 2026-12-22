@@ -132,7 +132,6 @@ async fn answer(
             return dispatcher
                 .chat(*call)
                 .await
-                .map(|answer| MessagesCallAnswer { answer, source })
                 .map_err(|failure| failure_class(failure, dispatcher.redactor()));
         }
     };

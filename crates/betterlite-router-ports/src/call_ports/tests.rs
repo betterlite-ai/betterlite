@@ -897,10 +897,10 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
         .await
         .err()
         .unwrap();
-    assert_eq!(class_name(&error), "BadRequestError");
-    assert_eq!(class_status(&error), Some(400));
+    assert_eq!(class_name(&error.class), "BadRequestError");
+    assert_eq!(class_status(&error.class), Some(400));
     assert_eq!(
-        class_message(&error),
+        class_message(&error.class),
         "specific_deployment must be a boolean"
     );
 }
