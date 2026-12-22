@@ -1,0 +1,40 @@
+kind: http_scenario
+name: list-runs-limit-explicit
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+steps:
+  - name: positive-limit
+    request:
+      method: GET
+      path: /v1/evals/eval_42/runs?model=judge&limit=7
+      headers: {authorization: Bearer sk-master}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: []}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id, x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: zero-omits-upstream-limit
+    request:
+      method: GET
+      path: /v1/evals/eval_42/runs?model=judge&limit=0
+      headers: {authorization: Bearer sk-master}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: []}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id, x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
