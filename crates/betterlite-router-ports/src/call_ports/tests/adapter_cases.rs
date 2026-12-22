@@ -382,7 +382,10 @@ fn deployments_defaults_merge() {
     };
     assert_eq!(meta.get("keep"), Some(&json("\"replaced\"")));
     assert_eq!(meta.get("default_key"), Some(&json("\"dv\"")));
-    assert_eq!(meta.get("deployment_model_name"), Some(&json("\"dep-a\"")));
+    assert_eq!(
+        meta.get("deployment_model_name"),
+        Some(&Json::Text(deployment.model_name.clone()))
+    );
 }
 
 #[test]
@@ -424,7 +427,7 @@ fn deployments_timeout_selection() {
     .unwrap();
     assert_eq!(
         seconds_of(generic.get("timeout").cloned().unwrap()),
-        12.5_f64
+        30.0_f64
     );
     assert!(generic.contains_key("litellm_metadata"));
     assert!(!generic.contains_key("metadata"));

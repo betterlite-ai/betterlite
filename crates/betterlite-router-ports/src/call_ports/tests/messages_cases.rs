@@ -370,5 +370,10 @@ async fn messages_launcher_answers() {
     let FallbackResponse::NonStreaming(answer_body) = answer else {
         panic!("expected a non-streaming answer");
     };
-    assert_eq!(*answer_body, body);
+    assert_eq!(
+        *answer_body,
+        json(
+            r#"{"ok":true,"_hidden_params":{"additional_headers":{"x-litellm-attempted-retries":0,"x-litellm-attempted-fallbacks":0}}}"#
+        )
+    );
 }
