@@ -33,7 +33,7 @@ use futures_util::stream;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -369,14 +369,25 @@ fn passed_items(outputs: &[HookOutput]) -> Vec<StreamItem> {
         .collect()
 }
 
-fn queued_channel(
-    chunks: &[StreamItem],
-) -> (UnboundedSender<StreamItem>, UnboundedReceiver<StreamItem>) {
-    let (sender, receiver) = unbounded_channel::<StreamItem>();
+fn queued_channel(chunks: &[StreamItem]) -> (Sender<StreamItem>, Receiver<StreamItem>) {
+    let (sender, receiver) = channel::<StreamItem>(chunks.len().max(1_usize));
     for item in chunks {
-        sender.send(item.clone()).unwrap();
+        sender.try_send(item.clone()).unwrap();
     }
     (sender, receiver)
+}
+
+// an open channel stream that stays pending until its sender is dropped
+fn open_channel(chunks: &[StreamItem]) -> (Sender<StreamItem>, ItemStream<'static>) {
+    let (sender, receiver) = queued_channel(chunks);
+    let source: ItemStream<'static> =
+        Box::pin(stream::unfold(receiver, |mut incoming| async move {
+            incoming
+                .recv()
+                .await
+                .map(|item| (Ok::<StreamItem, StreamWrapError>(item), incoming))
+        }));
+    (sender, source)
 }
 
 fn chunk_items(contents: &[&str], finish_at: usize) -> Vec<StreamItem> {
@@ -384,11 +395,7 @@ fn chunk_items(contents: &[&str], finish_at: usize) -> Vec<StreamItem> {
         .iter()
         .enumerate()
         .map(|(index, content)| {
-            let finish = if index == finish_at {
-                Some("stop")
-            } else {
-                None
-            };
+            let finish = (index == finish_at).then_some("stop");
             StreamItem::Json(GuardrailValue::Object(chunk(content, finish)))
         })
         .collect()
@@ -683,13 +690,7 @@ async fn translations_stream_attributes_end_of_stream_only_holds_finish_chunk() 
         rewrite: None,
     });
     let chunks = chunk_items(&["a", "b", "c", "d", "e"], 2);
-    let (sender, receiver) = queued_channel(&chunks);
-    let source: ItemStream<'_> = Box::pin(stream::unfold(receiver, |mut receiver| async move {
-        receiver
-            .recv()
-            .await
-            .map(|item| (Ok::<StreamItem, StreamWrapError>(item), receiver))
-    }));
+    let (sender, source) = open_channel(&chunks);
     let key = user_key();
     let mut data = RequestData::new();
     let call = IteratorCall {
