@@ -16,6 +16,8 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_guardrails::unified_dispatch::registry::ResponseKind;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
+use betterlite_server_guardrails::guardrails::unified_stream::round::request_log_target;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -23,7 +25,6 @@ use rstest::rstest;
 use super::clock::SystemClock;
 use super::hooks::{ProductionUnifiedHooks, UnifiedHooksError, unified_hooks};
 use super::kind::response_kind;
-use super::unified::{logging_call_type, request_log_target};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback as _, PreCallReturn, ProxyCallback,
@@ -194,7 +195,7 @@ fn text_field<'record>(record: &'record JsonMap, key: &str) -> Option<&'record s
     record.get(key).and_then(JsonValue::as_str)
 }
 
-fn assert_filter_record(data: &JsonMap) {
+fn assert_record(data: &JsonMap, status: &str) {
     let records = guardrail_records(data);
     assert_eq!(records.len(), 1_usize);
     let record = records.first().expect("the guardrail record");
@@ -203,7 +204,7 @@ fn assert_filter_record(data: &JsonMap) {
         text_field(record, "guardrail_provider"),
         Some("litellm_content_filter")
     );
-    assert_eq!(text_field(record, "guardrail_status"), Some("success"));
+    assert_eq!(text_field(record, "guardrail_status"), Some(status));
 }
 
 fn logged_call_type(wire: &str) -> Option<CallType> {
@@ -230,6 +231,7 @@ async fn unified_hooks_pre_call_blocks_a_forbidden_word() {
     )
     .await;
     assert_block(outcome);
+    assert_record(&body, "guardrail_intervened");
 }
 
 #[tokio::test]
@@ -255,7 +257,7 @@ async fn unified_hooks_pre_call_passes_clean_data_and_records_the_guardrail() {
     assert_eq!(body.get("messages"), expected.get("messages"));
     assert_eq!(body.get("guardrails"), expected.get("guardrails"));
     assert!(body.contains_key("litellm_metadata"));
-    assert_filter_record(&body);
+    assert_record(&body, "success");
 }
 
 #[tokio::test]
@@ -274,6 +276,7 @@ async fn unified_hooks_post_call_blocks_a_forbidden_response() {
     )
     .await;
     assert_block(outcome);
+    assert_record(&body, "guardrail_intervened");
 }
 
 #[tokio::test]
@@ -376,7 +379,7 @@ async fn unified_hooks_during_call_passes_a_clean_request() {
     let expected = data(CLEAN_REQUEST);
     assert_eq!(body.get("messages"), expected.get("messages"));
     assert!(body.contains_key("litellm_metadata"));
-    assert_filter_record(&body);
+    assert_record(&body, "success");
 }
 
 #[tokio::test]
@@ -395,6 +398,7 @@ async fn unified_hooks_during_call_blocks_a_forbidden_request() {
     )
     .await;
     assert_block(outcome);
+    assert_record(&body, "guardrail_intervened");
 }
 
 #[tokio::test]

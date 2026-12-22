@@ -16,8 +16,8 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::{convert, proxy_error};
-use serde::Deserialize as _;
-use serde::de::value::{Error as ValueError, StrDeserializer};
+use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
+use betterlite_server_guardrails::guardrails::unified_stream::round::request_log_target;
 
 use super::hooks::{InnerHooks, ProductionUnifiedHooks};
 use super::kind::response_kind;
@@ -62,13 +62,6 @@ enum InputHook {
     During,
 }
 
-#[derive(Clone, Copy)]
-enum HookPhase<'a> {
-    Pre,
-    During,
-    Post(&'a JsonValue),
-}
-
 #[async_trait]
 impl UnifiedHooks for ProductionUnifiedHooks {
     async fn run(&self, call: UnifiedCall<'_>) -> Result<HookAnswer, ProxyHookError> {
@@ -91,12 +84,24 @@ impl UnifiedHooks for ProductionUnifiedHooks {
             skip_flags: PipelineGuardrail::skip_flags(held.live),
         };
         let hooks = self.unified.as_ref();
-        let phase = match &hook {
-            GuardrailHook::PreCall => HookPhase::Pre,
-            GuardrailHook::DuringCall => HookPhase::During,
-            GuardrailHook::PostCall(response) => HookPhase::Post(response),
+        let before = input.request.clone();
+        let outcome = match &hook {
+            GuardrailHook::PreCall => {
+                run_input_guardrail(hooks, &guardrail_run, &mut input, InputHook::Pre)
+                    .await
+                    .map(|()| HookAnswer::PreCall(PreCallReturn::Unchanged))
+            }
+            GuardrailHook::DuringCall => {
+                run_input_guardrail(hooks, &guardrail_run, &mut input, InputHook::During)
+                    .await
+                    .map(|()| HookAnswer::DuringCall)
+            }
+            GuardrailHook::PostCall(response) => {
+                run_post_call(hooks, &guardrail_run, &mut input, response).await
+            }
         };
-        run_phase(phase, hooks, &guardrail_run, &mut input, data).await
+        write_request(data, &mut input.request, &before)?;
+        outcome
     }
 }
 
@@ -141,16 +146,6 @@ fn held_guardrail(callback: &dyn ProxyCallback) -> Result<HeldGuardrail<'_>, Pro
     Ok(HeldGuardrail { live, name })
 }
 
-fn hook_request(input: &mut HookInput) -> HookRequest<'_> {
-    HookRequest {
-        data: &mut input.request,
-        user_api_key_dict: &input.key_fields,
-        principal: &input.principal,
-        logging_obj: input.target.as_mut(),
-        logging_call_type: input.logged,
-    }
-}
-
 async fn run_input_guardrail(
     hooks: &InnerHooks,
     run: &GuardrailToRun<StepGuardrail<'_>>,
@@ -160,7 +155,13 @@ async fn run_input_guardrail(
     let call_type = input.call_type;
     let call = InputCall {
         guardrail: Some(run),
-        request: hook_request(input),
+        request: HookRequest {
+            data: &mut input.request,
+            user_api_key_dict: &input.key_fields,
+            principal: &input.principal,
+            logging_obj: input.target.as_mut(),
+            logging_call_type: input.logged,
+        },
         call_type,
     };
     let outcome = match phase {
@@ -170,36 +171,27 @@ async fn run_input_guardrail(
     outcome.map_err(|failure| proxy_error(&failure))
 }
 
-async fn run_phase(
-    phase: HookPhase<'_>,
+async fn run_post_call(
     hooks: &InnerHooks,
     run: &GuardrailToRun<StepGuardrail<'_>>,
     input: &mut HookInput,
-    data: &mut JsonMap,
+    response: &JsonValue,
 ) -> Result<HookAnswer, ProxyHookError> {
-    let before = input.request.clone();
-    let answer = match phase {
-        HookPhase::Pre => {
-            run_input_guardrail(hooks, run, input, InputHook::Pre).await?;
-            HookAnswer::PreCall(PreCallReturn::Unchanged)
-        }
-        HookPhase::During => {
-            run_input_guardrail(hooks, run, input, InputHook::During).await?;
-            HookAnswer::DuringCall
-        }
-        HookPhase::Post(response) => {
-            let body: GuardrailValue = convert(response)?;
-            let kind = response_kind(&body);
-            let checked = hooks
-                .post_call_success(Some(run), hook_request(input), CallResponse { body, kind })
-                .await
-                .map_err(|failure| proxy_error(&failure))?;
-            let answer = checked.as_ref().map(convert).transpose()?;
-            HookAnswer::PostCall(answer)
-        }
+    let body: GuardrailValue = convert(response)?;
+    let kind = response_kind(&body);
+    let request = HookRequest {
+        data: &mut input.request,
+        user_api_key_dict: &input.key_fields,
+        principal: &input.principal,
+        logging_obj: input.target.as_mut(),
+        logging_call_type: input.logged,
     };
-    write_request(data, &mut input.request, &before)?;
-    Ok(answer)
+    let checked = hooks
+        .post_call_success(Some(run), request, CallResponse { body, kind })
+        .await
+        .map_err(|failure| proxy_error(&failure))?;
+    let answer = checked.as_ref().map(convert).transpose()?;
+    Ok(HookAnswer::PostCall(answer))
 }
 
 fn write_request(
@@ -213,42 +205,4 @@ fn write_request(
     let value = GuardrailValue::Object(take(request));
     *data = convert(&value)?;
     Ok(())
-}
-
-#[must_use]
-pub(super) fn logging_call_type(data: &BTreeMap<String, GuardrailValue>) -> Option<CallType> {
-    let GuardrailValue::Object(logging) = data.get("litellm_logging_obj")? else {
-        return None;
-    };
-    let GuardrailValue::Text(name) = logging.get("call_type")? else {
-        return None;
-    };
-    let deserializer = StrDeserializer::<ValueError>::new(name);
-    CallType::deserialize(deserializer).ok()
-}
-
-#[must_use]
-pub(super) fn request_log_target(
-    request: &BTreeMap<String, GuardrailValue>,
-) -> Option<GuardrailLogTarget> {
-    let GuardrailValue::Object(logging) = request.get("litellm_logging_obj")? else {
-        return None;
-    };
-    let litellm_params = object_field(logging, "litellm_params");
-    let model_call_params = object_field(logging, "model_call_details")
-        .and_then(|details| object_field(&details, "litellm_params"));
-    Some(GuardrailLogTarget {
-        litellm_params,
-        model_call_params,
-    })
-}
-
-fn object_field(
-    fields: &BTreeMap<String, GuardrailValue>,
-    key: &str,
-) -> Option<BTreeMap<String, GuardrailValue>> {
-    let Some(GuardrailValue::Object(inner)) = fields.get(key) else {
-        return None;
-    };
-    Some(inner.clone())
 }
