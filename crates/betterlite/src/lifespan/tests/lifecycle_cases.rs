@@ -178,13 +178,14 @@ async fn plugins_load_from_the_config_file() {
     })
     .await;
     let started = handoff.started();
-    let plugins = started.plugins.plugins.read().unwrap();
-    let docs = plugins.get("docs").expect("the docs plugin is registered");
-    assert_eq!(docs.name, "docs");
-    assert_eq!(docs.url, "http://plugin.test");
-    let plugin_key = docs.plugin_key.as_ref().expect("the plugin key is set");
-    assert_eq!(plugin_key.expose_secret(), "resolved-plugin-key");
-    drop(plugins);
+    {
+        let plugins = started.plugins.plugins.read().unwrap();
+        let docs = plugins.get("docs").expect("the docs plugin is registered");
+        assert_eq!(docs.name, "docs");
+        assert_eq!(docs.url, "http://plugin.test");
+        let plugin_key = docs.plugin_key.as_ref().expect("the plugin key is set");
+        assert_eq!(plugin_key.expose_secret(), "resolved-plugin-key");
+    }
     handoff.stop().await;
 }
 

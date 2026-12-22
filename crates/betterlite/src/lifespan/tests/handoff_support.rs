@@ -101,10 +101,9 @@ fn stage_config_file(harness: &mut Harness, config: &str) -> Option<TempDir> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.yaml");
     fs::write(&path, config).unwrap();
-    harness.environment.insert(
-        "CONFIG_FILE_PATH".to_owned(),
-        path.to_str().unwrap().to_owned(),
-    );
+    harness
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path.display().to_string());
     Some(directory)
 }
 
