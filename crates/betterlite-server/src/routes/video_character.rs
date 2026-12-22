@@ -1,9 +1,32 @@
+use crate::api::video_character_routes::{Routes, mount};
 use crate::state::ServerState;
+use crate::{app::inference::pre_call::pre_call_step, routes::model_info_shared::build_router};
 use axum::Router;
+use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
+use futures_util::FutureExt as _;
 use std::sync::Arc;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let server = Arc::clone(state);
+    let pending = async move {
+        let tasks = server.shared.client.tracker.clone();
+        let job = tasks.spawn_blocking(move || {
+            let standby = (server.shared.router.get().is_none()
+                && !server.config.model_list.is_empty())
+            .then(|| build_router(&server.config, |_, _| {}))
+            .flatten();
+            Arc::new(Routes {
+                server: Arc::clone(&server),
+                pre_call: pre_call_step(&server),
+                standby,
+                dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
+            })
+        });
+        job.await
+            .inspect_err(|error| tracing::error!(%error, "video routes unavailable"))
+            .ok()
+    };
+    mount(pending.boxed().shared())
 }
+
+mod tests;
