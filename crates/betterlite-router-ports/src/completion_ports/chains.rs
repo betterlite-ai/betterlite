@@ -65,7 +65,7 @@ pub(super) fn parse_chain(
         .map_err(|error| {
             let message = format!("{field} is not a valid fallback list: {error}");
             RouterError::from(ErrorClass::BadRequest(Box::new(
-                ResponseDetails::<400>::from(context(message, None, "")),
+                ResponseDetails::<400>::from(context(message, None, Some(""))),
             )))
         })
 }

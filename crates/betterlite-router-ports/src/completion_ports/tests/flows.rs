@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::{
@@ -115,6 +116,7 @@ fn deployment_merges_call_options() {
         metadata.get("tags"),
         Some(&json(r#"["request","deployment"]"#))
     );
+    assert!(!metadata.contains_key(ROUTING_REQUEST_TAGS_KEY));
     assert_eq!(request.get("tools"), Some(&json(r#"["first","second"]"#)));
     assert_eq!(request.get("tool_choice"), Some(&text("auto")));
     assert_eq!(
