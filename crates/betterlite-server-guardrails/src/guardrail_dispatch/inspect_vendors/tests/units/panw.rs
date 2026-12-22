@@ -349,26 +349,7 @@ fn inspect_panw_write_request_data_updates_present_fields_only() {
     let mut data: Object =
         serde_json::from_str(r#"{"keep":true,"model":"old","litellm_call_id":"old-call"}"#)
             .unwrap();
-    let request = RequestData {
-        litellm_call_id: Some("new-call".to_owned()),
-        model: None,
-        user: None,
-        litellm_trace_id: None,
-        metadata: Some(BTreeMap::from([(
-            "scan".to_owned(),
-            GuardrailValue::Text("yes".to_owned()),
-        )])),
-        mcp_tool_name: None,
-        name: None,
-        arguments: Some(GuardrailValue::Text("args".to_owned())),
-        mcp_arguments: None,
-        mcp_server_name: None,
-        server_name: None,
-        server_id: None,
-        proxy_server_request: None,
-        instructions: None,
-        input: None,
-    };
+    let request = panw_scanned_request();
 
     convert::write_request_data(&mut data, &request);
 
@@ -390,6 +371,29 @@ fn inspect_panw_write_request_data_updates_present_fields_only() {
         Some(&GuardrailValue::Text("args".to_owned()))
     );
     assert!(!data.contains_key("mcp_arguments"));
+}
+
+fn panw_scanned_request() -> RequestData {
+    RequestData {
+        litellm_call_id: Some("new-call".to_owned()),
+        model: None,
+        user: None,
+        litellm_trace_id: None,
+        metadata: Some(BTreeMap::from([(
+            "scan".to_owned(),
+            GuardrailValue::Text("yes".to_owned()),
+        )])),
+        mcp_tool_name: None,
+        name: None,
+        arguments: Some(GuardrailValue::Text("args".to_owned())),
+        mcp_arguments: None,
+        mcp_server_name: None,
+        server_name: None,
+        server_id: None,
+        proxy_server_request: None,
+        instructions: None,
+        input: None,
+    }
 }
 
 #[test]
