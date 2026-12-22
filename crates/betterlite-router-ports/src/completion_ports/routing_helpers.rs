@@ -146,6 +146,7 @@ pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> Requ
         system: request.get("system").cloned(),
         tools: list(request, "tools"),
         response_format: request.contains_key("response_format"),
+        allowed_model_region: text(request, "allowed_model_region").map(str::to_owned),
         target_order: request.get("_target_order").and_then(integer),
         input_token_count: None,
         compaction_pending: false,

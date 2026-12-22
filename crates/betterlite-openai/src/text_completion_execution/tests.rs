@@ -548,7 +548,57 @@ async fn the_http_sdk_sends_the_credential_and_never_an_organization() {
         sent.contains("authorization: bearer sk-deployment"),
         "{head}"
     );
+    assert!(sent.contains("\r\naccept: application/json\r\n"), "{head}");
     assert!(!sent.contains("openai-organization"), "{head}");
+}
+
+fn completion_data() -> Map<String, Value> {
+    let mut data = Map::new();
+    data.insert(String::from("model"), Value::from("gpt-3.5-turbo-instruct"));
+    data.insert(String::from("prompt"), Value::from("hi"));
+    data
+}
+
+#[tokio::test]
+async fn the_http_sdk_sends_json_accept_when_the_caller_names_none() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let sdk = async_sdk(address, Arc::new(Mutex::new(None)));
+    let mut data = completion_data();
+    data.insert(
+        String::from("extra_headers"),
+        Value::Object(Map::from_iter([(
+            String::from("x-caller"),
+            Value::from("kept"),
+        )])),
+    );
+    let (answer, head) = tokio::join!(sdk.create(&data), serve_text_completion(listener));
+    let created = answer.expect("completion answer");
+    assert!(matches!(created, RawCompletion::Buffered { .. }));
+    let sent = head.to_ascii_lowercase();
+    assert!(sent.contains("\r\naccept: application/json\r\n"), "{head}");
+    assert!(sent.contains("\r\nx-caller: kept\r\n"), "{head}");
+}
+
+#[tokio::test]
+async fn a_caller_accept_header_replaces_the_sdk_accept() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let sdk = async_sdk(address, Arc::new(Mutex::new(None)));
+    let mut data = completion_data();
+    data.insert(
+        String::from("extra_headers"),
+        Value::Object(Map::from_iter([(
+            String::from("accept"),
+            Value::from("text/plain"),
+        )])),
+    );
+    let (answer, head) = tokio::join!(sdk.create(&data), serve_text_completion(listener));
+    let created = answer.expect("completion answer");
+    assert!(matches!(created, RawCompletion::Buffered { .. }));
+    let sent = head.to_ascii_lowercase();
+    assert!(sent.contains("\r\naccept: text/plain\r\n"), "{head}");
+    assert_eq!(sent.matches("\r\naccept:").count(), 1_usize, "{head}");
 }
 
 // a provider that writes its first event and then waits for the client to read it before the rest

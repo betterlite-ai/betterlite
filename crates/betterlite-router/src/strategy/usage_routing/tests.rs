@@ -50,6 +50,7 @@ async fn outcome(
         system: None,
         tools: Vec::new(),
         response_format: false,
+        allowed_model_region: None,
         target_order: None,
         input_token_count: tokens,
         compaction_pending: false,
