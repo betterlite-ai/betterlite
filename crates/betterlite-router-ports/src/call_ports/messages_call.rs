@@ -50,62 +50,133 @@ fn failure_context(failure: &MessagesFailure, redactor: &Redactor) -> ErrorConte
         failure.provider.as_deref(),
     )
 }
-fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
-    let ctx = failure_context(&failure, redactor);
-    let status = failure.status;
-    match failure.class.as_str() {
-        "AuthenticationError" => response_error!(Authentication, 401, ctx, status),
-        "NotFoundError" => response_error!(NotFound, 404, ctx, status),
-        "PermissionDeniedError" => response_error!(PermissionDenied, 403, ctx, status),
-        "BadRequestError" => response_error!(BadRequest, 400, ctx, status),
-        "UnprocessableEntityError" => response_error!(UnprocessableEntity, 422, ctx, status),
-        "ContextWindowExceededError" => response_error!(ContextWindowExceeded, 400, ctx, status),
-        "ContentPolicyViolationError" => response_error!(ContentPolicyViolation, 400, ctx, status),
-        "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(ctx)),
-        "BadGatewayError" => ErrorClass::BadGateway(Box::new(ctx)),
-        "InternalServerError" => ErrorClass::InternalServer(Box::new(ctx)),
-        "APIConnectionError" => ErrorClass::ApiConnection(Box::new(ctx)),
-        "APIResponseValidationError" => ErrorClass::ApiResponseValidation(Box::new(ctx)),
-        "UnsupportedParamsError" => ErrorClass::UnsupportedParams(Box::new(ctx)),
-        "Timeout" => ErrorClass::Timeout(Box::new(TimeoutDetails {
-            context: ctx,
-            original_status: TimeoutStatus(status.unwrap_or(408_u16)),
-        })),
-        "RateLimitError" => ErrorClass::RateLimit(Box::new(RateLimitDetails {
-            context: ctx,
-            category: RateLimitCategory::VendorRateLimit,
-            dimension: None,
-            headers: BTreeMap::new(),
-        })),
-        "APIError" => ErrorClass::Api(Box::new(ApiDetails {
-            context: ctx,
-            status: status.unwrap_or(500_u16),
-        })),
-        "BudgetExceededError" => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+#[derive(Clone, Copy)]
+enum ExtraKind {
+    Budget,
+    Schema,
+    Guardrail,
+    MidStream,
+}
+#[derive(Clone, Copy)]
+enum FailureKind {
+    Authentication,
+    NotFound,
+    PermissionDenied,
+    BadRequest,
+    Unprocessable,
+    ContextWindow,
+    ContentPolicy,
+    Unavailable,
+    BadGateway,
+    Internal,
+    Connection,
+    Validation,
+    Unsupported,
+    Timeout,
+    RateLimit,
+    Api,
+    Extra(ExtraKind),
+    Unknown,
+}
+fn failure_kind(class: &str) -> FailureKind {
+    match class {
+        "AuthenticationError" => FailureKind::Authentication,
+        "NotFoundError" => FailureKind::NotFound,
+        "PermissionDeniedError" => FailureKind::PermissionDenied,
+        "BadRequestError" => FailureKind::BadRequest,
+        "UnprocessableEntityError" => FailureKind::Unprocessable,
+        "ContextWindowExceededError" => FailureKind::ContextWindow,
+        "ContentPolicyViolationError" => FailureKind::ContentPolicy,
+        "ServiceUnavailableError" => FailureKind::Unavailable,
+        "BadGatewayError" => FailureKind::BadGateway,
+        "InternalServerError" => FailureKind::Internal,
+        "APIConnectionError" => FailureKind::Connection,
+        "APIResponseValidationError" => FailureKind::Validation,
+        "UnsupportedParamsError" => FailureKind::Unsupported,
+        "Timeout" => FailureKind::Timeout,
+        "RateLimitError" => FailureKind::RateLimit,
+        "APIError" => FailureKind::Api,
+        "BudgetExceededError" => FailureKind::Extra(ExtraKind::Budget),
+        "JSONSchemaValidationError" => FailureKind::Extra(ExtraKind::Schema),
+        "GuardrailRaisedException" => FailureKind::Extra(ExtraKind::Guardrail),
+        "MidStreamFallbackError" => FailureKind::Extra(ExtraKind::MidStream),
+        _ => FailureKind::Unknown,
+    }
+}
+fn timeout_class(ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
+    ErrorClass::Timeout(Box::new(TimeoutDetails {
+        context: ctx,
+        original_status: TimeoutStatus(status.unwrap_or(408_u16)),
+    }))
+}
+fn rate_limit_class(ctx: ErrorContext) -> ErrorClass {
+    ErrorClass::RateLimit(Box::new(RateLimitDetails {
+        context: ctx,
+        category: RateLimitCategory::VendorRateLimit,
+        dimension: None,
+        headers: BTreeMap::new(),
+    }))
+}
+fn api_class(ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
+    ErrorClass::Api(Box::new(ApiDetails {
+        context: ctx,
+        status: status.unwrap_or(500_u16),
+    }))
+}
+fn extra_class(
+    failure: &MessagesFailure,
+    kind: ExtraKind,
+    ctx: ErrorContext,
+    status: Option<u16>,
+) -> ErrorClass {
+    match kind {
+        ExtraKind::Budget => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
             current_cost: Decimal::ZERO,
             max_budget: Decimal::ZERO,
             message: Some(ctx.message),
-            provider: failure.provider.unwrap_or_default(),
+            provider: failure.provider.clone().unwrap_or_default(),
             entity_type: None,
             entity_id: None,
             status_code: status.unwrap_or(422_u16),
         })),
-        "JSONSchemaValidationError" => schema_error(failure.model, failure.provider),
-        "GuardrailRaisedException" => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+        ExtraKind::Schema => schema_error(failure.model.clone(), failure.provider.clone()),
+        ExtraKind::Guardrail => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
             guardrail_name: None,
             message: ctx.message,
             status_code: status.unwrap_or(400_u16),
             blocked_content: false,
         })),
-        "MidStreamFallbackError" => {
-            ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
-                context: ctx,
-                original_status: MidStreamStatus(status.unwrap_or(503_u16)),
-                generated_content: String::new(),
-                is_pre_first_chunk: false,
-            }))
-        }
-        _ => ErrorClass::Unclassified(Box::new(ctx)),
+        ExtraKind::MidStream => ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+            context: ctx,
+            original_status: MidStreamStatus(status.unwrap_or(503_u16)),
+            generated_content: String::new(),
+            is_pre_first_chunk: false,
+        })),
+    }
+}
+fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
+    let ctx = failure_context(&failure, redactor);
+    let status = failure.status;
+    let kind = failure_kind(&failure.class);
+    match kind {
+        FailureKind::Authentication => response_error!(Authentication, 401, ctx, status),
+        FailureKind::NotFound => response_error!(NotFound, 404, ctx, status),
+        FailureKind::PermissionDenied => response_error!(PermissionDenied, 403, ctx, status),
+        FailureKind::BadRequest => response_error!(BadRequest, 400, ctx, status),
+        FailureKind::Unprocessable => response_error!(UnprocessableEntity, 422, ctx, status),
+        FailureKind::ContextWindow => response_error!(ContextWindowExceeded, 400, ctx, status),
+        FailureKind::ContentPolicy => response_error!(ContentPolicyViolation, 400, ctx, status),
+        FailureKind::Unavailable => ErrorClass::ServiceUnavailable(Box::new(ctx)),
+        FailureKind::BadGateway => ErrorClass::BadGateway(Box::new(ctx)),
+        FailureKind::Internal => ErrorClass::InternalServer(Box::new(ctx)),
+        FailureKind::Connection => ErrorClass::ApiConnection(Box::new(ctx)),
+        FailureKind::Validation => ErrorClass::ApiResponseValidation(Box::new(ctx)),
+        FailureKind::Unsupported => ErrorClass::UnsupportedParams(Box::new(ctx)),
+        FailureKind::Timeout => timeout_class(ctx, status),
+        FailureKind::RateLimit => rate_limit_class(ctx),
+        FailureKind::Api => api_class(ctx, status),
+        FailureKind::Extra(kind) => extra_class(&failure, kind, ctx, status),
+        FailureKind::Unknown => ErrorClass::Unclassified(Box::new(ctx)),
     }
 }
 async fn answer(

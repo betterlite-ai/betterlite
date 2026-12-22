@@ -27,6 +27,7 @@ pub struct ClientsAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<ClientsConfig>,
 }
+#[derive(Clone, Copy)]
 pub(crate) enum RequestUpdateMode {
     Completion,
     Generic,

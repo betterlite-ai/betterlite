@@ -13,14 +13,15 @@ use betterlite_sdk::router_generic::ports::{
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
 
 use super::support::{
-    Absent, chat_request, deployments_config, entry, fallbacks_with_retries, first_deployment,
-    generic_fallbacks, json, parts, seconds_of, two_deployments,
+    Absent, assert_seconds, chat_request, deployments_config, entry, fallbacks_with_retries,
+    first_deployment, generic_fallbacks, json, parts, seconds_of, two_deployments,
 };
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::call_ports::endpoints::EndpointModelsAdapter;
 use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
 use crate::call_ports::providers::GenericProvidersAdapter;
+use crate::proxy_router::router::ProxyRouter;
 
 const RETRY_SKIPPED_KEY: &str = "__b8630_retry_skipped";
 
@@ -185,7 +186,7 @@ fn endpoints_rewrite_plain_models() {
 #[test]
 fn endpoints_use_router_known_model_names() {
     let router = Arc::new(
-        crate::proxy_router::router::ProxyRouter::build(parts(vec![entry(
+        ProxyRouter::build(parts(vec![entry(
             "openai/gpt-4o",
             "dep-a",
             "openai/gpt-4o",
@@ -425,17 +426,17 @@ fn deployments_timeout_selection() {
         "_ageneric_api_call_with_fallbacks",
     )
     .unwrap();
-    assert_eq!(
+    assert_seconds(
         seconds_of(generic.get("timeout").cloned().unwrap()),
-        30.0_f64
+        30.0_f64,
     );
     assert!(generic.contains_key("litellm_metadata"));
     assert!(!generic.contains_key("metadata"));
     let mut blocking = chat_request("chat");
     GenericDeployments::update(&adapter, &deployment, &mut blocking, "acompletion").unwrap();
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking.get("timeout").cloned().unwrap()),
-        30.0_f64
+        30.0_f64,
     );
     assert!(blocking.contains_key("metadata"));
 }
@@ -458,9 +459,9 @@ fn deployments_request_timeout() {
         "acompletion",
     )
     .unwrap();
-    assert_eq!(
+    assert_seconds(
         seconds_of(timed_request.get("timeout").cloned().unwrap()),
-        5.0_f64
+        5.0_f64,
     );
 }
 

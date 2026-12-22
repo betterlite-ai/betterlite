@@ -22,11 +22,11 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{PromptCalls, SyncAnswer, SyncAttempt};
 use betterlite_sdk::router_generic::ports::{
-    EndpointModels, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
-    GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks,
+    EndpointModels as _, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
+    GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks as _,
 };
 use betterlite_sdk::router_generic::{ANTHROPIC_MESSAGES, RouterGeneric, RouterGenericParts};
 use betterlite_sdk::router_single_calls::ports::{
@@ -55,7 +55,61 @@ use crate::call_ports::providers::GenericProvidersAdapter;
 use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{Target, Walks, completion};
+use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
+
+fn messages_generic(
+    router: Arc<ProxyRouter>,
+    source: Arc<dyn RouterSource>,
+    dispatcher: Arc<dyn MessagesDispatcher>,
+) -> RouterGeneric {
+    let completion = messages_completion(router);
+    RouterGeneric::new(
+        RouterGenericParts {
+            completion,
+            fallbacks: Arc::new(GenericFallbacksAdapter {
+                source: Arc::clone(&source),
+                config: fallbacks_config(),
+            }),
+            deployments: Arc::new(GenericDeploymentsAdapter {
+                source: Arc::clone(&source),
+                config: Arc::new(deployments_config(JsonObject::new())),
+            }),
+            providers: Arc::new(GenericProvidersAdapter {
+                source: Arc::clone(&source),
+            }),
+            endpoints: Arc::new(EndpointModelsAdapter {
+                source: Arc::clone(&source),
+            }),
+            controls: Arc::new(FallbackControlsAdapter {
+                source: Arc::clone(&source),
+            }),
+            refusal: Arc::new(RefusalChecksAdapter {
+                source: Arc::clone(&source),
+                config: Arc::new(RefusalConfig::default()),
+            }),
+            messages: Arc::new(MessagesCallAdapter {
+                source: Arc::clone(&source),
+                dispatcher,
+            }),
+            entry: Arc::new(MessagesEntryAdapter {
+                source,
+                config: support::messages_config(),
+            }),
+        },
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+fn messages_completion(router: Arc<ProxyRouter>) -> RouterCompletion {
+    completion(
+        router,
+        Arc::new(Target::default()),
+        Arc::new(Walks::default()),
+        Arc::new(UnmanagedPrompts),
+    )
+}
 
 fn chain(source: &str) -> Vec<FallbackChainEntry> {
     match serde_json::from_str(source) {
@@ -229,7 +283,7 @@ async fn blocking_fallback_next_deploy() {
     let attempt = Arc::new(ScriptedSync {
         seen: Mutex::new(Vec::new()),
     });
-    let handed: Arc<dyn SyncAttempt> = attempt.clone();
+    let handed: Arc<dyn SyncAttempt> = Arc::clone(&attempt);
     let run = fallback_run(chat_request("chat"), r#"[{"chat":["openai/gpt-4o-mini"]}]"#);
     let answer = BlockingFallbacks::run(&adapter, Box::new(run), handed)
         .await
@@ -270,10 +324,10 @@ async fn generic_fallback_preserves_bytes() {
     )
     .await
     .unwrap();
-    let GenericOutcome::Bytes(answer) = answer else {
+    let GenericOutcome::Bytes(bytes) = answer else {
         panic!("expected a byte answer");
     };
-    assert_eq!(answer, payload);
+    assert_eq!(bytes, payload);
 }
 
 #[tokio::test]
@@ -296,15 +350,15 @@ async fn generic_fallback_preserves_http() {
     )
     .await
     .unwrap();
-    let GenericOutcome::Http(answer) = answer else {
+    let GenericOutcome::Http(reply) = answer else {
         panic!("expected an HTTP answer");
     };
-    assert_eq!(answer.status, 201);
+    assert_eq!(reply.status, 201);
     assert_eq!(
-        answer.headers,
+        reply.headers,
         vec![(String::from("x-test"), String::from("kept"))]
     );
-    let PassthroughBody::Full(body) = answer.body else {
+    let PassthroughBody::Full(body) = reply.body else {
         panic!("expected a full HTTP body");
     };
     assert_eq!(*body, bytes::Bytes::from_static(b"raw"));
@@ -326,10 +380,10 @@ async fn generic_fallback_preserves_json_list() {
     )
     .await
     .unwrap();
-    let GenericOutcome::Json(answer) = answer else {
+    let GenericOutcome::Json(answer_body) = answer else {
         panic!("expected a JSON answer");
     };
-    assert_eq!(answer, payload);
+    assert_eq!(answer_body, payload);
 }
 
 #[tokio::test]
@@ -391,7 +445,7 @@ async fn messages_adapter_fixed_answer() {
     let result =
         MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::Response(body.clone())));
     *lock(&fake.outcome) = Some(Ok(result));
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -429,49 +483,8 @@ async fn messages_entry_wraps_midstream_fallback() {
     let fake = FakeDispatcher::new();
     lock(&fake.outcomes).push_back(Ok(support::failing_stream_result()));
     lock(&fake.outcomes).push_back(Ok(stream_result(b"event: backup\n\n".to_vec())));
-    let fallback_runs: Arc<dyn FallbackRuns> = Arc::new(Walks::default());
-    let completion = completion(
-        Arc::clone(&router),
-        Arc::new(Target::default()),
-        fallback_runs,
-        Arc::new(UnmanagedPrompts),
-    );
-    let generic = RouterGeneric::new(
-        RouterGenericParts {
-            completion,
-            fallbacks: Arc::new(GenericFallbacksAdapter {
-                source: Arc::clone(&source),
-                config: fallbacks_config(),
-            }),
-            deployments: Arc::new(GenericDeploymentsAdapter {
-                source: Arc::clone(&source),
-                config: Arc::new(deployments_config(JsonObject::new())),
-            }),
-            providers: Arc::new(GenericProvidersAdapter {
-                source: Arc::clone(&source),
-            }),
-            endpoints: Arc::new(EndpointModelsAdapter {
-                source: Arc::clone(&source),
-            }),
-            controls: Arc::new(FallbackControlsAdapter {
-                source: Arc::clone(&source),
-            }),
-            refusal: Arc::new(RefusalChecksAdapter {
-                source: Arc::clone(&source),
-                config: Arc::new(RefusalConfig::default()),
-            }),
-            messages: Arc::new(MessagesCallAdapter {
-                source: Arc::clone(&source),
-                dispatcher: fake.clone(),
-            }),
-            entry: Arc::new(MessagesEntryAdapter {
-                source,
-                config: support::messages_config(),
-            }),
-        },
-        Vec::new(),
-    )
-    .unwrap();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
+    let generic = messages_generic(Arc::clone(&router), source, dispatcher);
     let request = RequestMap::from([
         (String::from("model"), Json::Text(String::from("chat"))),
         (
@@ -500,7 +513,7 @@ async fn messages_entry_wraps_midstream_fallback() {
 #[tokio::test]
 async fn no_router_messages_updates() {
     let fake = FakeDispatcher::new();
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let messages = MessagesCallAdapter {
         source: Arc::new(Absent),
         dispatcher,
@@ -633,7 +646,7 @@ fn no_router_default_answers() {
 async fn messages_call_mock_answer() {
     let fake = FakeDispatcher::new();
     *lock(&fake.outcome) = Some(Ok(mock_result("fixed")));
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -680,7 +693,7 @@ async fn messages_call_stream_answer() {
     });
     let fake = FakeDispatcher::with_source(source);
     *lock(&fake.outcome) = Some(Ok(stream_result(b"frame".to_vec())));
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher: Arc::clone(&dispatcher),
@@ -704,8 +717,19 @@ async fn messages_call_stream_answer() {
         Some(vec![json(r#"{"message":true}"#)])
     );
     assert_eq!(called.source.model().as_deref(), Some("provider-model"));
-    let absent_result = MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::None));
-    *lock(&fake.outcome) = Some(Ok(absent_result));
+}
+
+#[tokio::test]
+async fn messages_call_missing_native_answer() {
+    let fake = FakeDispatcher::new();
+    *lock(&fake.outcome) = Some(Ok(MessagesNativeCallResult::Native(Box::new(
+        MessagesEntryResult::None,
+    ))));
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
+    let adapter = MessagesCallAdapter {
+        source: Arc::new(two_deployments()),
+        dispatcher,
+    };
     let absent_answer = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
@@ -726,7 +750,7 @@ async fn messages_call_runs_chat_bridge() {
         answer: MessagesEntryResult::Response(json(r#"{"content":"bridged"}"#)),
         source: Arc::clone(&fake.source),
     }));
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -753,7 +777,7 @@ async fn messages_call_redacts_failure() {
         provider: Some(String::from("anthropic")),
     };
     *lock(&fake.outcome) = Some(Err(failure));
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -866,7 +890,7 @@ async fn messages_call_failure_classes(
         provider: Some(String::from("anthropic")),
     };
     *lock(&fake.outcome) = Some(Err(failure));
-    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
+    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::clone(&fake);
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,

@@ -20,7 +20,9 @@ use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_sdk::router_passthrough::logging::HopError;
 
-use super::support::{NO_ROUTER, bad_request, deployments_config, json, seconds_of, with_backup};
+use super::support::{
+    NO_ROUTER, assert_seconds, bad_request, deployments_config, json, seconds_of, with_backup,
+};
 use crate::call_ports::chains::{
     ProviderTables, RefusalCall, attempted_from, chain_json, decode_chain, override_chain,
     refusal_available, refusal_chain,
@@ -31,6 +33,7 @@ use crate::call_ports::errors::{
 use crate::call_ports::timeouts::{
     apply_defaults, blocking_timeout, is_effective, passthrough_timeout,
 };
+use crate::completion_ports::error_classes::context;
 use crate::router_source::NoRouter;
 
 #[test]
@@ -134,19 +137,15 @@ fn provider_names_exposed() {
 
 #[test]
 fn failure_context_fields() {
-    let context = crate::completion_ports::error_classes::context(
-        String::from("boom"),
-        Some("chat"),
-        Some("openai"),
-    );
-    assert_eq!(context.message, "boom");
-    assert_eq!(context.model.as_deref(), Some("chat"));
-    assert_eq!(context.provider.as_deref(), Some("openai"));
-    assert_eq!(context.max_retries, None);
-    assert_eq!(context.num_retries, None);
-    assert_eq!(context.body_type, None);
-    assert_eq!(context.body_param, None);
-    assert_eq!(context.body_code, None);
+    let error_context = context(String::from("boom"), Some("chat"), Some("openai"));
+    assert_eq!(error_context.message, "boom");
+    assert_eq!(error_context.model.as_deref(), Some("chat"));
+    assert_eq!(error_context.provider.as_deref(), Some("openai"));
+    assert_eq!(error_context.max_retries, None);
+    assert_eq!(error_context.num_retries, None);
+    assert_eq!(error_context.body_type, None);
+    assert_eq!(error_context.body_param, None);
+    assert_eq!(error_context.body_code, None);
 }
 
 #[test]
@@ -444,39 +443,39 @@ fn is_effective_levels() {
 #[test]
 fn passthrough_timeout_requests() {
     let mut config = deployments_config(JsonObject::new());
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&RequestMap::new(), &JsonObject::new(), &config).unwrap()),
-        600.0_f64
+        600.0_f64,
     );
     config.pass_through_timeout = Some(12.5_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&RequestMap::new(), &JsonObject::new(), &config).unwrap()),
-        12.5_f64
+        12.5_f64,
     );
     let timeout_request = RequestMap::from([(String::from("timeout"), json("5"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&timeout_request, &JsonObject::new(), &config).unwrap()),
-        5.0_f64
+        5.0_f64,
     );
     let request_timeout = RequestMap::from([(String::from("request_timeout"), json("9"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&request_timeout, &JsonObject::new(), &config).unwrap()),
-        9.0_f64
+        9.0_f64,
     );
     let null_timeout = RequestMap::from([(String::from("timeout"), Json::Null)]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&null_timeout, &JsonObject::new(), &config).unwrap()),
-        12.5_f64
+        12.5_f64,
     );
     let bool_timeout = RequestMap::from([(String::from("timeout"), Json::Bool(true))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&bool_timeout, &JsonObject::new(), &config).unwrap()),
-        1.0_f64
+        1.0_f64,
     );
     let false_timeout = RequestMap::from([(String::from("timeout"), Json::Bool(false))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&false_timeout, &JsonObject::new(), &config).unwrap()),
-        0.0_f64
+        0.0_f64,
     );
 }
 
@@ -490,28 +489,28 @@ fn passthrough_timeout_streams() {
             Json::Text(String::from("6.5")),
         ),
     ]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&stream_request, &JsonObject::new(), &config).unwrap()),
-        6.5_f64
+        6.5_f64,
     );
     let deployment_stream = JsonObject::from([(String::from("stream_timeout"), json("7"))]);
     let bare_stream = RequestMap::from([(String::from("stream"), Json::Bool(true))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&bare_stream, &deployment_stream, &config).unwrap()),
-        7.0_f64
+        7.0_f64,
     );
     let deployment_timeout = JsonObject::from([
         (String::from("timeout"), json("8")),
         (String::from("request_timeout"), json("9")),
     ]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&RequestMap::new(), &deployment_timeout, &config).unwrap()),
-        8.0_f64
+        8.0_f64,
     );
     let request_only = JsonObject::from([(String::from("request_timeout"), json("10"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&RequestMap::new(), &request_only, &config).unwrap()),
-        10.0_f64
+        10.0_f64,
     );
 }
 
@@ -521,15 +520,15 @@ fn passthrough_timeout_router() {
     config.stream_timeout = Some(10.0_f64);
     config.request_timeout = Some(11.0_f64);
     let bare_stream = RequestMap::from([(String::from("stream"), Json::Bool(true))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&bare_stream, &JsonObject::new(), &config).unwrap()),
-        10.0_f64
+        10.0_f64,
     );
     let mut request_only = deployments_config(JsonObject::new());
     request_only.request_timeout = Some(11.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&bare_stream, &JsonObject::new(), &request_only).unwrap()),
-        11.0_f64
+        11.0_f64,
     );
 }
 
@@ -541,25 +540,25 @@ fn passthrough_timeout_explicit() {
         json("13"),
     )]));
     defaults_config.pass_through_timeout = Some(12.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(
-            passthrough_timeout(&bare_stream, &JsonObject::new(), &defaults_config).unwrap()
+            passthrough_timeout(&bare_stream, &JsonObject::new(), &defaults_config).unwrap(),
         ),
-        13.0_f64
+        13.0_f64,
     );
     let mut explicit = deployments_config(JsonObject::new());
     explicit.explicit_timeout = Some(15.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(passthrough_timeout(&RequestMap::new(), &JsonObject::new(), &explicit).unwrap()),
-        15.0_f64
+        15.0_f64,
     );
     let mut configured = deployments_config(JsonObject::new());
     configured.configured_request_timeout = Some(21.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(
-            passthrough_timeout(&RequestMap::new(), &JsonObject::new(), &configured).unwrap()
+            passthrough_timeout(&RequestMap::new(), &JsonObject::new(), &configured).unwrap(),
         ),
-        21.0_f64
+        21.0_f64,
     );
 }
 
@@ -599,40 +598,44 @@ fn blocking_timeout_fields() {
         Json::Null
     );
     let timeout_request = RequestMap::from([(String::from("timeout"), json("5"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&timeout_request, &JsonObject::new(), &config).unwrap()),
-        5.0_f64
+        5.0_f64,
     );
     let request_timeout = RequestMap::from([(String::from("request_timeout"), json("6"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&request_timeout, &JsonObject::new(), &config).unwrap()),
-        6.0_f64
+        6.0_f64,
     );
     let deployment_timeout = JsonObject::from([(String::from("timeout"), json("7"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&RequestMap::new(), &deployment_timeout, &config).unwrap()),
-        7.0_f64
+        7.0_f64,
     );
     let deployment_request = JsonObject::from([(String::from("request_timeout"), json("8"))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&RequestMap::new(), &deployment_request, &config).unwrap()),
-        8.0_f64
+        8.0_f64,
     );
+}
+
+#[test]
+fn blocking_timeout_router_defaults() {
     let mut router_default = deployments_config(JsonObject::new());
     router_default.timeout = Some(30.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(
-            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &router_default).unwrap()
+            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &router_default).unwrap(),
         ),
-        30.0_f64
+        30.0_f64,
     );
     let default_timeout =
         deployments_config(JsonObject::from([(String::from("timeout"), json("31"))]));
-    assert_eq!(
+    assert_seconds(
         seconds_of(
-            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &default_timeout).unwrap()
+            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &default_timeout).unwrap(),
         ),
-        31.0_f64
+        31.0_f64,
     );
 }
 
@@ -640,17 +643,17 @@ fn blocking_timeout_fields() {
 fn blocking_timeout_defaults() {
     let mut explicit = deployments_config(JsonObject::new());
     explicit.explicit_timeout = Some(9.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&RequestMap::new(), &JsonObject::new(), &explicit).unwrap()),
-        9.0_f64
+        9.0_f64,
     );
     let mut router_request = deployments_config(JsonObject::new());
     router_request.request_timeout = Some(10.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(
-            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &router_request).unwrap()
+            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &router_request).unwrap(),
         ),
-        10.0_f64
+        10.0_f64,
     );
 }
 
@@ -660,14 +663,14 @@ fn blocking_timeout_streams() {
     config.stream_timeout = Some(11.0_f64);
     config.timeout = Some(14.0_f64);
     let no_stream = RequestMap::from([(String::from("stream"), Json::Bool(false))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&no_stream, &JsonObject::new(), &config).unwrap()),
-        14.0_f64
+        14.0_f64,
     );
     let stream_request = RequestMap::from([(String::from("stream"), Json::Bool(true))]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&stream_request, &JsonObject::new(), &config).unwrap()),
-        11.0_f64
+        11.0_f64,
     );
     let deployment_stream = JsonObject::from([(String::from("stream_timeout"), json("12"))]);
     assert_eq!(
@@ -679,16 +682,16 @@ fn blocking_timeout_streams() {
         .unwrap(),
         Json::Null
     );
-    assert_eq!(
+    assert_seconds(
         seconds_of(
             blocking_timeout(
                 &stream_request,
                 &deployment_stream,
-                &deployments_config(JsonObject::new())
+                &deployments_config(JsonObject::new()),
             )
-            .unwrap()
+            .unwrap(),
         ),
-        12.0_f64
+        12.0_f64,
     );
 }
 
@@ -698,24 +701,24 @@ fn blocking_timeout_sources() {
         (String::from("stream"), Json::Bool(true)),
         (String::from("stream_timeout"), json("13")),
     ]);
-    assert_eq!(
+    assert_seconds(
         seconds_of(
             blocking_timeout(
                 &request_stream,
                 &JsonObject::new(),
-                &deployments_config(JsonObject::new())
+                &deployments_config(JsonObject::new()),
             )
-            .unwrap()
+            .unwrap(),
         ),
-        13.0_f64
+        13.0_f64,
     );
     let deployment_stream = JsonObject::from([(String::from("stream_timeout"), json("12"))]);
     let stream_request = RequestMap::from([(String::from("stream"), Json::Bool(true))]);
     let mut lower_router = deployments_config(JsonObject::new());
     lower_router.request_timeout = Some(10.0_f64);
-    assert_eq!(
+    assert_seconds(
         seconds_of(blocking_timeout(&stream_request, &deployment_stream, &lower_router).unwrap()),
-        12.0_f64
+        12.0_f64,
     );
 }
 

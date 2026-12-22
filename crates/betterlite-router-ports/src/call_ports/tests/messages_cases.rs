@@ -79,7 +79,7 @@ async fn fallback_case() -> (
     let (primary, primary_closed) = fallback_primary();
     let (backup, backup_closed) = fallback_backup();
     let plain = fallback_plain(primary, backup);
-    let plain_attempt: Arc<dyn GenericAttempt> = plain.clone();
+    let plain_attempt: Arc<dyn GenericAttempt> = Arc::clone(&plain);
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
         (String::from("messages"), Json::List(vec![message("hi")])),
@@ -135,7 +135,7 @@ async fn messages_strips_controls() {
             json(r#"{"trace_marker":"kept"}"#),
         ),
     ]);
-    let plain_attempt: Arc<dyn GenericAttempt> = plain.clone();
+    let plain_attempt: Arc<dyn GenericAttempt> = Arc::clone(&plain);
     MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
         .unwrap();
@@ -166,7 +166,7 @@ async fn messages_attempt_wraps_stream() {
             json(r#"{"trace_marker":"kept"}"#),
         ),
     ]);
-    let plain_attempt: Arc<dyn GenericAttempt> = plain.clone();
+    let plain_attempt: Arc<dyn GenericAttempt> = Arc::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
         .unwrap();
@@ -233,7 +233,7 @@ async fn messages_attempt_passes_json() {
 async fn messages_attempt_no_fallback() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
     let plain = PlannedAttempt::new();
-    let mut primary = ScriptedStream::new("primary-model");
+    let primary = ScriptedStream::new("primary-model");
     lock(&primary.frames).push_back(Err(server_error("boom")));
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
@@ -241,7 +241,7 @@ async fn messages_attempt_no_fallback() {
         (String::from("messages"), Json::List(vec![message("hi")])),
         (String::from("stream"), json("true")),
     ]);
-    let plain_attempt: Arc<dyn GenericAttempt> = plain.clone();
+    let plain_attempt: Arc<dyn GenericAttempt> = Arc::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
         .unwrap();
@@ -259,7 +259,7 @@ async fn messages_attempt_no_fallback() {
 async fn messages_attempt_ordered() {
     let adapter = messages_attempt(Arc::new(ordered_deployments()));
     let plain = PlannedAttempt::new();
-    let mut primary = ScriptedStream::new("primary-model");
+    let primary = ScriptedStream::new("primary-model");
     lock(&primary.frames).push_back(Err(server_error("boom")));
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
@@ -268,7 +268,7 @@ async fn messages_attempt_ordered() {
         (String::from("stream"), json("true")),
         (String::from("_target_order"), json("2")),
     ]);
-    let plain_attempt: Arc<dyn GenericAttempt> = plain.clone();
+    let plain_attempt: Arc<dyn GenericAttempt> = Arc::clone(&plain);
     let outcome = MessagesAttempt::attempt(&adapter, request, plain_attempt)
         .await
         .unwrap();

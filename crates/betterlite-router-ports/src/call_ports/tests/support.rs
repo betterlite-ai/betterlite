@@ -77,6 +77,10 @@ pub(super) fn seconds_of(value: Json) -> f64 {
     }
 }
 
+pub(super) fn assert_seconds(actual: f64, expected: f64) {
+    assert_eq!(actual.to_bits(), expected.to_bits());
+}
+
 pub(super) fn server_error(message: &str) -> ErrorClass {
     ErrorClass::InternalServer(Box::new(ErrorContext {
         message: message.to_owned(),
@@ -385,16 +389,18 @@ impl Default for ScriptedStream {
 
 impl ScriptedStream {
     pub(super) fn new(model: &str) -> Self {
-        let mut stream = Self::default();
-        stream.model_name = Some(model.to_owned());
-        stream
+        Self {
+            model_name: Some(model.to_owned()),
+            ..Self::default()
+        }
     }
 }
 
 #[async_trait]
 impl GenericStream for ScriptedStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        match lock(&self.frames).pop_front() {
+        let frame = lock(&self.frames).pop_front();
+        match frame {
             Some(Ok(frame)) => Ok(Some(frame)),
             Some(Err(class)) => Err(GenericError::from(class)),
             None => Ok(None),
