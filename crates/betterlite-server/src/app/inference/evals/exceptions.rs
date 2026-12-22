@@ -6,7 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::eval_get_update::error::EvalsGetUpdateError;
 use betterlite_core::api::eval_http::error::EvalHttpError;
 use betterlite_core::api::eval_lifecycle::error::EvalLifecycleError;
-use betterlite_core::api::eval_run_lifecycle::error::EvalRunError;
+use betterlite_core::api::eval_run_lifecycle::error::{EvalRunError, EvalRunFailure};
 use betterlite_error::envelope::{WireField, allowed_response_headers, is_unsafe_header_name};
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_exception::{
@@ -52,10 +52,7 @@ impl ServerState {
         match failure {
             RunFailure::Common(error) => self.handle_llm_api_exception(*error, call).await,
             RunFailure::Operation(error) => {
-                let mut exception = sdk_error(&error.class, &self.executor.redactor);
-                if let EvalRunError::Handler(cause) = &error.error {
-                    provider_headers(&mut exception, cause);
-                }
+                let exception = run_error(&error, &self.executor.redactor);
                 self.answer_eval_error(exception, call).await
             }
         }
@@ -211,6 +208,21 @@ pub(super) fn sdk_error(class: &ErrorClass, redactor: &Redactor) -> ProxyExcepti
     result.openai_code = metadata.openai_code;
     result.headers = metadata.allowed_response_headers;
     result
+}
+
+fn run_error(failure: &EvalRunFailure, redactor: &Redactor) -> ProxyException {
+    let mut answer = sdk_error(&failure.class, redactor);
+    // LiteLLM wraps a provider lookup ValueError as APIConnectionError at the proxy.
+    if matches!(
+        failure.error,
+        EvalRunError::Unsupported { .. } | EvalRunError::UnknownProvider { .. }
+    ) {
+        return http(500, &JsonValue::String(answer.message), None);
+    }
+    if let EvalRunError::Handler(cause) = &failure.error {
+        provider_headers(&mut answer, cause);
+    }
+    answer
 }
 
 fn provider_headers(answer: &mut ProxyException, cause: &EvalHttpError) {

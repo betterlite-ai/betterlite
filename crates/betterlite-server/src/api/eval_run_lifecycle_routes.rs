@@ -34,6 +34,7 @@ use crate::state::ServerState;
 mod sdk;
 mod tests;
 
+pub(crate) const RUN_PATH: &str = "/v1/evals/{eval_id}/runs/{run_id}";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROVIDER: &str = "custom_llm_provider";
 
@@ -83,10 +84,14 @@ pub fn routes(state: RunLifecycleState) -> Router {
     let read = get(handle).with_state((Arc::clone(&shared), RunAction::Get));
     let cancel = post(handle).with_state((Arc::clone(&shared), RunAction::Cancel));
     let remove = delete(handle).with_state((shared, RunAction::Delete));
-    with_request_timeout(Router::new().route(
-        "/v1/evals/{eval_id}/runs/{run_id}",
-        read.merge(cancel).merge(remove),
-    ))
+    // Axum would otherwise dispatch HEAD to the GET handler and bill an upstream call.
+    let unsupported = || async { detail_response(405, "Method Not Allowed") };
+    let methods = read
+        .merge(cancel)
+        .merge(remove)
+        .head(unsupported)
+        .fallback(unsupported);
+    with_request_timeout(Router::new().route(RUN_PATH, methods))
 }
 
 async fn handle(

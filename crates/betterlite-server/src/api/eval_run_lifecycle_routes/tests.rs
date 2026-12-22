@@ -486,3 +486,16 @@ async fn provider_lookup_failure(#[case] query: &str) {
     assert_eq!(failure.get("code").unwrap(), "500");
     assert_eq!(failure.get("param").unwrap(), &JsonValue::Null);
 }
+
+#[rstest]
+#[case::head(Method::HEAD, "")]
+#[case::put(Method::PUT, r#"{"detail":"Method Not Allowed"}"#)]
+#[tokio::test]
+async fn other_methods(#[case] method: Method, #[case] body: &str) {
+    let recorder = Arc::new(Recorder::default());
+    let router = app(Arc::<Recorder>::clone(&recorder), None);
+    let response = router.oneshot(request(method, "", "", "")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(to_bytes(response.into_body(), 512).await.unwrap(), body);
+    assert!(recorder.0.get().is_none());
+}

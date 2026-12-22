@@ -1,6 +1,7 @@
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 
+use crate::api::eval_run_lifecycle_routes::RUN_PATH;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
@@ -17,7 +18,7 @@ const EVAL_ROUTES: [&str; 5] = [
     "/v1/evals/{eval_id}",
     "/v1/evals/{eval_id}/cancel",
     "/v1/evals/{eval_id}/runs",
-    "/v1/evals/{eval_id}/runs/{run_id}",
+    RUN_PATH,
 ];
 
 pub(super) fn admits(route: &str, method: &str) -> bool {

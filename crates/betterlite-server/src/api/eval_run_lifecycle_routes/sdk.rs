@@ -76,11 +76,12 @@ impl RunLifecycleState {
         let client = &self.server.shared.client;
         let env = self.environment();
         let handler = HttpRunHandlers { client, env: &env };
+        let global = self.server.config.sections.routing_timeouts.global;
         let deps = EvalRunDeps {
             handler: &handler,
             config: &self.config,
             redactor: env.redactor,
-            request_timeout: client.limits.read_timeout,
+            request_timeout: Duration::try_from_secs_f64(global.seconds).map_err(Failure::from)?,
         };
         Ok(match action {
             RunAction::Get => {
