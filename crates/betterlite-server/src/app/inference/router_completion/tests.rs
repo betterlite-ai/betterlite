@@ -46,6 +46,7 @@ use crate::state::ServerState;
 
 const BASE_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 1\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 0\nrouter_settings:\n  routing_strategy: simple-shuffle\n";
 const RICH_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 1\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 0\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 1\n  timeout: 30\n  stream_timeout: 20\n  enable_pre_call_checks: true\n  default_priority: 7\n  cooldown_time: 12.5\n  default_max_parallel_requests: 4\n  client_ttl: 60\n  max_fallbacks: 3\n  fallbacks: [{chat: [backup]}]\n  context_window_fallbacks: [{chat: [long]}]\n  content_policy_fallbacks: [{chat: [safe]}]\n  default_litellm_params:\n    timeout: 5\n    stream_timeout: 9\n    temperature: 0.7\n    api_key: os.environ/PARAM_KEY\n    nested:\n      retries: 2\n      tags: [a, b]\n  expose_router_debug_in_errors: os.environ/DEBUG_ERRORS\nlitellm_settings:\n  drop_params: true\n";
+const FALLBACK_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-chat\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: backup\n    model_info:\n      id: dep-backup\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n  default_fallbacks: [backup]\n";
 const ANSWER_JSON: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
 const CHUNK_JSON: &str = r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#;
 const CONTENT_FILTER_RESPONSE: &str = r#"{"choices":[{"finish_reason":"content_filter"}]}"#;
@@ -140,10 +141,7 @@ fn retry_state() -> Arc<ServerState> {
 }
 
 fn fallback_state() -> Arc<ServerState> {
-    state_from(
-        &config_with("  default_fallbacks: [backup]\n"),
-        &environment(),
-    )
+    state_from(FALLBACK_CONFIG, &environment())
 }
 
 fn master_key_state() -> Arc<ServerState> {
@@ -353,6 +351,23 @@ async fn failure_on_first_deployment_retries_on_the_second() {
     );
     assert_eq!(header_number(headers, "x-litellm-max-retries"), Some(1));
     assert_eq!(header_number(headers, ATTEMPTED_FALLBACKS_HEADER), Some(0));
+    assert_eq!(
+        target.seen_models(),
+        vec![
+            String::from("openai/gpt-4o"),
+            String::from("openai/gpt-4o-mini")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn failure_uses_the_configured_default_fallback() {
+    let state = fallback_state();
+    assert!(install_router(&state, false));
+    let target = stand_in(Some("openai/gpt-4o"));
+    let completion = assembled(&state, &target);
+    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    assert_eq!(hidden_model_id(&body), Some("dep-backup"));
     assert_eq!(
         target.seen_models(),
         vec![
