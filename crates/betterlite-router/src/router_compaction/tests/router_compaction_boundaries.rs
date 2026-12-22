@@ -383,12 +383,24 @@ async fn a_dropped_call_cancels_its_summary_and_the_next_attempt_runs_it_again()
 
 // the first attempt decides the summary's privacy, so the run after a dropped call keeps turn_off_message_logging
 #[rstest]
-#[case::router_dispatch(false)]
-#[case::loopback_executor(true)]
+#[case::router_dispatch_with_the_setting(false, true)]
+#[case::loopback_executor_with_the_setting(true, true)]
+#[case::router_dispatch_with_request_metadata(false, false)]
+#[case::loopback_executor_with_request_metadata(true, false)]
 #[tokio::test]
-async fn a_rerun_summary_keeps_the_privacy_of_its_first_attempt(#[case] loopback: bool) {
+async fn a_rerun_summary_keeps_the_privacy_of_its_first_attempt(
+    #[case] loopback: bool,
+    #[case] setting: bool,
+) {
     let mut fixture = fixture(config(), Surface::Chat);
-    fixture.service.turn_off_message_logging = true;
+    fixture.service.turn_off_message_logging = setting;
+    let mut payload = chat_payload(100, 15);
+    if !setting {
+        payload.insert(
+            "metadata".to_owned(),
+            Json::Object(json_map(r#"{"turn_off_message_logging":true}"#)),
+        );
+    }
     fixture.dispatch.reply = Reply::Pending;
     let stalled = executor(Reply::Pending);
     let answering = executor(Reply::Summary(chat_reply("brief")));
@@ -401,11 +413,11 @@ async fn a_rerun_summary_keeps_the_privacy_of_its_first_attempt(#[case] loopback
         (None, None)
     };
     {
-        let mut call = pin!(fixture.run(chat_payload(100, 15), first));
+        let mut call = pin!(fixture.run(payload.clone(), first));
         assert!(call.as_mut().now_or_never().is_none());
     }
     fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
-    fixture.run(chat_payload(100, 15), second).await.unwrap();
+    fixture.run(payload, second).await.unwrap();
     let seen = [&fixture.dispatch.seen, &stalled.seen, &answering.seen].map(|log| {
         let entries = log.lock().unwrap();
         entries

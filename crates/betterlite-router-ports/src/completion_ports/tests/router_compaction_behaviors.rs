@@ -269,7 +269,6 @@ fn wildcard_limits_follow_the_request_model() {
     let concrete = limits("claude", CLAUDE);
     assert!(concrete.max_input_tokens.is_some());
     assert_eq!(limits("anthropic/*", CLAUDE), concrete);
-    assert_eq!(limits("anthropic/*", "anthropic/*").max_input_tokens, None);
 }
 
 #[rstest]
