@@ -1,0 +1,13 @@
+id: B10627
+milestone: M8 platform
+title: cache_routes and debug_routes test without the server's auth stage, so both can leave betterlite-server
+status: todo
+depends_on: []
+file: tasks/B10627-cache-debug-routes-off-auth-stage.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
