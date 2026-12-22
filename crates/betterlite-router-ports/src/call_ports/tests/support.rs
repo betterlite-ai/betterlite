@@ -397,8 +397,8 @@ impl ScriptedStream {
 #[async_trait]
 impl GenericStream for ScriptedStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        let frame = lock(&self.frames).pop_front();
-        match frame {
+        let next = lock(&self.frames).pop_front();
+        match next {
             Some(Ok(frame)) => Ok(Some(frame)),
             Some(Err(class)) => Err(GenericError::from(class)),
             None => Ok(None),

@@ -61,7 +61,7 @@ pub(crate) fn tags_from(value: Option<&Json>) -> Vec<String> {
 fn update_deployment(
     context: &mut RequestContext,
     deployment: &Deployment,
-    mode: &RequestUpdateMode,
+    mode: RequestUpdateMode,
 ) {
     let model = text(&deployment.litellm_params, "model").unwrap_or_default();
     let deployment_tags = tags_from(deployment.litellm_params.get("tags"));
@@ -100,7 +100,7 @@ pub(crate) fn update_request(
         tools: if tools.is_empty() { None } else { Some(tools) },
         tool_choice: request.get("tool_choice").cloned(),
     };
-    update_deployment(&mut context, deployment, &mode);
+    update_deployment(&mut context, deployment, mode);
     if matches!(mode, RequestUpdateMode::Generic)
         && !context.metadata.contains_key(ROUTING_REQUEST_TAGS_KEY)
     {

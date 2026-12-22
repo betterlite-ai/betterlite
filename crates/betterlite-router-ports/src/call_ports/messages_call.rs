@@ -154,11 +154,11 @@ fn extra_class(
         })),
     }
 }
-fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
-    let ctx = failure_context(&failure, redactor);
+fn failure_class(failure: &MessagesFailure, redactor: &Redactor) -> ErrorClass {
+    let ctx = failure_context(failure, redactor);
     let status = failure.status;
-    let kind = failure_kind(&failure.class);
-    match kind {
+    let class_kind = failure_kind(&failure.class);
+    match class_kind {
         FailureKind::Authentication => response_error!(Authentication, 401, ctx, status),
         FailureKind::NotFound => response_error!(NotFound, 404, ctx, status),
         FailureKind::PermissionDenied => response_error!(PermissionDenied, 403, ctx, status),
@@ -175,7 +175,7 @@ fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
         FailureKind::Timeout => timeout_class(ctx, status),
         FailureKind::RateLimit => rate_limit_class(ctx),
         FailureKind::Api => api_class(ctx, status),
-        FailureKind::Extra(kind) => extra_class(&failure, kind, ctx, status),
+        FailureKind::Extra(kind) => extra_class(failure, kind, ctx, status),
         FailureKind::Unknown => ErrorClass::Unclassified(Box::new(ctx)),
     }
 }
@@ -203,7 +203,7 @@ async fn answer(
             return dispatcher
                 .chat(*call)
                 .await
-                .map_err(|failure| failure_class(failure, dispatcher.redactor()));
+                .map_err(|failure| failure_class(&failure, dispatcher.redactor()));
         }
     };
     Ok(MessagesCallAnswer { answer, source })
@@ -226,7 +226,7 @@ impl MessagesCall for MessagesCallAdapter {
             .dispatcher
             .dispatch(dispatch_input)
             .await
-            .map_err(|failure| failure_class(failure, self.dispatcher.redactor()))?;
+            .map_err(|failure| failure_class(&failure, self.dispatcher.redactor()))?;
         answer(self.dispatcher.as_ref(), dispatch_result).await
     }
 }

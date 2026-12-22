@@ -350,15 +350,15 @@ async fn generic_fallback_preserves_http() {
     )
     .await
     .unwrap();
-    let GenericOutcome::Http(reply) = answer else {
+    let GenericOutcome::Http(received) = answer else {
         panic!("expected an HTTP answer");
     };
-    assert_eq!(reply.status, 201);
+    assert_eq!(received.status, 201);
     assert_eq!(
-        reply.headers,
+        received.headers,
         vec![(String::from("x-test"), String::from("kept"))]
     );
-    let PassthroughBody::Full(body) = reply.body else {
+    let PassthroughBody::Full(body) = received.body else {
         panic!("expected a full HTTP body");
     };
     assert_eq!(*body, bytes::Bytes::from_static(b"raw"));
