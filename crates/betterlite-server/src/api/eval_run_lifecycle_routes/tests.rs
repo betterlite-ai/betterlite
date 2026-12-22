@@ -19,6 +19,7 @@ use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve;
+use betterlite_openai::evals::types::Run;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::stream;
@@ -124,6 +125,10 @@ fn admitted(deployments: Option<Arc<dyn EvalDeployments>>) -> Router {
         .pre_call
         .model_alias_map
         .insert("alias".to_owned(), "resolved".to_owned());
+    settings
+        .pre_call
+        .model_alias_map
+        .insert("azure/model-router".to_owned(), "resolved".to_owned());
     let step = PreCallStep::<MessagesKey>::standalone(settings);
     app(Arc::new(Admission(Arc::new(step))), deployments)
 }
@@ -364,7 +369,7 @@ async fn invalid_timeout(#[case] method: Method, #[case] body: &'static str) {
     assert_eq!(failure.get("code").unwrap(), "400");
 }
 
-async fn exchange(method: Method, status: &str, answer: &str) -> (Response, Captured) {
+async fn exchange(method: Method, query: &str, status: &str, answer: &str) -> (Response, Captured) {
     let headers = [
         ("content-type", "application/json"),
         ("x-request-id", "upstream"),
@@ -374,7 +379,7 @@ async fn exchange(method: Method, status: &str, answer: &str) -> (Response, Capt
     let router = admitted(Some(Arc::new(accounts)));
     let incoming = request(
         method,
-        "?model=alias",
+        query,
         "",
         r#"{"extra_headers":{"x-trace":"yes"},"custom_llm_provider":null}"#,
     );
@@ -398,7 +403,7 @@ async fn exchange(method: Method, status: &str, answer: &str) -> (Response, Capt
 #[rstest]
 #[case::get(Method::GET, "GET /v1/evals/e/runs/r HTTP/1.1",
     r#"{"id":"r","status":"queued","created_at":10,"eval_id":"e","data_source":{},"other":true}"#,
-    r#"{"id":"r","object":"eval.run","created_at":10,"status":"queued","data_source":{},"eval_id":"e","name":null,"started_at":null,"completed_at":null,"model":null,"per_model_usage":null,"per_testing_criteria_results":null,"report_url":null,"result_counts":null,"shared_with_openai":null,"metadata":null,"error":null}"#)]
+    r#"{"id":"r","object":"eval.run","created_at":10,"status":"queued","data_source":{},"eval_id":"e","name":null,"started_at":null,"completed_at":null,"model":"alias","per_model_usage":null,"per_testing_criteria_results":null,"report_url":null,"result_counts":null,"shared_with_openai":null,"metadata":null,"error":null}"#)]
 #[case::cancel(
     Method::POST,
     "POST /v1/evals/e/runs/r/cancel HTTP/1.1",
@@ -418,7 +423,7 @@ async fn typed_replies(
     #[case] answer: &str,
     #[case] expected: &str,
 ) {
-    let (response, sent) = exchange(method.clone(), "200 OK", answer).await;
+    let (response, sent) = exchange(method.clone(), "?model=alias", "200 OK", answer).await;
     assert_eq!(sent.line, line);
     assert_eq!(sent.body, if method == Method::POST { "{}" } else { "" });
     assert_eq!(
@@ -436,10 +441,24 @@ async fn typed_replies(
     );
 }
 
+#[rstest]
+#[case::alias("?model=alias", "alias")]
+#[case::model_router("?model=azure/model-router", "provider-model")]
+#[tokio::test]
+async fn returned_model(#[case] query: &str, #[case] expected: &str) {
+    let answer = r#"{"id":"r","status":"queued","created_at":10,"eval_id":"e","data_source":{},"model":"provider-model"}"#;
+    let (response, _sent) = exchange(Method::GET, query, "200 OK", answer).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+    let run: Run = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(run.model.as_deref(), Some(expected));
+}
+
 #[tokio::test]
 async fn provider_failure() {
     let (response, _sent) = exchange(
         Method::DELETE,
+        "?model=alias",
         "404 Not Found",
         r#"{"error":{"message":"missing"}}"#,
     )

@@ -218,16 +218,19 @@ impl RunLifecycleState {
     ) -> Response {
         let request = input.request;
         let key = input.key;
+        let client_model = input.model;
         let (failure, mut data, mut logging) = match self.step.pre_call(input).await {
             Err(error) => (
                 RunFailure::from(Failure::PreCall(error.failure)),
                 error.data,
                 None,
             ),
-            Ok(mut prepared) => match Box::pin(self.execute(action, key, &mut prepared)).await {
-                Ok(response) => return response,
-                Err(error) => (error, prepared.data, Some(prepared.logging)),
-            },
+            Ok(mut prepared) => {
+                match Box::pin(self.execute(action, key, client_model, &mut prepared)).await {
+                    Ok(response) => return response,
+                    Err(error) => (error, prepared.data, Some(prepared.logging)),
+                }
+            }
         };
         let call = FailureCall {
             key,
@@ -244,6 +247,7 @@ impl RunLifecycleState {
         &self,
         action: RunAction,
         key: &UserAPIKeyAuth,
+        client_model: Option<&str>,
         prepared: &mut PreCallOutput,
     ) -> Result<Response, RunFailure> {
         // Deployment credentials must stay out of the copy retained for failure hooks.
@@ -256,7 +260,7 @@ impl RunLifecycleState {
             )
             .map_err(Failure::from)?;
         let mut response =
-            Box::pin(sdk::invoke(self, action, fields, &mut prepared.logging)).await?;
+            Box::pin(sdk::invoke(self, action, fields, prepared, client_model)).await?;
         let (logging, request) = logging_view(prepared).map_err(Failure::from)?;
         let hidden = Object::new();
         let cost = header_cost(&hidden, &prepared.data);
