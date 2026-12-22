@@ -5195,6 +5195,7 @@ dependencies = [
  "futures-util",
  "http 1.5.0",
  "indexmap 2.14.2",
+ "lru",
  "mutants",
  "num-traits",
  "rand 0.10.3",
@@ -5216,6 +5217,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "url",
  "uuid",
 ]
