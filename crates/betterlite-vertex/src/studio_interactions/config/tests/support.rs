@@ -439,10 +439,10 @@ pub(super) fn vertex_config_with<M>(
 where
     M: MintAccessToken + 'static,
 {
-    let mint: Arc<dyn MintAccessToken> = mint;
+    let shared_mint: Arc<dyn MintAccessToken> = mint;
     config_for(
         InteractionsProvider::VertexAi,
-        shared(StudioSettings::default(), settings, mint),
+        shared(StudioSettings::default(), settings, shared_mint),
         handles,
     )
 }
