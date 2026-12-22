@@ -19,6 +19,7 @@ struct ProviderlessRunConfig {
     records_own_information: bool,
 }
 
+#[derive(Clone, Copy)]
 enum ProviderlessOutcome {
     Pass,
     Fail,
