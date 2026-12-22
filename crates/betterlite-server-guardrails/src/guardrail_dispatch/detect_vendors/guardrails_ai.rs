@@ -10,6 +10,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::detect_vendor_error::DetectVendorError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::guardrails_ai_guardrail::error::GuardrailsAiGuardrailError;
 use betterlite_guardrails::guardrails_ai_guardrail::{
     GuardrailsAiApiResponse, GuardrailsAiGuardrail, Settings,
@@ -27,9 +28,12 @@ use super::super::scan_vendors::convert;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    POST, PRE, dynamic_params, hook_identity, hook_logging, hook_post_success, hook_pre_call,
-    response_object, runs,
+    Gate as _, POST, PRE, hook_identity, hook_logging, hook_post_success, hook_pre_call,
+    response_object,
 };
+
+type BuildResult = Result<LiveGuardrail, ClassBuildError>;
+type Args = GuardrailsAiArgs;
 
 const COMPLETION_CALL_TYPES: [&str; 2] = ["completion", "acompletion"];
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,20 +48,21 @@ impl VendorHook for GuardrailsAiHook {
     hook_identity!("GuardrailsAI", PRE | POST);
     hook_pre_call!(this, _key, data, call_type, {
         if let Some((messages, last_user)) = completion_messages(&*data, call_type)? {
-            let params = dynamic_params(&this.base, &*data)?;
+            let params = this.base.dynamic_request_body_params(&*data)?;
             let updated = this
                 .guard
                 .process_input(Some(last_user), &params, call_type)
                 .await
                 .map_err(guardrails_ai_failure)?;
             if let Some(text) = updated {
-                data.insert("messages".to_owned(), replace_last_user(&messages, &text)?);
+                let value: GuardrailValue = convert(&set_last_user_message(&messages, &text))?;
+                data.insert("messages".to_owned(), value);
             }
         }
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        if !runs(&this.base, data, GuardrailEventHooks::PostCall)? {
+        if !this.base.runs(data, GuardrailEventHooks::PostCall)? {
             return Ok(None);
         }
         if response_object(response) != Some("chat.completion") {
@@ -69,7 +74,7 @@ impl VendorHook for GuardrailsAiHook {
         if content.is_empty() {
             return Ok(None);
         }
-        let params = dynamic_params(&this.base, data)?;
+        let params = this.base.dynamic_request_body_params(data)?;
         let ran = this
             .guard
             .async_post_call_success_hook(true, Some(content), &params)
@@ -82,25 +87,22 @@ impl VendorHook for GuardrailsAiHook {
     });
     hook_logging!(this, kwargs, _result, call_type, {
         if let Some((messages, last_user)) = completion_messages(&*kwargs, call_type)? {
-            let params = dynamic_params(&this.base, &*kwargs)?;
+            let params = this.base.dynamic_request_body_params(&*kwargs)?;
             let updated = this
                 .guard
                 .async_logging_hook(Some(last_user), &params, call_type)
                 .await
                 .map_err(guardrails_ai_failure)?;
             if let Some(text) = updated {
-                kwargs.insert("messages".to_owned(), replace_last_user(&messages, &text)?);
+                let value: GuardrailValue = convert(&set_last_user_message(&messages, &text))?;
+                kwargs.insert("messages".to_owned(), value);
             }
         }
         Ok(())
     });
 }
 
-pub(crate) fn build(
-    ports: &ClassPorts,
-    args: &GuardrailsAiArgs,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> BuildResult {
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let settings = Settings::resolve(
         Some(args.guard_name.clone()),
@@ -144,11 +146,6 @@ fn completion_messages(
         return Ok(None);
     };
     Ok(Some((messages, last_user)))
-}
-
-fn replace_last_user(messages: &[Message], text: &str) -> Result<GuardrailValue, GuardrailFailure> {
-    let updated = set_last_user_message(messages, text);
-    convert::<Vec<Message>, GuardrailValue>(&updated)
 }
 
 fn violation_failure(body: GuardrailValue) -> GuardrailFailure {

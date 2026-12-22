@@ -21,7 +21,12 @@ use indexmap::IndexMap;
 use super::super::scan_vendors::convert;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
-use super::{POST, PRE, hook_identity, hook_post_success, hook_pre_call, response_object, runs};
+use super::{
+    Gate as _, POST, PRE, hook_identity, hook_post_success, hook_pre_call, response_object,
+};
+
+type BuildResult = Result<LiveGuardrail, ClassBuildError>;
+type GuardResult = Result<(), GuardrailFailure>;
 
 const COMPLETION_CALL_TYPES: [&str; 2] = ["text_completion", "atext_completion"];
 
@@ -33,25 +38,22 @@ struct PangeaHook {
 impl VendorHook for PangeaHook {
     hook_identity!("PangeaHandler", PRE | POST);
     hook_pre_call!(this, _key, data, call_type, {
-        if runs(&this.base, data, GuardrailEventHooks::PreCall)? {
+        if this.base.runs(data, GuardrailEventHooks::PreCall)? {
             pangea_pre(&this.guard, data, call_type).await?;
         }
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        if !runs(&this.base, data, GuardrailEventHooks::PostCall)? {
+        if !this.base.runs(data, GuardrailEventHooks::PostCall)? {
             return Ok(None);
         }
         let Some(kind) = response_object(response) else {
             return Ok(None);
         };
+        let choices = response_choices(response);
         let mut guard_response = match kind {
-            "chat.completion" => GuardrailResponse::Model {
-                choices: response_choices(response),
-            },
-            "text_completion" => GuardrailResponse::TextCompletion {
-                choices: response_choices(response),
-            },
+            "chat.completion" => GuardrailResponse::Model { choices },
+            "text_completion" => GuardrailResponse::TextCompletion { choices },
             _ => return Ok(None),
         };
         let mut request = pangea_request(data)?;
@@ -74,11 +76,7 @@ impl VendorHook for PangeaHook {
     });
 }
 
-pub(crate) fn build(
-    ports: &ClassPorts,
-    args: &LitellmParams,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
     let fields = &args.base.fields;
     let params = PangeaGuardrailParams {
         api_key: fields.api_key.clone(),
@@ -108,11 +106,7 @@ impl AppliedGuardrailsHeader for PangeaApplied<'_> {
     }
 }
 
-async fn pangea_pre(
-    guard: &PangeaGuardrail,
-    data: &mut Object,
-    call_type: &str,
-) -> Result<(), GuardrailFailure> {
+async fn pangea_pre(guard: &PangeaGuardrail, data: &mut Object, call_type: &str) -> GuardResult {
     let mut request = pangea_request(data)?;
     let transformed = {
         let mut applied = PangeaApplied(&mut *data);
@@ -147,11 +141,7 @@ fn pangea_request(data: &Object) -> Result<RequestData, GuardrailFailure> {
     })
 }
 
-fn write_pangea_pre(
-    data: &mut Object,
-    request: &RequestData,
-    call_type: &str,
-) -> Result<(), GuardrailFailure> {
+fn write_pangea_pre(data: &mut Object, request: &RequestData, call_type: &str) -> GuardResult {
     if COMPLETION_CALL_TYPES.contains(&call_type) {
         if let Some(prompt) = &request.prompt {
             data.insert("prompt".to_owned(), prompt.clone());
@@ -178,7 +168,7 @@ fn response_choices(response: &GuardrailValue) -> Vec<GuardrailValue> {
 fn set_response_choices(
     response: &mut GuardrailValue,
     choices: Vec<GuardrailValue>,
-) -> Result<(), GuardrailFailure> {
+) -> GuardResult {
     let GuardrailValue::Object(fields) = response else {
         return Err(GuardrailFailure::Other(
             "the Pangea response is not an object".to_owned(),

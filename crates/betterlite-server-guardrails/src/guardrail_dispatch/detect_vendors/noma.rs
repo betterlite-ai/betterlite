@@ -49,6 +49,8 @@ use super::{
     hook_post_success, hook_pre_call, hook_streaming_iterator,
 };
 
+type BuildResult = Result<LiveGuardrail, ClassBuildError>;
+
 struct NomaHook {
     guard: Arc<NomaGuardrail>,
     counter: CollectedCounter,
@@ -143,11 +145,7 @@ impl VendorHook for NomaHook {
     });
 }
 
-pub(crate) fn build(
-    ports: &ClassPorts,
-    args: &LitellmParams,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
     let name = base.settings.guardrail_name.as_deref().unwrap_or_default();
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let client_builder = policy_builder(

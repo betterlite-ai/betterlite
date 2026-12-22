@@ -33,6 +33,8 @@ use super::{
 };
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
+type BuildResult = Result<LiveGuardrail, ClassBuildError>;
+
 struct RepelloHook {
     guard: Arc<RepelloAILifecycle>,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
@@ -116,11 +118,7 @@ impl VendorHook for RepelloHook {
     });
 }
 
-pub(crate) fn build(
-    ports: &ClassPorts,
-    args: &LitellmParams,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
     let name = base.settings.guardrail_name.as_deref().unwrap_or_default();
     let params = RepelloAIParams::from_litellm(args, name, ports.strict_modes)
         .map_err(DetectVendorError::from)?;

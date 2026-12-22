@@ -29,9 +29,11 @@ use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    MOD, POST, PRE, STREAM, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
-    hook_streaming_iterator, runs,
+    Gate as _, MOD, POST, PRE, STREAM, hook_identity, hook_moderation, hook_post_success,
+    hook_pre_call, hook_streaming_iterator,
 };
+
+type BuildResult = Result<LiveGuardrail, ClassBuildError>;
 
 struct IbmHook {
     guard: IbmGuardrail,
@@ -41,7 +43,7 @@ struct IbmHook {
 impl VendorHook for IbmHook {
     hook_identity!("IBMGuardrailDetector", PRE | MOD | POST | STREAM);
     hook_pre_call!(this, _key, data, _call_type, {
-        if runs(&this.base, data, GuardrailEventHooks::PreCall)? {
+        if this.base.runs(data, GuardrailEventHooks::PreCall)? {
             let mut prompt: PromptData = convert(data)?;
             let result = pre_call::async_pre_call_hook(&this.guard, &mut prompt).await;
             result.map_err(ibm_failure)?;
@@ -51,7 +53,7 @@ impl VendorHook for IbmHook {
         Ok(())
     });
     hook_moderation!(this, _key, data, _call_type, {
-        if runs(&this.base, data, GuardrailEventHooks::DuringCall)? {
+        if this.base.runs(data, GuardrailEventHooks::DuringCall)? {
             let mut prompt: PromptData = convert(data)?;
             during_call::async_moderation_hook(&this.guard, &mut prompt)
                 .await
@@ -62,7 +64,7 @@ impl VendorHook for IbmHook {
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        if !runs(&this.base, data, GuardrailEventHooks::PostCall)? {
+        if !this.base.runs(data, GuardrailEventHooks::PostCall)? {
             return Ok(None);
         }
         let mut prompt: PromptData = convert(data)?;
@@ -80,11 +82,7 @@ impl VendorHook for IbmHook {
     });
 }
 
-pub(crate) fn build(
-    ports: &ClassPorts,
-    args: &IbmArgs,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+pub(crate) fn build(ports: &ClassPorts, args: &IbmArgs, base: &GuardrailBase) -> BuildResult {
     let configured = Configured {
         guardrail_name: args.guardrail_name.clone(),
         auth_token: Some(args.auth_token.clone()),

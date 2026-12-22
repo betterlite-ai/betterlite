@@ -30,9 +30,12 @@ use super::super::scan_vendors::convert;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    MOD, POST, PRE, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
-    response_object, runs,
+    Gate as _, MOD, POST, PRE, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
+    response_object,
 };
+
+type BuildResult = Result<LiveGuardrail, ClassBuildError>;
+type Args = LassoFolderArgs;
 
 const DEFAULT_API_BASE: &str = "https://server.lasso.security/gateway/v3";
 
@@ -45,7 +48,7 @@ struct LassoHook {
 impl VendorHook for LassoHook {
     hook_identity!("LassoGuardrail", PRE | MOD | POST);
     hook_pre_call!(this, _key, data, _call_type, {
-        let should_run = runs(&this.base, data, GuardrailEventHooks::PreCall)?;
+        let should_run = this.base.runs(data, GuardrailEventHooks::PreCall)?;
         let result = lasso_hook(
             &this.guard,
             data,
@@ -58,7 +61,7 @@ impl VendorHook for LassoHook {
         Ok(())
     });
     hook_moderation!(this, _key, data, _call_type, {
-        let should_run = runs(&this.base, data, GuardrailEventHooks::DuringCall)?;
+        let should_run = this.base.runs(data, GuardrailEventHooks::DuringCall)?;
         lasso_hook(
             &this.guard,
             data,
@@ -71,7 +74,7 @@ impl VendorHook for LassoHook {
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        let should_run = runs(&this.base, data, GuardrailEventHooks::PostCall)?;
+        let should_run = this.base.runs(data, GuardrailEventHooks::PostCall)?;
         if !should_run {
             return Ok(Some(response.clone()));
         }
@@ -102,11 +105,7 @@ impl VendorHook for LassoHook {
     });
 }
 
-pub(crate) fn build(
-    ports: &ClassPorts,
-    args: &LassoFolderArgs,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> BuildResult {
     let environment = ports.environment.as_ref();
     let api_key = resolve_api_key(environment, args.api_key.as_ref())?;
     let api_base = resolve_text(environment, "LASSO_API_BASE", args.api_base.as_deref())
@@ -117,7 +116,11 @@ pub(crate) fn build(
         "LASSO_CONVERSATION_ID",
         args.conversation_id.as_deref(),
     );
-    let timeout = resolve_timeout(args.timeout)?;
+    let timeout = match args.timeout {
+        Some(seconds) => Duration::try_from_secs_f64(seconds)
+            .map_err(|source| DetectVendorError::Timeout("timeout", source))?,
+        None => DEFAULT_TIMEOUT,
+    };
     let guard = LassoGuardrail {
         settings: Configured {
             guardrail_name: args.name.clone(),
@@ -138,36 +141,25 @@ pub(crate) fn build(
     })))
 }
 
-fn env_text(environment: &dyn EnvironmentLookup, name: &str) -> Option<String> {
-    environment.lookup(name).filter(|value| !value.is_empty())
-}
-
 fn resolve_api_key(
     environment: &dyn EnvironmentLookup,
     raw: Option<&SecretString>,
 ) -> Result<SecretString, DetectVendorError> {
     raw.filter(|key| !key.expose_secret().is_empty())
         .cloned()
-        .or_else(|| env_text(environment, "LASSO_API_KEY").map(SecretString::from))
+        .or_else(|| {
+            environment
+                .lookup("LASSO_API_KEY")
+                .filter(|value| !value.is_empty())
+                .map(SecretString::from)
+        })
         .ok_or(DetectVendorError::LassoMissingKey)
 }
 
-fn resolve_text(
-    environment: &dyn EnvironmentLookup,
-    name: &str,
-    raw: Option<&str>,
-) -> Option<String> {
+fn resolve_text(env: &dyn EnvironmentLookup, name: &str, raw: Option<&str>) -> Option<String> {
     raw.filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .or_else(|| env_text(environment, name))
-}
-
-fn resolve_timeout(timeout: Option<f64>) -> Result<Duration, DetectVendorError> {
-    match timeout {
-        Some(seconds) => Duration::try_from_secs_f64(seconds)
-            .map_err(|source| DetectVendorError::Timeout("timeout", source)),
-        None => Ok(DEFAULT_TIMEOUT),
-    }
+        .or_else(|| env.lookup(name).filter(|value| !value.is_empty()))
 }
 
 #[derive(Default)]
