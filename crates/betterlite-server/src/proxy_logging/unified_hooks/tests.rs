@@ -25,7 +25,7 @@ use rstest::rstest;
 use super::clock::SystemClock;
 use super::hooks::{ProductionUnifiedHooks, UnifiedHooksError, unified_hooks};
 use super::kind::response_kind;
-use super::unified::remove_wrapper_record_when_guardrail_self_recorded;
+use super::unified::drop_wrapper_record;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
 use crate::guardrails::hook_execution::execute::{
@@ -288,7 +288,7 @@ fn unified_hooks_keeps_a_providerless_record_for_another_guardrail() {
         ]}}"#,
     );
     let expected = request.clone();
-    remove_wrapper_record_when_guardrail_self_recorded(&mut request, &before, "filter");
+    drop_wrapper_record(&mut request, &before, "filter");
     assert_eq!(request, expected);
 }
 

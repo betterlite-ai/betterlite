@@ -198,7 +198,7 @@ fn write_request(
     before: &BTreeMap<String, GuardrailValue>,
     guardrail_name: &str,
 ) -> Result<(), ProxyHookError> {
-    remove_wrapper_record_when_guardrail_self_recorded(request, before, guardrail_name);
+    drop_wrapper_record(request, before, guardrail_name);
     if request == before {
         return Ok(());
     }
@@ -207,7 +207,7 @@ fn write_request(
     Ok(())
 }
 
-pub(super) fn remove_wrapper_record_when_guardrail_self_recorded(
+pub(super) fn drop_wrapper_record(
     request: &mut BTreeMap<String, GuardrailValue>,
     before: &BTreeMap<String, GuardrailValue>,
     guardrail_name: &str,
@@ -217,7 +217,7 @@ pub(super) fn remove_wrapper_record_when_guardrail_self_recorded(
     } else {
         "metadata"
     };
-    let existing_count = standard_guardrail_record_count(before, bucket_key);
+    let existing_count = record_count(before, bucket_key);
     let Some(GuardrailValue::Object(bucket)) = request.get_mut(bucket_key) else {
         return;
     };
@@ -241,10 +241,7 @@ pub(super) fn remove_wrapper_record_when_guardrail_self_recorded(
     });
 }
 
-fn standard_guardrail_record_count(
-    data: &BTreeMap<String, GuardrailValue>,
-    bucket_key: &str,
-) -> usize {
+fn record_count(data: &BTreeMap<String, GuardrailValue>, bucket_key: &str) -> usize {
     let Some(GuardrailValue::Object(bucket)) = data.get(bucket_key) else {
         return 0;
     };

@@ -37,7 +37,6 @@ pub struct ProductionUnifiedHooks {
 
 impl ProductionUnifiedHooks {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B10341 takes the inner hooks' handle from an Arc of this local struct
     pub fn pipeline_hooks(&self) -> Arc<dyn PipelineUnifiedHooks> {
         let inner = Arc::clone(&self.unified);
         let hooks: Arc<dyn PipelineUnifiedHooks> = inner;
