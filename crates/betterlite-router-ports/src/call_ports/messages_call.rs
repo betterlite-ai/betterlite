@@ -28,36 +28,66 @@ pub struct MessagesCallAdapter {
     pub source: Arc<dyn RouterSource>,
     pub dispatcher: Arc<dyn MessagesDispatcher>,
 }
-fn response_class(class: &str, ctx: ErrorContext, status: Option<u16>) -> Option<ErrorClass> {
-    let response =
-        match class {
-            "AuthenticationError" => ErrorClass::Authentication(Box::new(
-                ResponseDetails::<401>::with_status(ctx, status),
-            )),
-            "NotFoundError" => {
-                ErrorClass::NotFound(Box::new(ResponseDetails::<404>::with_status(ctx, status)))
-            }
-            "PermissionDeniedError" => ErrorClass::PermissionDenied(Box::new(
-                ResponseDetails::<403>::with_status(ctx, status),
-            )),
-            "BadRequestError" => {
-                ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(ctx, status)))
-            }
-            "UnprocessableEntityError" => ErrorClass::UnprocessableEntity(Box::new(
-                ResponseDetails::<422>::with_status(ctx, status),
-            )),
-            "ContextWindowExceededError" => ErrorClass::ContextWindowExceeded(Box::new(
-                ResponseDetails::<400>::with_status(ctx, status),
-            )),
-            "ContentPolicyViolationError" => ErrorClass::ContentPolicyViolation(Box::new(
-                ResponseDetails::<400>::with_status(ctx, status),
-            )),
-            _ => return None,
-        };
-    Some(response)
+macro_rules! response_error {
+    ($class:ident, $code:literal, $ctx:expr, $status:expr) => {
+        ErrorClass::$class(Box::new(ResponseDetails::<$code>::with_status(
+            $ctx, $status,
+        )))
+    };
 }
-fn service_class(class: &str, ctx: ErrorContext, status: Option<u16>) -> Option<ErrorClass> {
-    let service = match class {
+fn budget_error(ctx: ErrorContext, provider: Option<String>, status: Option<u16>) -> ErrorClass {
+    ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+        current_cost: Decimal::ZERO,
+        max_budget: Decimal::ZERO,
+        message: Some(ctx.message),
+        provider: provider.unwrap_or_default(),
+        entity_type: None,
+        entity_id: None,
+        status_code: status.unwrap_or(422_u16),
+    }))
+}
+fn schema_error(model: Option<String>, provider: Option<String>) -> ErrorClass {
+    ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
+        model: model.unwrap_or_default(),
+        provider: provider.unwrap_or_default(),
+        raw_response: String::new(),
+        schema: String::new(),
+    }))
+}
+fn guardrail_error(ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
+    ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+        guardrail_name: None,
+        message: ctx.message,
+        status_code: status.unwrap_or(400_u16),
+        blocked_content: false,
+    }))
+}
+fn midstream_error(ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
+    ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+        context: ctx,
+        original_status: MidStreamStatus(status.unwrap_or(503_u16)),
+        generated_content: String::new(),
+        is_pre_first_chunk: false,
+    }))
+}
+fn failure_context(failure: &MessagesFailure, redactor: &Redactor) -> ErrorContext {
+    context(
+        redactor.redact_string(&failure.message),
+        failure.model.as_deref(),
+        failure.provider.as_deref(),
+    )
+}
+fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
+    let ctx = failure_context(&failure, redactor);
+    let status = failure.status;
+    match failure.class.as_str() {
+        "AuthenticationError" => response_error!(Authentication, 401, ctx, status),
+        "NotFoundError" => response_error!(NotFound, 404, ctx, status),
+        "PermissionDeniedError" => response_error!(PermissionDenied, 403, ctx, status),
+        "BadRequestError" => response_error!(BadRequest, 400, ctx, status),
+        "UnprocessableEntityError" => response_error!(UnprocessableEntity, 422, ctx, status),
+        "ContextWindowExceededError" => response_error!(ContextWindowExceeded, 400, ctx, status),
+        "ContentPolicyViolationError" => response_error!(ContentPolicyViolation, 400, ctx, status),
         "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(ctx)),
         "BadGatewayError" => ErrorClass::BadGateway(Box::new(ctx)),
         "InternalServerError" => ErrorClass::InternalServer(Box::new(ctx)),
@@ -78,72 +108,12 @@ fn service_class(class: &str, ctx: ErrorContext, status: Option<u16>) -> Option<
             context: ctx,
             status: status.unwrap_or(500_u16),
         })),
-        _ => return None,
-    };
-    Some(service)
-}
-fn special_class(failure: MessagesFailure, ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
-    match failure.class.as_str() {
-        "BudgetExceededError" => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
-            current_cost: Decimal::ZERO,
-            max_budget: Decimal::ZERO,
-            message: Some(ctx.message),
-            provider: failure.provider.unwrap_or_default(),
-            entity_type: None,
-            entity_id: None,
-            status_code: status.unwrap_or(422_u16),
-        })),
-        "JSONSchemaValidationError" => {
-            ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
-                model: failure.model.unwrap_or_default(),
-                provider: failure.provider.unwrap_or_default(),
-                raw_response: String::new(),
-                schema: String::new(),
-            }))
-        }
-        "GuardrailRaisedException" => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
-            guardrail_name: None,
-            message: ctx.message,
-            status_code: status.unwrap_or(400_u16),
-            blocked_content: false,
-        })),
-        "MidStreamFallbackError" => {
-            ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
-                context: ctx,
-                original_status: MidStreamStatus(status.unwrap_or(503_u16)),
-                generated_content: String::new(),
-                is_pre_first_chunk: false,
-            }))
-        }
+        "BudgetExceededError" => budget_error(ctx, failure.provider, status),
+        "JSONSchemaValidationError" => schema_error(failure.model, failure.provider),
+        "GuardrailRaisedException" => guardrail_error(ctx, status),
+        "MidStreamFallbackError" => midstream_error(ctx, status),
         _ => ErrorClass::Unclassified(Box::new(ctx)),
     }
-}
-fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
-    let message = redactor.redact_string(&failure.message);
-    let ctx = context(
-        message,
-        failure.model.as_deref(),
-        failure.provider.as_deref(),
-    );
-    let status = failure.status;
-    if let Some(class) = response_class(&failure.class, ctx, status) {
-        return class;
-    }
-    // Build the context again for the remaining classifications; these details need ownership.
-    let ctx = context(
-        redactor.redact_string(&failure.message),
-        failure.model.as_deref(),
-        failure.provider.as_deref(),
-    );
-    if let Some(class) = service_class(&failure.class, ctx, status) {
-        return class;
-    }
-    let ctx = context(
-        redactor.redact_string(&failure.message),
-        failure.model.as_deref(),
-        failure.provider.as_deref(),
-    );
-    special_class(failure, ctx, status)
 }
 async fn answer(
     dispatcher: &dyn MessagesDispatcher,
