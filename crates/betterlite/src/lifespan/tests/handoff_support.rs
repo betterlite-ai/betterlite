@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 use super::fakes::StartupStep;
 use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
+use crate::lifespan::config_source::{ConfigSource, resolve};
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::shutdown::{self, ShutdownInputs};
 use crate::lifespan::started::Started;
@@ -88,16 +89,13 @@ fn stage_config_file(harness: &mut Harness, config: &str) -> Option<TempDir> {
     ]
     .into_iter()
     .any(|name| harness.environment.contains_key(name));
+    if let Ok(ConfigSource::WorkerObject(values)) = resolve(&harness.environment)
+        && values.config.is_none()
+    {
+        let lookup = harness.environment.clone();
+        harness.config = ConfigLoader { lookup }.load(config).unwrap();
+    }
     if explicit {
-        if harness.environment.contains_key("WORKER_CONFIG")
-            && !harness.environment.contains_key("CONFIG_FILE_PATH")
-            && !harness
-                .environment
-                .contains_key("LITELLM_CONFIG_BUCKET_NAME")
-        {
-            let lookup = harness.environment.clone();
-            harness.config = ConfigLoader { lookup }.load(config).unwrap();
-        }
         return None;
     }
     let directory = tempfile::tempdir().unwrap();
