@@ -118,6 +118,9 @@ scope:
   - tools/oracle/src/router_probes/fallback_attempts.rs
   - tools/oracle/src/router_probes/fallback_plans.rs
   - crates/betterlite-router/src/search_tool_routing/tests/**
+  - crates/betterlite-router-ports/src/call_ports/tests.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/pure_cases.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/messages_cases.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7004
