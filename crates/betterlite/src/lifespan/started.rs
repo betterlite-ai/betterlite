@@ -51,6 +51,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -122,6 +123,7 @@ pub struct StopParts {
     pub(crate) jwt_handler: JwtHandler,
     pub(crate) health_cancel: CancellationToken,
     pub(crate) deployment_sync: Option<Arc<DeploymentSync>>,
+    pub(crate) config_workers: Arc<Workers>,
     pub(crate) billing_registry: Option<Arc<ActiveRecorderRegistry>>,
     pub(crate) prometheus_directory: Option<PathBuf>,
     pub(crate) environment: Env,

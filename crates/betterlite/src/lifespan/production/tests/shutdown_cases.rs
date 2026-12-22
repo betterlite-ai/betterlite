@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::pending;
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
+use std::thread::Builder;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -34,7 +36,8 @@ use betterlite_server_management::audit::service::{
 use betterlite_server_ops::database_startup::native::Running;
 use chrono::DateTime;
 use rust_decimal::Decimal;
-use tokio::task::yield_now;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
@@ -47,6 +50,7 @@ use super::support::{
 };
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::background_jobs::{MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh};
+use crate::db_config_overlay::environ::Workers;
 use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
@@ -506,6 +510,100 @@ fn pending_service(worker_settings: WorkerSettings) -> AuditService {
         worker_settings,
     })
     .expect("the audit service starts")
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_config_workers_ends_within_the_bound() {
+    let workers = Workers {
+        slots: Arc::new(Semaphore::new(1)),
+        live: Mutex::new(Vec::new()),
+        drain: Mutex::new(None),
+    };
+    let (release, released) = sync_channel::<()>(1);
+    let (finished, finished_rx) = sync_channel::<()>(1);
+    let handle = Builder::new()
+        .name("blocked-config-worker".to_owned())
+        .spawn(move || {
+            let _released = released.recv();
+            let _sent = finished.send(());
+        })
+        .unwrap();
+    workers.live.lock().unwrap().push(handle);
+    let shutdown = test_shutdown();
+    let (logs, _guard) = capture_logs();
+    let started = Instant::now();
+    timeout(
+        Duration::from_secs(400),
+        shutdown.join_config_workers(&workers),
+    )
+    .await
+    .expect("the join step returns at its bound")
+    .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(300));
+    assert!(
+        logs.contents().contains(
+            "the config overlay worker threads did not finish joining within 300 seconds"
+        )
+    );
+    release.send(()).unwrap();
+    finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+}
+
+#[tokio::test]
+async fn join_config_workers_waits_for_a_running_thread() {
+    let workers = Arc::new(Workers {
+        slots: Arc::new(Semaphore::new(1)),
+        live: Mutex::new(Vec::new()),
+        drain: Mutex::new(None),
+    });
+    let (release, released) = sync_channel::<()>(1);
+    let (finished, finished_rx) = sync_channel::<()>(1);
+    let handle = Builder::new()
+        .name("running-config-worker".to_owned())
+        .spawn(move || {
+            let _released = released.recv();
+            let _sent = finished.send(());
+        })
+        .unwrap();
+    workers.live.lock().unwrap().push(handle);
+    let shutdown = test_shutdown();
+    let task_workers = Arc::clone(&workers);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { shutdown.join_config_workers(&task_workers).await });
+    yield_now().await;
+    assert!(tasks.try_join_next().is_none());
+    release.send(()).unwrap();
+    finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let joined = timeout(Duration::from_secs(10), tasks.join_next())
+        .await
+        .expect("the join step finishes once the worker is released")
+        .expect("the join task is still in the set")
+        .expect("the join task did not panic");
+    joined.unwrap();
+    assert!(workers.live.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn join_config_workers_maps_an_overlay_error_to_the_step() {
+    let (sender, receiver) = watch::channel(false);
+    drop(sender);
+    let workers = Workers {
+        slots: Arc::new(Semaphore::new(1)),
+        live: Mutex::new(Vec::new()),
+        drain: Mutex::new(Some(receiver)),
+    };
+    let shutdown = test_shutdown();
+    let error = shutdown
+        .join_config_workers(&workers)
+        .await
+        .expect_err("a closed drain channel fails the join step");
+    assert_eq!(error.step, "join_config_workers");
+    assert!(
+        error
+            .to_string()
+            .contains("the off-runtime config worker is unavailable"),
+        "{error}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
