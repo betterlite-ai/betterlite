@@ -22,6 +22,7 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_guardrails::unified_dispatch::registry::ResponseKind;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
 use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
 use betterlite_server_guardrails::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailToRun, HookRequest, InputCall,
@@ -74,6 +75,35 @@ const FORBIDDEN_RESPONSE: &str = r#"{"id":"chatcmpl-1","object":"chat.completion
 struct ProviderlessSelfRecord {
     records: usize,
     fails: bool,
+}
+
+struct ProviderlessRunConfig {
+    records: usize,
+    fails: bool,
+    records_own_information: bool,
+}
+
+enum ProviderlessOutcome {
+    Pass,
+    Fail,
+}
+
+impl ProviderlessRunConfig {
+    const fn wrapper_record() -> Self {
+        Self {
+            records: 0,
+            fails: false,
+            records_own_information: false,
+        }
+    }
+
+    const fn self_records(records: usize, outcome: ProviderlessOutcome) -> Self {
+        Self {
+            records,
+            fails: matches!(outcome, ProviderlessOutcome::Fail),
+            records_own_information: true,
+        }
+    }
 }
 
 impl GuardrailContract for ProviderlessSelfRecord {
@@ -174,9 +204,7 @@ async fn filter_callback(state: &ServerState) -> Arc<dyn ProxyCallback> {
 
 async fn providerless_run(
     state: &ServerState,
-    records: usize,
-    fails: bool,
-    records_own_information: bool,
+    config: ProviderlessRunConfig,
 ) -> (
     Arc<ProductionUnifiedHooks>,
     GuardrailToRun<ProviderlessSelfRecord>,
@@ -188,9 +216,12 @@ async fn providerless_run(
         .and_then(|guardrail| guardrail.as_live())
         .expect("the filter callback is live");
     let mut base = (*live.base).clone();
-    base.settings.switches.records_own_information = records_own_information;
+    base.settings.switches.records_own_information = config.records_own_information;
     let run = GuardrailToRun {
-        guardrail: Arc::new(ProviderlessSelfRecord { records, fails }),
+        guardrail: Arc::new(ProviderlessSelfRecord {
+            records: config.records,
+            fails: config.fails,
+        }),
         base: Arc::new(base),
         skip_flags: PipelineGuardrail::skip_flags(live),
     };
@@ -217,11 +248,17 @@ fn standard_records(data: &BTreeMap<String, GuardrailValue>) -> &[GuardrailValue
     records
 }
 
+#[derive(Clone, Copy)]
+enum ProviderlessHook {
+    PreCall,
+    PostCall,
+}
+
 async fn run_providerless(
     production: &ProductionUnifiedHooks,
     run: &GuardrailToRun<ProviderlessSelfRecord>,
     request_data: &mut BTreeMap<String, GuardrailValue>,
-    post_call: bool,
+    hook: ProviderlessHook,
 ) -> Result<(), GuardrailFailure> {
     let key_fields = BTreeMap::new();
     let caller = principal();
@@ -232,8 +269,8 @@ async fn run_providerless(
         logging_obj: None,
         logging_call_type: None,
     };
-    if post_call {
-        production
+    match hook {
+        ProviderlessHook::PostCall => production
             .unified
             .post_call_success(
                 Some(run),
@@ -244,16 +281,17 @@ async fn run_providerless(
                 },
             )
             .await
-            .map(|_response| ())
-    } else {
-        production
-            .unified
-            .pre_call(InputCall {
-                guardrail: Some(run),
-                request,
-                call_type: HookCallType::Known(CallType::Acompletion),
-            })
-            .await
+            .map(|_response| ()),
+        ProviderlessHook::PreCall => {
+            production
+                .unified
+                .pre_call(InputCall {
+                    guardrail: Some(run),
+                    request,
+                    call_type: HookCallType::Known(CallType::Acompletion),
+                })
+                .await
+        }
     }
 }
 
@@ -267,17 +305,21 @@ async fn run_pipeline_pre(
         .guardrail()
         .and_then(|guardrail| guardrail.as_live())
         .expect("the filter callback is live");
-    let run = GuardrailToRun {
-        base: Arc::clone(&live.base),
-        guardrail: Arc::new(StepGuardrail {
-            handle: live,
-            own_hooks: state.shared.guardrails.classes.as_ref(),
-            name: "filter",
-        }),
-        skip_flags: PipelineGuardrail::skip_flags(live),
-    };
-    let key_fields = BTreeMap::new();
-    let caller = principal();
+    let run = pipeline_run(state, live);
+    let key_fields = BTreeMap::from([
+        (
+            "api_key".to_owned(),
+            GuardrailValue::Text("key-1".to_owned()),
+        ),
+        (
+            "user_id".to_owned(),
+            GuardrailValue::Text("user-1".to_owned()),
+        ),
+    ]);
+    let caller = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"user-1","auth_method":"api_key"}"#,
+    )
+    .expect("the principal parses");
     production
         .pipeline_hooks()
         .run_pre_call(InputCall {
@@ -292,6 +334,18 @@ async fn run_pipeline_pre(
             call_type: HookCallType::Known(CallType::Acompletion),
         })
         .await
+}
+
+fn pipeline_run(state: &ServerState, live: &LiveCallback) -> GuardrailToRun<StepGuardrail<'_>> {
+    GuardrailToRun {
+        base: Arc::clone(&live.base),
+        guardrail: Arc::new(StepGuardrail {
+            handle: live,
+            own_hooks: state.shared.guardrails.classes.as_ref(),
+            name: "filter",
+        }),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    }
 }
 
 fn data(wire: &str) -> JsonMap {
@@ -463,15 +517,20 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
 #[tokio::test]
 async fn unified_hooks_keeps_wrapper_record_after_non_array_prior_value() {
     let state = loaded_state().await;
-    let (production, run) = providerless_run(&state, 0, false, false).await;
+    let (production, run) = providerless_run(&state, ProviderlessRunConfig::wrapper_record()).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
     request_data.insert(
         "metadata".to_owned(),
         guard_value(r#"{"standard_logging_guardrail_information":"prior"}"#),
     );
-    run_providerless(&production, &run, &mut request_data, false)
-        .await
-        .expect("the guardrail passes");
+    run_providerless(
+        &production,
+        &run,
+        &mut request_data,
+        ProviderlessHook::PreCall,
+    )
+    .await
+    .expect("the guardrail passes");
     let GuardrailValue::Object(metadata) = request_data
         .get("metadata")
         .expect("metadata remains selected")
@@ -494,9 +553,16 @@ async fn unified_hooks_keeps_wrapper_record_after_non_array_prior_value() {
 #[tokio::test]
 async fn unified_hooks_keeps_one_providerless_guardrail_self_record() {
     let state = loaded_state().await;
-    let (production, run) = providerless_run(&state, 1, true, true).await;
+    let config = ProviderlessRunConfig::self_records(1, ProviderlessOutcome::Fail);
+    let (production, run) = providerless_run(&state, config).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
-    let outcome = run_providerless(&production, &run, &mut request_data, false).await;
+    let outcome = run_providerless(
+        &production,
+        &run,
+        &mut request_data,
+        ProviderlessHook::PreCall,
+    )
+    .await;
     assert!(matches!(
         outcome,
         Err(GuardrailFailure::Http { status: 400, .. })
@@ -512,11 +578,17 @@ async fn unified_hooks_keeps_one_providerless_guardrail_self_record() {
 #[tokio::test]
 async fn unified_hooks_keeps_every_providerless_record_when_guardrail_owns_records() {
     let state = loaded_state().await;
-    let (production, run) = providerless_run(&state, 2, false, true).await;
+    let config = ProviderlessRunConfig::self_records(2, ProviderlessOutcome::Pass);
+    let (production, run) = providerless_run(&state, config).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
-    run_providerless(&production, &run, &mut request_data, false)
-        .await
-        .expect("the guardrail passes");
+    run_providerless(
+        &production,
+        &run,
+        &mut request_data,
+        ProviderlessHook::PreCall,
+    )
+    .await
+    .expect("the guardrail passes");
     let records = standard_records(&request_data);
     assert_eq!(records.len(), 2_usize);
 }
@@ -524,11 +596,17 @@ async fn unified_hooks_keeps_every_providerless_record_when_guardrail_owns_recor
 #[tokio::test]
 async fn unified_hooks_post_call_failure_keeps_one_providerless_self_record() {
     let state = loaded_state().await;
-    let (production, run) = providerless_run(&state, 1, true, true).await;
+    let config = ProviderlessRunConfig::self_records(1, ProviderlessOutcome::Fail);
+    let (production, run) = providerless_run(&state, config).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
-    run_providerless(&production, &run, &mut request_data, true)
-        .await
-        .expect_err("the guardrail blocks");
+    run_providerless(
+        &production,
+        &run,
+        &mut request_data,
+        ProviderlessHook::PostCall,
+    )
+    .await
+    .expect_err("the guardrail blocks");
     let records = standard_records(&request_data);
     assert_eq!(records.len(), 1_usize);
     let GuardrailValue::Object(record) = records.first().expect("the self-record") else {
@@ -542,8 +620,9 @@ async fn unified_hooks_pipeline_port_keeps_one_record_on_block() {
     let state = loaded_state().await;
     let mut request_data = guard_map(FORBIDDEN_REQUEST);
     let outcome = run_pipeline_pre(&state, &mut request_data).await;
-    let Err(GuardrailFailure::Http { status, .. }) = outcome else {
-        panic!("the forbidden request is blocked through the pipeline port");
+    let status = match outcome {
+        Err(GuardrailFailure::Http { status, .. }) => status,
+        other => panic!("the pipeline port returned {other:?} for the forbidden request"),
     };
     assert_eq!(status, 400_u16);
     let wire = serde_json::to_value(request_data).expect("the request is JSON");
