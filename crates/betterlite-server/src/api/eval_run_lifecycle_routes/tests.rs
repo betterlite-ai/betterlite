@@ -87,8 +87,8 @@ impl PreCall<UserAPIKeyAuth> for Recorder {
 struct Policy;
 
 impl BlockedModels for Policy {
-    fn all_blocked(&self, model: &str, team: Option<&str>) -> bool {
-        assert_eq!(team, Some("lab"));
+    fn all_blocked(&self, model: &str, team_id: Option<&str>) -> bool {
+        assert_eq!(team_id, Some("lab"));
         model == "blocked"
     }
 }
@@ -96,15 +96,15 @@ impl BlockedModels for Policy {
 struct Accounts(String);
 
 impl EvalDeployments for Accounts {
-    fn credentials_for_id(&self, id: &str) -> Option<Object> {
-        assert_eq!(id, "resolved");
+    fn credentials_for_id(&self, model_id: &str) -> Option<Object> {
+        assert_eq!(model_id, "resolved");
         let mut credentials = Object::new();
         credentials.insert("api_base".to_owned(), JsonValue::from(self.0.clone()));
         credentials.insert("api_key".to_owned(), JsonValue::from("sk-run"));
         Some(credentials)
     }
 
-    fn group_params(&self, _name: &str) -> Option<Object> {
+    fn group_params(&self, _model_group: &str) -> Option<Object> {
         None
     }
 }

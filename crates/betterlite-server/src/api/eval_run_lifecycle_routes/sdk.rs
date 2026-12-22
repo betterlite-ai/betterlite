@@ -18,6 +18,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use serde::Deserialize;
 
 use super::{Failure, RunFailure, RunLifecycleState};
+use crate::state::ServerState;
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -46,59 +47,57 @@ impl Arguments {
     }
 }
 
-impl RunLifecycleState {
-    fn environment(&self) -> PrePostEnv<'_> {
-        PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &self.server.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: self.server.virtual_key_auth.clock.now().fixed_offset(),
-        }
+fn environment(server: &ServerState) -> PrePostEnv<'_> {
+    PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &server.executor.redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: server.virtual_key_auth.clock.now().fixed_offset(),
     }
+}
 
-    pub(super) async fn invoke(
-        &self,
-        action: RunAction,
-        fields: Object,
-        logging: &mut LoggingState,
-    ) -> Result<Response, RunFailure> {
-        let args: Arguments =
-            serde_path_to_error::deserialize(JsonValue::Object(fields)).map_err(Failure::from)?;
-        let request = args.request()?;
-        let client = &self.server.shared.client;
-        let env = self.environment();
-        let handler = HttpRunHandlers { client, env: &env };
-        let global = self.server.config.sections.routing_timeouts.global;
-        let deps = EvalRunDeps {
-            handler: &handler,
-            config: &self.config,
-            redactor: env.redactor,
-            request_timeout: Duration::try_from_secs_f64(global.seconds).map_err(Failure::from)?,
-        };
-        Ok(match action {
-            RunAction::Get => {
-                Json(aget_run(&deps, &request, logging).await.map_err(Box::new)?).into_response()
-            }
-            RunAction::Cancel => Json(
-                acancel_run(&deps, &request, logging)
-                    .await
-                    .map_err(Box::new)?,
-            )
-            .into_response(),
-            RunAction::Delete => Json(
-                adelete_run(&deps, &request, logging)
-                    .await
-                    .map_err(Box::new)?,
-            )
-            .into_response(),
-        })
-    }
+pub(super) async fn invoke(
+    state: &RunLifecycleState,
+    action: RunAction,
+    fields: Object,
+    logging: &mut LoggingState,
+) -> Result<Response, RunFailure> {
+    let args: Arguments =
+        serde_path_to_error::deserialize(JsonValue::Object(fields)).map_err(Failure::from)?;
+    let request = args.request()?;
+    let client = &state.server.shared.client;
+    let env = environment(&state.server);
+    let handler = HttpRunHandlers { client, env: &env };
+    let global = state.server.config.sections.routing_timeouts.global;
+    let deps = EvalRunDeps {
+        handler: &handler,
+        config: &state.config,
+        redactor: env.redactor,
+        request_timeout: Duration::try_from_secs_f64(global.seconds).map_err(Failure::from)?,
+    };
+    Ok(match action {
+        RunAction::Get => {
+            Json(aget_run(&deps, &request, logging).await.map_err(Box::new)?).into_response()
+        }
+        RunAction::Cancel => Json(
+            acancel_run(&deps, &request, logging)
+                .await
+                .map_err(Box::new)?,
+        )
+        .into_response(),
+        RunAction::Delete => Json(
+            adelete_run(&deps, &request, logging)
+                .await
+                .map_err(Box::new)?,
+        )
+        .into_response(),
+    })
 }

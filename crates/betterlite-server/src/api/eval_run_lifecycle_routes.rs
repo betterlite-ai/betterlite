@@ -237,7 +237,7 @@ impl RunLifecycleState {
             logging: logging.as_mut(),
             proxy_logging: &self.server.shared.proxy_logging,
         };
-        self.server.handle_run_failure(failure, call).await
+        failure.respond(&self.server, call).await
     }
 
     async fn execute(
@@ -255,7 +255,8 @@ impl RunLifecycleState {
                 team_id(key),
             )
             .map_err(Failure::from)?;
-        let mut response = Box::pin(self.invoke(action, fields, &mut prepared.logging)).await?;
+        let mut response =
+            Box::pin(sdk::invoke(self, action, fields, &mut prepared.logging)).await?;
         let (logging, request) = logging_view(prepared).map_err(Failure::from)?;
         let hidden = Object::new();
         let cost = header_cost(&hidden, &prepared.data);

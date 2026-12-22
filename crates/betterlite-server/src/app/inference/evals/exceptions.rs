@@ -39,66 +39,60 @@ use crate::state::ServerState;
 impl EvalExceptions for ServerState {
     async fn handle_llm_api_exception(&self, failure: Failure, call: FailureCall<'_>) -> Response {
         let exception = translate(failure, &self.executor.redactor);
-        self.answer_eval_error(exception, call).await
+        answer_eval_error(self, exception, call).await
     }
 }
 
-impl ServerState {
-    pub(crate) async fn handle_run_failure(
-        &self,
-        failure: RunFailure,
-        call: FailureCall<'_>,
-    ) -> Response {
-        match failure {
-            RunFailure::Common(error) => self.handle_llm_api_exception(*error, call).await,
-            RunFailure::Operation(error) => {
-                let exception = run_error(&error, &self.executor.redactor);
-                self.answer_eval_error(exception, call).await
+impl RunFailure {
+    pub(crate) async fn respond(self, server: &ServerState, call: FailureCall<'_>) -> Response {
+        match self {
+            Self::Common(error) => server.handle_llm_api_exception(*error, call).await,
+            Self::Operation(error) => {
+                let exception = run_error(&error, &server.executor.redactor);
+                answer_eval_error(server, exception, call).await
             }
         }
     }
+}
 
-    async fn answer_eval_error(
-        &self,
-        mut exception: ProxyException,
-        call: FailureCall<'_>,
-    ) -> Response {
-        let path = call.request.uri.path();
-        let raised = ProxyHookError::Proxy(Box::new(exception.clone()));
-        let hook = HookCall {
-            request_data: call.data,
-            error: &raised,
-            auth: call.key,
-            key: FailureKey {
-                request_route: Some(path.to_owned()),
-                team_id: team_id(call.key).map(str::to_owned),
-                logged_key_metadata: Object::new(),
-            },
-            error_type: None,
-            route: Some(path),
-            traceback: None,
-            logging: None,
-        };
-        if let Some(replacement) = post_call_failure_hook(call.proxy_logging, hook).await {
-            let detail = JsonValue::String(replacement.detail);
-            exception = http(replacement.status, &detail, None);
-        }
-        let sections = &self.config.sections;
-        attach_headers(&call, &mut exception, sections.detailed_timing).await;
-        let request = ErrorRequest {
-            method: &call.request.method,
-            path,
-            headers: &call.request.headers,
-            span: None,
-            span_logger: None,
-            otel_v2: false,
-            notices: &self.proxy_diagnostics.notices,
-            include_call_id_in_error_body: sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
-        };
-        proxy_exception_response(request, ProxyFailure::Exception(&exception))
+async fn answer_eval_error(
+    server: &ServerState,
+    mut exception: ProxyException,
+    call: FailureCall<'_>,
+) -> Response {
+    let path = call.request.uri.path();
+    let raised = ProxyHookError::Proxy(Box::new(exception.clone()));
+    let hook = HookCall {
+        request_data: call.data,
+        error: &raised,
+        auth: call.key,
+        key: FailureKey {
+            request_route: Some(path.to_owned()),
+            team_id: team_id(call.key).map(str::to_owned),
+            logged_key_metadata: Object::new(),
+        },
+        error_type: None,
+        route: Some(path),
+        traceback: None,
+        logging: None,
+    };
+    if let Some(replacement) = post_call_failure_hook(call.proxy_logging, hook).await {
+        let detail = JsonValue::String(replacement.detail);
+        exception = http(replacement.status, &detail, None);
     }
+    let sections = &server.config.sections;
+    attach_headers(&call, &mut exception, sections.detailed_timing).await;
+    let request = ErrorRequest {
+        method: &call.request.method,
+        path,
+        headers: &call.request.headers,
+        span: None,
+        span_logger: None,
+        otel_v2: false,
+        notices: &server.proxy_diagnostics.notices,
+        include_call_id_in_error_body: sections.error_body_call_id.include_call_id_in_error_body,
+    };
+    proxy_exception_response(request, ProxyFailure::Exception(&exception))
 }
 
 async fn attach_headers(
