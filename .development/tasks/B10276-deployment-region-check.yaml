@@ -48,6 +48,8 @@ description: >-
   config_yaml corpus seeds named static-eligibility-region-*.yaml.
 scope:
   paths:
+    - "tools/oracle/src/router_probes/passthrough_selection/probe.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/pre_call_inputs/tests.rs"
     - crates/betterlite-config/src/sections/static_eligibility.rs
     - crates/betterlite-config/src/sections/static_eligibility/**
     - "crates/betterlite-config/fuzz/corpus/config_yaml/static-eligibility-region-*"

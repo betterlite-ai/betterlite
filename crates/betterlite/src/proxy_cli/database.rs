@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -16,6 +17,7 @@ use betterlite_db::database_urls::settings::{
 use betterlite_db::migration_recovery::{V2_RESOLVER_ENV_VAR, resolve_v2_migration_resolver};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::shared_ports::secrets::production_secret_lookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::database_startup::native::NativeStartup;
 use betterlite_server_ops::database_startup::serving::StartupDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -50,7 +52,8 @@ pub(crate) async fn run(
     prepare_environment(cli, environment, ports.parts).await?;
     let secrets = production_secret_lookup(environment);
     let (config, mut settings) = if let Some(path) = cli.config.as_deref() {
-        match config_source::load(path, environment, &secrets).await {
+        let python_hooks = Arc::new(PythonHooks::new(Some(PathBuf::from(path))));
+        match config_source::load(path, environment, &secrets, &python_hooks).await {
             Ok(loaded) => {
                 let urls = loaded.sections.database_urls.clone();
                 (loaded, urls)

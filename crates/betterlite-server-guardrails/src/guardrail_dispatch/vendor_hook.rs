@@ -95,6 +95,15 @@ pub trait VendorHook: Send + Sync {
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move { Ok(inputs) })
     }
+
+    fn logging_hook<'call>(
+        &'call self,
+        _kwargs: &'call mut Object,
+        _result: &'call mut GuardrailValue,
+        _call_type: &'call str,
+    ) -> HookFuture<'call, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 // A constructor bound `L: EnvironmentLookup` needs a sized value, so the shared lookup goes in this wrapper

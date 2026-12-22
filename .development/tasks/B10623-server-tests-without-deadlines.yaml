@@ -1,0 +1,54 @@
+id: B10623
+title: The server's run tests wait for the answers they assert, with no 30 second deadline
+description: >-
+  Fix a flaky test on main. crates/betterlite-server/src/tests.rs bounds the booted server and its fakes with 30
+  second timeouts: boot() wraps run_with_listener in timeout(Duration::from_secs(30), serving), so the server stops
+  30 seconds after the test starts, and the port wait, post_chat_once_listening, read_until, the upstream accepts and
+  the disconnect wait carry the same deadline. A test server now takes about 15 seconds to boot on CI: in the green
+  scheduled run https://github.com/betterlite-ai/betterlite/actions/runs/50706060736
+  tests::call_dispatch_tests_behavior::case_1_chat_completion took 15.65 s and
+  tests::run_on_port_zero_logs_the_port_it_listens_on 15.59 s (2.4 s on 11-13). In the merge queue run
+  https://github.com/betterlite-ai/betterlite/actions/runs/50928744646 (edited-2, a runner at 15.7 GB) the boot ran
+  past 30 seconds, boot() dropped the server, the client read an empty answer and case_1_chat_completion failed at
+  tests.rs:287 after 33.4 s, which threw B3345 out of the queue. Nothing in that change touched the server.
+
+
+  B9975 (#2158) already raised these windows from 3 to 30 seconds; a longer number only moves the next failure.
+  Test change only. Let each test wait for what it asserts: the server task runs until tasks.shutdown() or
+  abort_all() ends it, the port wait reads the log until the listening line appears, and the reads, accepts and the
+  disconnect wait have no timeout. nextest's slow-timeout (60 s, terminate-after 10, .config/nextest.toml) still fails
+  a test that hangs.
+scope:
+  paths:
+  - crates/betterlite-server/src/tests.rs
+  lint_tables: false
+references:
+- why: The earlier fix of the same tests, which set the 30 second windows.
+  url: https://github.com/betterlite-ai/betterlite/pull/2158
+dod:
+- text: >-
+    No test in crates/betterlite-server/src/tests.rs has a Duration::from_secs deadline or an elapsed-time assert,
+    every server test there still passes, and a booted server runs until the test ends it.
+  proof: [server-tests, no-deadlines]
+checks:
+  optional: []
+  commands:
+  - id: server-tests
+    why: A server run test broke.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^tests::/)'
+  - id: no-deadlines
+    why: A server run test still has a deadline that a slow runner can hit.
+    run: test -z "$(grep -n -E 'Duration::from_secs|elapsed\(\)' crates/betterlite-server/src/tests.rs)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Why a test server takes about 15 seconds to boot on CI; that is a separate investigation, the tests must pass whatever the boot takes."
+  - "Timeouts in other test files."
+pitfalls:
+  - "Keep the pre-bound listeners, post_chat_once_listening and the JoinSet shapes; only the waiting changes."
+  - "A fake upstream that returns when nobody connects (serve_json, failing_upstream, paused_upstream) now waits on accept until the JoinSet shuts it down; keep it in the JoinSet the test shuts down so it ends with the test."
+  - "Do not sleep to give the server time; the 10 ms sleeps in the connect and log polling loops are polling intervals and stay."
+review_level: standard
+budget:
+  max_changed_lines: 120
+  max_new_expects: 0

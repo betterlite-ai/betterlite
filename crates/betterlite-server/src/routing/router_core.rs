@@ -23,10 +23,10 @@ use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, RouteServices,
 };
 use betterlite_router::router_predicates::params::ParamSupport;
-use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
+use betterlite_router_ports::router_caches::reads::CooldownReads;
 use rand::Rng;
 
 use crate::proxy_router::handle::RouterHandle;
@@ -40,9 +40,9 @@ mod tests;
 // the callback name LiteLLM reports for the check, its class name
 const CALLBACK_NAME: &str = "PromptCachingDeploymentCheck";
 
-// the cooldown service and the router handle whose deployments the synchronous reads cover
-struct CooldownReads {
-    service: Arc<CooldownPolicyService<RoutingStateStore>>,
+// the shared cooldown reads and the router handle whose deployments the synchronous reads cover
+struct HandleCooldowns {
+    reads: CooldownReads,
     router: Arc<RouterHandle>,
 }
 
@@ -52,7 +52,7 @@ pub struct RouterServices {
     model_rate_limits: Option<ModelRateLimits>,
     request_scheduler: Option<Arc<RequestScheduler>>,
     deployment_affinity: Option<DeploymentAffinity>,
-    cooldowns: Option<CooldownReads>,
+    cooldowns: Option<HandleCooldowns>,
 }
 
 impl RouterServices {
@@ -93,8 +93,8 @@ impl RouterServices {
         cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
         router: Arc<RouterHandle>,
     ) -> Self {
-        self.cooldowns = Some(CooldownReads {
-            service: cooldowns,
+        self.cooldowns = Some(HandleCooldowns {
+            reads: CooldownReads { service: cooldowns },
             router,
         });
         self
@@ -122,13 +122,7 @@ impl RouteServices for RouterServices {
         let Some(cooldowns) = &self.cooldowns else {
             return DEFAULT_MIN_COOLDOWN;
         };
-        match cooldowns.service.local_min_cooldown(model_ids) {
-            Ok(minimum) => minimum,
-            Err(error) => {
-                tracing::warn!(%error, "the local minimum cooldown failed");
-                DEFAULT_MIN_COOLDOWN
-            }
-        }
+        cooldowns.reads.min_cooldown(model_ids)
     }
 
     fn cooldown_list(&self) -> Vec<String> {
@@ -138,26 +132,7 @@ impl RouteServices for RouterServices {
         let Some(router) = cooldowns.router.get() else {
             return Vec::new();
         };
-        let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
-        let model_ids: Vec<String> = queries
-            .lookup
-            .get_model_ids(None, false)
-            .into_iter()
-            .filter_map(|value| match value {
-                Json::Text(model_id) => Some(model_id),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    None
-                }
-            })
-            .collect();
-        match cooldowns.service.local_cooling_ids(&model_ids) {
-            Ok(ids) => ids,
-            Err(error) => {
-                tracing::warn!(%error, "the local cooldown list failed");
-                Vec::new()
-            }
-        }
+        cooldowns.reads.cooldown_list(&router)
     }
 
     fn cooling_deployments<'read>(
@@ -167,21 +142,7 @@ impl RouteServices for RouterServices {
         let Some(cooldowns) = &self.cooldowns else {
             return Box::pin(ready(Vec::<String>::new()));
         };
-        let service = &cooldowns.service;
-        Box::pin(async move {
-            let mut batch = RoutingReadBatch::default();
-            let mut request = RequestReads::default();
-            match service
-                .cooling_deployment_ids(&mut batch, &mut request, model_ids)
-                .await
-            {
-                Ok(ids) => ids,
-                Err(error) => {
-                    tracing::warn!(%error, "the cooldown read failed, so no deployment is filtered");
-                    Vec::new()
-                }
-            }
-        })
+        cooldowns.reads.cooling(model_ids)
     }
 }
 

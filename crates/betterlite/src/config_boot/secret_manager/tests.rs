@@ -2,17 +2,22 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use betterlite_config::sections::key_management_settings::Settings as KeySettings;
 use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::custom_interface::CustomValue;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir, tempdir};
 
+use super::custom::ConfigFile;
 use super::dispatch_params::{access_mode_name, dispatch_settings};
 use super::{aws_key_management_settings, parse_system, select_secret_manager, vault_tls};
 use crate::config_boot::error::ConfigBootError;
@@ -71,6 +76,66 @@ fn full_settings() -> KeySettings {
 
 fn source_text(error: &ConfigBootError) -> String {
     Error::source(error).unwrap().to_string()
+}
+
+const CUSTOM_MANAGER_BASE: &str = r#"class CustomSecretManager:
+    def __init__(self, secret_manager_name=None, **kwargs):
+        self.secret_manager_name = (
+            "custom_secret_manager" if secret_manager_name is None else secret_manager_name
+        )
+"#;
+
+const CUSTOM_MANAGER_MODULE: &str = r#"
+from betterlite.integrations.custom_secret_manager import CustomSecretManager
+
+class Manager(CustomSecretManager):
+    async def async_read_secret(self, secret_name, optional_params=None, timeout=None):
+        return self.sync_read_secret(secret_name, optional_params)
+
+    def sync_read_secret(self, secret_name, optional_params=None, timeout=None):
+        return "sk-custom"
+"#;
+
+struct CustomFixture {
+    _directory: TempDir,
+    config_path: PathBuf,
+    hooks: PythonHooks,
+}
+
+impl CustomFixture {
+    fn new(module: &str) -> Self {
+        let directory = tempdir().unwrap();
+        let config_path = directory.path().join("config.yaml");
+        fs::write(&config_path, "model_list: []\n").unwrap();
+        write_custom_package(directory.path());
+        fs::write(directory.path().join("custom_manager.py"), module).unwrap();
+        let hooks = PythonHooks::new(Some(config_path.clone()));
+        Self {
+            _directory: directory,
+            config_path,
+            hooks,
+        }
+    }
+
+    fn select(&self, settings: &KeySettings) -> Result<ManagerState, ConfigBootError> {
+        let config_file = ConfigFile {
+            path: &self.config_path,
+            python_hooks: &self.hooks,
+        };
+        select_secret_manager(Some("custom"), settings, Some(config_file), &env(&[]), None)
+    }
+}
+
+fn write_custom_package(root: &Path) {
+    let package = root.join("betterlite").join("integrations");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(root.join("betterlite/__init__.py"), "").unwrap();
+    fs::write(root.join("betterlite/integrations/__init__.py"), "").unwrap();
+    fs::write(
+        package.join("custom_secret_manager.py"),
+        CUSTOM_MANAGER_BASE,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -397,13 +462,8 @@ fn custom_without_a_config_path_is_refused() {
 
 #[test]
 fn custom_without_the_manager_field_is_refused() {
-    let Err(error) = select_secret_manager(
-        Some("custom"),
-        &settings(),
-        Some(Path::new("/config.yaml")),
-        &env(&[]),
-        None,
-    ) else {
+    let fixture = CustomFixture::new(CUSTOM_MANAGER_MODULE);
+    let Err(error) = fixture.select(&settings()) else {
         panic!("a custom manager without its manager field was accepted");
     };
     assert_eq!(
@@ -414,18 +474,55 @@ fn custom_without_the_manager_field_is_refused() {
 
 #[test]
 fn custom_with_a_path_and_a_manager_is_accepted() {
+    let fixture = CustomFixture::new(CUSTOM_MANAGER_MODULE);
     let mut settings = settings();
-    settings.custom_secret_manager = Some("my.manager.Custom".to_owned());
-    let state = select_secret_manager(
-        Some("custom"),
-        &settings,
-        Some(Path::new("/config.yaml")),
-        &env(&[]),
-        None,
-    )
-    .unwrap();
-    assert_eq!(state.client.class_name(), "NoneType");
+    settings.custom_secret_manager = Some("custom_manager.Manager".to_owned());
+    let state = fixture.select(&settings).unwrap();
+    assert_eq!(state.client.class_name(), "CustomSecretManager");
     assert_eq!(state.system, Some(KeyManagementSystem::Custom));
+}
+
+#[test]
+fn python_custom_installs_the_loaded_manager() {
+    let fixture = CustomFixture::new(CUSTOM_MANAGER_MODULE);
+    let mut settings = settings();
+    settings.custom_secret_manager = Some("custom_manager.Manager".to_owned());
+    let state = fixture.select(&settings).unwrap();
+    assert!(matches!(state.client, SecretManagerClient::Custom(_)));
+    assert_eq!(state.client.class_name(), "CustomSecretManager");
+    assert_eq!(state.system, Some(KeyManagementSystem::Custom));
+    assert_eq!(state.access_mode, SecretAccessMode::ReadOnly);
+}
+
+#[test]
+fn python_custom_missing_manager_field_is_refused() {
+    let fixture = CustomFixture::new(CUSTOM_MANAGER_MODULE);
+    let Err(error) = fixture.select(&settings()) else {
+        panic!("a custom manager without its manager field was accepted");
+    };
+    assert!(matches!(error, ConfigBootError::CustomManagerField));
+}
+
+#[test]
+fn python_custom_load_failure_is_a_step() {
+    let fixture = CustomFixture::new(CUSTOM_MANAGER_MODULE);
+    let mut settings = settings();
+    settings.custom_secret_manager = Some("absent.Manager".to_owned());
+    let Err(error) = fixture.select(&settings) else {
+        panic!("an absent custom manager module was accepted");
+    };
+    assert_eq!(
+        error.to_string(),
+        "loading the custom secret manager failed"
+    );
+    assert!(matches!(
+        &error,
+        ConfigBootError::Step {
+            step: "loading the custom secret manager",
+            ..
+        }
+    ));
+    assert!(source_text(&error).contains("absent.py"));
 }
 
 #[test]

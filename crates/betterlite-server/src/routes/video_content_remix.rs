@@ -1,9 +1,148 @@
-use crate::state::ServerState;
-use axum::Router;
-use std::sync::Arc;
+mod deployments;
+mod openai;
+mod sdk;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_core::api::video_content_call::{
+    VideoContentCaller, handler::ContentTransportHandler,
+};
+use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use secrecy::SecretString;
+use tokio::sync::OnceCell;
+
+use self::deployments::DeploymentCalls;
+use self::openai::OpenAi;
+use self::sdk::Calls;
+use super::with_request_timeout;
+use crate::api::vector_file_routes::failure::internal_error;
+use crate::api::video_content_remix_routes::{Routes, Startup, mount};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::pre_call_step::PreCallOutput;
+use crate::proxy_router::router::ProxyRouter;
+use crate::state::ServerState;
+
+type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
+
+fn services(state: &Arc<ServerState>) -> Routes {
+    let server = Arc::clone(state);
+    let sdk = caller(state);
+    let handle = Arc::clone(&state.shared.router);
+    // As in the production pre-call, prefer the live router once startup installs it.
+    let standby = if handle.get().is_none() {
+        ProxyRouter::build(RouterParts::from_config(&state.config, false))
+            .inspect_err(|error| tracing::warn!(%error, "video router could not load"))
+            .ok()
+            .map(Arc::new)
+    } else {
+        None
+    };
+    let current = move || handle.get().or_else(|| standby.clone());
+    let for_calls = current.clone();
+    Routes {
+        server: Arc::clone(state),
+        step: pre_call_step(state),
+        resolve: Arc::new(move |id| {
+            let Some(router) = current() else {
+                return Ok(None);
+            };
+            let snapshot = router.catalog_snapshot();
+            router
+                .catalog_queries(&snapshot)
+                .lookup
+                .resolve_model_name(Some(id))
+        }),
+        bind: Arc::new(move |output, key| {
+            let Some(caller) = sdk.as_ref() else {
+                return Err(Box::new(internal_error()));
+            };
+            Ok(bind(&server, caller, for_calls(), output, key))
+        }),
+    }
 }
+
+fn caller(server: &ServerState) -> Option<Arc<Caller>> {
+    let key = server
+        .config
+        .environment_variables
+        .get("OPENAI_API_KEY")
+        .cloned()
+        .unwrap_or_else(|| {
+            server
+                .shared
+                .environment
+                .get("OPENAI_API_KEY")
+                .cloned()
+                .map(SecretString::from)
+        });
+    let providers = OpenAi {
+        client: server.shared.http.clone(),
+        key,
+    };
+    let request_timeout =
+        Duration::try_from_secs_f64(server.config.sections.routing_timeouts.global.seconds)
+            .inspect_err(|error| tracing::error!(%error,"invalid video timeout"))
+            .ok()?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+        .inspect_err(|error| tracing::error!(%error,"video redaction unavailable"))
+        .ok()?;
+    Some(Arc::new(VideoContentCaller {
+        providers,
+        handler: ContentTransportHandler,
+        redactor,
+        request_timeout,
+    }))
+}
+
+fn bind(
+    state: &ServerState,
+    caller: &Arc<Caller>,
+    router: Option<Arc<ProxyRouter>>,
+    output: PreCallOutput,
+    key: &UserAPIKeyAuth,
+) -> VideoContentRequest {
+    let direct = Arc::new(Calls {
+        caller: Arc::clone(caller),
+        logging: Mutex::new(Some(Box::new(output.logging))),
+        now: state.virtual_key_auth.clock.now().fixed_offset(),
+    });
+    let sdk_calls = Arc::clone(&direct);
+    let team = team_id(key).map(str::to_owned);
+    let mut request = VideoContentRequest {
+        fields: output.data,
+        admin_without_team: team.is_none() && auth_is_proxy_admin(key),
+        team_id: team.clone(),
+        user_model: None,
+        direct: sdk_calls,
+        view: None,
+        router: None,
+    };
+    if let Some(loaded) = router {
+        let calls = Arc::new(DeploymentCalls {
+            router: loaded,
+            direct,
+            team,
+        });
+        let view = Arc::clone(&calls);
+        request.view = Some(view);
+        request.router = Some(calls);
+    }
+    request
+}
+
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    with_request_timeout(mount(Arc::new(Startup {
+        server: Arc::clone(state),
+        build: Box::new(services),
+        ready: OnceCell::new(),
+    })))
+}
+
+mod tests;

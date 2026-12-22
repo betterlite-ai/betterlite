@@ -98,7 +98,7 @@ impl LifespanInputs {
     ) -> Result<(), LifespanError> {
         // WORKER_CONFIG can point back to the file the CLI already loaded and applied overrides to.
         if self.loaded_config_path.take().as_deref() != Some(path) {
-            match config_source::load(path, &self.environment, secrets).await {
+            match config_source::load(path, &self.environment, secrets, &self.python_hooks).await {
                 Ok(loaded) => self.config = loaded,
                 Err(LifespanError::ConfigFile { .. }) => {
                     let rejected = ConfigFileError::Rejected {
