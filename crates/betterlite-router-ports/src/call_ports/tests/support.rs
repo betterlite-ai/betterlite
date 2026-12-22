@@ -369,16 +369,25 @@ pub(super) struct ScriptedStream {
     pub(super) closed: Arc<AtomicBool>,
 }
 
-impl ScriptedStream {
-    pub(super) fn new(model: &str) -> Self {
+impl Default for ScriptedStream {
+    fn default() -> Self {
         Self {
             frames: Mutex::new(VecDeque::new()),
-            model_name: Some(model.to_owned()),
+            model_name: None,
             hidden: JsonObject::from([(String::from("custom"), Json::Text(String::from("value")))]),
             buffered: false,
             chunk_list: None,
             message_list: None,
             closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl ScriptedStream {
+    pub(super) fn new(model: &str) -> Self {
+        Self {
+            model_name: Some(model.to_owned()),
+            ..Self::default()
         }
     }
 }

@@ -28,9 +28,44 @@ pub struct MessagesCallAdapter {
     pub source: Arc<dyn RouterSource>,
     pub dispatcher: Arc<dyn MessagesDispatcher>,
 }
-fn typed_class(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
+fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
+    let message = redactor.redact_string(&failure.message);
+    let ctx = context(
+        message,
+        failure.model.as_deref(),
+        failure.provider.as_deref(),
+    );
     let status = failure.status;
     match failure.class.as_str() {
+        "AuthenticationError" => {
+            ErrorClass::Authentication(Box::new(ResponseDetails::<401>::with_status(ctx, status)))
+        }
+        "NotFoundError" => {
+            ErrorClass::NotFound(Box::new(ResponseDetails::<404>::with_status(ctx, status)))
+        }
+        "PermissionDeniedError" => {
+            ErrorClass::PermissionDenied(Box::new(ResponseDetails::<403>::with_status(ctx, status)))
+        }
+        "BadRequestError" => {
+            ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(ctx, status)))
+        }
+        "UnprocessableEntityError" => {
+            ErrorClass::UnprocessableEntity(Box::new(ResponseDetails::<422>::with_status(
+                ctx, status,
+            )))
+        }
+        "ContextWindowExceededError" => ErrorClass::ContextWindowExceeded(Box::new(
+            ResponseDetails::<400>::with_status(ctx, status),
+        )),
+        "ContentPolicyViolationError" => ErrorClass::ContentPolicyViolation(Box::new(
+            ResponseDetails::<400>::with_status(ctx, status),
+        )),
+        "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(ctx)),
+        "BadGatewayError" => ErrorClass::BadGateway(Box::new(ctx)),
+        "InternalServerError" => ErrorClass::InternalServer(Box::new(ctx)),
+        "APIConnectionError" => ErrorClass::ApiConnection(Box::new(ctx)),
+        "APIResponseValidationError" => ErrorClass::ApiResponseValidation(Box::new(ctx)),
+        "UnsupportedParamsError" => ErrorClass::UnsupportedParams(Box::new(ctx)),
         "Timeout" => ErrorClass::Timeout(Box::new(TimeoutDetails {
             context: ctx,
             original_status: TimeoutStatus(status.unwrap_or(408_u16)),
@@ -77,47 +112,6 @@ fn typed_class(failure: &MessagesFailure, ctx: ErrorContext) -> ErrorClass {
             }))
         }
         _ => ErrorClass::Unclassified(Box::new(ctx)),
-    }
-}
-fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
-    let message = redactor.redact_string(&failure.message);
-    let ctx = context(
-        message,
-        failure.model.as_deref(),
-        failure.provider.as_deref(),
-    );
-    let status = failure.status;
-    match failure.class.as_str() {
-        "AuthenticationError" => {
-            ErrorClass::Authentication(Box::new(ResponseDetails::<401>::with_status(ctx, status)))
-        }
-        "NotFoundError" => {
-            ErrorClass::NotFound(Box::new(ResponseDetails::<404>::with_status(ctx, status)))
-        }
-        "PermissionDeniedError" => {
-            ErrorClass::PermissionDenied(Box::new(ResponseDetails::<403>::with_status(ctx, status)))
-        }
-        "BadRequestError" => {
-            ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(ctx, status)))
-        }
-        "UnprocessableEntityError" => {
-            ErrorClass::UnprocessableEntity(Box::new(ResponseDetails::<422>::with_status(
-                ctx, status,
-            )))
-        }
-        "ContextWindowExceededError" => ErrorClass::ContextWindowExceeded(Box::new(
-            ResponseDetails::<400>::with_status(ctx, status),
-        )),
-        "ContentPolicyViolationError" => ErrorClass::ContentPolicyViolation(Box::new(
-            ResponseDetails::<400>::with_status(ctx, status),
-        )),
-        "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(ctx)),
-        "BadGatewayError" => ErrorClass::BadGateway(Box::new(ctx)),
-        "InternalServerError" => ErrorClass::InternalServer(Box::new(ctx)),
-        "APIConnectionError" => ErrorClass::ApiConnection(Box::new(ctx)),
-        "APIResponseValidationError" => ErrorClass::ApiResponseValidation(Box::new(ctx)),
-        "UnsupportedParamsError" => ErrorClass::UnsupportedParams(Box::new(ctx)),
-        _ => typed_class(&failure, ctx),
     }
 }
 #[async_trait]
