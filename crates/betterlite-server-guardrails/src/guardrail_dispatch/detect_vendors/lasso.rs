@@ -1,11 +1,15 @@
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::num::NonZeroUsize;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
+    DuringCall, PostCall, PreCall,
+};
 use betterlite_config::sections::lasso_classification::Configured;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -13,6 +17,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::detect_vendor_error::DetectVendorError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::lasso::{ConversationCache, DEFAULT_TIMEOUT, LassoGuardrail};
 use betterlite_guardrails::lasso_masking::wire::ModelResponseShape;
 use betterlite_guardrails::third_party_hooks_a::error::ThirdPartyHookError;
@@ -22,15 +27,15 @@ use betterlite_guardrails::third_party_hooks_a::lasso::{
 };
 use betterlite_guardrails::third_party_init_a::lasso::LassoFolderArgs;
 use indexmap::IndexMap;
+use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
-use thiserror::Error;
 use ulid::Ulid;
 
 use super::super::scan_vendors::convert;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    Gate as _, MOD, POST, PRE, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
+    MOD, POST, PRE, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
     response_object,
 };
 
@@ -48,7 +53,8 @@ struct LassoHook {
 impl VendorHook for LassoHook {
     hook_identity!("LassoGuardrail", PRE | MOD | POST);
     hook_pre_call!(this, _key, data, _call_type, {
-        let should_run = this.base.runs(data, GuardrailEventHooks::PreCall)?;
+        let base = &this.base;
+        let should_run = base.should_run_guardrail(data, PreCall, &BTreeSet::new())?;
         let result = lasso_hook(
             &this.guard,
             data,
@@ -61,7 +67,8 @@ impl VendorHook for LassoHook {
         Ok(())
     });
     hook_moderation!(this, _key, data, _call_type, {
-        let should_run = this.base.runs(data, GuardrailEventHooks::DuringCall)?;
+        let base = &this.base;
+        let should_run = base.should_run_guardrail(data, DuringCall, &BTreeSet::new())?;
         lasso_hook(
             &this.guard,
             data,
@@ -74,7 +81,8 @@ impl VendorHook for LassoHook {
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        let should_run = this.base.runs(data, GuardrailEventHooks::PostCall)?;
+        let base = &this.base;
+        let should_run = base.should_run_guardrail(data, PostCall, &BTreeSet::new())?;
         if !should_run {
             return Ok(Some(response.clone()));
         }
@@ -104,7 +112,6 @@ impl VendorHook for LassoHook {
         Ok(Some(response.clone()))
     });
 }
-
 pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> BuildResult {
     let environment = ports.environment.as_ref();
     let api_key = resolve_api_key(environment, args.api_key.as_ref())?;
@@ -140,7 +147,6 @@ pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> Bu
         cache: MemoryCache::default(),
     })))
 }
-
 fn resolve_api_key(
     environment: &dyn EnvironmentLookup,
     raw: Option<&SecretString>,
@@ -155,35 +161,43 @@ fn resolve_api_key(
         })
         .ok_or(DetectVendorError::LassoMissingKey)
 }
-
 fn resolve_text(env: &dyn EnvironmentLookup, name: &str, raw: Option<&str>) -> Option<String> {
     raw.filter(|value| !value.is_empty())
         .map(str::to_owned)
         .or_else(|| env.lookup(name).filter(|value| !value.is_empty()))
 }
+const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(200).unwrap();
 
-#[derive(Default)]
-struct MemoryCache(Mutex<BTreeMap<String, String>>);
-
-#[derive(Debug, Error)]
-#[error("the Lasso conversation cache is locked")]
-struct CacheError;
-
+pub(super) struct MemoryCache(Mutex<LruCache<String, (String, Instant)>>);
+impl Default for MemoryCache {
+    fn default() -> Self {
+        Self(Mutex::new(LruCache::new(CACHE_CAPACITY)))
+    }
+}
 impl ConversationCache for MemoryCache {
-    type Error = CacheError;
+    type Error = Infallible;
 
     fn get_cache(&self, key: &str) -> Result<Option<String>, Self::Error> {
-        let cache = self.0.lock().map_err(|_poisoned| CacheError)?;
-        Ok(cache.get(key).cloned())
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((value, expires_at)) = cache.get(key) else {
+            return Ok(None);
+        };
+        let fresh = expires_at
+            .checked_duration_since(Instant::now())
+            .is_some_and(|remaining| !remaining.is_zero());
+        if fresh {
+            return Ok(Some(value.clone()));
+        }
+        let _removed = cache.pop(key);
+        Ok(None)
     }
-
-    fn set_cache(&self, key: &str, value: &str, _ttl: Duration) -> Result<(), Self::Error> {
-        let mut cache = self.0.lock().map_err(|_poisoned| CacheError)?;
-        cache.insert(key.to_owned(), value.to_owned());
+    fn set_cache(&self, key: &str, value: &str, ttl: Duration) -> Result<(), Self::Error> {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let expires_at = Instant::now().checked_add(ttl).unwrap_or_else(Instant::now);
+        cache.put(key.to_owned(), (value.to_owned(), expires_at));
         Ok(())
     }
 }
-
 fn rejection_failure(status: u16, detail: GuardrailValue) -> GuardrailFailure {
     match detail {
         GuardrailValue::Object(fields) => {
@@ -205,7 +219,6 @@ fn rejection_failure(status: u16, detail: GuardrailValue) -> GuardrailFailure {
         }
     }
 }
-
 fn lasso_failure(error: ThirdPartyHookError) -> GuardrailFailure {
     match error {
         ThirdPartyHookError::Rejection { status, detail, .. } => {

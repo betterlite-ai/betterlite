@@ -7,7 +7,7 @@ use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
-use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_records::invocation::{
     GuardrailHookName, GuardrailInvocation,
 };
@@ -28,8 +28,8 @@ use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    POST, PRE, STREAM, collect_json, forward_json, hook_identity, hook_post_success, hook_pre_call,
-    hook_streaming_iterator,
+    POST, PRE, STREAM, STREAM_CAPACITY, hook_identity, hook_post_success, hook_pre_call,
+    hook_streaming_iterator, stream_value,
 };
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
@@ -88,19 +88,10 @@ impl VendorHook for RepelloHook {
             mut input,
             output,
         } = stream;
-        let chunks = collect_json(&mut input).await;
-        let capacity = chunks.len().saturating_add(1);
-        let (chunk_tx, chunk_rx) = mpsc::channel::<GuardrailValue>(capacity);
-        for chunk in chunks {
-            drop(chunk_tx.send(chunk).await);
-        }
-        drop(chunk_tx);
-        let (scanned_tx, mut scanned_rx) = mpsc::channel::<GuardrailValue>(capacity);
-        let mut invocation = begin_invocation(
-            GuardrailHookName::StreamingIterator,
-            data,
-            this.clock.as_ref(),
-        )?;
+        let (chunk_tx, chunk_rx) = mpsc::channel::<GuardrailValue>(STREAM_CAPACITY);
+        let (scanned_tx, mut scanned_rx) = mpsc::channel::<GuardrailValue>(STREAM_CAPACITY);
+        let hook_kind = GuardrailHookName::StreamingIterator;
+        let mut invocation = begin_invocation(hook_kind, data, this.clock.as_ref())?;
         let suppressed = BTreeSet::new();
         let mut context = HookContext {
             suppressed: &suppressed,
@@ -108,16 +99,26 @@ impl VendorHook for RepelloHook {
             sink: this.sink.as_ref(),
             log_target: None,
         };
-        streaming_iterator_hook(&this.guard, data, &mut context, chunk_rx, scanned_tx).await?;
-        let mut values = Vec::new();
-        while let Some(value) = scanned_rx.recv().await {
-            values.push(value);
-        }
-        forward_json(&output, values).await;
+        let forward = async move {
+            while let Some(item) = input.recv().await {
+                if chunk_tx.send(stream_value(item)).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let scan = streaming_iterator_hook(&this.guard, data, &mut context, chunk_rx, scanned_tx);
+        let relay = async move {
+            while let Some(value) = scanned_rx.recv().await {
+                if output.send(StreamItem::Json(value)).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let ((), outcome, ()) = tokio::join!(forward, scan, relay);
+        outcome?;
         Ok(None)
     });
 }
-
 pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
     let name = base.settings.guardrail_name.as_deref().unwrap_or_default();
     let params = RepelloAIParams::from_litellm(args, name, ports.strict_modes)
@@ -143,7 +144,6 @@ pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBa
         clock: Arc::clone(&ports.clock),
     })))
 }
-
 fn begin_invocation(
     hook: GuardrailHookName,
     data: &Object,

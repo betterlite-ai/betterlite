@@ -22,7 +22,7 @@ use betterlite_guardrails::noma_lifecycle::hooks::{
     async_pre_call_hook,
 };
 use betterlite_guardrails::noma_lifecycle::initializer::{
-    BuildContext, GuardrailRequest, build_legacy_guardrail,
+    BuildContext, GuardrailRequest, InitContext, initialize_guardrail,
 };
 use betterlite_guardrails::noma_lifecycle::stream_error::NomaStreamError;
 use betterlite_guardrails::noma_lifecycle::streaming::{
@@ -40,13 +40,15 @@ use indexmap::IndexMap;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
+use super::super::apply_vendors::contract_live;
+use super::super::collected::Collected;
 use super::super::scan_vendors::convert;
 use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    MOD, POST, PRE, STREAM, collect_json, forward_json, hook_identity, hook_moderation,
-    hook_post_success, hook_pre_call, hook_streaming_iterator,
+    MOD, POST, PRE, STREAM, STREAM_CAPACITY, forward_json, hook_identity, hook_moderation,
+    hook_post_success, hook_pre_call, hook_streaming_iterator, stream_value,
 };
 
 type BuildResult = Result<LiveGuardrail, ClassBuildError>;
@@ -108,35 +110,32 @@ impl VendorHook for NomaHook {
     });
     hook_streaming_iterator!(this, stream, {
         let VendorStream {
-            key,
+            key: user_auth,
             data,
             mut input,
             output,
         } = stream;
-        let chunks = collect_json(&mut input).await;
-        let capacity = chunks.len().saturating_add(1);
         let (response_tx, response_rx) =
-            mpsc::channel::<Result<GuardrailValue, ModelStreamError>>(capacity);
-        for chunk in chunks {
-            drop(response_tx.send(Ok(chunk)).await);
-        }
-        drop(response_tx);
+            mpsc::channel::<Result<GuardrailValue, ModelStreamError>>(STREAM_CAPACITY);
+        let forward = async move {
+            while let Some(item) = input.recv().await {
+                if response_tx.send(Ok(stream_value(item))).await.is_err() {
+                    break;
+                }
+            }
+        };
         let seconds = (this.guard.policy.now)()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let now = i64::try_from(seconds).unwrap_or(i64::MAX);
-        let assembly = NomaAssembly {
-            counter: this.counter.clone(),
-            now,
-        };
-        let request = StreamHookRequest {
-            user_auth: key,
-            data,
-        };
+        let counter = this.counter.clone();
+        let assembly = NomaAssembly { counter, now };
+        let request = StreamHookRequest { user_auth, data };
         // ast-grep-ignore: no-long-names
         let hook = streaming::async_post_call_streaming_iterator_hook;
-        let returned = hook(&this.guard, request, response_rx, &assembly).await;
+        let ((), returned) =
+            tokio::join!(forward, hook(&this.guard, request, response_rx, &assembly));
         match returned {
             Ok(values) => forward_json(&output, values).await,
             Err(error) => return Err(noma_stream_failure(error)),
@@ -144,7 +143,6 @@ impl VendorHook for NomaHook {
         Ok(None)
     });
 }
-
 pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
     let name = base.settings.guardrail_name.as_deref().unwrap_or_default();
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
@@ -163,19 +161,20 @@ pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBa
         params: args,
         guardrail_name: name,
     };
-    let callback = build_legacy_guardrail(request, context).map_err(DetectVendorError::from)?;
-    let NomaCallback::Legacy(guard) = callback else {
-        return Err(ClassBuildError::from(DetectVendorError::Unsupported {
-            vendor: "noma",
-            reason: "the Noma initializer built a NomaV2 guardrail".to_owned(),
-        }));
+    let mut collected = Collected::<NomaCallback>(None);
+    let init = InitContext {
+        build: context,
+        registry: &mut collected,
     };
-    Ok(LiveGuardrail::Vendor(Box::new(NomaHook {
-        guard,
-        counter: ports.stream_parts.counter.clone(),
-    })))
+    let callback = initialize_guardrail(request, init).map_err(DetectVendorError::from)?;
+    match callback {
+        NomaCallback::Legacy(guard) => Ok(LiveGuardrail::Vendor(Box::new(NomaHook {
+            guard,
+            counter: ports.stream_parts.counter.clone(),
+        }))),
+        NomaCallback::V2(guard) => Ok(contract_live(guard.as_ref().clone(), "NomaV2Guardrail")),
+    }
 }
-
 fn auth_fields(key: &UserAPIKeyAuth) -> RequestData {
     let record = SessionRecord::from_auth(key);
     let view = token_view(key);
@@ -191,22 +190,19 @@ fn auth_fields(key: &UserAPIKeyAuth) -> RequestData {
     }
     fields
 }
-
 #[derive(Debug, Error)]
 enum NomaAssemblyError {
     #[error("a streamed chunk could not be converted: {0}")]
-    Chunk(String),
+    Chunk(#[source] GuardrailFailure),
     #[error(transparent)]
     Assembly(#[from] CollectedAssemblyError),
     #[error("the assembled response could not be replayed as a chunk")]
     Replay,
 }
-
 struct NomaAssembly {
     counter: CollectedCounter,
     now: i64,
 }
-
 impl StreamAssembly for NomaAssembly {
     type Error = NomaAssemblyError;
 
@@ -215,13 +211,13 @@ impl StreamAssembly for NomaAssembly {
             .iter()
             .map(|chunk| convert::<GuardrailValue, Chunk>(chunk))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| NomaAssemblyError::Chunk(error.to_string()))?;
+            .map_err(NomaAssemblyError::Chunk)?;
         let Some(Response::Chat(chat)) = assemble_collected(&records, &self.counter, self.now)?
         else {
             return Ok(AssembledStream::Other);
         };
         let value: GuardrailValue = convert::<ChatResponse, GuardrailValue>(chat.as_ref())
-            .map_err(|error| NomaAssemblyError::Chunk(error.to_string()))?;
+            .map_err(NomaAssemblyError::Chunk)?;
         Ok(AssembledStream::Model(value))
     }
 
@@ -232,7 +228,6 @@ impl StreamAssembly for NomaAssembly {
         }
     }
 }
-
 fn noma_failure(error: NomaLifecycleError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
     if let NomaLifecycleError::Noma(NomaError::Blocked(blocked)) = &error
@@ -246,7 +241,6 @@ fn noma_failure(error: NomaLifecycleError) -> GuardrailFailure {
         detail: error.to_string(),
     }
 }
-
 fn noma_stream_failure(error: NomaStreamError<NomaAssemblyError>) -> GuardrailFailure {
     match error {
         NomaStreamError::Lifecycle(error) => noma_failure(error),

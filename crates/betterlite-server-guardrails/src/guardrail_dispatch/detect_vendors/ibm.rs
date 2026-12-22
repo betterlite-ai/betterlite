@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -13,6 +13,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::detect_vendor_error::DetectVendorError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::hook_initializers::ibm::IbmArgs;
 use betterlite_guardrails::ibm_detector_client::client::error::IbmClientError;
 use betterlite_guardrails::ibm_detector_client::client::{DEFAULT_TIMEOUT, IbmDetectorClient};
@@ -29,8 +30,8 @@ use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    Gate as _, MOD, POST, PRE, STREAM, hook_identity, hook_moderation, hook_post_success,
-    hook_pre_call, hook_streaming_iterator,
+    MOD, POST, PRE, STREAM, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
+    hook_streaming_iterator,
 };
 
 type BuildResult = Result<LiveGuardrail, ClassBuildError>;
@@ -43,7 +44,8 @@ struct IbmHook {
 impl VendorHook for IbmHook {
     hook_identity!("IBMGuardrailDetector", PRE | MOD | POST | STREAM);
     hook_pre_call!(this, _key, data, _call_type, {
-        if this.base.runs(data, GuardrailEventHooks::PreCall)? {
+        let base = &this.base;
+        if base.should_run_guardrail(data, GuardrailEventHooks::PreCall, &BTreeSet::new())? {
             let mut prompt: PromptData = convert(data)?;
             let result = pre_call::async_pre_call_hook(&this.guard, &mut prompt).await;
             result.map_err(ibm_failure)?;
@@ -53,7 +55,8 @@ impl VendorHook for IbmHook {
         Ok(())
     });
     hook_moderation!(this, _key, data, _call_type, {
-        if this.base.runs(data, GuardrailEventHooks::DuringCall)? {
+        let base = &this.base;
+        if base.should_run_guardrail(data, GuardrailEventHooks::DuringCall, &BTreeSet::new())? {
             let mut prompt: PromptData = convert(data)?;
             during_call::async_moderation_hook(&this.guard, &mut prompt)
                 .await
@@ -64,7 +67,8 @@ impl VendorHook for IbmHook {
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        if !this.base.runs(data, GuardrailEventHooks::PostCall)? {
+        let base = &this.base;
+        if !base.should_run_guardrail(data, GuardrailEventHooks::PostCall, &BTreeSet::new())? {
             return Ok(None);
         }
         let mut prompt: PromptData = convert(data)?;
@@ -111,7 +115,6 @@ pub(crate) fn build(ports: &ClassPorts, args: &IbmArgs, base: &GuardrailBase) ->
         base: base.clone(),
     })))
 }
-
 fn extra_headers(
     raw: &BTreeMap<String, GuardrailValue>,
 ) -> Result<BTreeMap<String, String>, DetectVendorError> {
@@ -125,7 +128,6 @@ fn extra_headers(
     }
     Ok(headers)
 }
-
 fn ssl_verification(verify_ssl: bool) -> Verification {
     if verify_ssl {
         Verification::Enabled
@@ -133,7 +135,6 @@ fn ssl_verification(verify_ssl: bool) -> Verification {
         Verification::Disabled
     }
 }
-
 fn event_hooks(mode: &LitellmParamsMode) -> Result<Vec<EventHook>, DetectVendorError> {
     let mut hooks = Vec::new();
     for name in mode_names(mode) {
@@ -141,12 +142,10 @@ fn event_hooks(mode: &LitellmParamsMode) -> Result<Vec<EventHook>, DetectVendorE
     }
     Ok(hooks)
 }
-
 fn timeout_duration(seconds: f64) -> Result<Duration, DetectVendorError> {
     Duration::try_from_secs_f64(seconds)
         .map_err(|source| DetectVendorError::Timeout("timeout", source))
 }
-
 fn event_hook_from_name(name: &str) -> Result<EventHook, DetectVendorError> {
     match name {
         "pre_call" => Ok(EventHook::PreCall),
@@ -163,7 +162,6 @@ fn event_hook_from_name(name: &str) -> Result<EventHook, DetectVendorError> {
         )),
     }
 }
-
 fn applied_from(prompt: &PromptData) -> (bool, Option<&[String]>) {
     if let Some(metadata) = &prompt.litellm_metadata {
         return (true, metadata.applied_guardrails.as_deref());
@@ -174,7 +172,6 @@ fn applied_from(prompt: &PromptData) -> (bool, Option<&[String]>) {
         .and_then(|metadata| metadata.applied_guardrails.as_deref());
     (false, names)
 }
-
 fn merge_applied(data: &mut Object, source_litellm: bool, names: Option<&[String]>) {
     let Some(names) = names.filter(|names| !names.is_empty()) else {
         return;
@@ -204,7 +201,6 @@ fn merge_applied(data: &mut Object, source_litellm: bool, names: Option<&[String
     );
     data.insert(bucket_name.to_owned(), GuardrailValue::Object(bucket));
 }
-
 fn ibm_failure(error: IbmHookError) -> GuardrailFailure {
     match &error {
         IbmHookError::Violation { message } => GuardrailFailure::Other(message.clone()),

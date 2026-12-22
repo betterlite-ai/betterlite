@@ -3,13 +3,16 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
+use tokio::sync::mpsc;
 
 use super::fixtures;
 use super::test_ports::{key, live, live_with_tracker, ports};
 use super::vendor_support::{
-    CHAT_DATA, CHAT_RESULT, STREAM_DATA, chunk_items, detail_text, http_failure,
-    http_plain_failure, object, run_pre, run_stream, value,
+    CHAT_DATA, CHAT_RESULT, FIRST_CHUNK, STREAM_DATA, chunk_items, detail_text, http_failure,
+    http_plain_failure, object, other_failure, run_pre, run_stream, value,
 };
+use crate::guardrail_dispatch::stream::{StreamCall, VendorStream};
+use crate::guardrail_dispatch::tests::NoAssembly;
 
 const NOMA_ALLOW: &str = r#"{"aggregatedScanResult":false}"#;
 const NOMA_BLOCK: &str =
@@ -306,4 +309,39 @@ async fn detect_noma_monitor_mode_spawns_background_scan_on_client_tracker() {
     let ctx = context(&requests[0].body);
     assert_eq!(ctx.get("userId"), Some(&value(r#""user@example.com""#)));
     assert!(requests[0].body.contains(r#""hello""#));
+}
+
+#[tokio::test]
+async fn detect_noma_streaming_rejects_an_oversized_stream_before_it_ends() {
+    let (live, _) = live("noma-stream-budget", &noma_params("http://127.0.0.1:9", "")).await;
+    let stream_key = UserApiKey::new();
+    let mut data = object(STREAM_DATA);
+    let chunk = value(FIRST_CHUNK);
+    let (writer, input) = mpsc::channel::<StreamItem>(16);
+    let (output, mut reader) = mpsc::channel::<StreamItem>(16);
+    let feed = async move {
+        let mut sent = 0_usize;
+        for _ in 0..100_000_usize {
+            if writer.send(StreamItem::Json(chunk.clone())).await.is_err() {
+                break;
+            }
+            sent += 1;
+        }
+        sent
+    };
+    let stream: StreamCall<'_, NoAssembly> = StreamCall::Vendor(VendorStream {
+        key: &stream_key,
+        data: &mut data,
+        input,
+        output,
+    });
+    let (sent, outcome) = tokio::join!(feed, live.streaming_iterator(stream));
+    let message = other_failure(outcome);
+    assert!(message.contains("retained-output limit"));
+    assert!(sent < 100_000);
+    let mut replayed = Vec::new();
+    while let Some(item) = reader.recv().await {
+        replayed.push(item);
+    }
+    assert!(replayed.is_empty());
 }

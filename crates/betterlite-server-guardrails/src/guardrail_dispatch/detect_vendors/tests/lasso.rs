@@ -1,5 +1,9 @@
-use betterlite_guardrails::guardrail_message_scope::Object;
+use std::time::Duration;
 
+use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::lasso::ConversationCache as _;
+
+use super::super::lasso::MemoryCache;
 use super::fixtures;
 use super::test_ports::{env_ports, key, live, live_with};
 use super::vendor_support::{
@@ -260,4 +264,33 @@ async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
     assert_eq!(status, 500);
     assert!(detail.contains("litellm_call_id"));
     assert_eq!(ok.requests(), 0);
+}
+
+#[tokio::test]
+async fn detect_lasso_memory_cache_expires_entries_and_caps_size() {
+    let cache = MemoryCache::default();
+    cache
+        .set_cache("expiring", "value", Duration::from_millis(5))
+        .unwrap();
+    assert_eq!(
+        cache.get_cache("expiring").unwrap(),
+        Some("value".to_owned())
+    );
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(cache.get_cache("expiring").unwrap(), None);
+
+    let ttl = Duration::from_secs(60);
+    for index in 0..205_usize {
+        let inserted = format!("key-{index}");
+        cache.set_cache(&inserted, "value", ttl).unwrap();
+    }
+    for ordinal in 0..5_usize {
+        let evicted = format!("key-{ordinal}");
+        assert_eq!(cache.get_cache(&evicted).unwrap(), None);
+    }
+    assert_eq!(cache.get_cache("key-5").unwrap(), Some("value".to_owned()));
+    assert_eq!(
+        cache.get_cache("key-204").unwrap(),
+        Some("value".to_owned())
+    );
 }

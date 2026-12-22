@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::detect_vendor_error::DetectVendorError;
 use betterlite_guardrails::guardrails_ai_guardrail::InputFormat;
@@ -26,6 +29,7 @@ use betterlite_guardrails::third_party_init_a::lasso::LassoFolderArgs;
 use secrecy::SecretString;
 
 use self::test_ports::{base_for, env_ports, live, one_mode, params, ports};
+use self::vendor_support::object;
 use super::super::live::LiveGuardrail;
 use super::super::vendor_hook::VendorHook as _;
 use super::{
@@ -128,6 +132,31 @@ async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides()
     .await;
     assert_eq!(vendor_name(&repello), "RepelloAIGuardrail");
     assert_overrides(&repello, true, false, true, true);
+}
+
+#[tokio::test]
+async fn detect_noma_use_v2_builds_the_v2_class_and_answers_apply_guardrail() {
+    let fixture = fixtures::serve_noma(200, r#"{"action":"NONE"}"#).await;
+    let config = format!(
+        r#"{{"guardrail":"noma","mode":["pre_call"],"default_on":true,"api_key":"noma-key","api_base":"{}","use_v2":true}}"#,
+        fixture.base
+    );
+    let (live, _) = live("noma-use-v2", &config).await;
+    assert_eq!(vendor_name(&live), "NomaV2Guardrail");
+    assert!(live.overrides().apply_guardrail);
+    let inputs: GuardrailApiInputs = serde_json::from_str(r#"{"texts":["hello"]}"#).unwrap();
+    let mut request_data = object("{}");
+    let returned = live
+        .apply_guardrail(
+            inputs.clone(),
+            &mut request_data,
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(returned, inputs);
+    assert_eq!(fixture.requests(), 1);
 }
 
 #[test]

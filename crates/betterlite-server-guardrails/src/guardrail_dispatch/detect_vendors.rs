@@ -6,44 +6,41 @@ pub(super) mod pangea;
 pub(super) mod repello;
 mod tests;
 
-use std::collections::BTreeSet;
-
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
-use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_models::utf8_text::decode_replacing_invalid;
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::Sender;
 
-use crate::guardrails::callback_caps::traits::HookOverrides;
-
+use crate::guardrails::callback_caps::traits::{
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+};
 pub(super) const PRE: u8 = 2_u8;
 pub(super) const MOD: u8 = 4_u8;
 pub(super) const POST: u8 = 8_u8;
 pub(super) const STREAM: u8 = 16_u8;
-
-pub(super) trait Gate {
-    fn runs(&self, data: &Object, event: GuardrailEventHooks) -> Result<bool, GuardrailFailure>;
-}
-
-impl Gate for GuardrailBase {
-    fn runs(&self, data: &Object, event: GuardrailEventHooks) -> Result<bool, GuardrailFailure> {
-        self.should_run_guardrail(data, event, &BTreeSet::new())
-            .map_err(GuardrailFailure::from)
+pub(super) const STREAM_CAPACITY: usize = 16_usize;
+pub(super) const fn overrides(flags: u8) -> HookOverrides {
+    HookOverrides {
+        apply_guardrail: false,
+        filter_listed_models: false,
+        request: RequestHooks {
+            pre_call: flags & PRE != 0,
+            moderation: flags & MOD != 0,
+        },
+        post_call: PostCallHooks {
+            success: flags & POST != 0,
+            failure: false,
+        },
+        headers: HeaderHooks {
+            response_headers: false,
+            accepts_call_info: false,
+        },
+        streaming: StreamingHooks {
+            chunk: false,
+            iterator: flags & STREAM != 0,
+        },
     }
 }
-
-pub(super) fn overrides(flags: u8) -> HookOverrides {
-    let mut overrides = HookOverrides::default();
-    overrides.request.pre_call = flags & PRE != 0;
-    overrides.request.moderation = flags & MOD != 0;
-    overrides.post_call.success = flags & POST != 0;
-    overrides.streaming.iterator = flags & STREAM != 0;
-    overrides
-}
-
 macro_rules! hook_identity {
     ($class:expr, $flags:expr) => {
         fn class_name(&self) -> &'static str {
@@ -122,7 +119,6 @@ pub(super) use {
     hook_identity, hook_logging, hook_moderation, hook_post_success, hook_pre_call,
     hook_streaming_iterator,
 };
-
 pub(super) fn response_object(response: &GuardrailValue) -> Option<&str> {
     if let GuardrailValue::Object(fields) = response
         && let Some(GuardrailValue::Text(kind)) = fields.get("object")
@@ -131,19 +127,12 @@ pub(super) fn response_object(response: &GuardrailValue) -> Option<&str> {
     }
     None
 }
-
-pub(super) async fn collect_json(input: &mut Receiver<StreamItem>) -> Vec<GuardrailValue> {
-    let mut values = Vec::new();
-    while let Some(item) = input.recv().await {
-        let value = match item {
-            StreamItem::Json(value) => value,
-            StreamItem::Bytes(bytes) => GuardrailValue::Text(decode_replacing_invalid(&bytes)),
-        };
-        values.push(value);
+pub(super) fn stream_value(item: StreamItem) -> GuardrailValue {
+    match item {
+        StreamItem::Json(value) => value,
+        StreamItem::Bytes(bytes) => GuardrailValue::Text(decode_replacing_invalid(&bytes)),
     }
-    values
 }
-
 pub(super) async fn forward_json(output: &Sender<StreamItem>, values: Vec<GuardrailValue>) {
     for value in values {
         let delivered = output.send(StreamItem::Json(value)).await;

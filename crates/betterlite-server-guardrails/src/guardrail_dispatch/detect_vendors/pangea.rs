@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -11,6 +12,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::detect_vendor_error::DetectVendorError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::javelin::AppliedGuardrailsHeader;
 use betterlite_guardrails::pangea::config::PangeaGuardrailParams;
 use betterlite_guardrails::pangea::error::PangeaGuardrailError;
@@ -21,9 +23,7 @@ use indexmap::IndexMap;
 use super::super::scan_vendors::convert;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
-use super::{
-    Gate as _, POST, PRE, hook_identity, hook_post_success, hook_pre_call, response_object,
-};
+use super::{POST, PRE, hook_identity, hook_post_success, hook_pre_call, response_object};
 
 type BuildResult = Result<LiveGuardrail, ClassBuildError>;
 type GuardResult = Result<(), GuardrailFailure>;
@@ -38,13 +38,15 @@ struct PangeaHook {
 impl VendorHook for PangeaHook {
     hook_identity!("PangeaHandler", PRE | POST);
     hook_pre_call!(this, _key, data, call_type, {
-        if this.base.runs(data, GuardrailEventHooks::PreCall)? {
+        let base = &this.base;
+        if base.should_run_guardrail(data, GuardrailEventHooks::PreCall, &BTreeSet::new())? {
             pangea_pre(&this.guard, data, call_type).await?;
         }
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        if !this.base.runs(data, GuardrailEventHooks::PostCall)? {
+        let base = &this.base;
+        if !base.should_run_guardrail(data, GuardrailEventHooks::PostCall, &BTreeSet::new())? {
             return Ok(None);
         }
         let Some(kind) = response_object(response) else {
@@ -75,7 +77,6 @@ impl VendorHook for PangeaHook {
         Ok(Some(response.clone()))
     });
 }
-
 pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
     let fields = &args.base.fields;
     let params = PangeaGuardrailParams {
@@ -105,7 +106,6 @@ impl AppliedGuardrailsHeader for PangeaApplied<'_> {
         record_applied(self.0, guardrail_name);
     }
 }
-
 async fn pangea_pre(guard: &PangeaGuardrail, data: &mut Object, call_type: &str) -> GuardResult {
     let mut request = pangea_request(data)?;
     let transformed = {
@@ -120,7 +120,6 @@ async fn pangea_pre(guard: &PangeaGuardrail, data: &mut Object, call_type: &str)
     }
     Ok(())
 }
-
 fn pangea_request(data: &Object) -> Result<RequestData, GuardrailFailure> {
     let messages = match data.get("messages") {
         None | Some(GuardrailValue::Null) => None,
@@ -140,7 +139,6 @@ fn pangea_request(data: &Object) -> Result<RequestData, GuardrailFailure> {
         tools,
     })
 }
-
 fn write_pangea_pre(data: &mut Object, request: &RequestData, call_type: &str) -> GuardResult {
     if COMPLETION_CALL_TYPES.contains(&call_type) {
         if let Some(prompt) = &request.prompt {
@@ -154,7 +152,6 @@ fn write_pangea_pre(data: &mut Object, request: &RequestData, call_type: &str) -
     }
     Ok(())
 }
-
 fn response_choices(response: &GuardrailValue) -> Vec<GuardrailValue> {
     let GuardrailValue::Object(fields) = response else {
         return Vec::new();
@@ -164,7 +161,6 @@ fn response_choices(response: &GuardrailValue) -> Vec<GuardrailValue> {
         _ => Vec::new(),
     }
 }
-
 fn set_response_choices(
     response: &mut GuardrailValue,
     choices: Vec<GuardrailValue>,
@@ -177,7 +173,6 @@ fn set_response_choices(
     fields.insert("choices".to_owned(), GuardrailValue::Array(choices));
     Ok(())
 }
-
 fn pangea_failure(error: &PangeaGuardrailError, guardrail_name: &str) -> GuardrailFailure {
     let detail = error.detail(guardrail_name);
     let mut fields = IndexMap::new();

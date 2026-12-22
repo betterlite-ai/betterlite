@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +29,7 @@ use super::super::scan_vendors::convert;
 use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
-    Gate as _, POST, PRE, hook_identity, hook_logging, hook_post_success, hook_pre_call,
-    response_object,
+    POST, PRE, hook_identity, hook_logging, hook_post_success, hook_pre_call, response_object,
 };
 
 type BuildResult = Result<LiveGuardrail, ClassBuildError>;
@@ -37,7 +37,6 @@ type Args = GuardrailsAiArgs;
 
 const COMPLETION_CALL_TYPES: [&str; 2] = ["completion", "acompletion"];
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-
 struct GuardrailsAiHook {
     name: String,
     guard: GuardrailsAiGuardrail,
@@ -62,7 +61,8 @@ impl VendorHook for GuardrailsAiHook {
         Ok(())
     });
     hook_post_success!(this, _key, data, response, {
-        if !this.base.runs(data, GuardrailEventHooks::PostCall)? {
+        let base = &this.base;
+        if !base.should_run_guardrail(data, GuardrailEventHooks::PostCall, &BTreeSet::new())? {
             return Ok(None);
         }
         if response_object(response) != Some("chat.completion") {
@@ -101,7 +101,6 @@ impl VendorHook for GuardrailsAiHook {
         Ok(())
     });
 }
-
 pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> BuildResult {
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let settings = Settings::resolve(
@@ -127,7 +126,6 @@ pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> Bu
         base: base.clone(),
     })))
 }
-
 fn completion_messages(
     data: &Object,
     call_type: &str,
@@ -147,7 +145,6 @@ fn completion_messages(
     };
     Ok(Some((messages, last_user)))
 }
-
 fn violation_failure(body: GuardrailValue) -> GuardrailFailure {
     let mut detail = IndexMap::new();
     detail.insert(
@@ -160,7 +157,6 @@ fn violation_failure(body: GuardrailValue) -> GuardrailFailure {
         detail,
     }
 }
-
 fn guardrails_ai_failure(error: GuardrailsAiGuardrailError) -> GuardrailFailure {
     match error {
         GuardrailsAiGuardrailError::Blocked { response } => {
