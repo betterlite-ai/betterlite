@@ -35,39 +35,12 @@ macro_rules! response_error {
         )))
     };
 }
-fn budget_error(ctx: ErrorContext, provider: Option<String>, status: Option<u16>) -> ErrorClass {
-    ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
-        current_cost: Decimal::ZERO,
-        max_budget: Decimal::ZERO,
-        message: Some(ctx.message),
-        provider: provider.unwrap_or_default(),
-        entity_type: None,
-        entity_id: None,
-        status_code: status.unwrap_or(422_u16),
-    }))
-}
 fn schema_error(model: Option<String>, provider: Option<String>) -> ErrorClass {
     ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
         model: model.unwrap_or_default(),
         provider: provider.unwrap_or_default(),
         raw_response: String::new(),
         schema: String::new(),
-    }))
-}
-fn guardrail_error(ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
-    ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
-        guardrail_name: None,
-        message: ctx.message,
-        status_code: status.unwrap_or(400_u16),
-        blocked_content: false,
-    }))
-}
-fn midstream_error(ctx: ErrorContext, status: Option<u16>) -> ErrorClass {
-    ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
-        context: ctx,
-        original_status: MidStreamStatus(status.unwrap_or(503_u16)),
-        generated_content: String::new(),
-        is_pre_first_chunk: false,
     }))
 }
 fn failure_context(failure: &MessagesFailure, redactor: &Redactor) -> ErrorContext {
@@ -108,10 +81,30 @@ fn failure_class(failure: MessagesFailure, redactor: &Redactor) -> ErrorClass {
             context: ctx,
             status: status.unwrap_or(500_u16),
         })),
-        "BudgetExceededError" => budget_error(ctx, failure.provider, status),
+        "BudgetExceededError" => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+            current_cost: Decimal::ZERO,
+            max_budget: Decimal::ZERO,
+            message: Some(ctx.message),
+            provider: failure.provider.unwrap_or_default(),
+            entity_type: None,
+            entity_id: None,
+            status_code: status.unwrap_or(422_u16),
+        })),
         "JSONSchemaValidationError" => schema_error(failure.model, failure.provider),
-        "GuardrailRaisedException" => guardrail_error(ctx, status),
-        "MidStreamFallbackError" => midstream_error(ctx, status),
+        "GuardrailRaisedException" => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+            guardrail_name: None,
+            message: ctx.message,
+            status_code: status.unwrap_or(400_u16),
+            blocked_content: false,
+        })),
+        "MidStreamFallbackError" => {
+            ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+                context: ctx,
+                original_status: MidStreamStatus(status.unwrap_or(503_u16)),
+                generated_content: String::new(),
+                is_pre_first_chunk: false,
+            }))
+        }
         _ => ErrorClass::Unclassified(Box::new(ctx)),
     }
 }
