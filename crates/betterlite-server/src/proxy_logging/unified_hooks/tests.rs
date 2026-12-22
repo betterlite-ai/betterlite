@@ -158,7 +158,10 @@ async fn run_pipeline_pre(
         .await
 }
 
-fn pipeline_run(state: &ServerState, live: &LiveCallback) -> GuardrailToRun<StepGuardrail<'_>> {
+fn pipeline_run<'call>(
+    state: &'call ServerState,
+    live: &'call LiveCallback,
+) -> GuardrailToRun<StepGuardrail<'call>> {
     GuardrailToRun {
         base: Arc::clone(&live.base),
         guardrail: Arc::new(StepGuardrail {
