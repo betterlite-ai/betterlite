@@ -20,6 +20,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::endpoints::passthrough_config_writes::initialize::InitializeError;
 use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
@@ -133,7 +134,10 @@ fn overlay_with(
     }
     Arc::new(AsyncMutex::new(OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(SecretLookup::environment_only()),
+        secrets: RawSecretManager::new(
+            SecretLookup::environment_only(),
+            Arc::new(PythonHooks::new(None)),
+        ),
         runtime: Arc::new(NoopRuntime),
         startup_pass_through: startup,
         warned_shadowed: BTreeSet::new(),

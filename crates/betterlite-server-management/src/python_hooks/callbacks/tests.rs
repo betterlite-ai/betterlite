@@ -127,11 +127,13 @@ async fn load_callback_keeps_the_python_error_for_a_missing_module() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }
         | HooksError::Call(_)
         | HooksError::StartupSpec { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::Startup { .. }) => panic!("expected a load error, got {other:?}"),
     }
 }

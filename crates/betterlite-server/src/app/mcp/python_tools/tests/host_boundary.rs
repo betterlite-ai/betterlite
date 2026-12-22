@@ -70,11 +70,13 @@ async fn a_remote_handler_needs_the_config_file_provenance(#[case] scheme: &str)
                 other @ (HooksError::Interpreter { .. }
                 | HooksError::InterpreterTask { .. }
                 | HooksError::InterpreterMissing
+                | HooksError::RuntimeStarting
                 | HooksError::CallbackIsClass { .. }
                 | HooksError::CallbackNotDispatchable { .. }
                 | HooksError::Validate { .. }
                 | HooksError::Call(_)
                 | HooksError::StartupSpec { .. }
+                | HooksError::SecretManager { .. }
                 | HooksError::Startup { .. }) => {
                     panic!("expected the loader refusal, got {other:?}")
                 }
