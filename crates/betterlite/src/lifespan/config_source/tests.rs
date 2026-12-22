@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::env::home_dir;
 use std::error::Error as _;
 use std::fs;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -25,6 +26,7 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::{
 };
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::config_boot::test_support::{
@@ -134,7 +136,8 @@ async fn load_source(
 ) -> Result<Config, LifespanError> {
     let directory = tempfile::tempdir().unwrap();
     let path = write_yaml(&directory, "config.yaml", source);
-    super::load(&path, environment, lookup).await
+    let python_hooks = Arc::new(PythonHooks::new(None));
+    super::load(&path, environment, lookup, &python_hooks).await
 }
 
 fn missing_environment(error: &LifespanError, variable: &str) -> bool {
@@ -434,7 +437,8 @@ async fn manager_reference_included_file_reference_resolves_through_manager() {
     let fake = reader(&[("INCLUDED_KEY", "sk-included")]);
     let lookup = lookup_for(&fake, SecretAccessMode::ReadOnly, None);
     let env = environment(&[]);
-    let config = super::load(&main, &env, &lookup).await.unwrap();
+    let hooks = Arc::new(PythonHooks::new(None));
+    let config = super::load(&main, &env, &lookup, &hooks).await.unwrap();
     assert_eq!(model_api_key(&config).as_deref(), Some("sk-included"));
     assert_eq!(fake.reads(), vec!["INCLUDED_KEY".to_owned()]);
 }
@@ -543,6 +547,63 @@ async fn manager_reference_vertex_adc_keeps_the_system_home_fallback() {
             .gcloud_credentials,
         expected
     );
+}
+
+const CUSTOM_MANAGER_BASE: &str = r#"class CustomSecretManager:
+    def __init__(self, secret_manager_name=None, **kwargs):
+        self.secret_manager_name = (
+            "custom_secret_manager" if secret_manager_name is None else secret_manager_name
+        )
+"#;
+
+const CUSTOM_MANAGER_MODULE: &str = r#"
+from betterlite.integrations.custom_secret_manager import CustomSecretManager
+
+class Manager(CustomSecretManager):
+    async def async_read_secret(self, secret_name, optional_params=None, timeout=None):
+        return self.sync_read_secret(secret_name, optional_params)
+
+    def sync_read_secret(self, secret_name, optional_params=None, timeout=None):
+        if secret_name == "ORACLE_CUSTOM_KEY":
+            return "sk-custom-held"
+        return None
+"#;
+
+fn write_custom_manager(directory: &tempfile::TempDir) {
+    let package = directory.path().join("betterlite").join("integrations");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(directory.path().join("betterlite/__init__.py"), "").unwrap();
+    fs::write(
+        directory.path().join("betterlite/integrations/__init__.py"),
+        "",
+    )
+    .unwrap();
+    fs::write(
+        package.join("custom_secret_manager.py"),
+        CUSTOM_MANAGER_BASE,
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("custom_manager.py"),
+        CUSTOM_MANAGER_MODULE,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn python_custom_reference_loads() {
+    let directory = tempfile::tempdir().unwrap();
+    write_custom_manager(&directory);
+    let source = "model_list:\n  - model_name: custom\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/ORACLE_CUSTOM_KEY\ngeneral_settings:\n  key_management_system: custom\n  key_management_settings:\n    custom_secret_manager: custom_manager.Manager\n";
+    let path = write_yaml(&directory, "config.yaml", source);
+    let env = environment(&[]);
+    let lookup = secret_lookup(None);
+    let hooks = Arc::new(PythonHooks::new(Some(PathBuf::from(path.as_str()))));
+    let config = super::load(&path, &env, &lookup, &hooks).await.unwrap();
+    assert_eq!(model_api_key(&config).as_deref(), Some("sk-custom-held"));
+    assert!(!env.contains_key("ORACLE_CUSTOM_KEY"));
+    assert!(!env.values().any(|value| value == "sk-custom-held"));
+    hooks.shutdown().await;
 }
 
 #[tokio::test]

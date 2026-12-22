@@ -9,6 +9,7 @@ pub struct RequestFacts {
     pub system: Option<Json>,
     pub tools: Vec<Json>,
     pub response_format: bool,
+    pub allowed_model_region: Option<String>,
     pub target_order: Option<i64>,
     pub input_token_count: Option<usize>,
     pub compaction_pending: bool,

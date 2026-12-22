@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use betterlite_config::types::Config;
 use betterlite_router::least_busy::LeastBusy;
+use betterlite_router::routing_value_store::local_store;
 
-use crate::routing::routing_value_store::{local_store, shared_store, wall_clock};
+use crate::routing::routing_value_store::{shared_store, wall_clock};
 
 mod tests;
 
