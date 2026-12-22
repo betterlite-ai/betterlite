@@ -74,25 +74,26 @@ impl CredentialResolver for AwsCredentialChain {
         &self,
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, Self::Error> {
-        let region = secret_manager_region(self, optional_params.aws_region_name.as_deref())
+        let explicit_region = optional_params.aws_region_name.take();
+        let region = secret_manager_region(self, explicit_region.as_deref())
             .map_err(SecretManagerCredentialError::Region)?;
         let settings = AwsSettings {
-            access_key_id: optional_params.aws_access_key_id.clone(),
-            secret_access_key: optional_params.aws_secret_access_key.clone(),
-            session_token: optional_params.aws_session_token.clone(),
+            access_key_id: optional_params.aws_access_key_id.take(),
+            secret_access_key: optional_params.aws_secret_access_key.take(),
+            session_token: optional_params.aws_session_token.take(),
             region_name: Some(region.clone()),
-            session_name: optional_params.aws_session_name.clone(),
-            profile_name: optional_params.aws_profile_name.clone(),
-            role_name: optional_params.aws_role_name.clone(),
-            web_identity_token: optional_params.aws_web_identity_token.clone(),
-            sts_endpoint: optional_params.aws_sts_endpoint.clone(),
-            external_id: optional_params.aws_external_id.clone(),
+            session_name: optional_params.aws_session_name.take(),
+            profile_name: optional_params.aws_profile_name.take(),
+            role_name: optional_params.aws_role_name.take(),
+            web_identity_token: optional_params.aws_web_identity_token.take(),
+            sts_endpoint: optional_params.aws_sts_endpoint.take(),
+            external_id: optional_params.aws_external_id.take(),
             session_tags: None,
             role_arn: None,
             web_identity_token_file: None,
             bearer_token: None,
         };
-        let runtime_endpoint = optional_params.aws_bedrock_runtime_endpoint.clone();
+        let runtime_endpoint = optional_params.aws_bedrock_runtime_endpoint.take();
         let credentials = Self::resolve_with_region(self, &settings, Some(&region))
             .await
             .map_err(SecretManagerCredentialError::Credentials)?;

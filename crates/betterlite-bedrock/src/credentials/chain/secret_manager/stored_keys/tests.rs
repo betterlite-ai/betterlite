@@ -223,6 +223,42 @@ async fn stored_keys_writer_sends_delete_with_team_params() {
 }
 
 #[tokio::test]
+async fn stored_keys_writer_rotates_same_name_with_team_params() {
+    let exchange = RecordingExchange::new(vec![Ok(reply(200, r#"{"VersionId":"v2"}"#))]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
+    let value = SecretString::from("new-value");
+    let outcome = writer
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/key",
+            new_secret_name: "litellm/key",
+            new_secret_value: &value,
+            options: SecretOptions {
+                optional_params: Some(&params),
+                timeout: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.get("VersionId").and_then(|field| field.as_str()),
+        Some("v2")
+    );
+    let sent = exchange.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].target.as_deref(),
+        Some("secretsmanager.PutSecretValue")
+    );
+    assert_eq!(
+        sent[0].url,
+        "https://secretsmanager.eu-west-1.amazonaws.com"
+    );
+    assert!(sent[0].body.contains("\"SecretId\":\"litellm/key\""));
+    assert!(sent[0].body.contains("\"SecretString\":\"new-value\""));
+}
+
+#[tokio::test]
 async fn stored_keys_writer_rotates_to_new_name_with_team_params() {
     let exchange = RecordingExchange::new(vec![
         Ok(reply(200, r#"{"SecretString":"old-value"}"#)),
