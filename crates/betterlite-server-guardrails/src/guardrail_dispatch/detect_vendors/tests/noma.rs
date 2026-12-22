@@ -1,0 +1,309 @@
+use std::collections::BTreeMap;
+
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
+use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
+
+use super::fixtures;
+use super::test_ports::{key, live, live_with_tracker, ports};
+use super::vendor_support::{
+    CHAT_DATA, CHAT_RESULT, STREAM_DATA, chunk_items, detail_text, http_failure,
+    http_plain_failure, object, run_pre, run_stream, value,
+};
+
+const NOMA_ALLOW: &str = r#"{"aggregatedScanResult":false}"#;
+const NOMA_BLOCK: &str =
+    r#"{"aggregatedScanResult":true,"scanResult":[{"role":"user","results":{}}]}"#;
+
+fn noma_params(base: &str, extra: &str) -> String {
+    format!(
+        r#"{{"guardrail":"noma","mode":["pre_call","during_call","post_call"],"default_on":true,"api_key":"noma-key","api_base":"{base}"{extra}}}"#
+    )
+}
+
+fn context(body: &str) -> Object {
+    let fields = object(body);
+    let Some(GuardrailValue::Object(ctx)) = fields.get("x-noma-context") else {
+        panic!("Noma request body has no x-noma-context object");
+    };
+    ctx.clone()
+}
+
+fn scan_data() -> Object {
+    object(
+        r#"{"model":"gpt","messages":[{"role":"user","content":"hello"}],"litellm_call_id":"call-1"}"#,
+    )
+}
+
+#[tokio::test]
+async fn detect_noma_pre_call_sends_key_fields_and_allows() {
+    let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live("noma-pre-allow", &noma_params(&fixture.base, "")).await;
+    let mut data = scan_data();
+    let caller =
+        key(r#"{"user_id":"user-1","user_email":"user@example.com","key_alias":"alias-1"}"#);
+    let returned = run_pre(&live, &caller, &mut data, "completion")
+        .await
+        .unwrap();
+    assert_eq!(returned.get("messages"), data.get("messages"));
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/ai-dr/v2/prompt/scan");
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer noma-key")
+    );
+    assert_eq!(requests[0].header("x-noma-request-id"), Some("call-1"));
+    let ctx = context(&requests[0].body);
+    assert_eq!(ctx.get("applicationId"), Some(&value(r#""alias-1""#)));
+    assert_eq!(ctx.get("userId"), Some(&value(r#""user@example.com""#)));
+    assert_eq!(ctx.get("sessionId"), Some(&value(r#""call-1""#)));
+    assert_eq!(ctx.get("requestId"), Some(&value("null")));
+    assert!(requests[0].body.contains(r#""role":"user""#));
+    assert!(requests[0].body.contains(r#""hello""#));
+}
+
+#[tokio::test]
+async fn detect_noma_pre_call_defaults_application_and_uses_user_id_without_email() {
+    let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live("noma-pre-ids", &noma_params(&fixture.base, "")).await;
+    let mut data = scan_data();
+    run_pre(
+        &live,
+        &key(r#"{"user_id":"only-user"}"#),
+        &mut data,
+        "completion",
+    )
+    .await
+    .unwrap();
+    let ctx = context(&fixture.recorded()[0].body);
+    assert_eq!(ctx.get("applicationId"), Some(&value(r#""litellm""#)));
+    assert_eq!(ctx.get("userId"), Some(&value(r#""only-user""#)));
+
+    let configured = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live(
+        "noma-pre-configured",
+        &noma_params(&configured.base, r#","application_id":"app-1""#),
+    )
+    .await;
+    let mut data = scan_data();
+    run_pre(
+        &live,
+        &key(r#"{"key_alias":"alias-1"}"#),
+        &mut data,
+        "completion",
+    )
+    .await
+    .unwrap();
+    let ctx = context(&configured.recorded()[0].body);
+    assert_eq!(ctx.get("applicationId"), Some(&value(r#""app-1""#)));
+    assert_eq!(ctx.get("userId"), Some(&value("null")));
+}
+
+#[tokio::test]
+async fn detect_noma_pre_call_blocks_with_scan_result_details() {
+    let fixture = fixtures::serve_noma(200, NOMA_BLOCK).await;
+    let (live, _) = live("noma-pre-block", &noma_params(&fixture.base, "")).await;
+    let mut data = scan_data();
+    let (status, detail) = http_failure(
+        run_pre(
+            &live,
+            &key(r#"{"user_id":"user-1"}"#),
+            &mut data,
+            "completion",
+        )
+        .await,
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail_text(&detail, "error"),
+        Some("Request blocked by Noma guardrail")
+    );
+    assert_eq!(
+        detail.get("details"),
+        Some(&value(r#"[{"role":"user","results":{}}]"#))
+    );
+}
+
+#[tokio::test]
+async fn detect_noma_pre_call_maps_backend_failure_to_http() {
+    let fixture = fixtures::serve_noma(503, "{}").await;
+    let (live, _) = live("noma-pre-error", &noma_params(&fixture.base, "")).await;
+    let mut data = scan_data();
+    let (status, detail) =
+        http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
+    assert_eq!(status, 500);
+    assert!(detail.contains("503"));
+}
+
+#[tokio::test]
+async fn detect_noma_moderation_allows_and_blocks() {
+    let allow = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live("noma-mod-allow", &noma_params(&allow.base, "")).await;
+    let mut data = scan_data();
+    live.moderation(
+        Some(&key(r#"{"user_id":"user-1"}"#)),
+        &mut data,
+        "completion",
+    )
+    .await
+    .unwrap();
+    assert_eq!(allow.requests(), 1);
+    let body = allow.recorded()[0].body.clone();
+    assert_eq!(
+        context(&body).get("applicationId"),
+        Some(&value(r#""litellm""#))
+    );
+
+    let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
+    let (live, _) = live("noma-mod-block", &noma_params(&block.base, "")).await;
+    let mut data = scan_data();
+    let (status, detail) = http_failure(
+        live.moderation(Some(&key("{}")), &mut data, "completion")
+            .await,
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail_text(&detail, "error"),
+        Some("Request blocked by Noma guardrail")
+    );
+}
+
+#[tokio::test]
+async fn detect_noma_post_call_scans_response_and_blocks() {
+    let allow = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live("noma-post-allow", &noma_params(&allow.base, "")).await;
+    let mut data = scan_data();
+    let mut response = value(CHAT_RESULT);
+    let caller = key(r#"{"user_id":"user-1","user_email":"user@example.com"}"#);
+    let returned = live
+        .post_call_success(Some(&caller), &mut data, Some(&mut response))
+        .await
+        .unwrap();
+    assert_eq!(returned, None);
+    let requests = allow.recorded();
+    assert_eq!(requests.len(), 1);
+    let ctx = context(&requests[0].body);
+    assert_eq!(ctx.get("requestId"), Some(&value(r#""c1""#)));
+    assert_eq!(ctx.get("sessionId"), Some(&value(r#""call-1""#)));
+    assert_eq!(ctx.get("userId"), Some(&value(r#""user@example.com""#)));
+    assert!(requests[0].body.contains(r#""role":"assistant""#));
+    assert!(requests[0].body.contains(r#""there""#));
+
+    let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
+    let (live, _) = live("noma-post-block", &noma_params(&block.base, "")).await;
+    let mut data = object(CHAT_DATA);
+    let mut response = value(CHAT_RESULT);
+    let (status, detail) = http_failure(
+        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+            .await,
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail_text(&detail, "error"),
+        Some("Request blocked by Noma guardrail")
+    );
+}
+
+#[tokio::test]
+async fn detect_noma_streaming_scans_assembled_response_and_replays_one_chunk() {
+    let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live("noma-stream-allow", &noma_params(&fixture.base, "")).await;
+    let stream_key: UserApiKey = BTreeMap::from([(
+        "user_email".to_owned(),
+        GuardrailValue::Text("stream@example.com".to_owned()),
+    )]);
+    let mut data = object(STREAM_DATA);
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
+    outcome.unwrap();
+    assert_eq!(collected.len(), 1);
+    let StreamItem::Json(chunk) = &collected[0] else {
+        panic!("the replayed chunk is not JSON");
+    };
+    let GuardrailValue::Object(fields) = chunk else {
+        panic!("the replayed chunk is not an object");
+    };
+    assert_eq!(
+        fields.get("object"),
+        Some(&value(r#""chat.completion.chunk""#))
+    );
+    assert_eq!(fields.get("id"), Some(&value(r#""chatcmpl-1""#)));
+    assert!(matches!(
+        fields.get("choices"),
+        Some(GuardrailValue::Array(choices)) if !choices.is_empty()
+    ));
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 1);
+    let ctx = context(&requests[0].body);
+    assert_eq!(ctx.get("requestId"), Some(&value(r#""chatcmpl-1""#)));
+    assert_eq!(ctx.get("userId"), Some(&value(r#""stream@example.com""#)));
+    assert!(requests[0].body.contains(r#""role":"assistant""#));
+    assert!(requests[0].body.contains(r#""hello""#));
+}
+
+#[tokio::test]
+async fn detect_noma_streaming_blocks_flagged_chunk_and_propagates_errors() {
+    let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
+    let (live, _) = live("noma-stream-block", &noma_params(&block.base, "")).await;
+    let stream_key = UserApiKey::new();
+    let mut data = object(STREAM_DATA);
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
+    let (status, detail) = http_failure(outcome);
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail_text(&detail, "error"),
+        Some("Request blocked by Noma guardrail")
+    );
+    assert!(collected.is_empty());
+    let requests = block.recorded();
+    assert_eq!(requests.len(), 1);
+    let ctx = context(&requests[0].body);
+    assert_eq!(ctx.get("requestId"), Some(&value(r#""chatcmpl-1""#)));
+    assert!(requests[0].body.contains(r#""role":"assistant""#));
+    assert!(requests[0].body.contains(r#""hello""#));
+
+    let failing = fixtures::serve_noma(500, "{}").await;
+    let (live, _) = live("noma-stream-error", &noma_params(&failing.base, "")).await;
+    let mut data = object(STREAM_DATA);
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
+    let (status, detail) = http_plain_failure(outcome);
+    assert_eq!(status, 500);
+    assert!(detail.contains("500"));
+    assert!(collected.is_empty());
+}
+
+#[tokio::test]
+async fn detect_noma_streaming_without_chunks_makes_no_request() {
+    let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
+    let (live, _) = live("noma-stream-empty", &noma_params(&fixture.base, "")).await;
+    let stream_key = UserApiKey::new();
+    let mut data = object(STREAM_DATA);
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, Vec::new()).await;
+    outcome.unwrap();
+    assert!(collected.is_empty());
+    assert_eq!(fixture.requests(), 0);
+}
+
+#[tokio::test]
+async fn detect_noma_monitor_mode_spawns_background_scan_on_client_tracker() {
+    let fixture = fixtures::serve_noma_gated(200, NOMA_ALLOW).await;
+    let params = noma_params(&fixture.base, r#","monitor_mode":true"#);
+    let (live, _base, tracker) = live_with_tracker(ports(), "noma-monitor", &params).await;
+    assert_eq!(tracker.len(), 0);
+    let mut data = scan_data();
+    let caller = key(r#"{"user_id":"user-1","user_email":"user@example.com"}"#);
+    let returned = run_pre(&live, &caller, &mut data, "completion")
+        .await
+        .unwrap();
+    assert_eq!(returned.get("messages"), data.get("messages"));
+    assert_eq!(tracker.len(), 1);
+    fixture.release();
+    tracker.wait().await;
+    assert_eq!(tracker.len(), 0);
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/ai-dr/v2/prompt/scan");
+    let ctx = context(&requests[0].body);
+    assert_eq!(ctx.get("userId"), Some(&value(r#""user@example.com""#)));
+    assert!(requests[0].body.contains(r#""hello""#));
+}

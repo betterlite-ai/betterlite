@@ -5,8 +5,8 @@ use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
-    apply_vendors, decisions, inspect_vendors, model_armor, pillar, prompt_security, router_kinds,
-    scan_vendors,
+    apply_vendors, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
+    prompt_security, router_kinds, scan_vendors,
 };
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -69,6 +69,12 @@ macro_rules! vendor_dispatch {
                 HookKind::PanwPrismaAirs(args) => inspect_vendors::panw::build(self, args, base),
                 HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
                 HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
+                HookKind::IbmGuardrails(args) => detect_vendors::ibm::build(self, args, base),
+                HookKind::Lasso(args) => detect_vendors::lasso::build(self, args, base),
+                HookKind::Noma(args) => detect_vendors::noma::build(self, args, base),
+                HookKind::Pangea(args) => detect_vendors::pangea::build(self, args, base),
+                HookKind::GuardrailsAi(args) => detect_vendors::guardrails_ai::build(self, args, base),
+                HookKind::Repelloai(args) => detect_vendors::repello::build(self, args, base),
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
@@ -82,13 +88,6 @@ impl ClassPorts {
         Dynamoai => DYNAMOAI,
         Enkryptai => ENKRYPTAI,
         Javelin => JAVELIN,
-
-        IbmGuardrails => IBM_GUARDRAILS,
-        Lasso => LASSO,
-        Noma => NOMA,
-        Pangea => PANGEA,
-        GuardrailsAi => GUARDRAILS_AI,
-        Repelloai => REPELLOAI,
 
         CustomCode => CUSTOM_CODE,
 

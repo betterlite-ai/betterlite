@@ -1,0 +1,235 @@
+use betterlite_guardrails::guardrail_message_scope::Object;
+
+use super::fixtures;
+use super::test_ports::{env_ports, key, live, live_with};
+use super::vendor_support::{
+    CHAT_RESULT, detail_text, http_failure, http_plain_failure, object, run_pre, value,
+};
+
+const LASSO_ALLOW: &str = r#"{"violations_detected":false}"#;
+const LASSO_BLOCK: &str = r#"{"violations_detected":true,"deputies":{"pii":true},"findings":{"pii":[{"action":"BLOCK"}]}}"#;
+
+fn lasso_params(base: &str) -> String {
+    format!(
+        r#"{{"guardrail":"lasso","mode":["pre_call","during_call","post_call"],"default_on":true,"api_key":"lasso-key","api_base":"{base}"}}"#
+    )
+}
+
+fn call_data(call_id: &str) -> Object {
+    object(&format!(
+        r#"{{"model":"gpt","messages":[{{"role":"user","content":"hello"}}],"litellm_call_id":"{call_id}"}}"#
+    ))
+}
+
+#[tokio::test]
+async fn detect_lasso_pre_call_allows_and_sends_prompt_payload() {
+    let fixture = fixtures::serve_lasso(200, LASSO_ALLOW).await;
+    let (live, _) = live("lasso-pre-allow", &lasso_params(&fixture.base)).await;
+    let mut data = call_data("call-1");
+    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+        .await
+        .unwrap();
+    assert!(returned.contains_key("messages"));
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/classify");
+    assert_eq!(requests[0].header("lasso-api-key"), Some("lasso-key"));
+    let conversation = requests[0]
+        .header("lasso-conversation-id")
+        .unwrap()
+        .to_owned();
+    assert_eq!(conversation.len(), 26);
+    assert!(conversation.chars().all(|c| c.is_ascii_alphanumeric()));
+    let body = object(&requests[0].body);
+    assert_eq!(body.get("messageType"), Some(&value(r#""PROMPT""#)));
+    assert_eq!(
+        body.get("sessionId"),
+        Some(&value(&format!(r#""{conversation}""#)))
+    );
+    assert_eq!(body.get("source"), Some(&value(r#"{"type":"litellm"}"#)));
+    assert!(!body.contains_key("userId"));
+}
+
+#[tokio::test]
+async fn detect_lasso_pre_call_blocks_violation_with_detail() {
+    let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
+    let (live, _) = live("lasso-pre-block", &lasso_params(&fixture.base)).await;
+    let mut data = call_data("call-1");
+    let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail_text(&detail, "error"),
+        Some("Violated Lasso guardrail policy")
+    );
+    assert_eq!(
+        detail_text(&detail, "detection_message"),
+        Some("Blocking violations detected: pii")
+    );
+    assert!(detail.contains_key("lasso_response"));
+}
+
+#[tokio::test]
+async fn detect_lasso_moderation_allows_and_blocks() {
+    let allow = fixtures::serve_lasso(200, LASSO_ALLOW).await;
+    let (live, _) = live("lasso-mod-allow", &lasso_params(&allow.base)).await;
+    let mut data = call_data("call-1");
+    live.moderation(Some(&key("{}")), &mut data, "completion")
+        .await
+        .unwrap();
+    assert_eq!(allow.requests(), 1);
+    let body = object(&allow.recorded()[0].body);
+    assert_eq!(body.get("messageType"), Some(&value(r#""PROMPT""#)));
+
+    let block = fixtures::serve_lasso(200, LASSO_BLOCK).await;
+    let (live, _) = live("lasso-mod-block", &lasso_params(&block.base)).await;
+    let mut data = call_data("call-1");
+    let (status, _detail) = http_failure(
+        live.moderation(Some(&key("{}")), &mut data, "completion")
+            .await,
+    );
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn detect_lasso_post_call_reuses_conversation_and_sends_completion() {
+    let fixture = fixtures::serve_lasso(200, LASSO_ALLOW).await;
+    let (live, _) = live("lasso-post", &lasso_params(&fixture.base)).await;
+    let mut data = call_data("call-1");
+    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+        .await
+        .unwrap();
+    assert!(returned.contains_key("messages"));
+    let mut response = value(CHAT_RESULT);
+    let returned = live
+        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        .await
+        .unwrap();
+    assert_eq!(returned, Some(response.clone()));
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 2);
+    let pre = object(&requests[0].body);
+    let post = object(&requests[1].body);
+    assert_eq!(pre.get("sessionId"), post.get("sessionId"));
+    assert_eq!(
+        requests[0].header("lasso-conversation-id"),
+        requests[1].header("lasso-conversation-id")
+    );
+    assert_eq!(post.get("messageType"), Some(&value(r#""COMPLETION""#)));
+    assert!(requests[1].body.contains("there"));
+
+    let mut other = call_data("call-2");
+    let returned = run_pre(&live, &key("{}"), &mut other, "completion")
+        .await
+        .unwrap();
+    assert!(returned.contains_key("messages"));
+    let third = object(&fixture.recorded()[2].body);
+    assert_ne!(pre.get("sessionId"), third.get("sessionId"));
+}
+
+#[tokio::test]
+async fn detect_lasso_post_call_blocks_violation() {
+    let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
+    let (live, _) = live("lasso-post-block", &lasso_params(&fixture.base)).await;
+    let mut data = call_data("call-1");
+    let mut response = value(CHAT_RESULT);
+    let (status, detail) = http_failure(
+        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+            .await,
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail_text(&detail, "error"),
+        Some("Violated Lasso guardrail policy")
+    );
+}
+
+#[tokio::test]
+async fn detect_lasso_post_call_leaves_unexpected_response_alone() {
+    let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
+    let (live, _) = live("lasso-unexpected", &lasso_params(&fixture.base)).await;
+    let mut data = call_data("call-1");
+    let mut response = value(r#"{"id":"r1","object":"text_completion"}"#);
+    let before = response.clone();
+    let returned = live
+        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        .await
+        .unwrap();
+    assert_eq!(returned, Some(before));
+    assert_eq!(fixture.requests(), 0);
+}
+
+#[tokio::test]
+async fn detect_lasso_gate_off_skips_pre_and_post_requests() {
+    let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
+    let params = format!(
+        r#"{{"guardrail":"lasso","mode":["pre_call","during_call","post_call"],"default_on":false,"api_key":"lasso-key","api_base":"{}"}}"#,
+        fixture.base
+    );
+    let (live, _) = live("lasso-gated", &params).await;
+    let mut data = call_data("call-1");
+    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+        .await
+        .unwrap();
+    assert_eq!(returned, data);
+    let mut response = value(CHAT_RESULT);
+    let post = live
+        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        .await
+        .unwrap();
+    assert_eq!(post, Some(response.clone()));
+    assert_eq!(fixture.requests(), 0);
+}
+
+#[tokio::test]
+async fn detect_lasso_reads_environment_fallbacks() {
+    let fixture = fixtures::serve_lasso(200, LASSO_ALLOW).await;
+    let settings = env_ports(&[
+        ("LASSO_API_KEY", "env-key"),
+        ("LASSO_API_BASE", &fixture.base),
+        ("LASSO_USER_ID", "env-user"),
+        ("LASSO_CONVERSATION_ID", "env-conv"),
+    ]);
+    let (live, _) = live_with(
+        settings,
+        "lasso-env",
+        r#"{"guardrail":"lasso","mode":["pre_call"],"default_on":true}"#,
+    )
+    .await;
+    let mut data = call_data("call-1");
+    run_pre(&live, &key("{}"), &mut data, "completion")
+        .await
+        .unwrap();
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("lasso-api-key"), Some("env-key"));
+    assert_eq!(requests[0].header("lasso-user-id"), Some("env-user"));
+    assert_eq!(
+        requests[0].header("lasso-conversation-id"),
+        Some("env-conv")
+    );
+    let body = object(&requests[0].body);
+    assert_eq!(body.get("sessionId"), Some(&value(r#""env-conv""#)));
+    assert_eq!(body.get("userId"), Some(&value(r#""env-user""#)));
+}
+
+#[tokio::test]
+async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
+    let fixture = fixtures::serve_lasso(500, "{}").await;
+    let (live, _) = live("lasso-status", &lasso_params(&fixture.base)).await;
+    let mut data = call_data("call-1");
+    let (status, detail) =
+        http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
+    assert_eq!(status, 500);
+    assert_eq!(detail, "API error: 500");
+
+    let ok = fixtures::serve_lasso(200, LASSO_ALLOW).await;
+    let (live, _) = live("lasso-bad-id", &lasso_params(&ok.base)).await;
+    let mut data = object(
+        r#"{"model":"gpt","messages":[{"role":"user","content":"hello"}],"litellm_call_id":7}"#,
+    );
+    let (status, detail) =
+        http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
+    assert_eq!(status, 500);
+    assert!(detail.contains("litellm_call_id"));
+    assert_eq!(ok.requests(), 0);
+}
