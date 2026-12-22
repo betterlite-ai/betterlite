@@ -342,10 +342,11 @@ async fn studio_create_missing_key_fails_before_request() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the missing key fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the missing key fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(

@@ -104,8 +104,7 @@ fn async_stream_iterator(
 }
 
 impl AsyncStreamingConfig for GoogleInteractionsConfig {
-    type AsyncStream =
-        InteractionsStreamIterator<StreamResponse, GoogleInteractionsConfig, CallStreamLogging>;
+    type AsyncStream = InteractionsStreamIterator<StreamResponse, Self, CallStreamLogging>;
 
     fn create_async_stream_iterator(
         &self,
@@ -122,11 +121,8 @@ impl AsyncStreamingConfig for GoogleInteractionsConfig {
 }
 
 impl SyncStreamingConfig for GoogleInteractionsConfig {
-    type SyncStream = SyncInteractionsStreamIterator<
-        InteractionBufferedResponse,
-        GoogleInteractionsConfig,
-        CallStreamLogging,
-    >;
+    type SyncStream =
+        SyncInteractionsStreamIterator<InteractionBufferedResponse, Self, CallStreamLogging>;
 
     fn create_sync_stream_iterator(
         &self,

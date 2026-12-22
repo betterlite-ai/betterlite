@@ -760,10 +760,9 @@ fn vertex_api_base_hooks_build_claude_urls(
 #[test]
 fn vertex_api_base_hooks_refuse_a_bad_location() {
     let hooks = VertexApiBaseHooks;
-    let error = hooks
-        .vertex_claude_url("evil.com#", PROJECT, "claude-sonnet", false)
-        .err()
-        .expect("the bad location fails");
+    let Err(error) = hooks.vertex_claude_url("evil.com#", PROJECT, "claude-sonnet", false) else {
+        panic!("the bad location fails");
+    };
     assert_eq!(
         error,
         ApiBaseError::InvalidVertexLocation {

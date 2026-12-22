@@ -167,10 +167,11 @@ async fn studio_stream_setup_reports_wrong_litellm_param() {
     request.stream = true;
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the stream setup fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the stream setup fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -197,9 +198,10 @@ fn studio_stream_sync_setup_reports_wrong_litellm_param() {
     request.stream = true;
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .err()
-        .expect("the stream setup fails");
+    let Err(failure) = create_interaction(&config, &mut clients, &mut logging, None, &request)
+    else {
+        panic!("the stream setup fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -235,14 +237,14 @@ fn studio_stream_transforms_chunks_and_reports_bad_shapes() {
         "outputs".to_owned(),
         JsonValue::Text("not-a-list".to_owned()),
     )]));
-    let error = <GoogleInteractionsConfig as ChunkTransform>::transform_streaming_response(
+    let Err(error) = <GoogleInteractionsConfig as ChunkTransform>::transform_streaming_response(
         &config,
         None,
         &bad,
         &mut logging,
-    )
-    .err()
-    .expect("the wrong shape fails");
+    ) else {
+        panic!("the wrong shape fails");
+    };
     assert!(matches!(
         error,
         GoogleInteractionError::Studio(StudioInteractionError::Record(_))

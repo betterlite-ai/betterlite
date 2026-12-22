@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
-use betterlite_http::interactions::base::access::InteractionAccess;
+use betterlite_http::interactions::base::access::InteractionAccess as _;
 use betterlite_http::interactions::base::{Logging, Params};
 use betterlite_http::interactions::create::asynchronous::async_create_interaction;
 use betterlite_http::interactions::create::synchronous::create_interaction;
@@ -303,10 +303,11 @@ async fn vertex_create_empty_minted_project_fails_before_request() {
     let request = vertex_request(Some(&input), &optional, &params);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the missing project fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the missing project fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -327,10 +328,11 @@ async fn vertex_create_mint_error_fails_before_request() {
     let request = vertex_request(Some(&input), &optional, &params);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the mint error fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the mint error fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -482,10 +484,9 @@ async fn vertex_access_blocking_inside_runtime_is_refused() {
     let harness = StreamHarness::new(IndexMap::new());
     let config = vertex_config(Arc::clone(&mint), &harness.handles);
     let params = Params::new();
-    let error = config
-        .access_blocking(&params)
-        .err()
-        .expect("the runtime is refused");
+    let Err(error) = config.access_blocking(&params) else {
+        panic!("the runtime is refused");
+    };
     assert_provider_failure(&error, 0);
     assert!(matches!(error, GoogleInteractionError::BlockingInRuntime));
     assert!(mint.calls().is_empty(), "the mint never ran");

@@ -211,10 +211,11 @@ async fn failure_studio_missing_target_fails_before_request() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the missing target fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the missing target fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -243,10 +244,11 @@ async fn failure_studio_image_config_not_object_fails_before_request() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the image config fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the image config fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -265,10 +267,11 @@ async fn failure_studio_get_without_key_fails_before_request() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_get_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the missing key fails");
+    let Err(failure) =
+        async_get_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the missing key fails");
+    };
     let error = get_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -289,10 +292,11 @@ async fn failure_studio_invalid_interaction_id_fails_before_request() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_get_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the dot id fails");
+    let Err(failure) =
+        async_get_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the dot id fails");
+    };
     let error = get_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -316,10 +320,11 @@ async fn failure_studio_wrong_typed_param_reports_bad_request() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the wrong type fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the wrong type fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 400);
     assert!(matches!(
@@ -342,10 +347,11 @@ async fn failure_studio_create_non_json_reply_is_gemini_error() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the non-JSON reply fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the non-JSON reply fails");
+    };
     let error = create_provider(failure);
     assert_provider_status(&error, 200, "not json");
     assert!(matches!(
@@ -366,10 +372,11 @@ async fn failure_studio_get_wrong_shape_reply_is_record_error() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_get_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the wrong shape fails");
+    let Err(failure) =
+        async_get_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the wrong shape fails");
+    };
     let error = get_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -393,10 +400,11 @@ async fn failure_vertex_invalid_location_fails_before_request() {
     request.provider = ProviderId::VertexAi;
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the invalid location fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the invalid location fails");
+    };
     let error = create_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -419,10 +427,11 @@ async fn failure_vertex_invalid_interaction_id_fails_before_request() {
     request.provider = ProviderId::VertexAi;
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_get_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the dot id fails");
+    let Err(failure) =
+        async_get_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the dot id fails");
+    };
     let error = get_provider(failure);
     assert_provider_failure(&error, 0);
     assert!(matches!(
@@ -447,10 +456,11 @@ async fn failure_vertex_wrong_typed_param_reports_bad_request() {
     let request = get_request("int-1", &params);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_get_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the wrong type fails");
+    let Err(failure) =
+        async_get_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the wrong type fails");
+    };
     let error = get_provider(failure);
     assert_provider_failure(&error, 400);
     assert!(matches!(
@@ -480,10 +490,11 @@ async fn failure_transport_429_reports_status_and_headers() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_create_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the 429 fails");
+    let Err(failure) =
+        async_create_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the 429 fails");
+    };
     let error = create_provider(failure);
     assert_provider_status(&error, 429, "quota exceeded");
     let GoogleInteractionError::Status {

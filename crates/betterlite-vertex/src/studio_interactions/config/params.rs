@@ -10,6 +10,7 @@ use crate::token_cache::access_token_source::configured_credentials;
 
 use super::error::GoogleInteractionError;
 
+#[derive(Debug)]
 pub(super) struct InteractionParams {
     project: Option<String>,
     ai_project: Option<String>,

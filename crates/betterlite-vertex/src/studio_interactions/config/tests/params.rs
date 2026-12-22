@@ -16,17 +16,13 @@ use crate::studio_interactions::request::InteractionOptions;
 fn refused_parse(field: &'static str, value: JsonValue) -> GoogleInteractionError {
     let mut params = Params::new();
     params.insert(field.to_owned(), value);
-    InteractionParams::parse(&params)
-        .err()
-        .expect("the wrong type fails")
+    InteractionParams::parse(&params).expect_err("the wrong type fails")
 }
 
 fn refused_options(field: &'static str, value: JsonValue) -> GoogleInteractionError {
     let mut params = Params::new();
     params.insert(field.to_owned(), value);
-    interaction_options(&params)
-        .err()
-        .expect("the wrong option fails")
+    interaction_options(&params).expect_err("the wrong option fails")
 }
 
 #[test]
@@ -122,9 +118,7 @@ fn params_parse_refuses_invalid_credentials_object(#[case] field: &'static str) 
         JsonValue::Text("unknown".to_owned()),
     )]));
     params.insert(field.to_owned(), document);
-    let error = InteractionParams::parse(&params)
-        .err()
-        .expect("the invalid credential object fails");
+    let error = InteractionParams::parse(&params).expect_err("the invalid credential object fails");
     assert_provider_failure(&error, 0);
     assert!(matches!(
         &error,

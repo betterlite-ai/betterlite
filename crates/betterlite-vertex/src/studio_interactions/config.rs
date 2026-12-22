@@ -181,14 +181,14 @@ fn vertex_environment(request: &EnvironmentRequest<'_>) -> RequestHeaders {
 }
 
 fn access_token(access: Option<&ProviderAccess>) -> AccessToken {
-    match access {
-        Some(given) => AccessToken {
-            token: given.token.clone(),
-            project: given.project.clone(),
-        },
-        None => AccessToken {
+    access.map_or_else(
+        || AccessToken {
             token: SecretString::from(""),
             project: String::new(),
         },
-    }
+        |given| AccessToken {
+            token: given.token.clone(),
+            project: given.project.clone(),
+        },
+    )
 }

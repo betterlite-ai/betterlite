@@ -61,10 +61,11 @@ async fn studio_reads_get_keeps_gemini_error_on_non_json_reply() {
     let config = studio_config(&harness.handles);
     let mut clients = clients();
     let mut logging = Logging::default();
-    let failure = async_get_interaction(&config, &mut clients, &mut logging, None, &request)
-        .await
-        .err()
-        .expect("the 404 fails");
+    let Err(failure) =
+        async_get_interaction(&config, &mut clients, &mut logging, None, &request).await
+    else {
+        panic!("the 404 fails");
+    };
     let error = get_provider(failure);
     assert_provider_status(&error, 404, "missing interaction");
     let GoogleInteractionError::Studio(StudioInteractionError::Gemini {
@@ -128,11 +129,9 @@ async fn studio_reads_delete_404_is_status_with_body() {
         logging: Logging::default(),
         supplied: None,
     };
-    let failure = handler
-        .async_delete_interaction(&request)
-        .await
-        .err()
-        .expect("the 404 fails");
+    let Err(failure) = handler.async_delete_interaction(&request).await else {
+        panic!("the 404 fails");
+    };
     let error = lifecycle_provider(failure);
     assert_provider_status(&error, 404, "missing interaction");
     let GoogleInteractionError::Status {
@@ -155,15 +154,16 @@ fn studio_reads_delete_response_turns_a_404_into_gemini_error() {
     let config = studio_config(&harness.handles);
     let answer = upstream(404, &[("x-goog-request", "r")], "missing interaction");
     let mut logging = Logging::default();
-    let error =
+    let Err(error) =
         <GoogleInteractionsConfig as InteractionLifecycleConfig>::transform_delete_response(
             &config,
             &answer,
             &mut logging,
             "int-1",
         )
-        .err()
-        .expect("the 404 fails");
+    else {
+        panic!("the 404 fails");
+    };
     assert_provider_status(&error, 404, "missing interaction");
     assert!(matches!(
         error,
