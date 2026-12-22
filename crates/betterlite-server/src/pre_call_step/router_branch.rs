@@ -1,10 +1,10 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias;
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use crate::auth::auth_context_sources::alias::resolve_model_group_alias;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::RouterView;

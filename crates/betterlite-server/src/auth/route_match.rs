@@ -11,10 +11,10 @@ use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
+pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
-use percent_encoding::percent_decode_str;
 use std::sync::Arc;
 
 mod agents;
@@ -26,8 +26,6 @@ mod models;
 mod operations;
 mod spend;
 mod tests;
-
-const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
@@ -131,14 +129,6 @@ struct RouteMatchAdmitted;
 fn mark_admitted(mut request: Request) -> Request {
     request.extensions_mut().insert(RouteMatchAdmitted);
     request
-}
-
-#[must_use]
-pub fn decoded_route_path(path: &str) -> Option<String> {
-    if path.len() > MAX_ROUTE_PATH_BYTES {
-        return None;
-    }
-    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
 }
 
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
