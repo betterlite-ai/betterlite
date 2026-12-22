@@ -1,10 +1,15 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::thread::Builder;
 use std::time::Duration;
 
 use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
 use tokio::time::timeout;
 
 use super::fakes::StartupStep;
-use super::handoff_support::{PLAIN, address, count, start_handoff};
+use super::handoff_support::{Extra, HandoffSetup, PLAIN, address, count, start_handoff};
 use crate::lifespan::LifespanError;
 use crate::lifespan::ports::ServeError;
 use crate::lifespan::ports::shutdown_step::ShutdownStep;
@@ -50,6 +55,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "step DrainSpendLogs",
     "step StopConfigSync",
     "step StopAuthInvalidation",
+    "step JoinConfigWorkers",
     "step DeregisterHeartbeat",
     "step FlushGatewayRequests",
     "step DisconnectDatabase",
@@ -60,6 +66,10 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "step BillingMetricsShutdown",
     "flush_langfuse",
 ];
+
+const PLUGINS_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  plugins:\n    - name: docs\n      url: \"http://plugin.test\"\n      plugin_key: os.environ/PLUGIN_KEY\n";
+const BROKEN_PLUGIN_CONFIG: &str =
+    "general_settings:\n  master_key: sk-test\n  plugins:\n    - name: broken\n";
 
 const NO_DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
@@ -80,6 +90,7 @@ const NO_DATABASE_SEQUENCE: &[&str] = &[
     "step DrainSpendProducer",
     "step StopConfigSync",
     "step StopAuthInvalidation",
+    "step JoinConfigWorkers",
     "step DrainPostCallRedisBatches",
     "step DisconnectResponseCache",
     "step CloseJwtHandler",
@@ -155,6 +166,94 @@ async fn a_failed_tracing_close_fails_shutdown() {
     let error = outcome.result.unwrap_err();
     assert!(matches!(&error, LifespanError::Step(_)));
     assert!(error.to_string().contains("tracing close failed"));
+}
+
+#[tokio::test]
+async fn plugins_load_from_the_config_file() {
+    let environment = [("PLUGIN_KEY", "resolved-plugin-key")];
+    let handoff = start_handoff(HandoffSetup {
+        config: PLUGINS_CONFIG,
+        environment: &environment,
+        ..PLAIN
+    })
+    .await;
+    let started = handoff.started();
+    let plugins = started.plugins.plugins.read().unwrap();
+    let docs = plugins.get("docs").expect("the docs plugin is registered");
+    assert_eq!(docs.name, "docs");
+    assert_eq!(docs.url, "http://plugin.test");
+    let plugin_key = docs.plugin_key.as_ref().expect("the plugin key is set");
+    assert_eq!(plugin_key.expose_secret(), "resolved-plugin-key");
+    drop(plugins);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn plugins_refuse_an_invalid_entry() {
+    let handoff = start_handoff(HandoffSetup {
+        config: BROKEN_PLUGIN_CONFIG,
+        extras: &[Extra::Tracked],
+        ..PLAIN
+    })
+    .await;
+    let error = handoff
+        .startup
+        .as_ref()
+        .err()
+        .expect("the invalid plugin refuses start");
+    assert!(
+        matches!(error, LifespanError::Step(step) if step.step == "register_plugins"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("plugin settings entry 0 is invalid"),
+        "{error}"
+    );
+    let entries = handoff.entries();
+    assert_eq!(count(&entries, "tracked_task_stopped"), 1);
+    assert_eq!(count(&entries, "audit_token_cancelled"), 1);
+    handoff.close().await;
+}
+
+#[tokio::test]
+async fn stop_joins_a_tracked_config_thread() {
+    let handoff = start_handoff(PLAIN).await;
+    let workers = Arc::clone(&handoff.started().stop.config_workers);
+    let finished = Arc::new(AtomicBool::new(false));
+    let thread_finished = Arc::clone(&finished);
+    let (release, released) = sync_channel(1);
+    let handle = Builder::new()
+        .name("tracked-config-thread".to_owned())
+        .spawn(move || {
+            let _released = released.recv();
+            thread_finished.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    workers.live.lock().unwrap().push(handle);
+    release.send(()).unwrap();
+    let entries = handoff.stop().await;
+    assert!(finished.load(Ordering::SeqCst));
+    assert!(workers.live.lock().unwrap().is_empty());
+    assert_eq!(count(&entries, "step JoinConfigWorkers"), 1);
+}
+
+#[tokio::test]
+async fn a_failed_config_worker_join_is_logged_and_shutdown_continues() {
+    let (logs, _guard) = capture_logs();
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::JoinConfigWorkers);
+    let outcome = harness.run().await;
+    let entries = &outcome.entries;
+    assert!(
+        position(entries, "step JoinConfigWorkers")
+            < position(entries, "step DrainPostCallRedisBatches")
+    );
+    assert!(logs.contents().contains(
+        "Error joining the config overlay worker threads: shutdown step failed: step failed"
+    ));
+    outcome.result.unwrap();
 }
 
 #[tokio::test]
@@ -334,6 +433,22 @@ async fn audit_drains_after_a_failed_start_step() {
             < position(&outcome.entries, "audit_token_cancelled")
     );
     assert!(!called(&outcome, "step WaitForDrain"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
+async fn a_failed_start_step_still_joins_config_workers() {
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert_eq!(count(&outcome.entries, "step JoinConfigWorkers"), 1);
+    assert!(
+        position(&outcome.entries, "step StopAudit")
+            < position(&outcome.entries, "step JoinConfigWorkers")
+    );
+    assert!(!called(&outcome, "step DrainPostCallRedisBatches"));
     let error = outcome.result.unwrap_err();
     assert!(matches!(&error, LifespanError::Step(_)));
     assert!(error.to_string().contains("shutdown step failed"));
