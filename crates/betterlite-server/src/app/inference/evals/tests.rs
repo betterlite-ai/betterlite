@@ -286,7 +286,7 @@ async fn production_guardrail_blocks(
 #[case::neighbor("/v1/evals-other")]
 #[case::missing_id("/v1/evals//runs")]
 #[case::unknown_action("/v1/evals/ev_1/retry")]
-#[case::unmounted_run("/v1/evals/ev_1/runs/run_1")]
+#[case::unversioned_run("/evals/ev_1/runs/run_1")]
 fn rejects_other_paths(#[case] path: &str) {
     admit(path, "POST").unwrap_err();
 }
@@ -497,4 +497,58 @@ async fn missing_deployment(#[case] replace: bool, #[case] status: StatusCode) {
         assert!(error.message.contains("/evals/{eval_id}"));
         assert!(error.message.contains("model=absent"));
     }
+}
+
+#[tokio::test]
+async fn run_lifecycle_requires_key() {
+    let mock = blocking_guardrail();
+    let app = guarded(&mock).await;
+    let request = Request::get("/v1/evals/e/runs/r")
+        .body(Body::empty())
+        .unwrap();
+    let denial = read_error(
+        app.oneshot(request).await.unwrap(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(denial.kind, "auth_error");
+    assert_eq!(denial.param.as_deref(), Some("None"));
+    assert!(matches!(capture(mock).await, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn run_lifecycle_guardrail() {
+    let mock = blocking_guardrail();
+    let app = guarded(&mock).await;
+    let request = Request::delete("/v1/evals/e/runs/r")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let denial = read_error(app.oneshot(request).await.unwrap(), StatusCode::BAD_REQUEST).await;
+    assert_eq!(denial.message, "eval policy denied");
+    assert_eq!(denial.kind, "invalid_request_error");
+    let captured = capture(mock).await.unwrap();
+    let scan: GenericGuardrailAPIRequest = serde_json::from_str(&captured.body).unwrap();
+    assert_eq!(scan.texts.unwrap(), ["adelete_run"]);
+}
+
+#[rstest]
+#[case::suffix("/v1/evals/e/runs/r/cancel")]
+#[case::unversioned("/evals/e/runs/r")]
+#[case::trailing_slash("/v1/evals/e/runs/r/")]
+#[tokio::test]
+async fn run_lifecycle_no_alias(#[case] path: &str) {
+    let mock = blocking_guardrail();
+    let app = guarded(&mock).await;
+    let request = Request::post(path)
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        to_bytes(response.into_body(), 256).await.unwrap(),
+        r#"{"detail":"Not Found"}"#
+    );
+    assert!(matches!(capture(mock).await, Err(FixtureError::NoRequest)));
 }

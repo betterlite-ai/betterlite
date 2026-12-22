@@ -423,3 +423,10 @@ path = "fuzz_targets/scim_list_query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "eval_run_body"
+path = "fuzz_targets/eval_run_body.rs"
+test = false
+doc = false
+bench = false
