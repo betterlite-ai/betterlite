@@ -60,6 +60,7 @@ impl FallbacksAdapter {
             context_window_fallbacks: chains.context_window.clone().unwrap_or_default(),
             content_policy_fallbacks: chains.content_policy.clone().unwrap_or_default(),
             max_fallbacks: self.config.max_fallbacks,
+            expose_router_debug_in_errors: false,
         }
     }
 
