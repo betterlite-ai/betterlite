@@ -27,10 +27,11 @@ use self::error::RouteError;
 use self::ports::RoutePorts;
 use self::state::RouteState;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::lens_access::scope::caller_key;
 use crate::model_query::read_query;
 use crate::state::ServerState;
-use crate::tracing_routes::router::{ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::ValidationIssue;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
