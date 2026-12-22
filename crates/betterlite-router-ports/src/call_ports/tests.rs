@@ -124,6 +124,7 @@ fn policy_settings(source: &str) -> fallback_plans::Settings {
         context_window_fallbacks: Vec::new(),
         content_policy_fallbacks: chain(source),
         max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
     }
 }
 
@@ -136,6 +137,7 @@ fn fallback_settings(
         context_window_fallbacks: Vec::new(),
         content_policy_fallbacks: content_policy.to_vec(),
         max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
     }
 }
 
