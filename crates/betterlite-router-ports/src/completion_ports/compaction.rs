@@ -69,7 +69,6 @@ impl ModelInfoLookup for RouterFlags<'_> {
     }
 }
 
-// the Router compaction reads: the pre-call counter over the caller's tool-call view, the model list and the flags
 pub(super) struct RouterPort<'router> {
     pub(super) router: &'router ProxyRouter,
     pub(super) flags: RouterFlags<'router>,
@@ -77,12 +76,12 @@ pub(super) struct RouterPort<'router> {
     pub(super) tool_calls: Arc<DualLocalCache>,
 }
 
-// get_router_model_info's max_input_tokens and max_output_tokens for one deployment
 #[must_use]
 pub(super) fn deployment_limits(
     router: &ProxyRouter,
     model_info: &JsonObject,
     litellm_params: &JsonObject,
+    received_model_name: &str,
 ) -> ModelLimits {
     let installed = InstalledRouter::new(router);
     let catalog = CatalogSnapshot {
@@ -92,12 +91,11 @@ pub(super) fn deployment_limits(
         model_info,
         litellm_params: Some(litellm_params),
     };
-    let model = text(litellm_params, "model").unwrap_or_default();
     let mut keys = ModelCostKeys::default();
     let read = get_router_model_info(
         &installed.metadata(&catalog),
         Some(supplied),
-        model,
+        received_model_name,
         None,
         &mut keys,
     );
@@ -123,12 +121,17 @@ impl<'router> CompactionPort for RouterPort<'router> {
         &self.flags
     }
 
-    fn deployments(&self, model_name: &str) -> Vec<CompactorDeployment> {
+    fn deployments(&self, model_name: &str, received_model_name: &str) -> Vec<CompactorDeployment> {
         let snapshot = self.router.catalog_snapshot();
         let rows = group_deployments(&snapshot, model_name);
         rows.into_iter()
             .map(|spec| CompactorDeployment {
-                limits: deployment_limits(self.router, &spec.model_info, &spec.litellm_params),
+                limits: deployment_limits(
+                    self.router,
+                    &spec.model_info,
+                    &spec.litellm_params,
+                    received_model_name,
+                ),
                 litellm_params: spec.litellm_params,
             })
             .collect()
@@ -217,7 +220,13 @@ impl Compaction for CompactionAdapter {
             tokens: self.tokens.as_ref(),
             tool_calls: self.tool_calls.view(None),
         };
-        let limits = deployment_limits(&router, &deployment.model_info, &deployment.litellm_params);
+        let model = text(&request, "model").unwrap_or_default().to_owned();
+        let limits = deployment_limits(
+            &router,
+            &deployment.model_info,
+            &deployment.litellm_params,
+            &model,
+        );
         // without a compaction state nothing is armed, so the admission check and the summary privacy never run
         let call = CompactionCall {
             port: &port,
@@ -231,7 +240,6 @@ impl Compaction for CompactionAdapter {
         let service = RouterCompaction {
             turn_off_message_logging: false,
         };
-        let model = text(&request, "model").unwrap_or_default().to_owned();
         service
             .compact_to_fit(&call, request, Some(Surface::Chat))
             .await

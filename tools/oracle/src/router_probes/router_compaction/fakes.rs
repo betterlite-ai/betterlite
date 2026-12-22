@@ -24,7 +24,6 @@ use serde_json::Number;
 use crate::router_probes::error::OperationError;
 use crate::router_probes::router_compaction::wire::Request;
 
-// the Router fake: one compactor group, the cost map's native flags and a character counter
 pub(super) struct ProbePort {
     compactor: CompactorDeployment,
     native: Vec<String>,
@@ -51,7 +50,11 @@ impl CompactionPort for ProbePort {
         self
     }
 
-    fn deployments(&self, model_name: &str) -> Vec<CompactorDeployment> {
+    fn deployments(
+        &self,
+        model_name: &str,
+        _received_model_name: &str,
+    ) -> Vec<CompactorDeployment> {
         if model_name == "compactor" {
             vec![self.compactor.clone()]
         } else {
@@ -79,7 +82,6 @@ impl CompactionPort for ProbePort {
     }
 }
 
-// router.acompletion: one chat compaction block, or no answer at all when the case has no summary
 pub(super) struct ProbeDispatch {
     summary: Option<String>,
     pub(super) seen: Mutex<Option<Mapping>>,
@@ -104,6 +106,10 @@ impl SummaryDispatch for ProbeDispatch {
             r#"{{"choices":[{{"message":{{"role":"assistant","content":null,"provider_specific_fields":{{"compaction_blocks":[{{"type":"compaction","signature":"sig","content":{content}}}]}}}}}}]}}"#
         ))
     }
+
+    fn exceeds_window(&self, _error: &serde_json::Error) -> bool {
+        false
+    }
 }
 
 fn number(value: &Number, field: &str) -> Result<f64, OperationError> {
@@ -114,7 +120,6 @@ fn number(value: &Number, field: &str) -> Result<f64, OperationError> {
         })
 }
 
-// arm_compaction's state for the complexity router "auto-router" with its one compactor candidate
 fn armed(
     request: &Request,
 ) -> Result<SharedCompactionState<Summary<serde_json::Error>>, OperationError> {

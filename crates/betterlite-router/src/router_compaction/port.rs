@@ -19,7 +19,6 @@ pub struct CompactorDeployment {
     pub limits: ModelLimits,
 }
 
-// what compaction reads from the Router: the pre-call counter, the model list and the native compaction flags
 #[async_trait]
 pub trait CompactionPort: Send + Sync {
     type Error: Error + Send + Sync + 'static;
@@ -27,12 +26,11 @@ pub trait CompactionPort: Send + Sync {
 
     fn lookup(&self) -> &Self::Lookup;
 
-    fn deployments(&self, model_name: &str) -> Vec<CompactorDeployment>;
+    fn deployments(&self, model_name: &str, received_model_name: &str) -> Vec<CompactorDeployment>;
 
     async fn count(&self, payload: &JsonMap) -> Result<i64, Self::Error>;
 }
 
-// compaction.dispatch, the summary call a request makes when no executor is installed
 #[async_trait]
 pub trait SummaryDispatch: Send + Sync {
     type Error: Error + Send + Sync + 'static;
@@ -43,6 +41,9 @@ pub trait SummaryDispatch: Send + Sync {
         payload: &Mapping,
         privacy: PrivacyContext,
     ) -> Result<Mapping, Self::Error>;
+
+    // a ContextWindowExceededError of the summary call, which compact_to_fit absorbs like its own
+    fn exceeds_window(&self, error: &Self::Error) -> bool;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -51,7 +52,6 @@ pub struct Target {
     pub pre_call_checks: bool,
 }
 
-// a call that carries LiteLLM's _context_compaction_state; executor None is the direct router dispatch
 pub struct Summarizing<'call, PortError> {
     pub state: &'call SharedCompactionState<Summary<PortError>>,
     pub dispatch: &'call dyn SummaryDispatch<Error = PortError>,
@@ -67,7 +67,6 @@ pub struct CompactionCall<'call, Port: CompactionPort> {
 }
 
 impl<Port: CompactionPort> CompactionCall<'_, Port> {
-    // _count: Router._count_pre_call_check_tokens
     pub async fn count(
         &self,
         payload: &JsonMap,

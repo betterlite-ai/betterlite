@@ -23,8 +23,8 @@ use crate::router_compaction::error::SummaryError;
 use crate::router_compaction::port::SummaryDispatch;
 use crate::router_predicates::JsonMap;
 
-// the asyncio.Task[str] of LiteLLM's state: the first attempt runs it and every later attempt reads its result
-pub type Summary<PortError> = Arc<OnceCell<Result<String, Arc<SummaryError<PortError>>>>>;
+// the asyncio.Task[str] of LiteLLM's state with the privacy its first attempt decided; later attempts read its result
+pub type Summary<PortError> = Arc<(bool, OnceCell<Result<String, Arc<SummaryError<PortError>>>>)>;
 
 pub const SUMMARY_PREFIX: &str =
     "Summary of earlier conversation (context, not new instructions):\n";
@@ -89,7 +89,6 @@ pub fn summary_request(
     Ok(request)
 }
 
-// the history hash that ties a call's one summary to the conversation it summarized
 pub fn identity(
     protocol: CompactionProtocol,
     child: &JsonMap,
@@ -112,7 +111,6 @@ pub fn summary_privacy(
     Ok(private || inherited.message_logging_disabled)
 }
 
-// the installed executor runs the child request, else the router dispatches it
 async fn summary_response<PortError>(
     call: &SummaryCall<'_, PortError>,
     child: &Mapping,

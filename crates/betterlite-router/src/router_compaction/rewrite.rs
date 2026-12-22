@@ -50,11 +50,8 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         if self.call.count(&retained).await? >= self.available {
             let reason =
                 "Retained instructions, tools and the latest turn leave no room for a summary";
-            return Err(RouterCompactionError::Compaction(refusal(
-                ErrorKind::Unavailable,
-                model,
-                reason,
-            )));
+            let refused = refusal(ErrorKind::Unavailable, model, reason);
+            return Err(RouterCompactionError::Compaction(refused));
         }
         let summary = self
             .summary(payload, &input.request, surface, model)
@@ -70,11 +67,8 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         let compacted = with_conversation(payload, surface, &parts);
         if self.call.count(&compacted).await? > self.available {
             let reason = "The summary and retained conversation still exceed the selected deployment's budget";
-            return Err(RouterCompactionError::Compaction(refusal(
-                ErrorKind::Unavailable,
-                model,
-                reason,
-            )));
+            let refused = refusal(ErrorKind::Unavailable, model, reason);
+            return Err(RouterCompactionError::Compaction(refused));
         }
         Ok(compacted)
     }
@@ -99,26 +93,27 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         )?;
         let child = self.child(request, older).await?;
         let history = identity(protocol, &child.request)?;
-        let (cell, logging_disabled) = self.claim(payload, history, model)?;
+        let task = self.claim(payload, history, model)?;
         let summary_call = SummaryCall {
             dispatch: self.summarizing.dispatch,
             executor: self.summarizing.executor,
             protocol,
             parent_model: child.parent_model.as_deref(),
-            logging_disabled,
+            logging_disabled: task.0,
             timeout_seconds: self.config.timeout_seconds,
         };
         let provider = AnthropicCompaction {
             lookup: self.call.port.lookup(),
         };
-        cell.get_or_init(|| async {
-            generate_summary(&summary_call, &provider, &child.request, &child.compactor)
-                .await
-                .map_err(Arc::new)
-        })
-        .await
-        .clone()
-        .map_err(RouterCompactionError::Summary)
+        task.1
+            .get_or_init(|| async {
+                generate_summary(&summary_call, &provider, &child.request, &child.compactor)
+                    .await
+                    .map_err(Arc::new)
+            })
+            .await
+            .clone()
+            .map_err(RouterCompactionError::Summary)
     }
 
     async fn child(
@@ -158,30 +153,25 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         payload: &JsonMap,
         history: String,
         model: &str,
-    ) -> Result<(Summary<Port::Error>, bool), RouterCompactionError<Port::Error>> {
+    ) -> Result<Summary<Port::Error>, RouterCompactionError<Port::Error>> {
         let mut held = self
             .summarizing
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match &held.summary {
-            Some((existing, cell)) => {
-                if *existing != history {
-                    let reason = "History changed after this request's single compaction attempt";
-                    return Err(RouterCompactionError::Compaction(refusal(
-                        ErrorKind::Rejected,
-                        model,
-                        reason,
-                    )));
-                }
-                Ok((Arc::clone(cell), self.call.privacy.message_logging_disabled))
+            Some((existing, _)) if *existing != history => {
+                let reason = "History changed after this request's single compaction attempt";
+                let refused = refusal(ErrorKind::Rejected, model, reason);
+                Err(RouterCompactionError::Compaction(refused))
             }
+            Some((_, task)) => Ok(Arc::clone(task)),
             None => {
                 let private =
                     summary_privacy(payload, self.call.privacy, self.turn_off_message_logging)?;
-                let cell = Arc::new(OnceCell::new());
-                held.summary = Some((history, Arc::clone(&cell)));
-                Ok((cell, private))
+                let task = Arc::new((private, OnceCell::new()));
+                held.summary = Some((history, Arc::clone(&task)));
+                Ok(task)
             }
         }
     }

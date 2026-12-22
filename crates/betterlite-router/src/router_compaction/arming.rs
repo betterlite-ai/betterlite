@@ -51,15 +51,18 @@ impl CompactionCounter for Counted {
     }
 }
 
-// get_model_list for each name with the native compaction flags of its deployments
-async fn candidates<Port: CompactionPort>(port: &Port, names: &[String]) -> Vec<Candidate> {
+async fn candidates<Port: CompactionPort>(
+    port: &Port,
+    names: &[String],
+    received: &str,
+) -> Vec<Candidate> {
     let provider = AnthropicCompaction {
         lookup: port.lookup(),
     };
     let mut found = Vec::new();
     for name in names {
         let mut deployments = Vec::new();
-        for deployment in port.deployments(name) {
+        for deployment in port.deployments(name, received) {
             let model = field_text(&deployment.litellm_params, "model").unwrap_or_default();
             let params = CompactionParams {
                 model,
@@ -92,7 +95,6 @@ async fn candidates<Port: CompactionPort>(port: &Port, names: &[String]) -> Vec<
     found
 }
 
-// _compactor_model over the configured compactor, else the candidates
 pub async fn select_compactor<Port: CompactionPort>(
     port: &Port,
     config: &ContextCompactionConfig,
@@ -105,7 +107,8 @@ pub async fn select_compactor<Port: CompactionPort>(
         .await
         .map_err(RouterCompactionError::Count)?;
     let chosen = config.model.as_ref().map_or(names, slice::from_ref);
-    let groups = candidates(port, chosen).await;
+    let received = field_text(request, "model").unwrap_or_default();
+    let groups = candidates(port, chosen, received).await;
     let selector = CompactorConfig {
         model: config.model.as_deref(),
         max_tokens: older.max_tokens,

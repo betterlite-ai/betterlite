@@ -27,8 +27,9 @@ use crate::completion_ports::compaction::{
     CompactionAdapter, RouterFlags, RouterPort, router_error,
 };
 use crate::completion_ports::tests::support::{
-    Absent, OneCache, chat_request, text, two_deployments,
+    Absent, OneCache, chat_request, entry, parts, text, two_deployments,
 };
+use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
 const CLAUDE: &str = "anthropic/claude-opus-4-6";
@@ -227,7 +228,7 @@ fn port_lists_a_group_with_its_windows() {
         tool_calls: cache(),
     };
     let listed: Vec<(Option<Json>, ModelLimits)> = port
-        .deployments("chat")
+        .deployments("chat", "chat")
         .into_iter()
         .map(|row| (row.litellm_params.get("model").cloned(), row.limits))
         .collect();
@@ -242,7 +243,33 @@ fn port_lists_a_group_with_its_windows() {
             (Some(text("openai/gpt-4o-mini")), limits),
         ]
     );
-    assert!(port.deployments("missing").is_empty());
+    assert!(port.deployments("missing", CLAUDE).is_empty());
+}
+
+// _budget passes the request model, so a wildcard deployment reads the windows of the model it matched
+#[test]
+fn wildcard_limits_follow_the_request_model() {
+    let entries = vec![
+        entry("anthropic/*", "dep-w", "anthropic/*"),
+        entry("claude", "dep-c", CLAUDE),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let port = RouterPort {
+        router: &router,
+        flags: RouterFlags { router: &router },
+        tokens: &Counted(None),
+        tool_calls: cache(),
+    };
+    let limits = |group: &str, received: &str| {
+        port.deployments(group, received)
+            .first()
+            .map(|row| row.limits)
+            .unwrap()
+    };
+    let concrete = limits("claude", CLAUDE);
+    assert!(concrete.max_input_tokens.is_some());
+    assert_eq!(limits("anthropic/*", CLAUDE), concrete);
+    assert_eq!(limits("anthropic/*", "anthropic/*").max_input_tokens, None);
 }
 
 #[rstest]

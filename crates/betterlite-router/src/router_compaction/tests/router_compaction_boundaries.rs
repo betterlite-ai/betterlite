@@ -11,7 +11,7 @@ use super::support::{
     Reply, chat_payload, chat_reply, compaction_failure, compactor, config, executor, failure,
     fixture, json_map, messages_reply,
 };
-use crate::compaction_executor::native_compaction_call;
+use crate::compaction_executor::{CompactionExecutor, native_compaction_call};
 use crate::compaction_history::contracts::Surface;
 use crate::compaction_history::error::ErrorKind;
 use crate::router_compaction::arming::reject_recursive_compactor;
@@ -328,6 +328,8 @@ async fn the_first_compactor_that_fits_is_selected(#[case] window: i64, #[case] 
     fixture.run(chat_payload(100, 15), None).await.unwrap();
     let sent = fixture.dispatched();
     assert_eq!(sent[0].get("model"), Some(&Json::Text(selected.to_owned())));
+    let received = fixture.port.received.lock().unwrap().clone();
+    assert_eq!(received, vec!["parent-model".to_owned(); 2]);
 }
 
 #[rstest]
@@ -377,6 +379,72 @@ async fn a_dropped_call_cancels_its_summary_and_the_next_attempt_runs_it_again()
     fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
     fixture.run(chat_payload(100, 15), None).await.unwrap();
     assert_eq!(fixture.dispatched().len(), 2);
+}
+
+// the first attempt decides the summary's privacy, so the run after a dropped call keeps turn_off_message_logging
+#[rstest]
+#[case::router_dispatch(false)]
+#[case::loopback_executor(true)]
+#[tokio::test]
+async fn a_rerun_summary_keeps_the_privacy_of_its_first_attempt(#[case] loopback: bool) {
+    let mut fixture = fixture(config(), Surface::Chat);
+    fixture.service.turn_off_message_logging = true;
+    fixture.dispatch.reply = Reply::Pending;
+    let stalled = executor(Reply::Pending);
+    let answering = executor(Reply::Summary(chat_reply("brief")));
+    let (first, second): (
+        Option<&dyn CompactionExecutor>,
+        Option<&dyn CompactionExecutor>,
+    ) = if loopback {
+        (Some(&stalled), Some(&answering))
+    } else {
+        (None, None)
+    };
+    {
+        let mut call = pin!(fixture.run(chat_payload(100, 15), first));
+        assert!(call.as_mut().now_or_never().is_none());
+    }
+    fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
+    fixture.run(chat_payload(100, 15), second).await.unwrap();
+    let seen = [&fixture.dispatch.seen, &stalled.seen, &answering.seen].map(|log| {
+        let entries = log.lock().unwrap();
+        entries
+            .iter()
+            .map(|entry| entry.logging_disabled)
+            .collect::<Vec<_>>()
+    });
+    let expected = if loopback {
+        [vec![], vec![true], vec![true]]
+    } else {
+        [vec![true, true], vec![], vec![]]
+    };
+    assert_eq!(seen, expected);
+}
+
+// a summary call over its own window falls back like _unavailable: 118 + older against the 400-token window
+#[rstest]
+#[case::exceeded_at_the_window(Reply::Exceeded, 282, true)]
+#[case::exceeded_over_the_window(Reply::Exceeded, 283, false)]
+#[case::other_failure_at_the_window(Reply::Fail, 282, false)]
+#[tokio::test]
+async fn a_summary_call_over_its_window_falls_back_to_the_parent_window(
+    #[case] reply: Reply,
+    #[case] older: usize,
+    #[case] passes: bool,
+) {
+    let mut fixture = fixture(config(), Surface::Chat);
+    fixture.dispatch.reply = reply;
+    let payload = chat_payload(older, 15);
+    let outcome = fixture.run(payload.clone(), None).await;
+    if passes {
+        assert_eq!(outcome.unwrap(), payload);
+    } else {
+        assert!(matches!(
+            outcome,
+            Err(RouterCompactionError::Summary(ref summary)) if matches!(**summary, SummaryError::Dispatch(_))
+        ));
+    }
+    assert_eq!(fixture.dispatched().len(), 1);
 }
 
 #[rstest]

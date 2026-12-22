@@ -95,6 +95,7 @@ impl ModelInfoLookup for NativeModels {
 pub(super) struct FakePort {
     pub(super) groups: Vec<(String, Vec<CompactorDeployment>)>,
     pub(super) native: NativeModels,
+    pub(super) received: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -106,7 +107,11 @@ impl CompactionPort for FakePort {
         &self.native
     }
 
-    fn deployments(&self, model_name: &str) -> Vec<CompactorDeployment> {
+    fn deployments(&self, model_name: &str, received_model_name: &str) -> Vec<CompactorDeployment> {
+        self.received
+            .lock()
+            .unwrap()
+            .push(received_model_name.to_owned());
         self.groups
             .iter()
             .filter(|(name, _)| name == model_name)
@@ -144,6 +149,8 @@ pub(super) enum Reply {
     Summary(Mapping),
     Pending,
     Fail,
+    // a failure the dispatch classifies as ContextWindowExceededError
+    Exceeded,
 }
 
 pub(super) struct FakeDispatch {
@@ -181,10 +188,14 @@ impl SummaryDispatch for FakeDispatch {
         let answer = match &self.reply {
             Reply::Summary(reply) => Ok(reply.clone()),
             Reply::Pending => pending().await,
-            Reply::Fail => Err(FakeError),
+            Reply::Fail | Reply::Exceeded => Err(FakeError),
         };
         drop(flag);
         answer
+    }
+
+    fn exceeds_window(&self, _error: &FakeError) -> bool {
+        matches!(self.reply, Reply::Exceeded)
     }
 }
 
@@ -212,9 +223,9 @@ impl CompactionExecutor for FakeExecutor {
         match &self.reply {
             Reply::Summary(reply) => Ok(reply.clone()),
             Reply::Pending => pending().await,
-            Reply::Fail => Err(CompactionExecutorError(Box::new(io::Error::other(
-                "Native compaction child request failed (HTTP 500)",
-            )))),
+            Reply::Fail | Reply::Exceeded => Err(CompactionExecutorError(Box::new(
+                io::Error::other("Native compaction child request failed (HTTP 500)"),
+            ))),
         }
     }
 }
@@ -259,6 +270,7 @@ pub(super) fn fixture(settings: ContextCompactionConfig, surface: Surface) -> Fi
         port: FakePort {
             groups: vec![("compactor".to_owned(), vec![compactor("claude-x", 100_000)])],
             native: NativeModels(vec!["claude-x".to_owned()]),
+            received: Mutex::new(Vec::new()),
         },
         dispatch: FakeDispatch {
             reply: Reply::Summary(chat_reply("brief")),
