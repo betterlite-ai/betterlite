@@ -7,8 +7,8 @@ use betterlite_core::api::eval_run_lifecycle::error::EvalRunFailure;
 use betterlite_core::api::eval_run_lifecycle::handlers::{
     EvalRunHandlers, HttpRunHandlers, RunHandlerRequest,
 };
-use betterlite_error::dispatch::RawExceptionBody;
-use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
+use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::evals::error::EvalsError;
@@ -16,6 +16,8 @@ use betterlite_openai::evals::types::{CancelRunResponse, Run, RunDeleteResponse}
 use tokio::sync::OnceCell;
 
 use super::RunFailure;
+
+const INVALID_REPLY: &str = "Invalid eval run reply";
 
 pub(super) struct ProxyHandlers<'deps> {
     pub(super) http: HttpRunHandlers<'deps>,
@@ -36,16 +38,29 @@ impl ProxyHandlers<'_> {
                         .collect::<Vec<_>>()
                         .join("\n")
                 });
-            failure.class = map_openai_exception(&OpenaiExceptionInput {
+            // Dispatch checks timeouts before OpenAI phrases. A message on the exception
+            // would replace error_str, so supply safe display text through the body.
+            let input = DispatchInput::Raw(Box::new(RawException {
                 model: String::new(),
                 custom_llm_provider: DEFAULT_PROVIDER.to_owned(),
                 error_str,
                 status_code: None,
                 status_code_is_synthesized: false,
-                // Only use provider text for classification. It can contain credentials.
-                message: Some("Invalid eval run reply".to_owned()),
-                body: None,
-            });
+                message: None,
+                body: Some(RawExceptionBody {
+                    kind: None,
+                    param: None,
+                    code: None,
+                    message: Some(INVALID_REPLY.to_owned()),
+                    error: None,
+                }),
+                exception_type: "ValidationError".to_owned(),
+            }));
+            failure.class = dispatch(&input, self.http.env.redactor);
+            // The timeout preamble embeds error_str directly, bypassing the body.
+            if let ErrorClass::Timeout(timeout) = &mut failure.class {
+                INVALID_REPLY.clone_into(&mut timeout.context.message);
+            }
         }
         RunFailure::Operation(Box::new(failure))
     }

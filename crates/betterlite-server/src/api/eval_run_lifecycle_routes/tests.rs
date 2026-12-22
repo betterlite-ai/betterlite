@@ -539,6 +539,26 @@ async fn provider_failure() {
     StatusCode::REQUEST_TIMEOUT,
     "invalid_request_error"
 )]
+#[case::request_timed_out(
+    r#"{"error":{"message":"Request timed out","type":"server_error"}}"#,
+    StatusCode::REQUEST_TIMEOUT,
+    "invalid_request_error"
+)]
+#[case::timeout_before_rate_limit(
+    r#"{"error":{"message":"Request Timeout Error: sk-private","type":"rate_limit_error"}}"#,
+    StatusCode::REQUEST_TIMEOUT,
+    "invalid_request_error"
+)]
+#[case::generation_timeout(
+    r#"{"error":{"message":"Timed out generating response","type":"invalid_request_error"}}"#,
+    StatusCode::REQUEST_TIMEOUT,
+    "invalid_request_error"
+)]
+#[case::read_timeout(
+    r#"{"error":{"message":"The read operation timed out","type":"server_error"}}"#,
+    StatusCode::REQUEST_TIMEOUT,
+    "invalid_request_error"
+)]
 #[tokio::test]
 async fn get_error_body(#[case] answer: &str, #[case] status: StatusCode, #[case] kind: &str) {
     let (response, _sent) = exchange(Method::GET, "?model=alias", "404 Not Found", answer).await;
@@ -546,14 +566,9 @@ async fn get_error_body(#[case] answer: &str, #[case] status: StatusCode, #[case
     assert_eq!(failure.get("type").unwrap(), kind);
     assert_eq!(failure.get("code").unwrap(), status.as_str());
     assert_eq!(failure.get("param").unwrap(), &JsonValue::Null);
-    assert!(
-        !failure
-            .get("message")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .contains("sk-private")
-    );
+    let message = failure.get("message").unwrap().as_str().unwrap();
+    assert!(message.contains("Invalid eval run reply"));
+    assert!(!message.contains("sk-private"));
 }
 
 #[tokio::test]
