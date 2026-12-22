@@ -9,11 +9,12 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use tokio::sync::OnceCell;
 
+use crate::compaction_history::blocks::field_text;
 use crate::compaction_history::contracts::{SummaryRequest, Surface};
 use crate::compaction_history::error::ErrorKind;
 use crate::router_compaction::arming::select_compactor;
 use crate::router_compaction::error::{RouterCompactionError, refusal};
-use crate::router_compaction::parent::{older, payload_model, read, with_conversation};
+use crate::router_compaction::parent::{NO_MODEL, older, read, with_conversation};
 use crate::router_compaction::port::{CompactionCall, CompactionPort, Summarizing};
 use crate::router_compaction::summary::{
     SUMMARY_PREFIX, Summary, SummaryCall, generate_summary, identity, summary_privacy,
@@ -41,7 +42,8 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         payload: &JsonMap,
         surface: Surface,
     ) -> Result<JsonMap, RouterCompactionError<Port::Error>> {
-        let model = payload_model(payload)?;
+        let model = field_text(payload, "model")
+            .ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
         let prefix = self.summarizing.prefix;
         let input = older(payload, surface, prefix, self.config.max_tokens)?;
         let retained = with_conversation(payload, surface, &[input.instructions, input.tail]);
@@ -54,12 +56,8 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
                 reason,
             )));
         }
-        let protocol = match surface {
-            Surface::Messages => CompactionProtocol::Messages,
-            Surface::Chat | Surface::Responses => CompactionProtocol::Chat,
-        };
         let summary = self
-            .summary(payload, &input.request, protocol, model)
+            .summary(payload, &input.request, surface, model)
             .await?;
         let message = Json::Object(IndexMap::from([
             ("role".to_owned(), Json::Text("assistant".to_owned())),
@@ -85,9 +83,13 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         &self,
         payload: &JsonMap,
         older: &SummaryRequest,
-        protocol: CompactionProtocol,
+        surface: Surface,
         model: &str,
     ) -> Result<String, RouterCompactionError<Port::Error>> {
+        let protocol = match surface {
+            Surface::Messages => CompactionProtocol::Messages,
+            Surface::Chat | Surface::Responses => CompactionProtocol::Chat,
+        };
         let request = summary_request(
             older,
             payload,

@@ -14,7 +14,7 @@ use crate::compaction_history::contracts::{OutputAllowance, Surface};
 use crate::compaction_history::error::{CompactionError, ErrorKind};
 use crate::compaction_state::client_managed;
 use crate::router_compaction::error::{RouterCompactionError, refusal};
-use crate::router_compaction::parent::payload_model;
+use crate::router_compaction::parent::NO_MODEL;
 use crate::router_compaction::port::{CompactionCall, CompactionPort};
 use crate::router_predicates::JsonMap;
 use crate::static_eligibility::tokens::ContextWindowExceeded;
@@ -80,7 +80,8 @@ impl RouterCompaction {
             }
             Err(error) => return Err(error),
         };
-        let model = payload_model(&payload)?;
+        let model = field_text(&payload, "model")
+            .ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
         let whole = budget(
             model,
             call.target.limits,
@@ -123,7 +124,8 @@ impl RouterCompaction {
             }
             return Ok(None);
         };
-        let model = payload_model(payload)?;
+        let model = field_text(payload, "model")
+            .ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
         let Some(budgeted) = available(call, payload, model, Some(settings)).await? else {
             return Ok(None);
         };
@@ -187,7 +189,8 @@ async fn admit<Port: CompactionPort>(
     if !countable || count <= window {
         return Ok(());
     }
-    let model = payload_model(payload)?;
+    let model =
+        field_text(payload, "model").ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
     Err(RouterCompactionError::Admission(ContextWindowExceeded {
         causes: format!("Model={model}, Max Input Tokens={window}, Got={count}"),
     }))
@@ -199,7 +202,8 @@ async fn child_fit<Port: CompactionPort>(
     payload: &JsonMap,
     config: Option<&ContextCompactionConfig>,
 ) -> Result<(), RouterCompactionError<Port::Error>> {
-    let model = payload_model(payload)?;
+    let model =
+        field_text(payload, "model").ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
     let provider = AnthropicCompaction {
         lookup: call.port.lookup(),
     };

@@ -23,10 +23,7 @@ pub struct Older<'payload> {
 }
 
 // LiteLLM's str(payload["model"]) raises a plain KeyError, never a compaction error
-pub fn payload_model(payload: &JsonMap) -> Result<&str, CompactionError> {
-    let reason = "the compaction payload has no text model";
-    field_text(payload, "model").ok_or_else(|| refusal(ErrorKind::Conversion, "", reason))
-}
+pub const NO_MODEL: &str = "the compaction payload has no text model";
 
 #[must_use]
 pub const fn conversation_key(surface: Surface) -> &'static str {
@@ -145,7 +142,8 @@ pub fn older<'payload>(
     prefix: &dyn ResponsesPrefix,
     max_tokens: i64,
 ) -> Result<Older<'payload>, CompactionError> {
-    let model = payload_model(payload)?;
+    let model =
+        field_text(payload, "model").ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
     let conversation = items(payload, conversation_key(surface), model)?;
     let (instruction_count, prefix_count, request) = match surface {
         Surface::Responses => responses_request(payload, conversation, prefix, model, max_tokens)?,
