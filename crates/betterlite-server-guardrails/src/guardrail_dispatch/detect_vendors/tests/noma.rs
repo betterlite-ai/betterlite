@@ -348,6 +348,7 @@ async fn detect_noma_monitor_mode_spawns_background_scan_on_client_tracker() {
     assert_eq!(returned.get("messages"), data.get("messages"));
     assert_eq!(tracker.len(), 1);
     fixture.release();
+    tracker.close();
     tracker.wait().await;
     assert_eq!(tracker.len(), 0);
     let requests = fixture.recorded();

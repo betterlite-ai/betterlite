@@ -232,7 +232,7 @@ async fn detect_lasso_raw_values_override_env_and_empty_raw_falls_back() {
         ("LASSO_CONVERSATION_ID", "env-conv"),
     ]);
     let config = format!(
-        r#"{{"guardrail":"lasso","mode":["pre_call"],"default_on":true,"api_base":"{}","user_id":"raw-user","conversation_id":""}}"#,
+        r#"{{"guardrail":"lasso","mode":["pre_call"],"default_on":true,"api_base":"{}","lasso_user_id":"raw-user","lasso_conversation_id":""}}"#,
         fixture.base
     );
     let (live, _) = live_with(settings, "lasso-raw", &config).await;
