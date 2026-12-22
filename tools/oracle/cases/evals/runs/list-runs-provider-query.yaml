@@ -8,10 +8,10 @@ config: |-
 env: {}
 request:
   method: GET
+  # eval_run_provider_after_auth checks Azure separately because B10113 changes its status from 500 to 400.
   path: /v1/evals/eval_42/runs?custom_llm_provider=openai
-  headers: {authorization: Bearer sk-master, x-litellm-model: judge, content-type: application/json}
-  body:
-    custom_llm_provider: azure
+  headers: {authorization: Bearer sk-master, x-litellm-model: judge}
+  body: null
 upstream:
   - status: 200
     headers: {content-type: application/json}

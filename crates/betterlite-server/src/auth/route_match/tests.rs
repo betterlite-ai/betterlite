@@ -7,12 +7,21 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_error::openai::body::OpenaiErrorBody;
+use betterlite_http::proxy::ProxiedClient;
 use rstest::rstest;
 use secrecy::SecretString;
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{RouteMatchAdmitted, admit};
@@ -143,6 +152,93 @@ async fn report_route_passes_the_stage_to_its_handler() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[derive(Deserialize)]
+struct EvalFailure {
+    error: OpenaiErrorBody,
+}
+
+#[tokio::test]
+async fn eval_run_provider_after_auth() {
+    let mut servers = JoinSet::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (client, url) = Box::pin(eval_gateway(&mut servers, Arc::clone(&calls))).await;
+    let list = |provider: &str| {
+        client
+            .client
+            .get(format!("{url}?custom_llm_provider={provider}"))
+            .header("x-litellm-model", "judge")
+            .timeout(Duration::from_secs(10))
+    };
+    let denied = list("azure").send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    // B10113 returns 400 for an unsupported provider, while LiteLLM returns 500.
+    let rejected = list("azure").bearer_auth("sk-master").send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let bytes = rejected.bytes().await.unwrap();
+    let failure = serde_json::from_slice::<EvalFailure>(&bytes).unwrap();
+    assert_eq!(failure.error.kind.as_deref(), Some("invalid_request_error"));
+    assert_eq!(failure.error.code.as_deref(), Some("400"));
+    assert_eq!(failure.error.param, None);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let accepted = list("openai")
+        .bearer_auth("sk-master")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    servers.shutdown().await;
+}
+
+async fn eval_gateway(
+    servers: &mut JoinSet<()>,
+    calls: Arc<AtomicUsize>,
+) -> (ProxiedClient, String) {
+    let path = "/v1/evals/eval_42/runs";
+    let upstream = Router::new()
+        .route(
+            path,
+            get(|State(count): State<Arc<AtomicUsize>>| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"data":[]}"#,
+                )
+            }),
+        )
+        .with_state(calls);
+    let provider = listen(servers, upstream).await;
+    let source = format!(
+        "general_settings: {{master_key: sk-master}}
+model_list:
+  - model_name: judge
+    litellm_params: {{model: openai/gpt-4o-mini, api_key: sk-judge, api_base: 'http://{provider}'}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    let installed = state.shared.router.install_from_config(&config, false);
+    assert!(installed.unwrap());
+    let client = state.shared.client.clone();
+    let app = routes::router(state, Router::new(), Router::new());
+    let address = listen(servers, app).await;
+    (client, format!("http://{address}{path}"))
+}
+
+async fn listen(servers: &mut JoinSet<()>, router: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    servers.spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    address
 }
 
 #[rstest]
