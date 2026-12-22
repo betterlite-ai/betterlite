@@ -187,6 +187,7 @@ impl Booting<'_, '_> {
             tracing: self.runner.tracing().await?,
             jwt_handler,
             deployment_sync: Arc::clone(&model_sync.deployment_sync),
+            config_workers: Arc::clone(&loaded.config_workers),
         };
         Ok((redis, ending, model_sync))
     }
