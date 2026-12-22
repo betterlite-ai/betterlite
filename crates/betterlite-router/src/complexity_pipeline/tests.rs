@@ -218,3 +218,4 @@ mod adaptive {
     const LOW: Tier = Tier::BuiltIn(ComplexityTier::Simple);
     const HIGH: Tier = Tier::BuiltIn(ComplexityTier::Reasoning);
 }
+mod routing;

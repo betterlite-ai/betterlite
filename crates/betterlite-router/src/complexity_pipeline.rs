@@ -1,4 +1,26 @@
+use betterlite_config::sections::complexity_sessions as session_config;
+use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tokio::time::Instant;
+
+use crate::cache_cost_routing::{CacheCostRouting, PreRoutingResponse};
+use crate::classifier_context::images::VisionSettings;
+use crate::classifier_message_text::error::ClassifierTextError;
+use crate::classifier_message_text::markers::MarkerPair;
+use crate::complexity_adaptive_placement::AdaptivePlacement;
+use crate::complexity_adaptive_placement::error::AdaptivePlacementError;
+use crate::complexity_placement::error::TierPlacementError;
+use crate::complexity_placement_gates::PlacementGates;
+use crate::complexity_placement_gates::error::GateError;
+use crate::complexity_sessions::error::SessionError;
+use crate::complexity_sessions::ports::SessionPinCache;
+use crate::complexity_turn_overrides::error::TurnOverrideError;
+use crate::complexity_turn_overrides::keywords::LexicalRules;
+use crate::context_placement::error::PlacementError;
+use crate::routing_plugins::RoutingPlugin;
+use crate::routing_plugins::error::RoutingPluginError;
+use crate::semantic_router::service::CallerContext;
 
 use serde::Serialize;
 use thiserror::Error;
@@ -10,7 +32,7 @@ use crate::capability_classifier::service::{CapabilityRequest, CapabilityService
 use crate::complexity_scoring::classify::{PromptInput, Scorer};
 use crate::complexity_scoring::decision::RoutingDecisionCause as Cause;
 use crate::complexity_scoring::error::ScoringError;
-use crate::complexity_scoring::tier::ComplexityTier;
+use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::jev_classifier::service::JevClassifierService;
 use crate::llm_classifier::error::ClassifierError;
 use crate::llm_classifier::outcome::{Classification, ClassifierOutcome};
@@ -25,11 +47,33 @@ use crate::two_solver_classifier::service::TwoSolverService;
 
 pub mod adaptive;
 pub mod decision;
-pub mod gates;
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures;
+mod gates;
+mod route;
+mod session;
 mod tests;
+pub mod turn;
 
 #[derive(Debug, Error)]
 pub enum PipelineError {
+    #[error(transparent)]
+    Turn(#[from] TurnOverrideError),
+    #[error(transparent)]
+    Text(#[from] ClassifierTextError),
+    #[error(transparent)]
+    Gate(#[from] GateError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    Plugin(#[from] RoutingPluginError),
+    #[error(transparent)]
+    Context(#[from] PlacementError),
+    #[error(transparent)]
+    Tier(#[from] TierPlacementError),
+    #[error(transparent)]
+    Adaptive(#[from] AdaptivePlacementError),
+
     #[error(transparent)]
     Forecast(#[from] DecisionError),
     #[error(transparent)]
@@ -215,4 +259,35 @@ fn predict(
         score: value.score,
         classifier_cost: None,
     })
+}
+
+pub(crate) trait SessionTurn {
+    fn escalate(&self, tier: &Tier) -> Result<Tier, TurnOverrideError>;
+    fn markers(&self, kwargs: &JsonMap) -> Vec<MarkerPair<'_>>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ComplexityDecision {
+    pub original_model: String,
+    pub response: PreRoutingResponse,
+}
+
+pub struct Pipeline<'deps> {
+    pub gates: &'deps PlacementGates<'deps>,
+    pub classifier: Classifier<'deps>,
+    pub plugins: &'deps [Arc<dyn RoutingPlugin>],
+    pub lexical: &'deps LexicalRules,
+    pub semantic: Option<&'deps dyn turn::Semantic>,
+    pub vision: Option<&'deps VisionSettings>,
+    pub adaptive: Option<&'deps Mutex<AdaptivePlacement>>,
+    pub cache_cost: Option<&'deps CacheCostRouting<'deps>>,
+    pub session: &'deps session_config::Config,
+    pub pins: &'deps dyn SessionPinCache,
+}
+
+#[derive(Default)]
+pub struct Observations<'call> {
+    pub caller: CallerContext,
+    pub encrypted_task: Option<&'call Json>,
+    pub deadline: Option<Instant>,
 }

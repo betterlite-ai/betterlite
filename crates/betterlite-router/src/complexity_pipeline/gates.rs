@@ -7,19 +7,14 @@ use crate::complexity_placement_gates::health::gate_health;
 use crate::complexity_placement_gates::modality::gate_modality;
 use crate::complexity_placement_gates::{GateRequest, PlacementGates};
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct ComplexityDecision {
-    pub response: PreRoutingResponse,
-}
-
 // Session replays skip cost comparison but still run both eligibility gates.
-pub async fn finalize(
+pub(super) async fn finalize(
     gates: &PlacementGates<'_>,
     cache: Option<&CacheCostRouting<'_>>,
     response: PreRoutingResponse,
     request: GateRequest<'_>,
     random: &mut (dyn Rng + Send),
-) -> Result<ComplexityDecision, GateError> {
+) -> Result<PreRoutingResponse, GateError> {
     let mut placed = response;
     if let Some(adjustment) = cache {
         let adjusted = adjustment
@@ -45,6 +40,5 @@ pub async fn finalize(
         random,
     )
     .await?;
-    let healthy = gate_health(gates, compatible, request, random).await?;
-    Ok(ComplexityDecision { response: healthy })
+    gate_health(gates, compatible, request, random).await
 }
