@@ -198,7 +198,10 @@ pub(super) fn identity_of(key: Option<&UserAPIKeyAuth>) -> KeyIdentity<'_> {
     }
 }
 pub(super) fn parse_call_type(name: &str) -> Option<CallType> {
-    serde_json::from_str::<CallType>(&serde_json::to_string(name).ok()?).ok()
+    match serde_json::to_string(name) {
+        Ok(encoded) => serde_json::from_str::<CallType>(&encoded).ok(),
+        Err(_) => None,
+    }
 }
 pub(super) fn hook_failure(error: PurviewHookError) -> GuardrailFailure {
     match error {
