@@ -1,7 +1,3 @@
-use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
-use std::time::UNIX_EPOCH;
-
 use super::super::fields::text_value;
 use super::super::stream_buffer::{drain, forward};
 use super::{errors::object_failure, masking::merge_response};
@@ -24,6 +20,9 @@ use betterlite_streaming::collected_assembly::{assemble_collected, counter::Coll
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use betterlite_streaming::streamed_response_assembly::response::Response as StreamedResponse;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 pub(super) async fn stream<'call>(
     guard: &'call PanwPrismaAirs,

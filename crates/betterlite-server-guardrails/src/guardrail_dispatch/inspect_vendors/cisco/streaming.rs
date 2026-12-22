@@ -1,3 +1,8 @@
+use super::super::{
+    fields::text_value,
+    stream_buffer::{forward, relay},
+};
+use crate::guardrail_dispatch::{scan_vendors::convert, stream::VendorStream};
 use betterlite_config::sections::cisco_verdict_contracts::InspectionType;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue as Value;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
@@ -12,12 +17,6 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
-
-use super::super::{
-    fields::text_value,
-    stream_buffer::{forward, relay},
-};
-use crate::guardrail_dispatch::{scan_vendors::convert, stream::VendorStream};
 pub(super) async fn stream<'call>(
     guard: &'call CiscoInspectionGuardrail,
     base: &'call GuardrailBase,

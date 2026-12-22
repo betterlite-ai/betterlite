@@ -1,10 +1,9 @@
+use crate::guardrail_dispatch::scan_vendors::convert;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue as Value;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure as Failure;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::prisma_airs_masking as masking;
 use betterlite_guardrails::prisma_airs_masking::MaskedResponseMessage as Masked;
-
-use crate::guardrail_dispatch::scan_vendors::convert;
 pub(crate) fn merge_response(target: &mut Value, model: &masking::Response) -> Result<(), Failure> {
     let Value::Object(target_fields) = target else {
         return Ok(());

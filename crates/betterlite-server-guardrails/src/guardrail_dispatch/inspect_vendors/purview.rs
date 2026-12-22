@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
-
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -27,6 +24,8 @@ use betterlite_guardrails::purview_graph_client::user_id_resolution::KeyIdentity
 use betterlite_guardrails::straiker::delivery::envelope;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_redact::secret::Redactor;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, VendorHook};

@@ -1,3 +1,5 @@
+use super::super::fields::{log_field, object_value};
+use crate::guardrail_dispatch::scan_vendors::convert;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
@@ -7,9 +9,6 @@ use betterlite_guardrails::prisma_airs::inputs::Inputs;
 use betterlite_guardrails::prisma_airs::request_data::{
     LitellmParams, LoggingObject, ModelCallDetails, ProxyServerRequest, RequestData, ResponsesInput,
 };
-
-use super::super::fields::{log_field, object_value};
-use crate::guardrail_dispatch::scan_vendors::convert;
 pub(crate) fn merge_inputs(mut inputs: GuardrailApiInputs, scanned: &Inputs) -> GuardrailApiInputs {
     let present = inputs.texts.is_some() || !scanned.texts.is_empty();
     inputs.texts = present.then(|| scanned.texts.clone());
