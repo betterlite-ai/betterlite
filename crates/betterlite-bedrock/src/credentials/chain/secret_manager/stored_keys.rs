@@ -122,35 +122,28 @@ async fn rotate_aws(
     writer: &AwsStoredKeyWriter,
     rotation: SecretRotation<'_, StoredKeyMap>,
 ) -> Result<StoredKeyMap, RotationError<StoredKeyError>> {
-    if rotation.current_secret_name == rotation.new_secret_name {
-        rotate_same_name(writer, rotation).await
-    } else {
-        rotate_to_new_name(writer, rotation).await
+    if rotation.current_secret_name != rotation.new_secret_name {
+        return rotate_to_new_name(
+            writer,
+            rotation.current_secret_name,
+            rotation.new_secret_name,
+            rotation.new_secret_value,
+            rotation.options,
+        )
+        .await;
     }
-}
-
-async fn rotate_same_name(
-    writer: &AwsStoredKeyWriter,
-    rotation: SecretRotation<'_, StoredKeyMap>,
-) -> Result<StoredKeyMap, RotationError<StoredKeyError>> {
-    let SecretRotation {
-        current_secret_name,
-        new_secret_name,
-        new_secret_value,
-        options: rotation_options,
-    } = rotation;
     let client = writer.secret_client();
-    let params = deserialize_params::<AwsStoredParams>(rotation_options.optional_params)
+    let params = deserialize_params::<AwsStoredParams>(rotation.options.optional_params)
         .map_err(|source| RotationError::Operation { source })?
         .map(AwsOptionalParams::from);
     let response = client
         .async_rotate_secret(SecretRotation {
-            current_secret_name,
-            new_secret_name,
-            new_secret_value,
+            current_secret_name: rotation.current_secret_name,
+            new_secret_name: rotation.new_secret_name,
+            new_secret_value: rotation.new_secret_value,
             options: SecretOptions {
                 optional_params: params.as_ref(),
-                timeout: rotation_options.timeout,
+                timeout: rotation.options.timeout,
             },
         })
         .await
@@ -160,80 +153,55 @@ async fn rotate_same_name(
 
 async fn rotate_to_new_name(
     writer: &AwsStoredKeyWriter,
-    rotation: SecretRotation<'_, StoredKeyMap>,
+    current_name: &str,
+    new_name: &str,
+    new_value: &SecretString,
+    options: SecretOptions<'_, StoredKeyMap>,
 ) -> Result<StoredKeyMap, RotationError<StoredKeyError>> {
-    let SecretRotation {
-        current_secret_name,
-        new_secret_name,
-        new_secret_value,
-        options: rotation_options,
-    } = rotation;
-    let client = writer.secret_client();
     // LiteLLM pops params per request, so each rotation step must re-deserialize its own copy.
-    let current = read_aws(
-        writer,
-        current_secret_name,
-        SecretOptions {
-            optional_params: rotation_options.optional_params,
-            timeout: rotation_options.timeout,
-        },
-    )
-    .await
-    .map_err(|source| RotationError::Operation { source })?;
-    if current.is_none() {
-        return Err(RotationError::CurrentSecretNotFound);
-    }
-
-    let description = format!("Rotated from {current_secret_name}");
+    verify_current_secret(writer, current_name, options).await?;
+    let description = format!("Rotated from {current_name}");
     let written = mutate_aws(
         writer,
         AwsMutation::Write(SecretWrite {
-            secret_name: new_secret_name,
-            secret_value: new_secret_value,
+            secret_name: new_name,
+            secret_value: new_value,
             description: Some(&description),
-            options: SecretOptions {
-                optional_params: rotation_options.optional_params,
-                timeout: rotation_options.timeout,
-            },
+            options,
             tags: None,
         }),
     )
     .await
     .map_err(|source| RotationError::Operation { source })?;
-
-    let created = read_aws(
+    let created = read_aws(writer, new_name, options)
+        .await
+        .map_err(|source| RotationError::Operation { source })?;
+    drop(created.ok_or(RotationError::NewSecretNotVerified)?);
+    mutate_aws(
         writer,
-        new_secret_name,
-        SecretOptions {
-            optional_params: rotation_options.optional_params,
-            timeout: rotation_options.timeout,
-        },
+        AwsMutation::Delete(
+            current_name,
+            DeleteOptions {
+                recovery_window_in_days: 7,
+                operation: options,
+            },
+        ),
     )
     .await
     .map_err(|source| RotationError::Operation { source })?;
-    if created.is_none() {
-        return Err(RotationError::NewSecretNotVerified);
-    }
-
-    let delete_params = deserialize_params::<AwsStoredParams>(rotation_options.optional_params)
-        .map_err(|source| RotationError::Operation { source })?
-        .map(AwsOptionalParams::from);
-    client
-        .async_delete_secret(
-            current_secret_name,
-            DeleteOptions {
-                recovery_window_in_days: 7,
-                operation: SecretOptions {
-                    optional_params: delete_params.as_ref(),
-                    timeout: rotation_options.timeout,
-                },
-            },
-        )
-        .await
-        .map_err(|source| RotationError::Operation {
-            source: StoredKeyError::Aws(io::Error::other(source)),
-        })?;
     Ok(written)
+}
+
+async fn verify_current_secret(
+    writer: &AwsStoredKeyWriter,
+    secret_name: &str,
+    options: SecretOptions<'_, StoredKeyMap>,
+) -> Result<(), RotationError<StoredKeyError>> {
+    match read_aws(writer, secret_name, options).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(RotationError::CurrentSecretNotFound),
+        Err(source) => Err(RotationError::Operation { source }),
+    }
 }
 
 impl StoredKeyWriter for AwsStoredKeyWriter {
