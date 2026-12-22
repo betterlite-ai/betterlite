@@ -5,6 +5,7 @@ use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_secret_managers::aws::client_init::AwsKeyManagementSettings;
+use betterlite_secret_managers::secret_contracts::RotationError;
 use betterlite_secret_managers::secret_contracts::options::{
     DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
 };
@@ -223,6 +224,27 @@ async fn stored_keys_writer_sends_delete_with_team_params() {
 }
 
 #[tokio::test]
+async fn stored_keys_writer_rejects_rotation_when_current_secret_is_missing() {
+    let exchange = RecordingExchange::new(vec![Err(HttpError::Timeout)]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let params = region_params();
+    let value = SecretString::from("new-value");
+    let result = writer
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions {
+                optional_params: Some(&params),
+                timeout: None,
+            },
+        })
+        .await;
+    assert!(matches!(result, Err(RotationError::CurrentSecretNotFound)));
+    assert_eq!(exchange.sent().len(), 1);
+}
+
+#[tokio::test]
 async fn stored_keys_writer_rotates_same_name_with_team_params() {
     let exchange = RecordingExchange::new(vec![Ok(reply(200, r#"{"VersionId":"v2"}"#))]);
     let writer = writer_with(Arc::clone(&exchange));
@@ -256,6 +278,28 @@ async fn stored_keys_writer_rotates_same_name_with_team_params() {
     );
     assert!(sent[0].body.contains("\"SecretId\":\"litellm/key\""));
     assert!(sent[0].body.contains("\"SecretString\":\"new-value\""));
+}
+
+#[tokio::test]
+async fn stored_keys_writer_maps_same_name_rotation_failure_to_aws_error() {
+    let exchange = RecordingExchange::new(vec![Err(HttpError::Timeout)]);
+    let writer = writer_with(Arc::clone(&exchange));
+    let value = SecretString::from("new-value");
+    let result = writer
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/key",
+            new_secret_name: "litellm/key",
+            new_secret_value: &value,
+            options: SecretOptions::default(),
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(RotationError::Operation {
+            source: StoredKeyError::Aws(_)
+        })
+    ));
+    assert_eq!(exchange.sent().len(), 1);
 }
 
 #[tokio::test]
