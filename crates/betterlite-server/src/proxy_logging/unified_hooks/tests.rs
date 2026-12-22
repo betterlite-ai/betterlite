@@ -24,7 +24,7 @@ use betterlite_guardrails::unified_dispatch::registry::ResponseKind;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
 use betterlite_server_guardrails::guardrails::unified_guardrail::hooks::{
-    GuardrailToRun, HookRequest, InputCall,
+    CallResponse, GuardrailToRun, HookRequest, InputCall,
 };
 use betterlite_server_guardrails::guardrails::unified_stream::round::request_log_target;
 use rand::SeedableRng as _;
@@ -493,6 +493,64 @@ async fn unified_hooks_keeps_every_providerless_record_when_guardrail_owns_recor
             },
             call_type: HookCallType::Known(CallType::Acompletion),
         })
+        .await
+        .expect("the guardrail passes");
+    let metadata = request_data
+        .get("litellm_metadata")
+        .or_else(|| request_data.get("metadata"))
+        .expect("the hook prepares metadata");
+    let GuardrailValue::Object(metadata) = metadata else {
+        panic!("the metadata bucket is an object");
+    };
+    let Some(GuardrailValue::Array(records)) =
+        metadata.get("standard_logging_guardrail_information")
+    else {
+        panic!("the self-records are present");
+    };
+    assert_eq!(records.len(), 2_usize);
+}
+
+#[tokio::test]
+async fn unified_hooks_post_call_keeps_every_providerless_record_when_guardrail_owns_records() {
+    let state = loaded_state().await;
+    let production = unified_hooks(&state).expect("the production hooks build");
+    let callback = filter_callback(&state).await;
+    let live = callback
+        .guardrail()
+        .and_then(|guardrail| guardrail.as_live())
+        .expect("the filter callback is live");
+    let mut base = (*live.base).clone();
+    base.settings.switches.records_own_information = true;
+    let run = GuardrailToRun {
+        guardrail: Arc::new(ProviderlessSelfRecord {
+            records: 2,
+            fails: false,
+        }),
+        base: Arc::new(base),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    };
+    let mut request_data = guard_map(CLEAN_REQUEST);
+    let key_fields = BTreeMap::new();
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+    )
+    .expect("the principal parses");
+    production
+        .unified
+        .post_call_success(
+            Some(&run),
+            HookRequest {
+                data: &mut request_data,
+                user_api_key_dict: &key_fields,
+                principal: &principal,
+                logging_obj: None,
+                logging_call_type: None,
+            },
+            CallResponse {
+                body: guard_value(CLEAN_RESPONSE),
+                kind: ResponseKind::ChatCompletion,
+            },
+        )
         .await
         .expect("the guardrail passes");
     let metadata = request_data
