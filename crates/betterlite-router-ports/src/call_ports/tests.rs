@@ -22,8 +22,8 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::ports::FallbackRuns;
-use betterlite_sdk::router_completion::types::{SyncAnswer, SyncAttempt};
+use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
+use betterlite_sdk::router_completion::types::{PromptCalls, SyncAnswer, SyncAttempt};
 use betterlite_sdk::router_generic::ports::{
     EndpointModels, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
     GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks,
@@ -890,7 +890,13 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), json("\"greeting\""));
     request.insert(String::from("specific_deployment"), json("\"yes\""));
-    let error = gateway.acompletion(request).await.err().unwrap();
+    let error = gateway
+        .parts
+        .prompts
+        .factory(PromptCalls(&gateway), request)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(class_name(&error), "BadRequestError");
     assert_eq!(class_status(&error), Some(400));
     assert_eq!(
