@@ -1,0 +1,31 @@
+name: scim-group-patch-pathless-object-is-metadata
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-group-patch-pathless}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: old}]
+    teams: [{team_id: ops, team_alias: Admins}]
+    memberships: [{team_id: ops, user_id: old}]
+    scim:
+      users:
+        - {user_id: old, teams: [ops]}
+      teams:
+        - team_id: ops
+          created_at: '2025-03-04T05:06:07'
+          updated_at: '2025-03-05T05:06:07'
+          members_with_roles: [{role: user, user_id: old}]
+          metadata: {scim_managed: true, source: directory}
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Groups/ops
+      headers: {authorization: Bearer oracle-group-patch-pathless, content-type: application/scim+json}
+      body: {Operations: [{op: replace, value: {displayName: Unexpected, externalId: alias, members: []}}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /meta/lastModified, why: Each gateway timestamps its own write.}]

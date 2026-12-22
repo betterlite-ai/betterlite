@@ -1,0 +1,9 @@
+task: B064
+deviations:
+  - what: A patch whose last displayName operation removes the required name returns 400 before writing the team.
+    why: LiteLLM writes a null alias and later fails to construct the required SCIM group displayName. Rejecting that change keeps the group readable.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2750
+  - what: The group handler omits the debug log of the patch body.
+    why: The request can contain identifying member details and arbitrary sensitive metadata.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2880
+kept_bugs: []
