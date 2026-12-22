@@ -85,14 +85,14 @@ async fn start(status: u16, body: &str, gated: bool) -> Fixture {
     let canned = body.to_owned();
     let gate = gated.then(|| Arc::new(Semaphore::new(0)));
     let held_gate = gate.clone();
-    let answer = move |uri: Uri, headers: HeaderMap, body: Bytes| {
+    let answer = move |uri: Uri, headers: HeaderMap, payload: Bytes| {
         let entries = Arc::clone(&captured);
         let text = canned.clone();
         let wait = held_gate.clone();
         async move {
-            record(&entries, &uri, &headers, &body);
-            if let Some(gate) = wait {
-                let permit = gate.acquire_owned().await;
+            record(&entries, &uri, &headers, &payload);
+            if let Some(waiting_gate) = wait {
+                let permit = waiting_gate.acquire_owned().await;
                 drop(permit);
             }
             reply(status, &text)

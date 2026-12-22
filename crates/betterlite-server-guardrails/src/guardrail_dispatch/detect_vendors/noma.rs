@@ -73,7 +73,7 @@ impl VendorHook for NomaHook {
             },
         )
         .await
-        .map_err(noma_failure)?;
+        .map_err(|error| noma_failure(&error))?;
         Ok(())
     });
     hook_moderation!(this, key, data, call_type, {
@@ -89,7 +89,7 @@ impl VendorHook for NomaHook {
             },
         )
         .await
-        .map_err(noma_failure)?;
+        .map_err(|error| noma_failure(&error))?;
         Ok(())
     });
     hook_post_success!(this, key, data, response, {
@@ -105,7 +105,7 @@ impl VendorHook for NomaHook {
             },
         )
         .await
-        .map_err(noma_failure)?;
+        .map_err(|error| noma_failure(&error))?;
         Ok(None)
     });
     hook_streaming_iterator!(this, stream, {
@@ -138,7 +138,7 @@ impl VendorHook for NomaHook {
             tokio::join!(forward, hook(&this.guard, request, response_rx, &assembly));
         match returned {
             Ok(values) => forward_json(&output, values).await,
-            Err(error) => return Err(noma_stream_failure(error)),
+            Err(error) => return Err(noma_stream_failure(&error)),
         }
         Ok(None)
     });
@@ -209,7 +209,7 @@ impl StreamAssembly for NomaAssembly {
     fn assemble(&self, chunks: &[GuardrailValue]) -> Result<AssembledStream, NomaAssemblyError> {
         let records = chunks
             .iter()
-            .map(|chunk| convert::<GuardrailValue, Chunk>(chunk))
+            .map(convert::<GuardrailValue, Chunk>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(NomaAssemblyError::Chunk)?;
         let Some(Response::Chat(chat)) = assemble_collected(&records, &self.counter, self.now)?
@@ -228,9 +228,9 @@ impl StreamAssembly for NomaAssembly {
         }
     }
 }
-fn noma_failure(error: NomaLifecycleError) -> GuardrailFailure {
+fn noma_failure(error: &NomaLifecycleError) -> GuardrailFailure {
     let status = error.status_code().as_u16();
-    if let NomaLifecycleError::Noma(NomaError::Blocked(blocked)) = &error
+    if let NomaLifecycleError::Noma(NomaError::Blocked(blocked)) = error
         && let GuardrailValue::Object(fields) = blocked.detail()
     {
         let detail = fields.into_iter().collect::<IndexMap<_, _>>();
@@ -241,8 +241,8 @@ fn noma_failure(error: NomaLifecycleError) -> GuardrailFailure {
         detail: error.to_string(),
     }
 }
-fn noma_stream_failure(error: NomaStreamError<NomaAssemblyError>) -> GuardrailFailure {
-    match error {
+fn noma_stream_failure(failure: &NomaStreamError<NomaAssemblyError>) -> GuardrailFailure {
+    match failure {
         NomaStreamError::Lifecycle(error) => noma_failure(error),
         NomaStreamError::Model { source } => GuardrailFailure::Other(source.to_string()),
         NomaStreamError::Assembly { source } => GuardrailFailure::Other(source.to_string()),

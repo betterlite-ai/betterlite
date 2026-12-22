@@ -64,12 +64,12 @@ async fn detect_guardrails_ai_pre_call_falls_back_to_raw_output_and_original() {
         r#"{"callId":"c1","rawLlmOutput":"","validatedOutput":"","validationPassed":true}"#,
     )
     .await;
-    let (live, _) = live_vendor("gai-pre-empty", &gai_params(&empty.base, "")).await;
-    let mut data = chat_data();
-    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+    let (empty_live, _) = live_vendor("gai-pre-empty", &gai_params(&empty.base, "")).await;
+    let mut empty_data = chat_data();
+    let empty_returned = run_pre(&empty_live, &key("{}"), &mut empty_data, "completion")
         .await
         .unwrap();
-    assert_eq!(last_user_content(&returned).as_deref(), Some("hello"));
+    assert_eq!(last_user_content(&empty_returned).as_deref(), Some("hello"));
 }
 
 #[tokio::test]
@@ -142,7 +142,7 @@ async fn detect_guardrails_ai_pre_call_blocks_inputs_as_json_or_text() {
     );
 
     let text_block = fixtures::serve_guardrails_ai(400, "plain text").await;
-    let (live, _) = live_vendor(
+    let (text_live, _) = live_vendor(
         "gai-pre-text-block",
         &gai_params(
             &text_block.base,
@@ -150,11 +150,12 @@ async fn detect_guardrails_ai_pre_call_blocks_inputs_as_json_or_text() {
         ),
     )
     .await;
-    let mut data = chat_data();
-    let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
-    assert_eq!(status, 400);
+    let mut text_data = chat_data();
+    let (text_status, text_detail) =
+        http_failure(run_pre(&text_live, &key("{}"), &mut text_data, "completion").await);
+    assert_eq!(text_status, 400);
     assert_eq!(
-        detail.get("guardrails_ai_response"),
+        text_detail.get("guardrails_ai_response"),
         Some(&value(r#""plain text""#))
     );
 }
@@ -177,12 +178,13 @@ async fn detect_guardrails_ai_pre_call_maps_missing_output_and_upstream_status()
     assert!(detail.contains("no output data"));
 
     let upstream = fixtures::serve_guardrails_ai(502, "{}").await;
-    let (live, _) = live_vendor("gai-pre-upstream", &gai_params(&upstream.base, "")).await;
-    let mut data = chat_data();
-    let (status, detail) =
-        http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
-    assert_eq!(status, 502);
-    assert!(detail.contains("502"));
+    let (upstream_live, _) = live_vendor("gai-pre-upstream", &gai_params(&upstream.base, "")).await;
+    let mut upstream_data = chat_data();
+    let (upstream_status, upstream_detail) = http_plain_failure(
+        run_pre(&upstream_live, &key("{}"), &mut upstream_data, "completion").await,
+    );
+    assert_eq!(upstream_status, 502);
+    assert!(upstream_detail.contains("502"));
 }
 
 #[tokio::test]
@@ -195,17 +197,18 @@ async fn detect_guardrails_ai_pre_call_ignores_non_completion_and_missing_messag
         .unwrap();
     assert_eq!(last_user_content(&returned).as_deref(), Some("hello"));
 
-    let mut data = object(r#"{"model":"gpt"}"#);
-    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+    let mut no_messages_data = object(r#"{"model":"gpt"}"#);
+    let no_messages_returned = run_pre(&live, &key("{}"), &mut no_messages_data, "completion")
         .await
         .unwrap();
-    assert!(returned.get("messages").is_none());
+    assert!(!no_messages_returned.contains_key("messages"));
 
-    let mut data = object(r#"{"model":"gpt","messages":[{"role":"assistant","content":"hi"}]}"#);
-    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+    let mut assistant_data =
+        object(r#"{"model":"gpt","messages":[{"role":"assistant","content":"hi"}]}"#);
+    let assistant_returned = run_pre(&live, &key("{}"), &mut assistant_data, "completion")
         .await
         .unwrap();
-    assert_eq!(last_user_content(&returned), None);
+    assert_eq!(last_user_content(&assistant_returned), None);
     assert_eq!(fixture.requests(), 0);
 }
 
@@ -232,11 +235,12 @@ async fn detect_guardrails_ai_post_call_records_applied_and_blocks_violation() {
     assert_eq!(body.get("tenant"), Some(&value(r#""t1""#)));
 
     let block = fixtures::serve_guardrails_ai(200, GAI_BLOCK).await;
-    let (live, _) = live_vendor("gai-post-block", &gai_params(&block.base, "")).await;
-    let mut data = chat_data();
-    let mut response = value(CHAT_RESULT);
+    let (block_live, _) = live_vendor("gai-post-block", &gai_params(&block.base, "")).await;
+    let mut block_data = chat_data();
+    let mut block_response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
-        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        block_live
+            .post_call_success(Some(&key("{}")), &mut block_data, Some(&mut block_response))
             .await,
     );
     assert_eq!(status, 400);
@@ -263,24 +267,24 @@ async fn detect_guardrails_ai_post_call_skips_gate_non_chat_and_empty_content() 
         .unwrap();
     assert_eq!(returned, None);
 
-    let (live, _) = live_vendor("gai-post-skip", &gai_params(&fixture.base, "")).await;
-    let mut data = chat_data();
-    let mut response = value(r#"{"id":"t1","object":"text_completion","choices":[]}"#);
-    let returned = live
-        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+    let (skip_live, _) = live_vendor("gai-post-skip", &gai_params(&fixture.base, "")).await;
+    let mut skip_data = chat_data();
+    let mut skip_response = value(r#"{"id":"t1","object":"text_completion","choices":[]}"#);
+    let skip_returned = skip_live
+        .post_call_success(Some(&key("{}")), &mut skip_data, Some(&mut skip_response))
         .await
         .unwrap();
-    assert_eq!(returned, None);
+    assert_eq!(skip_returned, None);
 
-    let mut data = chat_data();
-    let mut response = value(
+    let mut empty_data = chat_data();
+    let mut empty_response = value(
         r#"{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":""}}]}"#,
     );
-    let returned = live
-        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+    let empty_returned = live
+        .post_call_success(Some(&key("{}")), &mut empty_data, Some(&mut empty_response))
         .await
         .unwrap();
-    assert_eq!(returned, None);
+    assert_eq!(empty_returned, None);
     assert_eq!(fixture.requests(), 0);
 }
 

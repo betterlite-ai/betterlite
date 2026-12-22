@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::ready;
-use std::iter::repeat;
+use std::iter::repeat_n;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -125,23 +125,26 @@ async fn detect_noma_pre_call_defaults_application_and_uses_user_id_without_emai
     assert_eq!(ctx.get("userId"), Some(&value(r#""only-user""#)));
 
     let configured = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live_vendor(
+    let (configured_live, _) = live_vendor(
         "noma-pre-configured",
         &noma_params(&configured.base, r#","application_id":"app-1""#),
     )
     .await;
-    let mut data = scan_data();
+    let mut configured_data = scan_data();
     run_pre(
-        &live,
+        &configured_live,
         &key(r#"{"key_alias":"alias-1"}"#),
-        &mut data,
+        &mut configured_data,
         "completion",
     )
     .await
     .unwrap();
-    let ctx = context(&configured.recorded()[0].body);
-    assert_eq!(ctx.get("applicationId"), Some(&value(r#""app-1""#)));
-    assert_eq!(ctx.get("userId"), Some(&value("null")));
+    let configured_ctx = context(&configured.recorded()[0].body);
+    assert_eq!(
+        configured_ctx.get("applicationId"),
+        Some(&value(r#""app-1""#))
+    );
+    assert_eq!(configured_ctx.get("userId"), Some(&value("null")));
 }
 
 #[tokio::test]
@@ -200,10 +203,11 @@ async fn detect_noma_moderation_allows_and_blocks() {
     );
 
     let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
-    let (live, _) = live_vendor("noma-mod-block", &noma_params(&block.base, "")).await;
-    let mut data = scan_data();
+    let (block_live, _) = live_vendor("noma-mod-block", &noma_params(&block.base, "")).await;
+    let mut block_data = scan_data();
     let (status, detail) = http_failure(
-        live.moderation(Some(&key("{}")), &mut data, "completion")
+        block_live
+            .moderation(Some(&key("{}")), &mut block_data, "completion")
             .await,
     );
     assert_eq!(status, 400);
@@ -235,11 +239,12 @@ async fn detect_noma_post_call_scans_response_and_blocks() {
     assert!(requests[0].body.contains(r#""there""#));
 
     let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
-    let (live, _) = live_vendor("noma-post-block", &noma_params(&block.base, "")).await;
-    let mut data = object(CHAT_DATA);
-    let mut response = value(CHAT_RESULT);
+    let (block_live, _) = live_vendor("noma-post-block", &noma_params(&block.base, "")).await;
+    let mut block_data = object(CHAT_DATA);
+    let mut block_response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
-        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        block_live
+            .post_call_success(Some(&key("{}")), &mut block_data, Some(&mut block_response))
             .await,
     );
     assert_eq!(status, 400);
@@ -307,13 +312,14 @@ async fn detect_noma_streaming_blocks_flagged_chunk_and_propagates_errors() {
     assert!(requests[0].body.contains(r#""hello""#));
 
     let failing = fixtures::serve_noma(500, "{}").await;
-    let (live, _) = live_vendor("noma-stream-error", &noma_params(&failing.base, "")).await;
-    let mut data = object(STREAM_DATA);
-    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
-    let (status, detail) = http_plain_failure(outcome);
-    assert_eq!(status, 500);
-    assert!(detail.contains("500"));
-    assert!(collected.is_empty());
+    let (failing_live, _) = live_vendor("noma-stream-error", &noma_params(&failing.base, "")).await;
+    let mut failing_data = object(STREAM_DATA);
+    let (failing_outcome, failing_collected) =
+        run_stream(&failing_live, &stream_key, &mut failing_data, chunk_items()).await;
+    let (failing_status, failing_detail) = http_plain_failure(failing_outcome);
+    assert_eq!(failing_status, 500);
+    assert!(failing_detail.contains("500"));
+    assert!(failing_collected.is_empty());
 }
 
 #[tokio::test]
@@ -362,7 +368,7 @@ async fn detect_noma_streaming_rejects_an_oversized_stream_before_it_ends() {
     let (output, mut reader) = mpsc::channel::<StreamItem>(16);
     let feed = async move {
         let sender = &writer;
-        stream_iter(repeat(chunk).take(100_000_usize))
+        stream_iter(repeat_n(chunk, 100_000_usize))
             .then(move |item| async move { sender.send(StreamItem::Json(item)).await.is_ok() })
             .take_while(|sent| ready(*sent))
             .count()

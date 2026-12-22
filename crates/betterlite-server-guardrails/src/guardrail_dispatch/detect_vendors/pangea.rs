@@ -69,11 +69,11 @@ impl VendorHook for PangeaHook {
         if !transformed {
             return Ok(None);
         }
-        let choices = match guard_response {
-            GuardrailResponse::Model { choices }
-            | GuardrailResponse::TextCompletion { choices } => choices,
+        let replacement = match guard_response {
+            GuardrailResponse::Model { choices: picked }
+            | GuardrailResponse::TextCompletion { choices: picked } => picked,
         };
-        set_response_choices(response, choices)?;
+        set_response_choices(response, replacement)?;
         Ok(Some(response.clone()))
     });
 }

@@ -14,7 +14,6 @@ mod vendor_support;
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
@@ -32,20 +31,10 @@ use self::test_ports::{base_for, env_ports, live_vendor, one_mode, params, ports
 use self::vendor_support::object;
 use super::super::live::LiveGuardrail;
 use super::{
-    guardrails_ai as vendor_guardrails_ai, ibm as vendor_ibm, lasso as vendor_lasso,
-    noma as vendor_noma, pangea as vendor_pangea, repello as vendor_repello,
+    MOD, POST, PRE, STREAM, guardrails_ai as vendor_guardrails_ai, ibm as vendor_ibm,
+    lasso as vendor_lasso, noma as vendor_noma, overrides, pangea as vendor_pangea,
+    repello as vendor_repello,
 };
-
-fn assert_overrides(live: &LiveGuardrail, pre: bool, moderation: bool, post: bool, stream: bool) {
-    let overrides = live.overrides();
-    assert_eq!(overrides.request.pre_call, pre);
-    assert_eq!(overrides.request.moderation, moderation);
-    assert_eq!(overrides.post_call.success, post);
-    assert_eq!(overrides.streaming.iterator, stream);
-    assert!(!overrides.apply_guardrail);
-    assert!(!overrides.post_call.failure);
-    assert!(!overrides.streaming.chunk);
-}
 
 fn vendor_name(live: &LiveGuardrail) -> &'static str {
     let LiveGuardrail::Vendor(hook) = live else {
@@ -87,7 +76,7 @@ async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
     )
     .await;
     assert_eq!(vendor_name(&ibm), "IBMGuardrailDetector");
-    assert_overrides(&ibm, true, true, true, true);
+    assert_eq!(ibm.overrides(), overrides(PRE | MOD | POST | STREAM));
 
     let (lasso, _) = live_vendor(
         "lasso-kind",
@@ -95,7 +84,7 @@ async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
     )
     .await;
     assert_eq!(vendor_name(&lasso), "LassoGuardrail");
-    assert_overrides(&lasso, true, true, true, false);
+    assert_eq!(lasso.overrides(), overrides(PRE | MOD | POST));
 
     let (noma, _) = live_vendor(
         "noma-kind",
@@ -103,7 +92,7 @@ async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
     )
     .await;
     assert_eq!(vendor_name(&noma), "NomaGuardrail");
-    assert_overrides(&noma, true, true, true, true);
+    assert_eq!(noma.overrides(), overrides(PRE | MOD | POST | STREAM));
 }
 
 #[tokio::test]
@@ -114,7 +103,7 @@ async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides()
     )
     .await;
     assert_eq!(vendor_name(&pangea), "PangeaHandler");
-    assert_overrides(&pangea, true, false, true, false);
+    assert_eq!(pangea.overrides(), overrides(PRE | POST));
 
     let (guardrails, _) = live_vendor(
         "guardrails-kind",
@@ -122,7 +111,7 @@ async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides()
     )
     .await;
     assert_eq!(vendor_name(&guardrails), "GuardrailsAI");
-    assert_overrides(&guardrails, true, false, true, false);
+    assert_eq!(guardrails.overrides(), overrides(PRE | POST));
 
     let (repello, _) = live_vendor(
         "repello-kind",
@@ -130,7 +119,7 @@ async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides()
     )
     .await;
     assert_eq!(vendor_name(&repello), "RepelloAIGuardrail");
-    assert_overrides(&repello, true, false, true, true);
+    assert_eq!(repello.overrides(), overrides(PRE | POST | STREAM));
 }
 
 #[tokio::test]
@@ -160,34 +149,35 @@ async fn detect_noma_use_v2_builds_the_v2_class_and_answers_apply_guardrail() {
 
 #[test]
 fn detect_ibm_build_rejects_bad_timeout_headers_and_event_hook() {
-    let mut args = build_ibm();
-    args.timeout = Some(-1.0_f64);
+    let mut timeout_args = build_ibm();
+    timeout_args.timeout = Some(-1.0_f64);
     let base = base_for("guard-ibm", one_mode("pre_call"));
-    let error = build_error(vendor_ibm::build(&ports(), &args, &base));
+    let timeout_error = build_error(vendor_ibm::build(&ports(), &timeout_args, &base));
     assert!(matches!(
-        &error,
+        &timeout_error,
         ClassBuildError::DetectVendor(DetectVendorError::Timeout(..))
     ));
-    assert!(error.skips_startup());
+    assert!(timeout_error.skips_startup());
 
-    let mut args = build_ibm();
-    args.extra_headers
+    let mut header_args = build_ibm();
+    header_args
+        .extra_headers
         .insert("x-bad".to_owned(), GuardrailValue::Boolean(true));
-    let error = build_error(vendor_ibm::build(&ports(), &args, &base));
+    let header_error = build_error(vendor_ibm::build(&ports(), &header_args, &base));
     assert!(matches!(
-        &error,
+        &header_error,
         ClassBuildError::DetectVendor(DetectVendorError::InvalidParam(..))
     ));
-    assert!(error.to_string().contains("extra_headers"));
+    assert!(header_error.to_string().contains("extra_headers"));
 
-    let mut args = build_ibm();
-    args.event_hook = one_mode("bogus_hook");
-    let error = build_error(vendor_ibm::build(&ports(), &args, &base));
+    let mut hook_args = build_ibm();
+    hook_args.event_hook = one_mode("bogus_hook");
+    let hook_error = build_error(vendor_ibm::build(&ports(), &hook_args, &base));
     assert!(matches!(
-        &error,
+        &hook_error,
         ClassBuildError::DetectVendor(DetectVendorError::InvalidParam(..))
     ));
-    assert!(error.to_string().contains("event_hook"));
+    assert!(hook_error.to_string().contains("event_hook"));
 }
 
 #[test]
@@ -204,19 +194,19 @@ fn detect_lasso_build_requires_api_key() {
     };
     let base = base_for("guard-lasso", one_mode("pre_call"));
     let empty = env_ports(&[("LASSO_API_KEY", "")]);
-    let error = build_error(vendor_lasso::build(&empty, &args, &base));
+    let missing_key_error = build_error(vendor_lasso::build(&empty, &args, &base));
     assert!(matches!(
-        &error,
+        &missing_key_error,
         ClassBuildError::DetectVendor(DetectVendorError::LassoMissingKey)
     ));
-    assert!(!error.skips_startup());
+    assert!(!missing_key_error.skips_startup());
 
     let mut bad = args;
     bad.api_key = Some(SecretString::from("key"));
     bad.timeout = Some(f64::NAN);
-    let error = build_error(vendor_lasso::build(&ports(), &bad, &base));
+    let timeout_error = build_error(vendor_lasso::build(&ports(), &bad, &base));
     assert!(matches!(
-        &error,
+        &timeout_error,
         ClassBuildError::DetectVendor(DetectVendorError::Timeout(..))
     ));
 }
@@ -248,36 +238,36 @@ fn detect_guardrails_ai_build_rejects_bad_timeout() {
 #[test]
 fn detect_repello_build_errors_mark_the_right_startup_behavior() {
     let base = base_for("guard-repello", one_mode("pre_call"));
-    let missing_key: LitellmParams = params(
+    let missing_key = params(
         r#"{"guardrail":"repelloai","mode":"pre_call","api_base":"http://127.0.0.1:9","asset_id":"asset-1"}"#,
     );
-    let error = build_error(vendor_repello::build(&ports(), &missing_key, &base));
+    let missing_key_error = build_error(vendor_repello::build(&ports(), &missing_key, &base));
     assert!(matches!(
-        &error,
+        &missing_key_error,
         ClassBuildError::DetectVendor(DetectVendorError::Repello(
             RepelloLifecycleError::MissingApiKey
         ))
     ));
-    assert!(!error.skips_startup());
+    assert!(!missing_key_error.skips_startup());
 
-    let missing_asset: LitellmParams = params(
+    let missing_asset = params(
         r#"{"guardrail":"repelloai","mode":"pre_call","api_key":"k","api_base":"http://127.0.0.1:9"}"#,
     );
-    let error = build_error(vendor_repello::build(&ports(), &missing_asset, &base));
+    let missing_asset_error = build_error(vendor_repello::build(&ports(), &missing_asset, &base));
     assert!(matches!(
-        &error,
+        &missing_asset_error,
         ClassBuildError::DetectVendor(DetectVendorError::Repello(
             RepelloLifecycleError::MissingAssetId
         ))
     ));
-    assert!(error.skips_startup());
+    assert!(missing_asset_error.skips_startup());
 
-    let bad_hook: LitellmParams = params(
+    let bad_hook = params(
         r#"{"guardrail":"repelloai","mode":"bogus","api_key":"k","api_base":"http://127.0.0.1:9","asset_id":"asset-1"}"#,
     );
-    let error = build_error(vendor_repello::build(&ports(), &bad_hook, &base));
+    let bad_hook_error = build_error(vendor_repello::build(&ports(), &bad_hook, &base));
     assert!(matches!(
-        &error,
+        &bad_hook_error,
         ClassBuildError::DetectVendor(DetectVendorError::Repello(
             RepelloLifecycleError::InvalidEventHook { .. }
         ))
@@ -286,7 +276,7 @@ fn detect_repello_build_errors_mark_the_right_startup_behavior() {
 
 #[test]
 fn detect_pangea_build_requires_api_key() {
-    let missing: LitellmParams =
+    let missing =
         params(r#"{"guardrail":"pangea","mode":"pre_call","api_base":"http://127.0.0.1:9"}"#);
     let error = build_error(vendor_pangea::build(
         &ports(),
@@ -304,7 +294,7 @@ fn detect_pangea_build_requires_api_key() {
 
 #[test]
 fn detect_noma_build_rejects_bad_timeout() {
-    let bad: LitellmParams = params(
+    let bad = params(
         r#"{"guardrail":"noma","mode":"pre_call","api_key":"k","api_base":"http://127.0.0.1:9","timeout":-1}"#,
     );
     let error = build_error(vendor_noma::build(

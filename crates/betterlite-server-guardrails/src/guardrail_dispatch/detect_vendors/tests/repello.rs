@@ -75,20 +75,22 @@ async fn detect_repello_pre_call_blocks_with_formatted_policies() {
     );
 
     let bare = fixtures::serve_repello(200, REPELLO_BLOCK_BARE).await;
-    let (live, _) = live_vendor("repello-pre-bare", &repello_params(&bare.base, "")).await;
-    let mut data = chat_data();
-    let (status, detail) =
-        http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
-    assert_eq!(status, 400);
-    assert_eq!(detail, "Blocked by RepelloAI Argus guardrail.");
+    let (bare_live, _) = live_vendor("repello-pre-bare", &repello_params(&bare.base, "")).await;
+    let mut bare_data = chat_data();
+    let (bare_status, bare_detail) =
+        http_plain_failure(run_pre(&bare_live, &key("{}"), &mut bare_data, "completion").await);
+    assert_eq!(bare_status, 400);
+    assert_eq!(bare_detail, "Blocked by RepelloAI Argus guardrail.");
 
     let unknown = fixtures::serve_repello(200, r#"{"verdict":"surprising"}"#).await;
-    let (live, _) = live_vendor("repello-pre-unknown", &repello_params(&unknown.base, "")).await;
-    let mut data = chat_data();
-    let (status, detail) =
-        http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
-    assert_eq!(status, 400);
-    assert_eq!(detail, "Blocked by RepelloAI Argus guardrail.");
+    let (unknown_live, _) =
+        live_vendor("repello-pre-unknown", &repello_params(&unknown.base, "")).await;
+    let mut unknown_data = chat_data();
+    let (unknown_status, unknown_detail) = http_plain_failure(
+        run_pre(&unknown_live, &key("{}"), &mut unknown_data, "completion").await,
+    );
+    assert_eq!(unknown_status, 400);
+    assert_eq!(unknown_detail, "Blocked by RepelloAI Argus guardrail.");
 }
 
 #[tokio::test]
@@ -112,19 +114,19 @@ async fn detect_repello_pre_call_maps_config_and_transient_errors() {
     );
 
     let transient = fixtures::serve_repello(502, "{}").await;
-    let (live, _) = live_vendor("repello-transient", &repello_params(&transient.base, "")).await;
-    let mut data = chat_data();
-    let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
-    assert_eq!(status, 500);
+    let (guard, _) = live_vendor("repello-transient", &repello_params(&transient.base, "")).await;
+    let mut body = chat_data();
+    let (code, reason) = http_failure(run_pre(&guard, &key("{}"), &mut body, "completion").await);
+    assert_eq!(code, 500);
     assert_eq!(
-        detail_text(&detail, "error"),
+        detail_text(&reason, "error"),
         Some("RepelloAI Argus guardrail unreachable")
     );
     assert_eq!(
-        detail_text(&detail, "error_type"),
+        detail_text(&reason, "error_type"),
         Some("repelloai_guardrail_unreachable")
     );
-    assert!(!detail.contains_key("status_code"));
+    assert!(!reason.contains_key("status_code"));
 }
 
 #[tokio::test]
@@ -194,22 +196,26 @@ async fn detect_repello_missing_text_skips_requests() {
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
         .unwrap();
-    assert!(returned.get("messages").is_none());
-    let mut data = chat_data();
+    assert!(!returned.contains_key("messages"));
+    let mut empty_data = chat_data();
     let mut response = value(
         r#"{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":""}}]}"#,
     );
     let post = live
-        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        .post_call_success(Some(&key("{}")), &mut empty_data, Some(&mut response))
         .await
         .unwrap();
     assert_eq!(post, None);
-    let mut response = value(r#""not an object""#);
-    let post = live
-        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+    let mut scalar_response = value(r#""not an object""#);
+    let scalar_post = live
+        .post_call_success(
+            Some(&key("{}")),
+            &mut empty_data,
+            Some(&mut scalar_response),
+        )
         .await
         .unwrap();
-    assert_eq!(post, None);
+    assert_eq!(scalar_post, None);
     assert_eq!(fixture.requests(), 0);
 }
 
@@ -236,11 +242,12 @@ async fn detect_repello_post_call_scans_response_and_blocks() {
     );
 
     let block = fixtures::serve_repello(200, REPELLO_BLOCK).await;
-    let (live, _) = live_vendor("repello-post-block", &repello_params(&block.base, "")).await;
-    let mut data = chat_data();
-    let mut response = value(CHAT_RESULT);
+    let (block_live, _) = live_vendor("repello-post-block", &repello_params(&block.base, "")).await;
+    let mut block_data = chat_data();
+    let mut block_response = value(CHAT_RESULT);
     let (status, detail) = http_plain_failure(
-        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        block_live
+            .post_call_success(Some(&key("{}")), &mut block_data, Some(&mut block_response))
             .await,
     );
     assert_eq!(status, 400);
@@ -327,14 +334,14 @@ async fn detect_repello_reads_api_key_and_base_from_environment() {
         ("REPELLOAI_API_KEY", "fallback-key"),
         ("REPELLOAI_API_BASE", &fixture.base),
     ]);
-    let (live, _) = live_with(
+    let (fallback_live, _) = live_with(
         fallback,
         "repello-env-b",
         r#"{"guardrail":"repelloai","mode":["pre_call"],"default_on":true,"api_key":"","asset_id":"asset-1"}"#,
     )
     .await;
-    let mut data = chat_data();
-    run_pre(&live, &key("{}"), &mut data, "completion")
+    let mut fallback_data = chat_data();
+    run_pre(&fallback_live, &key("{}"), &mut fallback_data, "completion")
         .await
         .unwrap();
     assert_eq!(

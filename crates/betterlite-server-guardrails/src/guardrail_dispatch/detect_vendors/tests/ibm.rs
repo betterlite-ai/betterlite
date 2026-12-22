@@ -69,10 +69,11 @@ async fn detect_ibm_moderation_allows_and_blocks() {
     assert_eq!(allow.requests(), 1);
 
     let block = fixtures::serve_ibm(200, IBM_BLOCK).await;
-    let (live, _) = live_vendor("ibm-mod-block", &ibm_params(&block.base, "")).await;
-    let mut data = object(CHAT_DATA);
+    let (block_live, _) = live_vendor("ibm-mod-block", &ibm_params(&block.base, "")).await;
+    let mut block_data = object(CHAT_DATA);
     let message = other_failure(
-        live.moderation(Some(&key("{}")), &mut data, "completion")
+        block_live
+            .moderation(Some(&key("{}")), &mut block_data, "completion")
             .await,
     );
     assert!(message.starts_with("IBM Guardrail Detector failed: 1 violation(s) detected"));
@@ -97,11 +98,12 @@ async fn detect_ibm_post_call_allows_and_blocks_model_response() {
     assert_eq!(contents(&requests[0].body), vec![value(r#""there""#)]);
 
     let block = fixtures::serve_ibm(200, IBM_BLOCK).await;
-    let (live, _) = live_vendor("ibm-post-block", &ibm_params(&block.base, "")).await;
-    let mut data = object(CHAT_DATA);
-    let mut response = value(CHAT_RESULT);
+    let (block_live, _) = live_vendor("ibm-post-block", &ibm_params(&block.base, "")).await;
+    let mut block_data = object(CHAT_DATA);
+    let mut block_response = value(CHAT_RESULT);
     let message = other_failure(
-        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+        block_live
+            .post_call_success(Some(&key("{}")), &mut block_data, Some(&mut block_response))
             .await,
     );
     assert!(message.starts_with("IBM Guardrail Detector failed: 1 violation(s) detected"));

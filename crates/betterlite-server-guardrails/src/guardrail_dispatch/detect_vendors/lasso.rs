@@ -198,8 +198,8 @@ impl ConversationCache for MemoryCache {
         Ok(())
     }
 }
-fn rejection_failure(status: u16, detail: GuardrailValue) -> GuardrailFailure {
-    match detail {
+fn rejection_failure(status: u16, payload: GuardrailValue) -> GuardrailFailure {
+    match payload {
         GuardrailValue::Object(fields) => {
             let detail = fields.into_iter().collect::<IndexMap<_, _>>();
             GuardrailFailure::HttpObject { status, detail }
@@ -224,14 +224,14 @@ fn lasso_failure(error: ThirdPartyHookError) -> GuardrailFailure {
         ThirdPartyHookError::Rejection { status, detail, .. } => {
             rejection_failure(status.as_u16(), detail)
         }
-        error @ (ThirdPartyHookError::Failure { .. }
+        failure @ (ThirdPartyHookError::Failure { .. }
         | ThirdPartyHookError::ConductMissingPackage(_)
         | ThirdPartyHookError::Aim(_)
         | ThirdPartyHookError::Akto(_)
         | ThirdPartyHookError::Lakera(_)
         | ThirdPartyHookError::Lasso(_)) => GuardrailFailure::Http {
-            status: error.status_code().as_u16(),
-            detail: error.to_string(),
+            status: failure.status_code().as_u16(),
+            detail: failure.to_string(),
         },
     }
 }

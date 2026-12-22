@@ -114,10 +114,10 @@ pub(super) fn applied_guardrails(data: &Object) -> Vec<String> {
             None | Some(_) => None,
         },
     };
-    let Some(bucket) = bucket else {
+    let Some(metadata) = bucket else {
         return Vec::new();
     };
-    let Some(GuardrailValue::Array(items)) = bucket.get("applied_guardrails") else {
+    let Some(GuardrailValue::Array(items)) = metadata.get("applied_guardrails") else {
         return Vec::new();
     };
     items

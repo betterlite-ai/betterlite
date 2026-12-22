@@ -48,7 +48,7 @@ impl VendorHook for IbmHook {
         if base.should_run_guardrail(data, GuardrailEventHooks::PreCall, &BTreeSet::new())? {
             let mut prompt: PromptData = convert(data)?;
             let result = pre_call::async_pre_call_hook(&this.guard, &mut prompt).await;
-            result.map_err(ibm_failure)?;
+            result.map_err(|error| ibm_failure(&error))?;
             let (source_litellm, names) = applied_from(&prompt);
             merge_applied(data, source_litellm, names);
         }
@@ -60,7 +60,7 @@ impl VendorHook for IbmHook {
             let mut prompt: PromptData = convert(data)?;
             during_call::async_moderation_hook(&this.guard, &mut prompt)
                 .await
-                .map_err(ibm_failure)?;
+                .map_err(|error| ibm_failure(&error))?;
             let (source_litellm, names) = applied_from(&prompt);
             merge_applied(data, source_litellm, names);
         }
@@ -75,7 +75,7 @@ impl VendorHook for IbmHook {
         let model: ModelResponse = convert(response)?;
         post_call::async_post_call_success_hook(&this.guard, &mut prompt, &model)
             .await
-            .map_err(ibm_failure)?;
+            .map_err(|error| ibm_failure(&error))?;
         let (source_litellm, names) = applied_from(&prompt);
         merge_applied(data, source_litellm, names);
         Ok(None)
@@ -128,7 +128,7 @@ fn extra_headers(
     }
     Ok(headers)
 }
-fn ssl_verification(verify_ssl: bool) -> Verification {
+const fn ssl_verification(verify_ssl: bool) -> Verification {
     if verify_ssl {
         Verification::Enabled
     } else {
@@ -173,7 +173,7 @@ fn applied_from(prompt: &PromptData) -> (bool, Option<&[String]>) {
     (false, names)
 }
 fn merge_applied(data: &mut Object, source_litellm: bool, names: Option<&[String]>) {
-    let Some(names) = names.filter(|names| !names.is_empty()) else {
+    let Some(selected) = names.filter(|entries| !entries.is_empty()) else {
         return;
     };
     let bucket_name = if source_litellm {
@@ -189,7 +189,7 @@ fn merge_applied(data: &mut Object, source_litellm: bool, names: Option<&[String
         Some(GuardrailValue::Array(values)) => values.clone(),
         _ => Vec::new(),
     };
-    for name in names {
+    for name in selected {
         let entry = GuardrailValue::Text(name.clone());
         if !applied.contains(&entry) {
             applied.push(entry);
@@ -201,8 +201,8 @@ fn merge_applied(data: &mut Object, source_litellm: bool, names: Option<&[String
     );
     data.insert(bucket_name.to_owned(), GuardrailValue::Object(bucket));
 }
-fn ibm_failure(error: IbmHookError) -> GuardrailFailure {
-    match &error {
+fn ibm_failure(error: &IbmHookError) -> GuardrailFailure {
+    match error {
         IbmHookError::Violation { message } => GuardrailFailure::Other(message.clone()),
         IbmHookError::Detector(IbmClientError::Status { status }) => GuardrailFailure::HttpObject {
             status: status.as_u16(),

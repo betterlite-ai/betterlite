@@ -130,12 +130,12 @@ async fn detect_pangea_pre_call_maps_backend_and_missing_prompt_errors() {
     assert!(detail_text(&detail, "exceptions").is_some());
 
     let idle = fixtures::serve_pangea(200, PANGEA_ALLOW).await;
-    let (live, _) = live_vendor("pangea-missing-prompt", &pangea_params(&idle.base)).await;
-    let mut data = object(r#"{"model":"gpt"}"#);
-    let (status, detail) =
-        http_failure(run_pre(&live, &key("{}"), &mut data, "text_completion").await);
-    assert_eq!(status, 500);
-    assert!(detail_text(&detail, "exceptions").is_some());
+    let (idle_live, _) = live_vendor("pangea-missing-prompt", &pangea_params(&idle.base)).await;
+    let mut idle_data = object(r#"{"model":"gpt"}"#);
+    let (idle_status, idle_detail) =
+        http_failure(run_pre(&idle_live, &key("{}"), &mut idle_data, "text_completion").await);
+    assert_eq!(idle_status, 500);
+    assert!(detail_text(&idle_detail, "exceptions").is_some());
     assert_eq!(idle.requests(), 0);
 }
 
@@ -217,16 +217,16 @@ async fn detect_pangea_post_call_transforms_chat_and_text_completion_choices() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{"choices":[{"text":"masked"}]}}}"#,
     )
     .await;
-    let (live, _) = live_vendor("pangea-post-text", &pangea_params(&text_fixture.base)).await;
-    let mut data = object(r#"{"model":"gpt","prompt":"hello"}"#);
-    let mut response =
+    let (text_live, _) = live_vendor("pangea-post-text", &pangea_params(&text_fixture.base)).await;
+    let mut text_data = object(r#"{"model":"gpt","prompt":"hello"}"#);
+    let mut text_response =
         value(r#"{"id":"t1","object":"text_completion","choices":[{"text":"there"}]}"#);
-    let returned = live
-        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+    let text_returned = text_live
+        .post_call_success(Some(&key("{}")), &mut text_data, Some(&mut text_response))
         .await
         .unwrap()
         .unwrap();
-    let GuardrailValue::Object(fields) = &returned else {
+    let GuardrailValue::Object(fields) = &text_returned else {
         panic!("the Pangea post call returned a non-object");
     };
     assert_eq!(
@@ -256,15 +256,20 @@ async fn detect_pangea_post_call_blocks_and_reports_missing_choices() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{}}}"#,
     )
     .await;
-    let (live, _) = live_vendor("pangea-post-broken", &pangea_params(&broken.base)).await;
-    let mut data = chat_data();
-    let mut response = value(CHAT_RESULT);
-    let (status, detail) = http_failure(
-        live.post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+    let (broken_live, _) = live_vendor("pangea-post-broken", &pangea_params(&broken.base)).await;
+    let mut broken_data = chat_data();
+    let mut broken_response = value(CHAT_RESULT);
+    let (broken_status, broken_detail) = http_failure(
+        broken_live
+            .post_call_success(
+                Some(&key("{}")),
+                &mut broken_data,
+                Some(&mut broken_response),
+            )
             .await,
     );
-    assert_eq!(status, 500);
-    assert!(detail_text(&detail, "exceptions").is_some());
+    assert_eq!(broken_status, 500);
+    assert!(detail_text(&broken_detail, "exceptions").is_some());
 }
 
 #[tokio::test]
@@ -279,12 +284,12 @@ async fn detect_pangea_post_call_skips_without_messages_or_chat_object() {
         .unwrap();
     assert_eq!(returned, None);
 
-    let mut data = chat_data();
-    let mut response = value(r#"{"id":"x","object":"response"}"#);
-    let returned = live
-        .post_call_success(Some(&key("{}")), &mut data, Some(&mut response))
+    let mut skip_data = chat_data();
+    let mut skip_response = value(r#"{"id":"x","object":"response"}"#);
+    let skip_returned = live
+        .post_call_success(Some(&key("{}")), &mut skip_data, Some(&mut skip_response))
         .await
         .unwrap();
-    assert_eq!(returned, None);
+    assert_eq!(skip_returned, None);
     assert_eq!(fixture.requests(), 0);
 }

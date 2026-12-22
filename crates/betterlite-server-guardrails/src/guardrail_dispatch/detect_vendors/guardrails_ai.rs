@@ -166,7 +166,7 @@ fn guardrails_ai_failure(error: GuardrailsAiGuardrailError) -> GuardrailFailure 
         }
         GuardrailsAiGuardrailError::PreCallBlocked { response } => {
             let body = serde_json::from_str::<GuardrailValue>(&response)
-                .unwrap_or_else(|_error| GuardrailValue::Text(response));
+                .unwrap_or(GuardrailValue::Text(response));
             violation_failure(body)
         }
         other @ (GuardrailsAiGuardrailError::MissingGuardName

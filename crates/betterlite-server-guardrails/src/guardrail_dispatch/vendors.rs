@@ -28,7 +28,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 // Fail at startup for a registered spec without a runtime, before accepting requests.
 macro_rules! vendor_dispatch {
-    ($($variant:ident => $wire:ident),+ $(,)?) => {
+    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?) => {
         pub(super) fn vendor(
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
@@ -69,12 +69,7 @@ macro_rules! vendor_dispatch {
                 HookKind::PanwPrismaAirs(args) => inspect_vendors::panw::build(self, args, base),
                 HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
                 HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
-                HookKind::IbmGuardrails(args) => detect_vendors::ibm::build(self, args, base),
-                HookKind::Lasso(args) => detect_vendors::lasso::build(self, args, base),
-                HookKind::Noma(args) => detect_vendors::noma::build(self, args, base),
-                HookKind::Pangea(args) => detect_vendors::pangea::build(self, args, base),
-                HookKind::GuardrailsAi(args) => detect_vendors::guardrails_ai::build(self, args, base),
-                HookKind::Repelloai(args) => detect_vendors::repello::build(self, args, base),
+                $(HookKind::$detect(args) => detect_vendors::$module::build(self, args, base),)+
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
@@ -92,7 +87,13 @@ impl ClassPorts {
         CustomCode => CUSTOM_CODE,
 
         McpEndUserPermission => MCP_END_USER_PERMISSION,
-        McpSecurity => MCP_SECURITY,
+        McpSecurity => MCP_SECURITY;
+        IbmGuardrails => ibm,
+        Lasso => lasso,
+        Noma => noma,
+        Pangea => pangea,
+        GuardrailsAi => guardrails_ai,
+        Repelloai => repello,
     }
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {
