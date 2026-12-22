@@ -93,7 +93,7 @@ pub struct UnifiedGuardrailHooks<S, A, H, R>
 where
     H: PostCallSuccessHook + Sync,
 {
-    pub registry: TranslationRegistry<Translation<S, A, H>>,
+    pub registry: Arc<TranslationRegistry<Translation<S, A, H>>>,
     pub recorder: R,
     pub routes: Arc<RouteCatalog>,
     pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
