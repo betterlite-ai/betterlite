@@ -30,6 +30,7 @@ use betterlite_rate_limit::token_estimation::services::{
 use betterlite_router::routing_state::Settings as CounterSettings;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
+use betterlite_router::routing_value_store::local_store;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use clap::Parser;
@@ -44,7 +45,7 @@ use super::super::{HookPortInputs, hook_ports};
 use crate::proxy_logging::v3_limiter::HookPorts;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::tests::empty_config;
-use crate::routing::routing_value_store::{local_store, wall_clock};
+use crate::routing::routing_value_store::wall_clock;
 
 pub(super) const ROUTER_CONFIG: &str = r#"
 model_list:

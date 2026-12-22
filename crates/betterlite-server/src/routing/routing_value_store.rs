@@ -1,30 +1,12 @@
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use betterlite_config::sections::local_ttl_cache as local_ttl;
 use betterlite_config::types::Config;
 use betterlite_router::redis_failure_policy::Settings as BreakerSettings;
 use betterlite_router::routing_state_store::Settings as SharedSettings;
 use betterlite_router::routing_state_store::error::StateStoreError;
 use betterlite_router::routing_state_store::{RedisSettings, RoutingStateStore};
-use betterlite_router::routing_value_store::{Clock, RoutingValueStore, StoreError, StoreSettings};
-
-mod tests;
-
-pub fn local_store(
-    section: &local_ttl::Settings,
-    clock: Clock,
-) -> Result<RoutingValueStore, StoreError> {
-    RoutingValueStore::new(
-        StoreSettings {
-            max_size_in_memory: None,
-            default_ttl_seconds: None,
-            max_size_per_item: Some(1024),
-            loaded_max_size_per_item_kib: section.global_max_item_kib,
-        },
-        clock,
-    )
-}
+use betterlite_router::routing_value_store::Clock;
 
 // router_settings.redis_url or redis_host and redis_port: a config naming neither keeps no shared tier
 pub fn shared_settings(config: &Config, unreadable_message: &str) -> Option<SharedSettings> {

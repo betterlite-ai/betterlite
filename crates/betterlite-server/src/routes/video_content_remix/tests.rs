@@ -1,0 +1,324 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::vector_store_http_write::service::WriteRequest;
+use betterlite_core::api::video_remix_call::config::VideoConfigLookup as _;
+use betterlite_core::api::video_remix_list_transport::{
+    client::{VideoClientSource as _, VideoSyncClient as _},
+    config::VideoRemixListConfig,
+    records as remix,
+};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::api::video_selection::VideoConfigTag;
+use betterlite_core::api::videos_http_transport::video_config::{
+    Headers, Params, VideoHttpConfig, VideoLogging, VideoReply as HttpReply, VideoRequestContext,
+};
+use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_http::proxy::{
+    UpstreamResponse, outbound::RequestBody, transport_error::TransportError,
+};
+use betterlite_models::decisions::Json;
+use betterlite_openai::videos::VideoOptions;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+
+use super::{bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::PreCallInput;
+use crate::proxy_router::router::ProxyRouter;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+fn configured(name: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: https://deployment.test, timeout: 120}}\n    model_info: {{id: fixed}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false);
+    let info = &mut parts.entries.first_mut().unwrap().model_info;
+    info.insert("team_id".to_owned(), Json::Text("studio".to_owned()));
+    info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("public".to_owned()),
+    );
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+async fn job(name: &str) -> VideoContentRequest {
+    let server = configured(name);
+    let identity = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let (parts, _) = Request::builder()
+        .uri("/videos/video_123/content")
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let mut data = VideoOptions::new();
+    data.insert("video_id".to_owned(), JsonValue::from("video_123"));
+    let input = PreCallInput {
+        data,
+        request: &parts,
+        key: &identity,
+        route_type: RouteType::VideoContent,
+        model: None,
+        version: None,
+        skip_guardrails: false,
+    };
+    let output = pre_call_step(&server).pre_call(input).await.unwrap();
+    bind(
+        &server,
+        &caller(&server).unwrap(),
+        server.shared.router.get(),
+        output,
+        &identity,
+    )
+}
+
+#[tokio::test]
+async fn catalog_visibility() {
+    let request = job("cinema").await;
+    assert!(!request.admin_without_team);
+    let view = request.view.unwrap();
+    assert!(view.is_recognized_model("fixed"));
+    assert!(!view.is_recognized_model("absent"));
+    assert!(view.model_names_has("cinema"));
+    assert!(!view.model_names_has("absent"));
+    assert!(view.team_public_model_names_has("public"));
+    assert!(!view.team_public_model_names_has("cinema"));
+    assert_eq!(
+        view.map_team_model("public", "studio").as_deref(),
+        Some("public")
+    );
+    assert_eq!(view.map_team_model("public", "outsider"), None);
+    assert!(!view.pass_through_all_models());
+    assert!(!view.has_default_or_pattern());
+    assert!(view.deployment_names_has("openai/sora-2"));
+    assert!(!view.deployment_names_has("absent"));
+    assert!(job("film-*").await.view.unwrap().has_default_or_pattern());
+}
+
+fn args(specific_deployment: bool) -> VideoCallArgs {
+    VideoCallArgs {
+        fields: VideoOptions::new(),
+        uploads: Vec::new(),
+        specific_deployment,
+    }
+}
+
+#[tokio::test]
+async fn deployment_team_boundary() {
+    let calls = job("cinema").await.router.unwrap();
+    let selected = calls.avideo_content("openai/sora-2", args(true)).await;
+    assert!(matches!(selected, Err(VideoRouterError::NotFound(_))));
+    let by_id = calls.avideo_remix("fixed", args(false)).await;
+    assert!(matches!(by_id, Err(VideoRouterError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn null_base_selects_default() {
+    let server = configured("cinema");
+    let runtime = caller(&server).unwrap();
+    let calls = DeploymentCalls {
+        router: server.shared.router.get().unwrap(),
+        direct: job("cinema").await.direct,
+        team: Some("studio".to_owned()),
+    };
+    let mut request = args(false);
+    request.fields = serde_json::from_str(
+        r#"{"model":"public","custom_llm_provider":"other","api_key":"sk-client","api_base":null,"timeout":5}"#,
+    ).unwrap();
+    let fields = calls
+        .fields(VideoCallKind::Remix, "public", request)
+        .unwrap();
+    assert_eq!(fields.get("model").unwrap(), "openai/sora-2");
+    assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");
+    assert_eq!(fields.get("timeout").unwrap(), &JsonValue::from(5_u64));
+    assert_default_destination(&runtime.providers, &fields);
+}
+
+fn assert_default_destination(provider: &dyn VideoRemixListConfig, fields: &VideoOptions) {
+    let base = fields.get("api_base").unwrap();
+    assert!(base.is_null());
+    let params: Params = transcode(fields).unwrap();
+    let headers = provider.validate_environment(remix::VideoEnvironment {
+        headers: &Headers::new(),
+        model: "",
+        api_key: None,
+        litellm_params: Some(&params),
+    });
+    assert_eq!(headers.get("Authorization").unwrap(), "Bearer sk-client");
+    let api_base = provider
+        .get_complete_url("", base.as_str(), &params)
+        .unwrap();
+    let context = remix::VideoRequestContext {
+        api_base: &api_base,
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let (url, _) = provider
+        .transform_video_remix_request("video_123", "new", None, context)
+        .unwrap();
+    assert_eq!(url, "https://api.openai.com/v1/videos/video_123/remix");
+}
+
+#[tokio::test]
+async fn async_only_provider() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    assert!(provider.video_config(&VideoConfigTag::OpenAi).is_some());
+    assert!(provider.video_config(&VideoConfigTag::Azure).is_none());
+    assert!(matches!(
+        provider.sync_client(None),
+        Err(Failure::Operation)
+    ));
+    let request = WriteRequest {
+        method: Method::POST,
+        url: "https://example.test/videos/video_123/remix"
+            .parse()
+            .unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        timeout: None,
+    };
+    assert!(matches!(
+        NoBlockingClient.send(request),
+        Err(TransportError::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn logging_taken_after_decode() {
+    let direct = job("cinema").await.direct;
+    let mut fields = VideoOptions::new();
+    fields.insert("video_id".to_owned(), JsonValue::from("video_123"));
+    fields.insert("custom_llm_provider".to_owned(), JsonValue::from("unknown"));
+    let malformed = direct.remix(fields.clone()).await.unwrap_err();
+    assert!(malformed.to_string().contains("prompt"));
+    let unsupported = direct.content(fields.clone()).await.unwrap_err();
+    assert!(unsupported.to_string().contains("unknown"));
+    fields.insert("prompt".to_owned(), JsonValue::from("change"));
+    let duplicate = direct.remix(fields).await.unwrap_err();
+    assert!(duplicate.to_string().contains("already dispatched"));
+}
+
+#[tokio::test]
+async fn unsupported_router_operations() {
+    let calls = job("cinema").await.router.unwrap();
+    let check = |result: Result<VideoReply, VideoRouterError>| {
+        assert!(matches!(result, Err(VideoRouterError::NotFound(_))));
+    };
+    check(calls.avideo_generation("m", args(false)).await);
+    check(calls.avideo_list("m", args(false)).await);
+    check(calls.avideo_status("m", args(false)).await);
+    check(calls.avideo_create_character("m", args(false)).await);
+    check(calls.avideo_get_character("m", args(false)).await);
+    check(calls.avideo_edit("m", args(false)).await);
+    check(calls.avideo_extension("m", args(false)).await);
+}
+
+#[tokio::test]
+async fn download_and_remix_payloads() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    let params = Params::new();
+    let headers = Headers::new();
+    let base = Some("https://example.test///");
+    let content_url = VideoHttpConfig::get_complete_url(provider, "", base, &params).unwrap();
+    let remix_url = VideoRemixListConfig::get_complete_url(provider, "", base, &params).unwrap();
+    assert_eq!(content_url, "https://example.test/videos");
+    assert_eq!(remix_url, content_url);
+    let download = VideoRequestContext {
+        api_base: &content_url,
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let (url, fields) = provider
+        .transform_video_content_request("video_123", None, download)
+        .unwrap();
+    assert_eq!(url, "https://example.test/videos/video_123/content");
+    assert!(fields.is_empty());
+
+    let edit = remix::VideoRequestContext {
+        api_base: &remix_url,
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let overlay = Params::from([
+        ("prompt".to_owned(), Json::Text("replacement".to_owned())),
+        ("flag".to_owned(), Json::Bool(false)),
+    ]);
+    let (target, body) = provider
+        .transform_video_remix_request("video_123", "original", Some(&overlay), edit)
+        .unwrap();
+    assert_eq!(target, "https://example.test/videos/video_123/remix");
+    assert_eq!(body, overlay);
+}
+
+#[tokio::test]
+async fn unsupported_transforms() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    let params = Params::new();
+    let headers = Headers::new();
+    let video_context = VideoRequestContext {
+        api_base: "http://localhost",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let list_context = remix::VideoRequestContext {
+        api_base: "http://localhost",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    provider
+        .transform_video_create_request("m", "text", &params, video_context)
+        .unwrap_err();
+    provider
+        .transform_video_list_request(remix::VideoListQuery::default(), list_context)
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn unsupported_responses() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    let reply = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: Vec::new(),
+    };
+    let created = HttpReply {
+        raw_response: &reply,
+        logging_obj: &mut VideoLogging::default(),
+        custom_llm_provider: Some("openai"),
+    };
+    provider
+        .transform_video_create_response("m", created, None)
+        .unwrap_err();
+    let input = remix::VideoReply {
+        raw_response: &reply,
+        logging_obj: &mut remix::VideoLogging::default(),
+        custom_llm_provider: Some("openai"),
+    };
+    provider.transform_video_list_response(input).unwrap_err();
+}
