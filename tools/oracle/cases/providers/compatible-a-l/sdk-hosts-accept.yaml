@@ -10,6 +10,8 @@ config: |
       litellm_params: {"model": "cerebras/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
     - model_name: publicai
       litellm_params: {"model": "publicai/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+    - model_name: text-inception
+      litellm_params: {"model": "text-completion-inception/oracle-text", "api_base": "{{upstream}}/fim", "api_key": "oracle-key"}
     - model_name: deepseek
       litellm_params: {"model": "deepseek/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
 env: {}
@@ -51,6 +53,14 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "publicai", "messages": [{"role": "user", "content": "hello"}]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: *comparison
+  - name: text-completion-inception-buffered
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "text-inception", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "cmpl-fixture", "object": "text_completion", "created": 1700000000, "model": "oracle-text", "choices": [{"text": "hello", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
     compare: *comparison
   - name: deepseek
     request:

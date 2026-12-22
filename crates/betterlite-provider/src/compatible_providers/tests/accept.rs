@@ -112,6 +112,18 @@ fn sdk_host_body_writes_only_a_requested_stream() {
 }
 
 #[test]
+fn text_completion_inception_writes_a_buffered_stream_flag() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://inception.test/v1","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare_chat("text-completion-inception", &selected, CHAT_BODY);
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert_eq!(body.get("stream"), Some(&Json::Bool(false)));
+}
+
+#[test]
 fn text_completion_inception_ignores_the_experimental_flag() {
     let selected = deployment(
         "",

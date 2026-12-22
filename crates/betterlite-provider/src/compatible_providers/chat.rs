@@ -32,7 +32,7 @@ use http::Method;
 use std::collections::BTreeMap;
 
 // These provider configs list stream among their supported params, so the proxy's stream=False reaches the body.
-const STREAM_FALSE_PROVIDERS: [ProviderId; 7] = [
+const STREAM_FALSE_PROVIDERS: [ProviderId; 8] = [
     ProviderId::Cometapi,
     ProviderId::Compactifai,
     ProviderId::Datarobot,
@@ -40,6 +40,7 @@ const STREAM_FALSE_PROVIDERS: [ProviderId; 7] = [
     ProviderId::Gdc,
     ProviderId::GradientAi,
     ProviderId::Heroku,
+    ProviderId::TextCompletionInception,
 ];
 
 pub(super) fn prepare(
