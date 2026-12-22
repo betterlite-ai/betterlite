@@ -28,9 +28,7 @@ pub(crate) fn resolve(
         .filter(|api_base| !api_base.is_empty())
         .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
     let mask = param::<bool>(args, "mask_on_block", "a boolean")?.unwrap_or(false);
-    let app_name = param::<String>(args, "app_name", "a string")?
-        .filter(|raw| !raw.is_empty())
-        .map_or_else(|| "LiteLLM".to_owned(), |label| format!("LiteLLM-{label}"));
+    let app_name = app_name(args)?;
     let request =
         param::<bool>(args, "mask_request_content", "a boolean")?.unwrap_or(false) || mask;
     let response =
@@ -57,6 +55,11 @@ pub(crate) fn resolve(
         default_on: args.default_on,
         latest_role_message_only: param::<bool>(args, field, "a boolean")?,
     })
+}
+fn app_name(args: &PanwFolderArgs) -> Result<String, InspectVendorError> {
+    Ok(param::<String>(args, "app_name", "a string")?
+        .filter(|label| !label.is_empty())
+        .map_or_else(|| "LiteLLM".to_owned(), |label| format!("LiteLLM-{label}")))
 }
 fn param<T>(
     args: &PanwFolderArgs,

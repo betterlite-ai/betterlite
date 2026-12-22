@@ -7,7 +7,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
-use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::ports::ClassPorts;
@@ -46,15 +45,6 @@ pub(super) async fn live(id: &str, params: &str) -> (LiveGuardrail, GuardrailBas
     live_with(ports(), id, params).await
 }
 
-pub(super) async fn callback_for(id: &str, params: &str) -> Arc<GuardrailCallback> {
-    let (held, _store) = runtime(ports());
-    install(&held, id, params).await;
-    let handler = held.handler().read().await;
-    held.registry()
-        .get_initialized_guardrail_callback(&handler, &format!("guard-{id}"))
-        .unwrap()
-}
-
 pub(super) fn key(json: &str) -> UserAPIKeyAuth {
     let fields: BTreeMap<String, JsonData> = serde_json::from_str(json).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
@@ -84,9 +74,11 @@ pub(super) fn sample_inputs() -> GuardrailApiInputs {
 }
 
 pub(super) fn base_for(name: &str, mode: LitellmParamsMode) -> GuardrailBase {
-    let mut settings = GuardrailSettings::default();
-    settings.guardrail_name = Some(name.to_owned());
-    settings.event_hook = Some(mode);
+    let settings = GuardrailSettings {
+        guardrail_name: Some(name.to_owned()),
+        event_hook: Some(mode),
+        ..GuardrailSettings::default()
+    };
     GuardrailBase::new(settings, false).unwrap()
 }
 

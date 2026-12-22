@@ -132,9 +132,7 @@ pub(super) async fn run_stream(
         output,
     });
     let outcome = live.streaming_iterator(stream).await.map(|handed| {
-        if handed.is_some() {
-            panic!("the vendor handed the stream back");
-        }
+        assert!(handed.is_none(), "the vendor handed the stream back");
     });
     let mut collected = Vec::new();
     while let Some(received) = reader.recv().await {
@@ -153,7 +151,7 @@ pub(super) fn purview_guardrail(base: &str) -> MicrosoftPurviewDLPGuardrail {
         user_id_field: None,
         timeout: Some(Duration::from_secs(5)),
     };
-    let mut guard = MicrosoftPurviewDLPGuardrail::new(params, ports().client.client.clone());
+    let mut guard = MicrosoftPurviewDLPGuardrail::new(params, ports().client.client);
     guard.base.graph_api_base = base.to_owned();
     guard.base.login_authority = base.to_owned();
     guard.base.clock = fixed_clock;

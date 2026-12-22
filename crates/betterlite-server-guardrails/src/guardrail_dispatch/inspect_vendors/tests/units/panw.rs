@@ -86,9 +86,7 @@ fn masking_model() -> MaskingResponse {
     .unwrap()
 }
 
-fn masked_message<'target>(
-    target: &'target GuardrailValue,
-) -> &'target BTreeMap<String, GuardrailValue> {
+fn masked_message(target: &GuardrailValue) -> &BTreeMap<String, GuardrailValue> {
     let GuardrailValue::Object(fields) = target else {
         panic!("target remains an object");
     };
@@ -120,7 +118,7 @@ fn inspect_panw_config_resolves_parameters_and_flags() {
     assert_eq!(configured.profile_name.as_deref(), Some("profile-1"));
     assert_eq!(configured.app_name, "LiteLLM-my-app");
     assert_eq!(configured.fallback_on_error, PanwFallback::Allow);
-    assert_eq!(configured.timeout, 15.0_f64);
+    assert_eq!(configured.timeout.to_bits(), 15.0_f64.to_bits());
     assert_eq!(
         configured.violation_message_template.as_deref(),
         Some("blocked: {category}")
@@ -144,7 +142,7 @@ fn inspect_panw_config_applies_defaults_when_sparse() {
     assert!(configured.masking.content.request_content);
     assert!(!configured.masking.content.response_content);
     assert_eq!(configured.fallback_on_error, PanwFallback::Block);
-    assert_eq!(configured.timeout, 3.0_f64);
+    assert_eq!(configured.timeout.to_bits(), 3.0_f64.to_bits());
     assert_eq!(configured.latest_role_message_only, None);
     assert!(!configured.default_on);
 }
@@ -185,7 +183,7 @@ fn inspect_panw_config_reads_environment_and_defaults() {
     assert!(!configured.masking.content.request_content);
     assert!(!configured.masking.content.response_content);
     assert_eq!(configured.fallback_on_error, PanwFallback::Block);
-    assert_eq!(configured.timeout, 10.0_f64);
+    assert_eq!(configured.timeout.to_bits(), 10.0_f64.to_bits());
     assert_eq!(configured.profile_name, None);
     assert_eq!(configured.violation_message_template, None);
     assert_eq!(configured.latest_role_message_only, None);
@@ -259,7 +257,7 @@ fn inspect_panw_config_validates_timeout_text_and_type() {
         panw_value("timeout", GuardrailValue::Text(" 7.5 ".to_owned())),
     ]);
     let configured = panw_resolve(&trimmed, &BTreeMap::new()).unwrap();
-    assert_eq!(configured.timeout, 7.5_f64);
+    assert_eq!(configured.timeout.to_bits(), 7.5_f64.to_bits());
 }
 
 #[test]
@@ -269,10 +267,18 @@ fn inspect_panw_convert_reads_request_data() {
     )
     .unwrap();
     let request = convert::request_data(&data);
+    assert_request_identity(&request);
+    assert_request_fields(&request);
+}
+
+fn assert_request_identity(request: &RequestData) {
     assert_eq!(request.litellm_call_id.as_deref(), Some("call-1"));
     assert_eq!(request.model.as_deref(), Some("gpt-4o"));
     assert_eq!(request.user.as_deref(), Some("alice"));
     assert_eq!(request.litellm_trace_id.as_deref(), Some("trace-1"));
+}
+
+fn assert_request_fields(request: &RequestData) {
     assert_eq!(
         request.metadata.as_ref().and_then(|map| map.get("k")),
         Some(&GuardrailValue::Text("v".to_owned()))
@@ -296,8 +302,8 @@ fn inspect_panw_convert_reads_request_data() {
     );
     assert_eq!(request.instructions.as_deref(), Some("be nice"));
     assert!(matches!(
-        request.input,
-        Some(ResponsesInput::Text(ref text)) if text == "hello"
+        &request.input,
+        Some(ResponsesInput::Text(text)) if text == "hello"
     ));
 }
 
@@ -343,13 +349,15 @@ fn inspect_panw_write_request_data_updates_present_fields_only() {
     let mut data: Object =
         serde_json::from_str(r#"{"keep":true,"model":"old","litellm_call_id":"old-call"}"#)
             .unwrap();
-    let mut request = RequestData::default();
-    request.litellm_call_id = Some("new-call".to_owned());
-    request.metadata = Some(BTreeMap::from([(
-        "scan".to_owned(),
-        GuardrailValue::Text("yes".to_owned()),
-    )]));
-    request.arguments = Some(GuardrailValue::Text("args".to_owned()));
+    let request = RequestData {
+        litellm_call_id: Some("new-call".to_owned()),
+        metadata: Some(BTreeMap::from([(
+            "scan".to_owned(),
+            GuardrailValue::Text("yes".to_owned()),
+        )])),
+        arguments: Some(GuardrailValue::Text("args".to_owned())),
+        ..RequestData::default()
+    };
 
     convert::write_request_data(&mut data, &request);
 
@@ -493,8 +501,8 @@ fn inspect_panw_errors_map_unified_and_object_failures() {
     )]);
     let mapped = errors::object_failure(418_u16, &detail);
     assert!(matches!(
-        mapped,
-        GuardrailFailure::HttpObject { status: 418_u16, detail: ref actual } if actual == &detail
+        &mapped,
+        GuardrailFailure::HttpObject { status: 418_u16, detail: actual } if actual == &detail
     ));
     let missing = errors::unified_failure(&UnifiedError::McpArgumentsMissing);
     let GuardrailFailure::HttpObject {
@@ -519,8 +527,8 @@ fn inspect_panw_errors_map_unified_and_object_failures() {
     let encode_source = serde_json::from_str::<i32>("not json").unwrap_err();
     let encode = errors::unified_failure(&UnifiedError::Encode(encode_source));
     assert!(matches!(
-        encode,
-        GuardrailFailure::Http { status: 500_u16, detail: ref failure_detail }
+        &encode,
+        GuardrailFailure::Http { status: 500_u16, detail: failure_detail }
             if failure_detail == "the PANW Prisma AIRS tool event could not be encoded"
     ));
 }

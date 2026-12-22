@@ -49,6 +49,18 @@ pub enum LiveGuardrail {
 }
 
 impl LiveGuardrail {
+    pub async fn logging_hook(
+        &self,
+        kwargs: &mut Object,
+        result: &mut GuardrailValue,
+        call_type: &str,
+    ) -> Result<(), GuardrailFailure> {
+        let Self::Vendor(hook) = self else {
+            return Ok(());
+        };
+        hook.logging_hook(kwargs, result, call_type).await
+    }
+
     pub fn build(
         callback: &GuardrailCallback,
         ports: &ClassPorts,

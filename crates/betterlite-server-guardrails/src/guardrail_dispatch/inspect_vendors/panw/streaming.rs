@@ -93,7 +93,7 @@ impl StreamAssembler for PanwAssembler {
         *slot = None;
         let records = chunks
             .iter()
-            .map(|chunk| convert::<GuardrailValue, Chunk>(chunk))
+            .map(convert::<GuardrailValue, Chunk>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_error| StreamAssemblyError)?;
         let counter = self.counter.as_ref().ok_or(StreamAssemblyError)?;

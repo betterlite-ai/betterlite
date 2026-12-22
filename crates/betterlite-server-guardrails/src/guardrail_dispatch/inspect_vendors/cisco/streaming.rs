@@ -58,10 +58,10 @@ pub(super) async fn stream<'call>(
     let scanned = cisco_stream_scan::scan_stream(guard, &mut fields, source, post).await?;
     *stream.data = convert::<Fields, Object>(&fields)?;
     let saved = mem::take(&mut *originals.lock().unwrap_or_else(PoisonError::into_inner));
-    forward(&stream.output, restore(scanned, saved)?).await;
+    forward(&stream.output, restore(scanned, &saved)?).await;
     Ok(None)
 }
-fn restore(scanned: Vec<ScanItem>, saved: Vec<Value>) -> Result<Vec<StreamItem>, GuardrailFailure> {
+fn restore(scanned: Vec<ScanItem>, saved: &[Value]) -> Result<Vec<StreamItem>, GuardrailFailure> {
     let mut next = 0_usize;
     let mut forwarded = Vec::with_capacity(scanned.len());
     for item in scanned {

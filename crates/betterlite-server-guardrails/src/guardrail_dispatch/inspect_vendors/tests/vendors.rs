@@ -29,10 +29,12 @@ const PANW_BLOCK: &str = r#"{"action":"block","category":"injection","scan_id":"
 const PANW_BLOCK_MASKED: &str = r#"{"action":"block","category":"pii","scan_id":"scan-2","prompt_masked_data":{"data":"MASKED"}}"#;
 
 fn gate_base(mode: &str, default_on: bool) -> GuardrailBase {
-    let mut settings = GuardrailSettings::default();
-    settings.guardrail_name = Some("guard-panw".to_owned());
-    settings.event_hook = Some(one_mode(mode));
-    settings.default_on = default_on;
+    let settings = GuardrailSettings {
+        guardrail_name: Some("guard-panw".to_owned()),
+        event_hook: Some(one_mode(mode)),
+        default_on,
+        ..GuardrailSettings::default()
+    };
     GuardrailBase::new(settings, false).unwrap()
 }
 

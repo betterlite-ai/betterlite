@@ -6,13 +6,13 @@ use serde::Serialize;
 
 use crate::guardrail_dispatch::scan_vendors::convert;
 pub(crate) fn unified_failure(error: &UnifiedError) -> GuardrailFailure {
-    match error.detail() {
-        Some(detail) => object_failure(error.status(), &detail),
-        None => GuardrailFailure::Http {
+    error.detail().map_or_else(
+        || GuardrailFailure::Http {
             status: error.status(),
             detail: error.to_string(),
         },
-    }
+        |detail| object_failure(error.status(), &detail),
+    )
 }
 pub(crate) fn object_failure<T>(status: u16, payload: &T) -> GuardrailFailure
 where

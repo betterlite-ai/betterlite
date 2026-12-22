@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_config::sections::cisco_verdict_contracts::{
-    FallbackAction as CiscoFallback, FlaggedAction, InspectionType,
+    Configured as CiscoConfigured, FallbackAction as CiscoFallback, FlaggedAction, InspectionType,
 };
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
@@ -52,6 +52,24 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn assert_timeout(actual: f64, expected: f64) {
+    assert_eq!(actual.to_bits(), expected.to_bits());
+}
+
+fn assert_cisco_rules(configured: &CiscoConfigured) {
+    assert_eq!(configured.enabled_rules.len(), 2);
+    assert_eq!(
+        configured.enabled_rules[0].rule_name.as_deref(),
+        Some("pii-rule")
+    );
+    assert!(configured.enabled_rules[0].entity_types.is_empty());
+    let second = &configured.enabled_rules[1];
+    assert_eq!(second.rule_name.as_deref(), Some("custom"));
+    assert_eq!(second.entity_types, vec!["EMAIL".to_owned()]);
+    assert_eq!(second.rule_id.as_deref(), Some("r-1"));
+    assert_eq!(second.classification.as_deref(), Some("restricted"));
+}
+
 async fn inspect_build_error(id: &str, params: &str) -> ClassBuildError {
     let (held, _store) = runtime(ports());
     let result = held
@@ -83,18 +101,8 @@ fn inspect_cisco_config_resolves_configured_settings_and_rules() {
     assert_eq!(configured.inspect_path, "/api/v1/inspect/chat");
     assert_eq!(configured.on_flagged_action, FlaggedAction::Monitor);
     assert_eq!(configured.fallback_on_error, CiscoFallback::Allow);
-    assert_eq!(configured.timeout, 12.0_f64);
-    assert_eq!(configured.enabled_rules.len(), 2);
-    assert_eq!(
-        configured.enabled_rules[0].rule_name.as_deref(),
-        Some("pii-rule")
-    );
-    assert!(configured.enabled_rules[0].entity_types.is_empty());
-    let second = &configured.enabled_rules[1];
-    assert_eq!(second.rule_name.as_deref(), Some("custom"));
-    assert_eq!(second.entity_types, vec!["EMAIL".to_owned()]);
-    assert_eq!(second.rule_id.as_deref(), Some("r-1"));
-    assert_eq!(second.classification.as_deref(), Some("restricted"));
+    assert_timeout(configured.timeout, 12.0_f64);
+    assert_cisco_rules(&configured);
     assert_eq!(configured.integration_profile_id.as_deref(), Some("p-1"));
     assert_eq!(configured.integration_profile_version.as_deref(), Some("2"));
     assert_eq!(configured.integration_tenant_id.as_deref(), Some("t-1"));
@@ -123,7 +131,7 @@ fn inspect_cisco_config_reads_environment_and_infers_mcp_surface() {
     assert_eq!(configured.inspect_path, "/v2/check");
     assert_eq!(configured.on_flagged_action, FlaggedAction::Monitor);
     assert_eq!(configured.fallback_on_error, CiscoFallback::Allow);
-    assert_eq!(configured.timeout, 60.0_f64);
+    assert_timeout(configured.timeout, 60.0_f64);
 
     let inferred = initialize_cisco(
         &params(r#"{"guardrail":"cisco_ai_defense","mode":"pre_mcp_call"}"#),
@@ -136,7 +144,7 @@ fn inspect_cisco_config_reads_environment_and_infers_mcp_surface() {
     assert_eq!(inferred_configured.inspect_path, "/api/v1/inspect/mcp");
     assert_eq!(inferred_configured.on_flagged_action, FlaggedAction::Block);
     assert_eq!(inferred_configured.fallback_on_error, CiscoFallback::Block);
-    assert_eq!(inferred_configured.timeout, 10.0_f64);
+    assert_timeout(inferred_configured.timeout, 10.0_f64);
 }
 
 #[test]
@@ -170,7 +178,7 @@ fn inspect_cisco_config_defaults_invalid_values() {
     assert_eq!(configured.inspection_type, InspectionType::Chat);
     assert_eq!(configured.on_flagged_action, FlaggedAction::Block);
     assert_eq!(configured.fallback_on_error, CiscoFallback::Block);
-    assert_eq!(configured.timeout, 1.0_f64);
+    assert_timeout(configured.timeout, 1.0_f64);
 
     let env_only = initialize_cisco(
         &params(r#"{"guardrail":"cisco_ai_defense","mode":"pre_call","api_key":"k"}"#),
@@ -183,7 +191,7 @@ fn inspect_cisco_config_defaults_invalid_values() {
     ]);
     let env_configured = cisco_resolve(&env_only, &env_only_values).unwrap();
     assert_eq!(env_configured.fallback_on_error, CiscoFallback::Block);
-    assert_eq!(env_configured.timeout, 10.0_f64);
+    assert_timeout(env_configured.timeout, 10.0_f64);
 }
 
 #[test]
@@ -240,8 +248,8 @@ fn inspect_purview_hook_failure_maps_http_and_record_errors() {
         retry_after: Some("5".to_owned()),
     })));
     assert!(matches!(
-        failure,
-        GuardrailFailure::HttpObject { status: 403_u16, detail: ref actual } if actual == &detail
+        &failure,
+        GuardrailFailure::HttpObject { status: 403_u16, detail: actual } if actual == &detail
     ));
 
     let record = hook_failure(PurviewHookError::Record {
@@ -250,8 +258,8 @@ fn inspect_purview_hook_failure_maps_http_and_record_errors() {
         }),
     });
     assert!(matches!(
-        record,
-        GuardrailFailure::Other(ref text)
+        &record,
+        GuardrailFailure::Other(text)
             if text == "the Purview DLP guardrail record could not be written"
     ));
 }
@@ -260,22 +268,38 @@ fn inspect_purview_hook_failure_maps_http_and_record_errors() {
 fn inspect_hook_overrides_helper() {
     let none = overrides(0_u8);
     assert_eq!(none, HookOverrides::default());
+    assert_apply_overrides();
+    assert_request_overrides();
+    assert_stream_overrides();
+    assert_all_overrides();
+}
+
+fn assert_apply_overrides() {
     let apply = overrides(APPLY);
     assert!(apply.apply_guardrail);
     assert!(!apply.request.pre_call);
     assert!(!apply.request.moderation);
     assert!(!apply.post_call.success);
     assert!(!apply.streaming.iterator);
+}
+
+fn assert_request_overrides() {
     let request = overrides(PRE | MOD);
     assert!(!request.apply_guardrail);
     assert!(request.request.pre_call);
     assert!(request.request.moderation);
     assert!(!request.post_call.success);
     assert!(!request.streaming.iterator);
+}
+
+fn assert_stream_overrides() {
     let stream = overrides(POST | STREAM);
     assert!(stream.post_call.success);
     assert!(stream.streaming.iterator);
     assert!(!stream.request.pre_call);
+}
+
+fn assert_all_overrides() {
     assert_eq!(overrides(APPLY | PRE | MOD | POST | STREAM), {
         let mut all = APPLY_ONLY;
         all.apply_guardrail = true;
@@ -420,7 +444,7 @@ async fn inspect_build_errors_reject_negative_timeouts() {
         &straiker_error,
         ClassBuildError::InspectVendor(InspectVendorError::StraikerSettings(
             StraikerSettingsError::Timeout { value }
-        )) if *value == -1.0_f64
+        )) if value.to_bits() == (-1.0_f64).to_bits()
     ));
     assert!(straiker_error.skips_startup());
 }

@@ -21,7 +21,10 @@ pub(crate) fn resolve(
     args: &CiscoArgs,
     env: &dyn EnvironmentLookup,
 ) -> Result<Configured, InspectVendorError> {
-    let configured_key = args.api_key.as_ref().map(|value| value.expose_secret());
+    let configured_key = args
+        .api_key
+        .as_ref()
+        .map(secrecy::ExposeSecret::expose_secret);
     let env_key = env.lookup(API_KEY_VAR).filter(|entry| !entry.is_empty());
     let key = configured_key
         .filter(|secret| !secret.is_empty())
@@ -86,13 +89,15 @@ fn resolve_path(inspect_path: Option<&str>, inspection_type: InspectionType) -> 
     }
 }
 fn resolve_timeout(timeout: Option<f64>, env: &dyn EnvironmentLookup) -> f64 {
-    let coerced = match timeout {
-        Some(seconds) => coerce_timeout(TimeoutValue::Number(seconds)),
-        None => env
-            .lookup("CISCO_AI_DEFENSE_TIMEOUT")
-            .and_then(|text| coerce_timeout(TimeoutValue::Text(&text))),
-    };
-    coerced.unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+    timeout
+        .map_or_else(
+            || {
+                env.lookup("CISCO_AI_DEFENSE_TIMEOUT")
+                    .and_then(|text| coerce_timeout(TimeoutValue::Text(&text)))
+            },
+            |seconds| coerce_timeout(TimeoutValue::Number(seconds)),
+        )
+        .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
 }
 fn resolve_rules(args: &CiscoArgs) -> Vec<Rule> {
     args.enabled_rules
