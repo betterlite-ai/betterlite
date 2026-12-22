@@ -270,13 +270,13 @@ async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
 async fn detect_lasso_memory_cache_expires_entries_and_caps_size() {
     let cache = MemoryCache::default();
     cache
-        .set_cache("expiring", "value", Duration::from_millis(5))
+        .set_cache("expiring", "value", Duration::from_millis(100))
         .unwrap();
     assert_eq!(
         cache.get_cache("expiring").unwrap(),
         Some("value".to_owned())
     );
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(cache.get_cache("expiring").unwrap(), None);
 
     let ttl = Duration::from_secs(60);
