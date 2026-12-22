@@ -177,8 +177,7 @@ fn stored_manager_non_object_fails_as_params() {
         panic!("a non-object secret manager setting must fail conversion");
     };
     assert!(matches!(&error, StoredKeyParamsError::NotObject));
-    let failed: SinkError<StoredKeyManager> =
-        SinkError::<StoredKeyManager>::Params { source: error };
+    let failed = SinkError::<StoredKeyManager>::Params { source: error };
     assert_eq!(
         failed.to_string(),
         "the team's secret_manager_settings do not fit the secret manager's parameters"
