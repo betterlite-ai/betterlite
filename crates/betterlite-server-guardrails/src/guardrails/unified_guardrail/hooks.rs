@@ -149,7 +149,7 @@ where
             .translation
             .process_input_messages(data, &to_apply, logging_obj)
             .await;
-        if !applied.base.settings.switches.records_own_information {
+        if !applied.base.settings.switches.records_own_information || outcome.is_err() {
             standard_log_count(data, Some(before_records));
         }
         outcome?;
@@ -186,7 +186,7 @@ where
         let outcome = translation
             .process_output_response(response.body, &to_apply, call)
             .await;
-        if !applied.base.settings.switches.records_own_information {
+        if !applied.base.settings.switches.records_own_information || outcome.is_err() {
             standard_log_count(request.data, Some(before_records));
         }
         let checked = outcome.map_err(|failure| with_original_response(failure, original))?;

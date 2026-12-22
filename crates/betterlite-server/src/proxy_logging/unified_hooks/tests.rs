@@ -334,65 +334,64 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
 }
 
 #[tokio::test]
-async fn unified_hooks_keeps_prior_record_before_single_wrapper_record() {
-    let state = loaded_state().await;
-    let production = unified_hooks(&state).expect("the production hooks build");
-    let callback = filter_callback(&state).await;
-    let key = caller_key();
-    let mut body = data(CLEAN_REQUEST);
-    body.insert(
-        "litellm_metadata".to_owned(),
-        serde_json::from_str(
-            r#"{"standard_logging_guardrail_information":[{"guardrail_name":"old","guardrail_status":"prior"}]}"#,
-        )
-        .expect("the prior metadata parses"),
-    );
-    run_call(
-        &production,
-        callback.as_ref(),
-        GuardrailHook::PreCall,
-        &mut body,
-        Some(&key),
-    )
-    .await
-    .expect("the clean request passes");
-    let records = guardrail_records(&body);
-    assert_eq!(records.len(), 2_usize);
-    assert_eq!(text_field(records[0], "guardrail_status"), Some("prior"));
-    assert_eq!(text_field(records[1], "guardrail_name"), Some("filter"));
-}
-
-#[tokio::test]
 async fn unified_hooks_keeps_wrapper_record_after_non_array_prior_value() {
     let state = loaded_state().await;
     let production = unified_hooks(&state).expect("the production hooks build");
     let callback = filter_callback(&state).await;
-    let key = caller_key();
-    let mut body = data(CLEAN_REQUEST);
-    body.insert(
-        "litellm_metadata".to_owned(),
+    let live = callback
+        .guardrail()
+        .and_then(|guardrail| guardrail.as_live())
+        .expect("the filter callback is live");
+    let run = GuardrailToRun {
+        guardrail: Arc::new(ProviderlessSelfRecord {
+            records: 0,
+            fails: false,
+        }),
+        base: Arc::clone(&live.base),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    };
+    let mut request_data = guard_map(CLEAN_REQUEST);
+    request_data.insert(
+        "metadata".to_owned(),
         guard_value(r#"{"standard_logging_guardrail_information":"prior"}"#),
     );
-    run_call(
-        &production,
-        callback.as_ref(),
-        GuardrailHook::PreCall,
-        &mut body,
-        Some(&key),
+    let key_fields = BTreeMap::new();
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
     )
-    .await
-    .expect("the clean request passes");
-    let metadata = body
-        .get("litellm_metadata")
-        .and_then(JsonValue::as_object)
-        .expect("the metadata bucket is an object");
-    let Some(JsonValue::Array(records)) = metadata.get("standard_logging_guardrail_information")
+    .expect("the principal parses");
+    production
+        .unified
+        .pre_call(InputCall {
+            guardrail: Some(&run),
+            request: HookRequest {
+                data: &mut request_data,
+                user_api_key_dict: &key_fields,
+                principal: &principal,
+                logging_obj: None,
+                logging_call_type: None,
+            },
+            call_type: HookCallType::Known(CallType::Acompletion),
+        })
+        .await
+        .expect("the guardrail passes");
+    let GuardrailValue::Object(metadata) = request_data
+        .get("metadata")
+        .expect("metadata remains selected")
+    else {
+        panic!("the metadata bucket is an object");
+    };
+    let Some(GuardrailValue::Array(records)) =
+        metadata.get("standard_logging_guardrail_information")
     else {
         panic!("the records are an array");
     };
     assert_eq!(records.len(), 2_usize);
-    assert_eq!(records[0], JsonValue::String("prior".to_owned()));
-    assert!(records[1].as_object().is_some());
+    assert_eq!(records[0], GuardrailValue::Text("prior".to_owned()));
+    let GuardrailValue::Object(wrapper) = &records[1] else {
+        panic!("the wrapper record is an object");
+    };
+    assert!(wrapper.contains_key("guardrail_provider"));
 }
 
 #[tokio::test]
@@ -404,12 +403,14 @@ async fn unified_hooks_keeps_one_providerless_guardrail_self_record() {
         .guardrail()
         .and_then(|guardrail| guardrail.as_live())
         .expect("the filter callback is live");
+    let mut base = (*live.base).clone();
+    base.settings.switches.records_own_information = true;
     let run = GuardrailToRun {
         guardrail: Arc::new(ProviderlessSelfRecord {
             records: 1,
             fails: true,
         }),
-        base: Arc::clone(&live.base),
+        base: Arc::new(base),
         skip_flags: PipelineGuardrail::skip_flags(live),
     };
     let mut request_data = guard_map(CLEAN_REQUEST);
@@ -511,7 +512,7 @@ async fn unified_hooks_keeps_every_providerless_record_when_guardrail_owns_recor
 }
 
 #[tokio::test]
-async fn unified_hooks_post_call_keeps_every_providerless_record_when_guardrail_owns_records() {
+async fn unified_hooks_post_call_failure_keeps_one_providerless_self_record() {
     let state = loaded_state().await;
     let production = unified_hooks(&state).expect("the production hooks build");
     let callback = filter_callback(&state).await;
@@ -523,8 +524,8 @@ async fn unified_hooks_post_call_keeps_every_providerless_record_when_guardrail_
     base.settings.switches.records_own_information = true;
     let run = GuardrailToRun {
         guardrail: Arc::new(ProviderlessSelfRecord {
-            records: 2,
-            fails: false,
+            records: 1,
+            fails: true,
         }),
         base: Arc::new(base),
         skip_flags: PipelineGuardrail::skip_flags(live),
@@ -552,7 +553,7 @@ async fn unified_hooks_post_call_keeps_every_providerless_record_when_guardrail_
             },
         )
         .await
-        .expect("the guardrail passes");
+        .expect_err("the guardrail blocks");
     let metadata = request_data
         .get("litellm_metadata")
         .or_else(|| request_data.get("metadata"))
@@ -565,7 +566,11 @@ async fn unified_hooks_post_call_keeps_every_providerless_record_when_guardrail_
     else {
         panic!("the self-records are present");
     };
-    assert_eq!(records.len(), 2_usize);
+    assert_eq!(records.len(), 1_usize);
+    let GuardrailValue::Object(record) = records.first().expect("the self-record") else {
+        panic!("the self-record is an object");
+    };
+    assert!(!record.contains_key("guardrail_provider"));
 }
 
 #[tokio::test]
