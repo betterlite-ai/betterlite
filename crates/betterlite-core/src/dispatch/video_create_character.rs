@@ -1,5 +1,5 @@
 use betterlite_context::call_context::CallContext;
-use betterlite_error::envelope::WireField;
+use betterlite_error::envelope::WireField::{Missing, Null, Text};
 use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use futures_util::TryFutureExt as _;
@@ -52,18 +52,16 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
     let (status, kind, param, message) = match error {
         VideoRouterError::NotFound(source) => {
             let status = ProxyModelNotFoundError::STATUS.as_u16();
-            let message = source.detail.error;
-            (status, WireField::Null, WireField::Null, message)
+            (status, Null, Null, source.detail.error)
         }
         VideoRouterError::Mapped { class, message } => {
-            let metadata = class.metadata();
-            let status = metadata.status_code;
-            (status, metadata.error_type, metadata.param, message)
+            let info = class.metadata();
+            (info.status_code, info.error_type, info.param, message)
         }
     };
     let text = |field| match field {
-        WireField::Text(value) => Some(value),
-        WireField::Missing(_) | WireField::Null => None,
+        Text(value) => Some(value),
+        Missing(_) | Null => None,
     };
     DispatchError::Rejected {
         status,
