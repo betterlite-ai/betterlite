@@ -1,0 +1,21 @@
+task: B096
+deviations:
+  - what: Cancel and delete return HTTP 400 invalid_request_error with param request_body for invalid JSON and non-object JSON.
+    why: LiteLLM decodes the body and assigns both path IDs before its exception handler, so these client errors escape as a plain 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L901-L906
+  - what: A caller-supplied api_base in a cancel or delete body returns HTTP 400.
+    why: A request must never redirect the server's credentials to a caller-selected URL. Deployment configuration supplies the destination after pre-call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+  - what: Deployment credentials are merged into the SDK arguments only.
+    why: Keeping the original pre-call data separate prevents server credentials from reaching failure hooks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L578-L580
+  - what: Unreadable cancel and delete uploads return 400, and bodies above the configured limit return 413.
+    why: The gateway bounds reads and rejects incomplete uploads before decoding. LiteLLM reads the entire stream before its exception handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L990-L992
+  - what: A trailing slash on the run path returns 404 instead of Starlette's 307 redirect.
+    why: The gateway admits only the declared paths, consistent with the other eval routes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L770-L774
+kept_bugs:
+  - what: An unsupported or unrecognized eval provider returns the proxy's handled 500 internal_server_error even though the SDK classifies the lookup failure as a bad request.
+    why: LiteLLM maps this ValueError to APIConnectionError. Clients can distinguish that response from an invalid body using the status and error code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2128-L2136
