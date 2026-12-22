@@ -86,15 +86,6 @@ fn infallible<T>(outcome: Result<T, Infallible>) -> T {
     }
 }
 
-const fn infallible_rotation(error: &RotationError<Infallible>) -> RotationError<StoredKeyError> {
-    match error {
-        RotationError::CurrentSecretNotFound => RotationError::CurrentSecretNotFound,
-        RotationError::NewSecretNotVerified => RotationError::NewSecretNotVerified,
-        RotationError::SameName => RotationError::SameName,
-        RotationError::Operation { .. } => RotationError::CurrentSecretNotFound,
-    }
-}
-
 trait StoredBackend: BaseSecretManager<Error = Infallible> {
     fn stored_params(params: Option<&StoredKeyMap>)
     -> Result<Option<Self::Params>, StoredKeyError>;
@@ -212,7 +203,17 @@ where
         },
     };
     let outcome = <M as BaseSecretManager>::async_rotate_secret(manager, request).await;
-    let response = outcome.map_err(|error| infallible_rotation(&error))?;
+    let response = match outcome {
+        Ok(response) => response,
+        Err(error) => {
+            return Err(match error {
+                RotationError::CurrentSecretNotFound => RotationError::CurrentSecretNotFound,
+                RotationError::NewSecretNotVerified => RotationError::NewSecretNotVerified,
+                RotationError::SameName => RotationError::SameName,
+                RotationError::Operation { source } => match source {},
+            });
+        }
+    };
     M::stored_response(response).map_err(|source| RotationError::Operation { source })
 }
 

@@ -10,7 +10,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 
 use super::error::StoredKeyError;
-use super::{StoredBackend, StoredKeyMap, StoredKeyWriter as _, infallible_rotation};
+use super::{StoredBackend, StoredKeyMap, StoredKeyWriter as _};
 use crate::cyberark::CyberArkSecretManager;
 use crate::cyberark::transport::{ConjurRequest, ConjurResponse, ConjurTransport, HttpMethod};
 use crate::secret_contracts::RotationError;
@@ -128,6 +128,70 @@ fn vault_params() -> StoredKeyMap {
 
 const OLD_URL: &str = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/old";
 const NEW_URL: &str = "http://127.0.0.1:8200/v1/team-ns/secret/data/litellm/new";
+
+#[tokio::test]
+async fn stored_cyberark_writer_preserves_current_not_found() {
+    let routes = BTreeMap::from([
+        (
+            AUTH_ROUTE.to_owned(),
+            (200_u16, "{\"protected\":\"abc\"}".to_owned()),
+        ),
+        (POLICY_ROUTE.to_owned(), (201_u16, String::new())),
+    ]);
+    let (manager, transport) = cyberark_manager(routes);
+    let value = SecretString::from("sk-new");
+    let result = manager
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions::default(),
+        })
+        .await;
+    let Err(error) = result else {
+        panic!("a missing current key must remain a rotation error");
+    };
+    assert!(matches!(error, RotationError::CurrentSecretNotFound));
+    assert!(transport.seen().iter().any(|entry| {
+        entry.route == format!("GET {CONJUR_BASE}/secrets/default/variable/litellm%2Fold")
+    }));
+}
+
+#[tokio::test]
+async fn stored_cyberark_writer_preserves_new_secret_not_verified() {
+    let routes = BTreeMap::from([
+        (
+            AUTH_ROUTE.to_owned(),
+            (200_u16, "{\"protected\":\"abc\"}".to_owned()),
+        ),
+        (POLICY_ROUTE.to_owned(), (201_u16, String::new())),
+        (
+            format!("GET {CONJUR_BASE}/secrets/default/variable/litellm%2Fold"),
+            (200_u16, "sk-old".to_owned()),
+        ),
+        (
+            format!("POST {CONJUR_BASE}/secrets/default/variable/litellm%2Fnew"),
+            (201_u16, String::new()),
+        ),
+    ]);
+    let (manager, transport) = cyberark_manager(routes);
+    let value = SecretString::from("sk-new");
+    let result = manager
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions::default(),
+        })
+        .await;
+    let Err(error) = result else {
+        panic!("an unverified new key must remain a rotation error");
+    };
+    assert!(matches!(error, RotationError::NewSecretNotVerified));
+    assert!(transport.seen().iter().any(|entry| {
+        entry.route == format!("GET {CONJUR_BASE}/secrets/default/variable/litellm%2Fnew")
+    }));
+}
 
 #[tokio::test]
 async fn stored_vault_writer_writes_with_team_namespace() {
@@ -334,22 +398,6 @@ async fn stored_vault_writer_rejects_invalid_response() {
         .unwrap_err();
     assert!(matches!(error, StoredKeyError::Response(_)));
     assert_eq!(transport.seen().len(), 1);
-}
-
-#[test]
-fn stored_rotation_error_preserves_variants() {
-    assert!(matches!(
-        infallible_rotation(&RotationError::CurrentSecretNotFound),
-        RotationError::CurrentSecretNotFound
-    ));
-    assert!(matches!(
-        infallible_rotation(&RotationError::NewSecretNotVerified),
-        RotationError::NewSecretNotVerified
-    ));
-    assert!(matches!(
-        infallible_rotation(&RotationError::SameName),
-        RotationError::SameName
-    ));
 }
 
 #[derive(Debug, Clone)]
