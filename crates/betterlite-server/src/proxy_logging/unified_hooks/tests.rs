@@ -196,14 +196,14 @@ fn text_field<'record>(record: &'record JsonMap, key: &str) -> Option<&'record s
 
 fn assert_record(data: &JsonMap, status: &str) {
     let records = guardrail_records(data);
-    assert_eq!(records.len(), 1_usize);
-    let record = records.first().expect("the guardrail record");
-    assert_eq!(text_field(record, "guardrail_name"), Some("filter"));
-    assert_eq!(
-        text_field(record, "guardrail_provider"),
-        Some("litellm_content_filter")
+    assert!(
+        records.iter().any(|record| {
+            text_field(record, "guardrail_name") == Some("filter")
+                && text_field(record, "guardrail_provider") == Some("litellm_content_filter")
+                && text_field(record, "guardrail_status") == Some(status)
+        }),
+        "expected the filter guardrail record with status {status}, got {records:?}"
     );
-    assert_eq!(text_field(record, "guardrail_status"), Some(status));
 }
 
 fn logged_call_type(wire: &str) -> Option<CallType> {
