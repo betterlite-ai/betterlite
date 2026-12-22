@@ -21,6 +21,7 @@ ignore = [
   { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; tokenizers 0.23.1, the version LiteLLM's lock pins, depends on it" },
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; 58 workspace packages use it and xet-runtime 1.8.1, the newest, needs it too" },
   { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained with no fixed release; xet-runtime 1.8.1, the newest, needs it through hf-hub 1.0.0 in betterlite-tokenizer" },
+  { id = "RUSTSEC-2026-0709", reason = "rquickjs-sys 0.14 is a dev-dependency of betterlite-server-management, used only by the jwt_display tests; #4378 bumps it to 0.15.0 and removes this line" },
 ]
 [licenses]
 version = 2

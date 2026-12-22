@@ -1,14 +1,18 @@
+use std::fs;
 use std::ptr;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+use tempfile::TempDir;
 
 use super::fakes::StartupStep;
 use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
+use crate::lifespan::config_source::{ConfigSource, resolve};
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::shutdown::{self, ShutdownInputs};
 use crate::lifespan::started::Started;
@@ -45,6 +49,7 @@ pub(crate) fn limiter_loggers(started: &Started) -> usize {
 pub(crate) struct Handoff {
     pub(crate) startup: Result<Startup, LifespanError>,
     prepared: Prepared,
+    config_directory: Option<TempDir>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +80,33 @@ pub(crate) async fn run_proxy_entries() -> Vec<String> {
     outcome.entries
 }
 
+// a file read resolves os.environ references and carries general_settings.plugins, which ConfigLoader rejects
+fn stage_config_file(harness: &mut Harness, config: &str) -> Option<TempDir> {
+    let explicit = [
+        "CONFIG_FILE_PATH",
+        "WORKER_CONFIG",
+        "LITELLM_CONFIG_BUCKET_NAME",
+    ]
+    .into_iter()
+    .any(|name| harness.environment.contains_key(name));
+    if let Ok(ConfigSource::WorkerObject(values)) = resolve(&harness.environment)
+        && values.config.is_none()
+    {
+        let lookup = harness.environment.clone();
+        harness.config = ConfigLoader { lookup }.load(config).unwrap();
+    }
+    if explicit {
+        return None;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    fs::write(&path, config).unwrap();
+    harness
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path.display().to_string());
+    Some(directory)
+}
+
 pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
     let mut harness = Harness::new(BASE_CONFIG);
     for (key, value) in setup.environment {
@@ -82,9 +114,6 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
             .environment
             .insert((*key).to_owned(), (*value).to_owned());
     }
-    // os.environ references resolve at load, so the load sees the setup's environment
-    let lookup = harness.environment.clone();
-    harness.config = ConfigLoader { lookup }.load(setup.config).unwrap();
     if setup.extras.contains(&Extra::Buffer) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;
@@ -103,15 +132,19 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
         failing.push(StartupStep::PromptInjection);
     }
     harness.startup.track_worker_task = setup.extras.contains(&Extra::Tracked);
-    let legacy = setup.extras.contains(&Extra::LegacyLimiter);
-    harness
-        .config
-        .sections
-        .proxy_hook_selection
-        .legacy_rate_limiting = legacy;
+    if setup.extras.contains(&Extra::LegacyLimiter) {
+        harness
+            .environment
+            .insert(LEGACY_RATE_LIMITING_VARIABLE.to_owned(), "true".to_owned());
+    }
+    let config_directory = stage_config_file(&mut harness, setup.config);
     let mut prepared = harness.prepare();
     let startup = startup::start(&mut prepared.inputs).await;
-    Handoff { startup, prepared }
+    Handoff {
+        startup,
+        prepared,
+        config_directory,
+    }
 }
 
 impl Handoff {
@@ -145,7 +178,11 @@ impl Handoff {
     }
 
     pub(crate) async fn stop(self) -> Vec<String> {
-        let Self { startup, prepared } = self;
+        let Self {
+            startup,
+            prepared,
+            config_directory,
+        } = self;
         let started = startup.unwrap().started;
         let inputs = ShutdownInputs {
             steps: prepared.inputs.shutdown.as_ref(),
@@ -153,7 +190,9 @@ impl Handoff {
         };
         let stopped = shutdown::stop(inputs, started).await;
         finish_run(&prepared.recording, stopped).await.unwrap();
-        prepared.log.entries()
+        let entries = prepared.log.entries();
+        drop(config_directory);
+        entries
     }
 
     pub(crate) async fn close(&self) {

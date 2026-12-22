@@ -14,6 +14,7 @@ pub enum ShutdownStep {
     DrainSpendLogs,
     StopConfigSync,
     StopAuthInvalidation,
+    JoinConfigWorkers,
     DeregisterHeartbeat,
     FlushGatewayRequests,
     DisconnectDatabase,
@@ -34,6 +35,7 @@ impl ShutdownStep {
             Self::StopInFlightJobs => Some("Error stopping in-flight scheduled jobs"),
             Self::FlushSpendCounters => Some("Error flushing spend counters on shutdown"),
             Self::DrainSpendLogs => Some("Error flushing spend logs queue on shutdown"),
+            Self::JoinConfigWorkers => Some("Error joining the config overlay worker threads"),
             Self::RemoveModelInfoJob
             | Self::PauseScheduledJobs
             | Self::StartShutdown

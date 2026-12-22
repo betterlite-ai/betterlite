@@ -1,0 +1,26 @@
+kind: probe
+name: summary-timeout
+probes:
+  - clock: {unix_millis: 1700000000123, monotonic_millis: 42000}
+    samples: []
+    operation:
+      router_compaction:
+        recursive: false
+        model: parent-model
+        messages:
+          - {role: system, content: "sys"}
+          - {role: user, content: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+          - {role: assistant, content: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+          - {role: user, content: "latest question"}
+        extra: {}
+        target_window: 400
+        target_output: 100
+        compactor_model: claude-sonnet-4-6
+        compactor_window: 200000
+        compactor_output: 64000
+        native: [claude-sonnet-4-6]
+        summary: null
+        trigger_ratio: 0.75
+        max_tokens: 1024
+        timeout_seconds: 0.05
+compare: {ignore: []}

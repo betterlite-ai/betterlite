@@ -203,6 +203,10 @@ impl TokenCounter for Uncounted {
 
 pub(crate) struct OneCache(pub Arc<DualLocalCache>);
 
+pub(crate) fn cache() -> Arc<DualLocalCache> {
+    Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap())
+}
+
 impl ToolCallViews for OneCache {
     fn view(&self, _caller: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
         Arc::clone(&self.0)
@@ -256,9 +260,7 @@ pub(crate) fn routing_config(
         cooldown_time: COOLDOWN,
         content_policy_fallbacks: Json::Null,
         fallback_groups: Vec::new(),
-        tool_calls: Arc::new(OneCache(Arc::new(
-            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap(),
-        ))),
+        tool_calls: Arc::new(OneCache(cache())),
         tokens: Arc::new(Uncounted),
     }
 }
@@ -486,6 +488,8 @@ fn completion_parts(
         }),
         compaction: Arc::new(CompactionAdapter {
             source: Arc::clone(source),
+            tool_calls: Arc::new(OneCache(cache())),
+            tokens: Arc::new(Uncounted),
         }),
         scheduler: Arc::new(scheduler),
         metrics: Arc::new(MetricsAdapter {
