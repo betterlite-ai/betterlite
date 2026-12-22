@@ -43,6 +43,7 @@ description: >-
   */* on both sides).
 scope:
   paths:
+    - "crates/betterlite-provider/src/compatible_providers/chat.rs"
     - crates/betterlite-provider/src/compatible_providers/wire.rs
     - crates/betterlite-provider/src/compatible_providers/tests.rs
     - crates/betterlite-provider/src/compatible_providers/tests/accept.rs
