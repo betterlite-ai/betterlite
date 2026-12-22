@@ -102,6 +102,29 @@ fn failure_other_error_kinds_report_status_zero() {
             source: HttpError::Timeout,
         },
     };
+    assert_provider_failure(&GoogleInteractionError::BlockingInRuntime, 0);
+    assert_provider_failure(&GoogleInteractionError::Record(record), 0);
+    assert_provider_failure(
+        &GoogleInteractionError::Runtime(IoError::other("runtime")),
+        0,
+    );
+    assert_provider_failure(
+        &GoogleInteractionError::Stream(Box::new(InteractionStreamError::FieldType(
+            FieldTypeError { field: "api_base" },
+        ))),
+        0,
+    );
+    assert_provider_failure(
+        &GoogleInteractionError::Stream(Box::new(InteractionStreamError::Transform {
+            source: GoogleInteractionError::BlockingInRuntime,
+        })),
+        0,
+    );
+    assert_provider_failure(&GoogleInteractionError::Stream(Box::new(stream_source)), 0);
+}
+
+#[test]
+fn failure_error_sources_stay_attached() {
     let credentials = GoogleInteractionError::Credentials {
         field: "vertex_credentials",
         source: VertexTokenError {
@@ -111,12 +134,6 @@ fn failure_other_error_kinds_report_status_zero() {
     let stream_field = GoogleInteractionError::Stream(Box::new(InteractionStreamError::FieldType(
         FieldTypeError { field: "api_base" },
     )));
-    assert_provider_failure(&GoogleInteractionError::BlockingInRuntime, 0);
-    assert_provider_failure(&GoogleInteractionError::Record(record), 0);
-    assert_provider_failure(
-        &GoogleInteractionError::Runtime(IoError::other("runtime")),
-        0,
-    );
     assert_provider_failure(&credentials, 0);
     assert!(
         credentials.source().is_some(),
@@ -127,13 +144,6 @@ fn failure_other_error_kinds_report_status_zero() {
         stream_field.source().is_some(),
         "stream setup keeps its cause"
     );
-    assert_provider_failure(
-        &GoogleInteractionError::Stream(Box::new(InteractionStreamError::Transform {
-            source: GoogleInteractionError::BlockingInRuntime,
-        })),
-        0,
-    );
-    assert_provider_failure(&GoogleInteractionError::Stream(Box::new(stream_source)), 0);
 }
 
 #[test]
