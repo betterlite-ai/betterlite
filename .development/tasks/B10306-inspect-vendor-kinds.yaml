@@ -63,6 +63,7 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
     - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
     - crates/betterlite-guardrails/src/guardrail_registry/classes/inspect_vendor_error.rs
+    - crates/betterlite-core/src/routes.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/cisco_ai_defense/cisco_ai_defense.py#L119-L460
