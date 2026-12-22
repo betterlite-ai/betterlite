@@ -14,11 +14,15 @@ use betterlite_sdk::router_completion::types::RouterError;
 
 const QUEUE_TIMEOUT: &str = "Request timed out while polling queue";
 
-pub(super) fn context(message: String, model: Option<&str>, provider: &str) -> ErrorContext {
+pub(crate) fn context(
+    message: String,
+    model: Option<&str>,
+    provider: Option<&str>,
+) -> ErrorContext {
     ErrorContext {
         message,
         model: model.map(str::to_owned),
-        provider: Some(provider.to_owned()),
+        provider: provider.map(str::to_owned),
         max_retries: None,
         num_retries: None,
         body_type: None,
@@ -40,7 +44,7 @@ fn rate_limit(
     })))
 }
 
-pub(super) fn routing_error(error: RoutingError) -> RouterError {
+pub(crate) fn routing_error(error: RoutingError) -> RouterError {
     let message = error.to_string();
     match error {
         RoutingError::Catalog(
@@ -50,12 +54,12 @@ pub(super) fn routing_error(error: RoutingError) -> RouterError {
         ) => {
             // litellm.BadRequestError(message, model, llm_provider=""), the class the router raises for a request it cannot route
             RouterError::from(ErrorClass::BadRequest(Box::new(
-                ResponseDetails::<400>::from(context(message, Some(&model), "")),
+                ResponseDetails::<400>::from(context(message, Some(&model), Some(""))),
             )))
         }
         // RouterRateLimitError: the proxy answers it 429 and reads its type back as the error type
         RoutingError::NoDeployment(exhausted) => {
-            let mut details = context(message, Some(&exhausted.model), "");
+            let mut details = context(message, Some(&exhausted.model), Some(""));
             details.body_type = Some(exhausted.error_type.wire_name().to_owned());
             RouterError::from(ErrorClass::Api(Box::new(ApiDetails {
                 context: details,
@@ -78,11 +82,11 @@ pub(super) fn routing_error(error: RoutingError) -> RouterError {
 }
 
 // the pre-call RateLimitError a deployment over its limit raises: the deployment's model, llm_provider ""
-pub(super) fn pre_call_error(error: &PreCallError, model: &str) -> RouterError {
+pub(crate) fn pre_call_error(error: &PreCallError, model: &str) -> RouterError {
     let message = error.to_string();
     match error {
         PreCallError::RateLimited { .. } => rate_limit(
-            context(message, Some(model), ""),
+            context(message, Some(model), Some("")),
             RateLimitCategory::VendorRateLimit,
             None,
         ),
@@ -93,14 +97,14 @@ pub(super) fn pre_call_error(error: &PreCallError, model: &str) -> RouterError {
 pub(super) fn parallel_limit_error(error: &MaxParallelRequestsExceeded) -> RouterError {
     let provider = MaxParallelRequestsExceeded::LLM_PROVIDER;
     rate_limit(
-        context(error.to_string(), Some(&error.model_group), provider),
+        context(error.to_string(), Some(&error.model_group), Some(provider)),
         MaxParallelRequestsExceeded::CATEGORY,
         Some(MaxParallelRequestsExceeded::DIMENSION),
     )
 }
 
 // litellm.Timeout with its status, or a plain error when there is none, as for a malformed timeout field
-pub(super) fn timeout_error(
+pub(crate) fn timeout_error(
     message: String,
     status: Option<u16>,
     model: Option<&str>,
@@ -110,7 +114,7 @@ pub(super) fn timeout_error(
         return RouterError::from(message);
     };
     RouterError::from(ErrorClass::Timeout(Box::new(TimeoutDetails {
-        context: context(message, model, provider),
+        context: context(message, model, Some(provider)),
         original_status: TimeoutStatus(code),
     })))
 }
