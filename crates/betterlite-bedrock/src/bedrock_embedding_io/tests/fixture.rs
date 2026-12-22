@@ -316,6 +316,7 @@ pub(super) fn managed_secrets_reader(reader: Arc<dyn SyncSecretReader>) -> Secre
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }))
 }
 
