@@ -11,7 +11,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
-use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime};
+use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime, restore_oidc_tokens};
 use super::error::OverlayError;
 use super::pass_through::endpoints_beside_db;
 use super::rows::apply_db_rows;
@@ -105,6 +105,31 @@ pub async fn resolve_reload(
         lookup,
         owned,
     } = pending;
+    let (mut values, oidc_cache) = resolve_on_workers(config, lookup, environment, workers).await?;
+    scrub_resolved_db_values(&mut values, &owned);
+    Ok((values, oidc_cache))
+}
+
+// startup resolves the file's references on the same workers before load_config reads general_settings
+pub async fn resolve_startup(
+    config: ConfigMap,
+    lookup: &SecretLookup,
+    environment: BTreeMap<String, String>,
+    workers: &Workers,
+) -> Result<ConfigMap, OverlayError> {
+    let (values, oidc_cache) =
+        resolve_on_workers(config, lookup.clone(), environment, workers).await?;
+    restore_oidc_tokens(lookup, oidc_cache);
+    Ok(values)
+}
+
+// _check_for_os_environ_vars, off the runtime since a manager read blocks and the lookup is already owned
+async fn resolve_on_workers(
+    config: ConfigMap,
+    lookup: SecretLookup,
+    environment: BTreeMap<String, String>,
+    workers: &Workers,
+) -> Result<ResolvedConfig, OverlayError> {
     let resolved = off_runtime(workers, move || {
         let mut values = config;
         let outcome = Resolver {
@@ -115,8 +140,7 @@ pub async fn resolve_reload(
         outcome.map(|()| (values, lookup.oidc_cache))
     })
     .await?;
-    let (mut values, oidc_cache) = resolved?;
-    scrub_resolved_db_values(&mut values, &owned);
+    let (values, oidc_cache) = resolved?;
     Ok((values, oidc_cache))
 }
 
