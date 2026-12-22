@@ -43,6 +43,14 @@ const WAIT: Duration = Duration::from_secs(2);
 
 struct Provider;
 
+fn judge_reply(model: &str, content: &str) -> ClassifierReply {
+    assert_eq!(model, "judge");
+    ClassifierReply {
+        content: content.to_owned(),
+        cost: Some(Decimal::ONE),
+    }
+}
+
 #[async_trait]
 impl JevTransport for Provider {
     async fn call(&self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
@@ -62,12 +70,8 @@ impl CapabilityCompletion for Provider {
         &self,
         call: &CapabilityCall,
     ) -> Result<ClassifierReply, ClassifierCallError> {
-        assert_eq!(call.model, "judge");
         let reply = r#"{"crux":"a small edit","primary_rule":"SUP-1","capability_boundary":"supported","p_solve":0.9}"#;
-        Ok(ClassifierReply {
-            content: reply.to_owned(),
-            cost: Some(Decimal::ONE),
-        })
+        Ok(judge_reply(&call.model, reply))
     }
 }
 
@@ -85,11 +89,7 @@ impl ClassifierCompletion for Provider {
         &self,
         call: &ClassifierCall,
     ) -> Result<ClassifierReply, ClassifierCallError> {
-        assert_eq!(call.model, "judge");
-        Ok(ClassifierReply {
-            content: r#"{"tier":"REASONING"}"#.to_owned(),
-            cost: Some(Decimal::ONE),
-        })
+        Ok(judge_reply(&call.model, r#"{"tier":"REASONING"}"#))
     }
 }
 

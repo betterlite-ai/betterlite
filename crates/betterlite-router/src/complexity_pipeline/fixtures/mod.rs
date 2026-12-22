@@ -163,7 +163,7 @@ impl Scenario {
             model_info: self,
             counter: self,
         };
-        let placement = TierPlacement {
+        let placement = &TierPlacement {
             config: &complexity_placement::Config {
                 return_raw_model_name: false,
                 max_tokens_from_tier_model: false,
@@ -177,40 +177,42 @@ impl Scenario {
             deployment_pin: false,
             session_affinity_ttl_seconds: 3600,
         };
-        let messages = self.handler.is_none().then_some(body);
         let request = SessionRequest {
             model: "probe",
             request_kwargs: kwargs,
-            messages,
+            messages: self.handler.is_none().then_some(body),
             resolved,
             input: None,
             specific_deployment: false,
             out_of_band: OutOfBand::default(),
             compaction_pending: false,
         };
-        self.select(&placement, request, random).await
-    }
-
-    async fn select(
-        &self,
-        placement: &TierPlacement<'_>,
-        request: SessionRequest<'_>,
-        random: &mut (dyn Rng + Send),
-    ) -> Result<Option<ComplexityDecision>, PipelineError> {
         let scoring = Config::resolve(&complexity_scoring::Config::default())?;
         let scorer = Scorer::new(scoring.clone())?;
+        let picker = PlacementTierPicker { placement };
+        let (gates, plugin) = self.services(&picker, &scoring, &scorer);
+        self.classify(&gates, &plugin, request, random).await
+    }
+
+    fn services<'a>(
+        &'a self,
+        picker: &'a PlacementTierPicker<'a>,
+        scoring: &'a Config,
+        scorer: &'a Scorer,
+    ) -> (PlacementGates<'a>, PluginClassifier<'a>) {
+        let placement = picker.placement;
         let gates = PlacementGates {
             config: complexity_placement_gates::Config {
                 modality_routing: true,
                 modality_pin_override: true,
             },
-            scoring: &scoring,
+            scoring,
             placement,
             deployments: placement.context.deployments,
             vision: self,
             turn_settings: &self.settings,
             eligibility: self,
-            picker: &PlacementTierPicker { placement },
+            picker,
             plugins: self.mode == Mode::Filtered,
             savings_baseline: None,
         };
@@ -218,11 +220,11 @@ impl Scenario {
             plugin: Some(self),
             tiers: placement.tiers,
             classifier_fallback: ClassifierFallback::DefaultModel,
-            scorer: &scorer,
+            scorer,
             timeout: Duration::from_secs(1),
             default_model: placement.default_model,
         };
-        self.classify(&gates, &plugin, request, random).await
+        (gates, plugin)
     }
 
     async fn classify(
