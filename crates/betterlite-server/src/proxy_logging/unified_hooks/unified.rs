@@ -59,8 +59,15 @@ struct HookInput {
 
 #[derive(Clone, Copy)]
 enum InputHook {
-    PreCall,
-    DuringCall,
+    Pre,
+    During,
+}
+
+#[derive(Clone, Copy)]
+enum HookPhase<'a> {
+    Pre,
+    During,
+    Post(&'a JsonValue),
 }
 
 #[async_trait]
@@ -85,24 +92,12 @@ impl UnifiedHooks for ProductionUnifiedHooks {
             skip_flags: PipelineGuardrail::skip_flags(held.live),
         };
         let hooks = self.unified.as_ref();
-        match hook {
-            GuardrailHook::PreCall => {
-                run_input(InputHook::PreCall, hooks, &guardrail_run, &mut input, data).await
-            }
-            GuardrailHook::DuringCall => {
-                run_input(
-                    InputHook::DuringCall,
-                    hooks,
-                    &guardrail_run,
-                    &mut input,
-                    data,
-                )
-                .await
-            }
-            GuardrailHook::PostCall(response) => {
-                run_post_call(hooks, &guardrail_run, &mut input, &response, data).await
-            }
-        }
+        let phase = match &hook {
+            GuardrailHook::PreCall => HookPhase::Pre,
+            GuardrailHook::DuringCall => HookPhase::During,
+            GuardrailHook::PostCall(response) => HookPhase::Post(response),
+        };
+        run_phase(phase, hooks, &guardrail_run, &mut input, data).await
     }
 }
 
@@ -157,17 +152,15 @@ fn hook_request(input: &mut HookInput) -> HookRequest<'_> {
     }
 }
 
-async fn run_input<G>(
-    phase: InputHook,
+async fn run_input_guardrail<G>(
     hooks: &InnerHooks,
     run: &GuardrailToRun<G>,
     input: &mut HookInput,
-    data: &mut JsonMap,
-) -> Result<HookAnswer, ProxyHookError>
+    phase: InputHook,
+) -> Result<(), ProxyHookError>
 where
     G: GuardrailContract + Send + Sync,
 {
-    let before = input.request.clone();
     let call_type = input.call_type;
     let call = InputCall {
         guardrail: Some(run),
@@ -175,37 +168,45 @@ where
         call_type,
     };
     let outcome = match phase {
-        InputHook::PreCall => hooks.pre_call(call).await,
-        InputHook::DuringCall => hooks.moderation(call).await,
+        InputHook::Pre => hooks.pre_call(call).await,
+        InputHook::During => hooks.moderation(call).await,
     };
-    outcome.map_err(|failure| proxy_error(&failure))?;
-    write_request(data, &mut input.request, &before)?;
-    match phase {
-        InputHook::PreCall => Ok(HookAnswer::PreCall(PreCallReturn::Unchanged)),
-        InputHook::DuringCall => Ok(HookAnswer::DuringCall),
-    }
+    outcome.map_err(|failure| proxy_error(&failure))
 }
 
-async fn run_post_call<G>(
+async fn run_phase<G>(
+    phase: HookPhase<'_>,
     hooks: &InnerHooks,
     run: &GuardrailToRun<G>,
     input: &mut HookInput,
-    response: &JsonValue,
     data: &mut JsonMap,
 ) -> Result<HookAnswer, ProxyHookError>
 where
     G: GuardrailContract + Send + Sync,
 {
     let before = input.request.clone();
-    let body: GuardrailValue = convert(response)?;
-    let kind = response_kind(&body);
-    let checked = hooks
-        .post_call_success(Some(run), hook_request(input), CallResponse { body, kind })
-        .await
-        .map_err(|failure| proxy_error(&failure))?;
+    let answer = match phase {
+        HookPhase::Pre => {
+            run_input_guardrail(hooks, run, input, InputHook::Pre).await?;
+            HookAnswer::PreCall(PreCallReturn::Unchanged)
+        }
+        HookPhase::During => {
+            run_input_guardrail(hooks, run, input, InputHook::During).await?;
+            HookAnswer::DuringCall
+        }
+        HookPhase::Post(response) => {
+            let body: GuardrailValue = convert(response)?;
+            let kind = response_kind(&body);
+            let checked = hooks
+                .post_call_success(Some(run), hook_request(input), CallResponse { body, kind })
+                .await
+                .map_err(|failure| proxy_error(&failure))?;
+            let answer = checked.as_ref().map(convert).transpose()?;
+            HookAnswer::PostCall(answer)
+        }
+    };
     write_request(data, &mut input.request, &before)?;
-    let answer = checked.as_ref().map(convert).transpose()?;
-    Ok(HookAnswer::PostCall(answer))
+    Ok(answer)
 }
 
 fn write_request(
