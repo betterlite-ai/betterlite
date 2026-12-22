@@ -25,9 +25,9 @@ use super::state::{
 const GENERAL_SETTINGS: &str = "general_settings";
 
 pub struct PendingReload {
-    config: ConfigMap,
-    lookup: SecretLookup,
-    owned: Vec<(Section, DbOwnedValues)>,
+    pub(crate) config: ConfigMap,
+    pub(crate) lookup: SecretLookup,
+    pub(crate) owned: Vec<(Section, DbOwnedValues)>,
 }
 
 // _load_yaml_settings_stores: every store takes the file values, and the serving pass-through list stays
