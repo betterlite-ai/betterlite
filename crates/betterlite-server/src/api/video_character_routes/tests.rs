@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod azure;
+mod startup;
 mod upstream;
 
 use self::upstream::{deployment_gateway, finish, gateway, unresolved_gateway};
@@ -626,11 +627,7 @@ fn for_test(parts: Option<RouterParts>) -> Routes {
     Routes {
         server,
         pre_call: Arc::new(Inspect),
-        standby: parts.map(|config| {
-            async move { Some(Arc::new(ProxyRouter::build(config).unwrap())) }
-                .boxed()
-                .shared()
-        }),
+        standby: parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap())),
         dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
     }
 }
@@ -641,8 +638,8 @@ fn for_test(parts: Option<RouterParts>) -> Routes {
 #[tokio::test]
 async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
     let state = for_test(None);
-    assert!(state.catalog().await.unwrap().is_none());
-    let app = super::mount(state);
+    assert!(state.catalog().unwrap().is_none());
+    let app = super::mount(ready(Some(Arc::new(state))).boxed().shared());
     let mut call = request(method, path);
     call.extensions_mut().insert(master_caller());
     call.headers_mut()
@@ -677,7 +674,7 @@ fn routing_config() -> Config {
 }
 
 #[tokio::test]
-async fn active_router_skips_standby() {
+async fn active_router_takes_priority() {
     let routes = for_test(Some(RouterParts::from_config(&empty_config(), false)));
     let handle = &routes.server.shared.router;
     assert!(
@@ -685,16 +682,15 @@ async fn active_router_skips_standby() {
             .install_from_config(&routing_config(), false)
             .unwrap()
     );
-    let active = routes.catalog().await.unwrap().unwrap();
+    let active = routes.catalog().unwrap().unwrap();
     assert!(active.is_recognized_model("m1"));
-    assert!(routes.standby.as_ref().unwrap().peek().is_none());
 }
 
 #[tokio::test]
 async fn unavailable_standby() {
     let mut routes = for_test(None);
-    routes.standby = Some(ready(None).boxed().shared());
-    let Err(response) = routes.catalog().await else {
+    routes.server = state_for(&routing_config());
+    let Err(response) = routes.catalog() else {
         panic!("a failed catalog build must reject the request");
     };
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -705,10 +701,8 @@ async fn catalog_routing() {
     let config = routing_config();
     let server = state_for(&config);
     let routes = for_test(Some(RouterParts::from_config(&config, false)));
-    let standby = routes.standby.as_ref().unwrap();
-    assert!(standby.peek().is_none());
-    let normal = routes.catalog().await.unwrap().unwrap();
-    let repeated = routes.catalog().await.unwrap().unwrap();
+    let normal = routes.catalog().unwrap().unwrap();
+    let repeated = routes.catalog().unwrap().unwrap();
     assert!(Arc::ptr_eq(&normal.router, &repeated.router));
     assert!(normal.is_recognized_model("m1"));
     assert!(!normal.is_recognized_model("m3"));
@@ -734,7 +728,6 @@ async fn specific_and_blocked() {
     let mut parts = RouterParts::from_config(&config, false);
     let normal = for_test(Some(RouterParts::from_config(&config, false)))
         .catalog()
-        .await
         .unwrap()
         .unwrap();
     let chosen = normal
@@ -754,7 +747,7 @@ async fn specific_and_blocked() {
     parts.entries[0]
         .model_info
         .insert("blocked".to_owned(), Json::Bool(true));
-    let blocked = for_test(Some(parts)).catalog().await.unwrap().unwrap();
+    let blocked = for_test(Some(parts)).catalog().unwrap().unwrap();
     assert!(
         blocked
             .choose(&server.executor, "dep1", None, false)
@@ -784,7 +777,7 @@ async fn team_catalog() {
         "team_public_model_name".to_owned(),
         Json::Text("team".to_owned()),
     );
-    let catalog = for_test(Some(parts)).catalog().await.unwrap().unwrap();
+    let catalog = for_test(Some(parts)).catalog().unwrap().unwrap();
     assert!(catalog.has_default_or_pattern());
     assert!(catalog.team_public_model_names_has("team"));
     assert!(!catalog.team_public_model_names_has("no"));
