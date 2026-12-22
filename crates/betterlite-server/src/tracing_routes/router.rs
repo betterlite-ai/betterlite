@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use betterlite_error::envelope::DetailBody;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::auth_identity::AuthContext;
@@ -20,21 +21,11 @@ use crate::tracing_routes::receiver::{IngestError, TraceReadError};
 const MS_PER_DAY: i64 = 86_400_000;
 
 #[derive(Serialize)]
-pub(crate) struct DetailBody {
-    pub(crate) detail: String,
-}
-
-#[derive(Serialize)]
 pub(crate) struct ValidationIssue {
     #[serde(rename = "type")]
     pub(crate) kind: &'static str,
     pub(crate) loc: Vec<String>,
     pub(crate) msg: &'static str,
-}
-
-#[derive(Serialize)]
-pub(crate) struct ValidationBody {
-    pub(crate) detail: Vec<ValidationIssue>,
 }
 
 #[derive(Debug, Deserialize)]

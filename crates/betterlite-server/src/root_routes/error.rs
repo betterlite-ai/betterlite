@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -13,11 +14,6 @@ pub(super) enum RootRouteError {
     AdminViewRequired,
     #[error("no adaptive_router is configured on this proxy")]
     NoAdaptiveRouter,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

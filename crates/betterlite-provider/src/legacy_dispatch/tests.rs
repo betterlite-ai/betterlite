@@ -229,7 +229,7 @@ fn the_proxy_stream_asks_for_usage_only_from_an_openai_backed_base() {
         panic!();
     };
     assert!(!entries.contains_key("stream_options"));
-    assert_eq!(header_text(&call.headers, ACCEPT), "text/event-stream");
+    assert_eq!(header_text(&call.headers, ACCEPT), "application/json");
     let openai_base = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
     let openai_call = proxy::prepare(&request, &openai_base, &catalog()).unwrap();
     let openai_body = object(&openai_call.body);

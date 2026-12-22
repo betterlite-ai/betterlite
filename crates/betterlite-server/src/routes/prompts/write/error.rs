@@ -4,6 +4,7 @@ use std::iter::once;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::error::PromptRegistryError;
 use betterlite_prompts::registry::prompt_endpoint_contracts::records::AMBIGUOUS_PROMPT_DATA_ERROR;
 use betterlite_prompts::registry::prompt_endpoint_contracts::spec_conversion::PromptRowConversionError;
@@ -48,16 +49,6 @@ where
     Registry(#[from] PromptRegistryError),
     #[error("{0}")]
     Encode(#[from] serde_json::Error),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
 }
 
 #[derive(Serialize)]
@@ -110,7 +101,7 @@ where
                 loc: location,
                 msg: body_error.source.to_string(),
             };
-            let body = ValidationBody {
+            let body = DetailBody {
                 detail: vec![issue],
             };
             return (status, Json(body)).into_response();

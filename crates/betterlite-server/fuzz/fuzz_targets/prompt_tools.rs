@@ -2,4 +2,11 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|_data: &[u8]| {});
+#[path = "../../src/routes/prompt_tools/corpus.rs"]
+mod corpus;
+#[path = "../../src/routes/prompt_tools/decode.rs"]
+mod decode;
+
+fuzz_target!(|data: &[u8]| {
+    corpus::exercise(data);
+});

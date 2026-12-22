@@ -4,7 +4,9 @@
 )]
 
 use std::error::Error as _;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
+
+use betterlite_server::shared_ports::secrets::production_secret_lookup;
 
 use super::super::environment::resolve_environment;
 use super::super::error::ConfigLoadError;
@@ -40,8 +42,10 @@ async fn bootstrap_secrets_initializes_the_manager_before_the_overlay_resolves_a
             ("LITERAL", text("plain-value")),
         ]),
     );
-    let secrets =
-        bootstrap_secrets(&config, None, &process_env).expect("the vault manager initializes");
+    let stored = Arc::new(production_secret_lookup(&process_env));
+    let secrets = bootstrap_secrets(Arc::clone(&stored), &config, None, &process_env)
+        .expect("the vault manager initializes");
+    assert!(Arc::ptr_eq(&stored, &secrets));
     assert!(
         secrets
             .manager
@@ -96,7 +100,13 @@ async fn resolve_environment_falls_back_to_the_process_environment_without_a_man
         "environment_variables",
         object(vec![("OPENAI_API_KEY", text("os.environ/OPENAI_API_KEY"))]),
     );
-    let secrets = bootstrap_secrets(&config, None, &process_env).expect("bootstrap succeeds");
+    let secrets = bootstrap_secrets(
+        Arc::new(production_secret_lookup(&process_env)),
+        &config,
+        None,
+        &process_env,
+    )
+    .expect("bootstrap succeeds");
     assert!(
         secrets
             .manager
@@ -133,8 +143,13 @@ async fn bootstrap_secrets_resolves_an_environment_reference_for_the_manager_nam
         "environment_variables",
         object(vec![("OPENAI_API_KEY", text("os.environ/OPENAI_API_KEY"))]),
     );
-    let secrets =
-        bootstrap_secrets(&config, None, &process_env).expect("the vault manager initializes");
+    let secrets = bootstrap_secrets(
+        Arc::new(production_secret_lookup(&process_env)),
+        &config,
+        None,
+        &process_env,
+    )
+    .expect("the vault manager initializes");
     assert!(
         secrets
             .manager
@@ -164,9 +179,14 @@ fn bootstrap_secrets_reports_an_invalid_key_management_system() {
         .secret_manager_bootstrap
         .key_management_system = Some("not_a_system".to_owned());
     let process_env = environment(&[]);
-    let error = bootstrap_secrets(&config, None, &process_env)
-        .err()
-        .expect("the system is refused");
+    let error = bootstrap_secrets(
+        Arc::new(production_secret_lookup(&process_env)),
+        &config,
+        None,
+        &process_env,
+    )
+    .err()
+    .expect("the system is refused");
     let ConfigLoadError::SecretsManager(source) = error else {
         panic!("the error is the secret manager error");
     };
@@ -182,7 +202,13 @@ async fn resolve_environment_reports_a_non_mapping_environment_variables_value()
     let process_env = environment(&[]);
     let mut config = config_from("model_list: []\n");
     inject(&mut config, "environment_variables", text("not-a-mapping"));
-    let secrets = bootstrap_secrets(&config, None, &process_env).expect("bootstrap succeeds");
+    let secrets = bootstrap_secrets(
+        Arc::new(production_secret_lookup(&process_env)),
+        &config,
+        None,
+        &process_env,
+    )
+    .expect("bootstrap succeeds");
     let error = resolve_environment(&config, &process_env, secrets.as_ref())
         .await
         .expect_err("the overlay refuses a non-mapping");

@@ -15,6 +15,7 @@ pub mod ports;
 mod prompt_security;
 mod responses;
 pub mod router_kinds;
+mod scan_vendors;
 pub mod semantic;
 pub mod stream;
 mod tests;

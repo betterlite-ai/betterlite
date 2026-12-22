@@ -15,6 +15,7 @@ use betterlite_router::prompt_affinity::service::{
 };
 use thiserror::Error;
 
+pub mod facts;
 mod tests;
 
 #[derive(Debug, Error)]

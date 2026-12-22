@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 
 use super::RequestData;
@@ -20,6 +21,7 @@ use crate::limiter_records::DEFAULT_CHARS_PER_TOKEN;
 
 pub struct TokenEstimateRequest<'request> {
     pub data: &'request RequestData,
+    pub auth: &'request UserAPIKeyAuth,
     pub call_type: Option<&'request str>,
     pub model: Option<&'request str>,
     pub min_configured_tpm_limit: Option<i64>,
@@ -110,7 +112,8 @@ pub async fn estimate_precise_input_tokens(
     if let Some(pretokenized) = embedding_input.and_then(pretokenized_embedding_tokens) {
         return pretokenized;
     }
-    let responses_messages = is_responses.then(|| responses_chat_messages(responses, data));
+    let responses_messages =
+        is_responses.then(|| responses_chat_messages(responses, data, request.auth));
     let input = counted_input(
         data,
         translated.as_ref(),
@@ -244,6 +247,7 @@ fn cheap_input_tokens(
 ) -> i64 {
     let cheap = TokenEstimateRequest {
         data: request.data,
+        auth: request.auth,
         call_type: request.call_type,
         model: None,
         min_configured_tpm_limit: None,

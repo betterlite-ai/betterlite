@@ -1,0 +1,12 @@
+task: B8772
+deviations:
+  - what: Guardrail overview returns 200 for windows starting from 0001-01-01 through 0001-01-07. LiteLLM overflows while subtracting seven days and returns a proxy error with status 500.
+    why: The window is valid and chrono can represent the previous week in year zero. The dashboard can calculate the trend using the stored ISO date strings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L588
+  - what: Detail for an existing guardrail returns 200 for the same first-week windows. LiteLLM raises OverflowError and returns an internal server error.
+    why: The shared metrics query can compare the guardrail's previous week across the year boundary without losing any dates.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L669
+  - what: Policy overview also returns 200 when the comparison week starts in year zero. LiteLLM returns a proxy error with status 500.
+    why: Policy metrics use the same ISO date range as guardrail metrics. Python's calendar limit does not prevent the query from returning a valid comparison.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L967
+kept_bugs: []
