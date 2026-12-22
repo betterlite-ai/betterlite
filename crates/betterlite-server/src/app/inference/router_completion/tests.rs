@@ -35,6 +35,7 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterStream, Select
 use betterlite_tokenizer::count::request::{Message, MessageContent};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::task::yield_now;
 
 use super::inputs::Inputs;
 use super::{RouterPortError, assemble_with_targets, router_completion};
@@ -188,7 +189,7 @@ fn model_of(request: &RequestMap) -> String {
 
 #[async_trait]
 impl CallTarget for StandIn {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "acompletion"
     }
 
@@ -409,7 +410,7 @@ async fn empty_router_fails_with_no_models_configured_on_proxy() {
 fn router_source_answers_the_handle_state() {
     let state = base_state();
     let source: &dyn RouterSource = state.shared.router.as_ref();
-    let error = source.current().err().expect("the handle is empty");
+    let error = source.current().expect_err("the handle is empty");
     assert_eq!(error.to_string(), "No models configured on proxy");
     assert!(install_router(&state, false));
     let current = source.current().unwrap();
@@ -467,7 +468,7 @@ fn missing_routing_runtime_is_named() {
 
 #[tokio::test]
 async fn config_conversion_error_is_reported() {
-    tokio::task::yield_now().await;
+    yield_now().await;
     let mut raw_state = server_state(BASE_CONFIG, &environment());
     raw_state.config.sections.routing_timeouts.router.timeout = Some(-1.0_f64);
     let state = Arc::new(raw_state);
@@ -481,7 +482,7 @@ async fn config_conversion_error_is_reported() {
 
 #[tokio::test]
 async fn router_completion_builds_once_and_keeps_no_state() {
-    tokio::task::yield_now().await;
+    yield_now().await;
     let state = base_state();
     assert!(install_router(&state, false));
     let first = router_completion(&state).unwrap();
@@ -495,7 +496,7 @@ async fn router_completion_builds_once_and_keeps_no_state() {
 
 #[tokio::test]
 async fn base_router_settings_take_the_defaults() {
-    tokio::task::yield_now().await;
+    yield_now().await;
     let state = base_state();
     assert!(install_router(&state, false));
     let completion = router_completion(&state).unwrap();
@@ -532,7 +533,7 @@ fn assert_rich_default_params(params: &JsonObject) {
 
 #[tokio::test]
 async fn rich_router_settings_reach_the_completion() {
-    tokio::task::yield_now().await;
+    yield_now().await;
     let state = rich_state();
     assert!(install_router(&state, true));
     let completion = router_completion(&state).unwrap();
