@@ -88,56 +88,6 @@ fn append_providerless_records(request_data: &mut BTreeMap<String, GuardrailValu
     }
 }
 
-fn config_with_extra(extra: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&format!("{CONFIG}{extra}"))
-    .expect("the config parses")
-}
-
-fn base_config() -> Config {
-    config_with_extra("")
-}
-
-fn bare_state_with(config: &Config) -> Arc<ServerState> {
-    let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .expect("the chat executor builds");
-    let shared = shared_from_process(config, &chat, Arc::new(PythonHooks::new(None)))
-        .expect("the shared state builds");
-    Arc::new(ServerState::new(config, Arc::new(chat), shared))
-}
-
-async fn loaded_state_with(config: &Config) -> Arc<ServerState> {
-    let state = bare_state_with(config);
-    start_from_config(
-        &state.shared.guardrails.runtime,
-        &config.sections.guardrail_params,
-    )
-    .await
-    .expect("the guardrails start");
-    let registry = translation_registry(&state).expect("the translation registry builds");
-    install_translations(&state.shared.proxy_logging, registry).expect("the registry installs");
-    state
-}
-
-async fn loaded_state() -> Arc<ServerState> {
-    loaded_state_with(&base_config()).await
-}
-
-async fn filter_callback(state: &ServerState) -> Arc<dyn ProxyCallback> {
-    callbacks(&state.shared.proxy_logging)
-        .await
-        .into_iter()
-        .find(|callback| {
-            callback
-                .guardrail()
-                .and_then(|guardrail| guardrail.guardrail_name())
-                == Some("filter")
-        })
-        .expect("the content filter callback is listed")
-}
-
 async fn providerless_run(
     state: &ServerState,
     config: ProviderlessRunConfig,
