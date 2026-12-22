@@ -1,6 +1,6 @@
 use super::support::RETRY_SKIPPED;
 use super::timeouts::{apply_defaults, blocking_timeout, passthrough_timeout};
-use crate::completion_ports::clients::update_request;
+use crate::completion_ports::clients::{RequestUpdateMode, update_request};
 use crate::completion_ports::errors::{deployment_spec, object, sdk_deployment, text};
 use crate::router_source::RouterSource;
 use betterlite_models::model_registration::JsonObject;
@@ -55,7 +55,7 @@ impl GenericDeployments for GenericDeploymentsAdapter {
             None
         };
         let active = adjusted.as_ref().unwrap_or(deployment);
-        update_request(active, request, metadata_key, true, true);
+        update_request(active, request, metadata_key, RequestUpdateMode::Generic);
         let timeout = if function_name == GENERIC_FUNCTION {
             passthrough_timeout(request, &active.litellm_params, &self.config)?
         } else {

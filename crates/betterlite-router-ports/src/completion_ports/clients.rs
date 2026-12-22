@@ -27,6 +27,10 @@ pub struct ClientsAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<ClientsConfig>,
 }
+pub(crate) enum RequestUpdateMode {
+    Completion,
+    Generic,
+}
 
 struct HeldSlot {
     _guard: GuardSlot,
@@ -53,12 +57,37 @@ pub(crate) fn tags_from(value: Option<&Json>) -> Vec<String> {
     }
 }
 
+fn update_deployment(
+    context: &mut RequestContext,
+    deployment: &Deployment,
+    mode: &RequestUpdateMode,
+) {
+    let model = text(&deployment.litellm_params, "model").unwrap_or_default();
+    let deployment_tags = tags_from(deployment.litellm_params.get("tags"));
+    let deployment_tools = list(&deployment.litellm_params, "tools");
+    let view = DeploymentView {
+        model_name: &deployment.model_name,
+        model,
+        api_base: deployment.litellm_params.get("api_base"),
+        model_info: &deployment.model_info,
+        tags: &deployment_tags,
+        credential_name: text(&deployment.litellm_params, "litellm_credential_name")
+            .filter(|name| !matches!(mode, RequestUpdateMode::Generic) || !name.is_empty()),
+        tools: &deployment_tools,
+        tool_choice: deployment
+            .litellm_params
+            .get("tool_choice")
+            .filter(|value| {
+                !matches!(mode, RequestUpdateMode::Generic) || !matches!(*value, Json::Null)
+            }),
+    };
+    context.update(&view);
+}
 pub(crate) fn update_request(
     deployment: &Deployment,
     request: &mut RequestMap,
     metadata_key: &str,
-    initialize_routing_tags: bool,
-    ignore_null_deployment_values: bool,
+    mode: RequestUpdateMode,
 ) {
     let metadata = object(request, metadata_key);
     let request_tags = tags_from(metadata.get("tags"));
@@ -70,25 +99,10 @@ pub(crate) fn update_request(
         tools: if tools.is_empty() { None } else { Some(tools) },
         tool_choice: request.get("tool_choice").cloned(),
     };
-    let model = text(&deployment.litellm_params, "model").unwrap_or_default();
-    let deployment_tags = tags_from(deployment.litellm_params.get("tags"));
-    let deployment_tools = list(&deployment.litellm_params, "tools");
-    let view = DeploymentView {
-        model_name: &deployment.model_name,
-        model,
-        api_base: deployment.litellm_params.get("api_base"),
-        model_info: &deployment.model_info,
-        tags: &deployment_tags,
-        credential_name: text(&deployment.litellm_params, "litellm_credential_name")
-            .filter(|name| !ignore_null_deployment_values || !name.is_empty()),
-        tools: &deployment_tools,
-        tool_choice: deployment
-            .litellm_params
-            .get("tool_choice")
-            .filter(|value| !ignore_null_deployment_values || !matches!(*value, Json::Null)),
-    };
-    context.update(&view);
-    if initialize_routing_tags && !context.metadata.contains_key(ROUTING_REQUEST_TAGS_KEY) {
+    update_deployment(&mut context, deployment, &mode);
+    if matches!(mode, RequestUpdateMode::Generic)
+        && !context.metadata.contains_key(ROUTING_REQUEST_TAGS_KEY)
+    {
         let tags = request_tags.into_iter().map(Json::Text).collect();
         context
             .metadata
@@ -192,7 +206,7 @@ impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         let _router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
-        update_request(deployment, request, key, false, false);
+        update_request(deployment, request, key, RequestUpdateMode::Completion);
         request.shift_remove(RETRY_SKIPPED);
         Ok(())
     }

@@ -127,7 +127,9 @@ fn provider_names_exposed() {
         "anthropic_messages",
         RefusalResponse::RefusalWithStopDetails,
     );
-    assert!(refusal_available(&request, "chat", &settings, &names, call));
+    assert!(refusal_available(
+        &request, "chat", &settings, &names, &call
+    ));
 }
 
 #[test]

@@ -229,7 +229,7 @@ async fn blocking_fallback_next_deploy() {
     let attempt = Arc::new(ScriptedSync {
         seen: Mutex::new(Vec::new()),
     });
-    let handed: Arc<dyn SyncAttempt> = Arc::from(Arc::clone(&attempt));
+    let handed: Arc<dyn SyncAttempt> = attempt.clone();
     let run = fallback_run(chat_request("chat"), r#"[{"chat":["openai/gpt-4o-mini"]}]"#);
     let answer = BlockingFallbacks::run(&adapter, Box::new(run), handed)
         .await
@@ -391,7 +391,7 @@ async fn messages_adapter_fixed_answer() {
     let result =
         MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::Response(body.clone())));
     *lock(&fake.outcome) = Some(Ok(result));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -462,7 +462,7 @@ async fn messages_entry_wraps_midstream_fallback() {
             }),
             messages: Arc::new(MessagesCallAdapter {
                 source: Arc::clone(&source),
-                dispatcher: Arc::from(Arc::clone(&fake)),
+                dispatcher: fake.clone(),
             }),
             entry: Arc::new(MessagesEntryAdapter {
                 source,
@@ -500,7 +500,7 @@ async fn messages_entry_wraps_midstream_fallback() {
 #[tokio::test]
 async fn no_router_messages_updates() {
     let fake = FakeDispatcher::new();
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let messages = MessagesCallAdapter {
         source: Arc::new(Absent),
         dispatcher,
@@ -633,7 +633,7 @@ fn no_router_default_answers() {
 async fn messages_call_mock_answer() {
     let fake = FakeDispatcher::new();
     *lock(&fake.outcome) = Some(Ok(mock_result("fixed")));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -680,7 +680,7 @@ async fn messages_call_stream_answer() {
     });
     let fake = FakeDispatcher::with_source(source);
     *lock(&fake.outcome) = Some(Ok(stream_result(b"frame".to_vec())));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher: Arc::clone(&dispatcher),
@@ -726,7 +726,7 @@ async fn messages_call_runs_chat_bridge() {
         answer: MessagesEntryResult::Response(json(r#"{"content":"bridged"}"#)),
         source: Arc::clone(&fake.source),
     }));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -753,7 +753,7 @@ async fn messages_call_redacts_failure() {
         provider: Some(String::from("anthropic")),
     };
     *lock(&fake.outcome) = Some(Err(failure));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,
@@ -866,7 +866,7 @@ async fn messages_call_failure_classes(
         provider: Some(String::from("anthropic")),
     };
     *lock(&fake.outcome) = Some(Err(failure));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::from(Arc::clone(&fake));
+    let dispatcher: Arc<dyn MessagesDispatcher> = fake.clone();
     let adapter = MessagesCallAdapter {
         source: Arc::new(two_deployments()),
         dispatcher,

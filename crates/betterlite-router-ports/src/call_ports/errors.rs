@@ -1,6 +1,5 @@
 pub(super) use crate::completion_ports::fallback_support::fallback_error;
 use crate::router_source::NoRouter;
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
@@ -38,7 +37,7 @@ pub(super) fn generic_from_router(error: RouterError, retry_skip: Option<String>
 }
 impl From<NoRouter> for GenericError {
     fn from(error: NoRouter) -> Self {
-        GenericError::from(RouterError::from(error).class)
+        Self::from(RouterError::from(error).class)
     }
 }
 pub(super) fn retry_skip_id(request: &RequestMap) -> Option<String> {

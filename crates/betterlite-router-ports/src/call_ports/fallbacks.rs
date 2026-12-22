@@ -42,9 +42,9 @@ struct BridgeAttempt {
     slot: Arc<Mutex<Option<GenericOutcome>>>,
 }
 impl BridgeAttempt {
-    fn stash(&self, outcome: GenericOutcome) -> Result<AsyncAnswer, RouterError> {
+    fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
-        Ok(AsyncAnswer::Response(Box::new(Json::Text(String::new()))))
+        AsyncAnswer::Response(Box::new(Json::Text(String::new())))
     }
 }
 #[async_trait]
@@ -59,11 +59,11 @@ impl AsyncAttempt for BridgeAttempt {
             GenericOutcome::Json(Json::Object(fields)) => {
                 Ok(AsyncAnswer::Response(Box::new(Json::Object(fields))))
             }
-            GenericOutcome::Json(value) => self.stash(GenericOutcome::Json(value)),
-            GenericOutcome::Bytes(bytes) => self.stash(GenericOutcome::Bytes(bytes)),
-            GenericOutcome::Http(reply) => self.stash(GenericOutcome::Http(reply)),
+            GenericOutcome::Json(value) => Ok(self.stash(GenericOutcome::Json(value))),
+            GenericOutcome::Bytes(bytes) => Ok(self.stash(GenericOutcome::Bytes(bytes))),
+            GenericOutcome::Http(reply) => Ok(self.stash(GenericOutcome::Http(reply))),
             GenericOutcome::Stream(stream) => {
-                self.stash(GenericOutcome::Stream(stream))?;
+                self.stash(GenericOutcome::Stream(stream));
                 Ok(AsyncAnswer::Stream(Box::new(MarkerStream)))
             }
         }
@@ -75,10 +75,7 @@ fn finish_run(
     retry_skip: Option<String>,
 ) -> Result<GenericOutcome, GenericError> {
     match answer {
-        AsyncAnswer::Response(body) => match stashed {
-            Some(outcome) => Ok(outcome),
-            None => Ok(GenericOutcome::Json(*body)),
-        },
+        AsyncAnswer::Response(body) => stashed.map_or_else(|| Ok(GenericOutcome::Json(*body)), Ok),
         AsyncAnswer::Stream(marker) => {
             drop(marker);
             let Some(outcome) = stashed else {

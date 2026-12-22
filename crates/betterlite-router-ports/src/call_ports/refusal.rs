@@ -33,6 +33,6 @@ impl RefusalChecks for RefusalChecksAdapter {
         let tables = ProviderTables::new(router.as_ref());
         let names = tables.provider_names();
         let call = RefusalCall(function_name, kind);
-        refusal_available(request, model, &self.config.settings, &names, call)
+        refusal_available(request, model, &self.config.settings, &names, &call)
     }
 }

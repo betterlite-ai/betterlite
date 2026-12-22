@@ -98,7 +98,7 @@ fn fallback_run(launch: Launch) -> Result<FallbackRun, StreamFailure> {
 impl FallbackLauncher for MessagesLauncher {
     async fn launch(&mut self, launch: Launch) -> Result<FallbackResponse, StreamFailure> {
         let run = fallback_run(launch)?;
-        let attempt: Arc<dyn GenericAttempt> = Arc::new(MessagesLauncher {
+        let attempt: Arc<dyn GenericAttempt> = Arc::new(Self {
             source: Arc::clone(&self.source),
             config: Arc::clone(&self.config),
             plain: Arc::clone(&self.plain),
@@ -123,8 +123,12 @@ impl FallbackLauncher for MessagesLauncher {
 fn native_error(error: NativeError) -> GenericError {
     match error {
         NativeError::Raised { class } => GenericError::from(class),
-        NativeError::Preparation(error) => GenericError::from(fallback_error(error).class),
-        NativeError::ResponseEvents(error) => GenericError::from(plain_error(&error.to_string())),
+        NativeError::Preparation(preparation_error) => {
+            GenericError::from(fallback_error(preparation_error).class)
+        }
+        NativeError::ResponseEvents(response_error) => {
+            GenericError::from(plain_error(&response_error.to_string()))
+        }
     }
 }
 pub(super) struct NativeMessagesStream {

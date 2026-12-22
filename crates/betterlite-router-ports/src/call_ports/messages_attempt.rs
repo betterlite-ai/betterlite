@@ -93,7 +93,7 @@ fn fallback_arguments(
     let tables = ProviderTables::new(router);
     let names = tables.provider_names();
     let call = RefusalCall("anthropic_messages", RefusalWithStopDetails);
-    let refusal = refusal_available(&hop, &model_group, &config.plans, &names, call);
+    let refusal = refusal_available(&hop, &model_group, &config.plans, &names, &call);
     let can = can_fall_back(router, config, &model_group, &hop);
     Arguments {
         model_group,

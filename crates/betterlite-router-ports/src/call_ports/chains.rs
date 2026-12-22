@@ -25,7 +25,7 @@ impl<'router> ProviderTables<'router> {
             resolution: router.lookup.resolution(),
         }
     }
-    pub(super) fn provider_names(&self) -> ProviderNames<'_> {
+    pub(super) const fn provider_names(&self) -> ProviderNames<'_> {
         ProviderNames {
             catalog: self.resolution.catalog,
             known_model_names: self.resolution.known_model_names,
@@ -105,7 +105,7 @@ pub(super) fn refusal_available(
     model: &str,
     settings: &fallback_plans::Settings,
     names: &ProviderNames<'_>,
-    call: RefusalCall<'_>,
+    call: &RefusalCall<'_>,
 ) -> bool {
     let metadata = request_metadata(request);
     let disabled = fallbacks_disabled_for_request(
@@ -121,12 +121,11 @@ pub(super) fn refusal_available(
     let lookup = fallback_lookup_groups(&metadata, Some(model));
     let attempted = attempted_from(request, model);
     let content_policy = chain_of(content.as_deref(), &lookup, names, attempted.as_ref());
-    let ordinary = match ordinary_entries.as_deref() {
-        None => OrdinaryFallbacks::Absent,
-        Some(chain) => {
+    let ordinary = ordinary_entries
+        .as_deref()
+        .map_or(OrdinaryFallbacks::Absent, |chain| {
             OrdinaryFallbacks::Standard(chain_of(Some(chain), &lookup, names, attempted.as_ref()))
-        }
-    };
+        });
     let groups = fallback_group_names(&settings.fallbacks);
     let gate = RefusalRequest {
         fallbacks_disabled: disabled,

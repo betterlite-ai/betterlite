@@ -27,9 +27,8 @@ fn timeout_level(value: Option<&Json>) -> Option<TimeoutValue> {
         Some(Json::Number(number)) => number.as_f64().map(TimeoutValue::Number),
         Some(Json::Bool(flag)) => Some(TimeoutValue::Number(if *flag { 1.0_f64 } else { 0.0_f64 })),
         Some(Json::Text(text)) => Some(TimeoutValue::Text(text.clone())),
-        Some(value @ (Json::List(_) | Json::Object(_))) => {
-            serde_json::to_string(value).ok().map(TimeoutValue::Text)
-        }
+        Some(Json::List(items)) => serde_json::to_string(items).ok().map(TimeoutValue::Text),
+        Some(Json::Object(fields)) => serde_json::to_string(fields).ok().map(TimeoutValue::Text),
     }
 }
 fn request_timeouts(request: &RequestMap) -> RequestTimeouts {
@@ -80,7 +79,7 @@ pub(super) fn passthrough_timeout(
         .map(Json::Number)
         .ok_or_else(|| RouterError::from(format!("the timeout {seconds} is not a finite number")))
 }
-fn any_timeout(
+const fn any_timeout(
     request: &RequestTimeouts,
     deployment: &DeploymentTimeouts,
     router: &RouterTimeouts,
@@ -101,13 +100,13 @@ pub(super) fn blocking_timeout(
     deployment: &JsonObject,
     config: &DeploymentsConfig,
 ) -> Result<Json, RouterError> {
-    let request = request_timeouts(request);
-    let deployment = deployment_timeouts(deployment);
+    let request_values = request_timeouts(request);
+    let deployment_values = deployment_timeouts(deployment);
     let router = router_timeouts(config);
-    if !any_timeout(&request, &deployment, &router) {
+    if !any_timeout(&request_values, &deployment_values, &router) {
         return Ok(Json::Null);
     }
-    let seconds = resolve_sdk_timeout(&request, &deployment, &router, None, 0.0_f64)
+    let seconds = resolve_sdk_timeout(&request_values, &deployment_values, &router, None, 0.0_f64)
         .map_err(|error| RouterError::from(error.to_string()))?;
     Number::from_f64(seconds)
         .map(Json::Number)
