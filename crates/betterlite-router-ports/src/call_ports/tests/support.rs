@@ -390,8 +390,13 @@ impl Default for ScriptedStream {
 impl ScriptedStream {
     pub(super) fn new(model: &str) -> Self {
         Self {
+            frames: Mutex::new(VecDeque::new()),
             model_name: Some(model.to_owned()),
-            ..Self::default()
+            hidden: JsonObject::from([(String::from("custom"), Json::Text(String::from("value")))]),
+            buffered: false,
+            chunk_list: None,
+            message_list: None,
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 }

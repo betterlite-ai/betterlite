@@ -2,8 +2,7 @@ use super::support::text_of;
 use crate::router_source::RouterSource;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::passthrough::transformation::replace_path_segment;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_generic::ports::EndpointModels;
+use betterlite_sdk::{call_setup::RequestMap, router_generic::ports::EndpointModels};
 use secrecy::SecretString;
 use std::sync::Arc;
 pub struct EndpointModelsAdapter {

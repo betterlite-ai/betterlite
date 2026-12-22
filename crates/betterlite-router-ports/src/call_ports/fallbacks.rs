@@ -14,14 +14,7 @@ use betterlite_sdk::router_completion::types::{
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
 use std::sync::{Arc, Mutex, PoisonError};
-const RETRY_POP_KEYS: [&str; 6] = [
-    "original_function",
-    "fallbacks",
-    "context_window_fallbacks",
-    "content_policy_fallbacks",
-    "model_group_retry_policy",
-    "num_retries",
-];
+const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<FallbacksConfig>,
@@ -50,7 +43,7 @@ impl BridgeAttempt {
 #[async_trait]
 impl AsyncAttempt for BridgeAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        for key in RETRY_POP_KEYS {
+        for key in RETRY_POP_KEYS.split_ascii_whitespace() {
             request.shift_remove(key);
         }
         let called = self.attempt.call(request);

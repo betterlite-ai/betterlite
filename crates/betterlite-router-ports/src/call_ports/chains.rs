@@ -13,8 +13,7 @@ use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
 };
 use betterlite_router::fallback_plans::plan::resolve_chain;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
+use betterlite_sdk::{call_setup::RequestMap, router_completion::ATTEMPTED_TARGETS};
 use std::collections::BTreeSet;
 pub(super) struct ProviderTables<'router> {
     resolution: ResolutionContext<'router>,

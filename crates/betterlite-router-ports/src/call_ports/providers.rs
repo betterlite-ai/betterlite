@@ -3,16 +3,6 @@ use crate::router_source::RouterSource;
 use betterlite_models::{identity::provider_id::ProviderId, model_registration::JsonObject};
 use betterlite_sdk::router_generic::ports::GenericProviders;
 use std::sync::Arc;
-const REGISTRY_ONLY: [ProviderId; 8] = [
-    ProviderId::Abliteration,
-    ProviderId::Aihubmix,
-    ProviderId::Crusoe,
-    ProviderId::Empiriolabs,
-    ProviderId::Gmi,
-    ProviderId::Llamagate,
-    ProviderId::Sarvam,
-    ProviderId::Veniceai,
-];
 pub struct GenericProvidersAdapter {
     pub source: Arc<dyn RouterSource>,
 }
@@ -27,7 +17,17 @@ impl GenericProviders for GenericProvidersAdapter {
         let model = text_of(litellm_params, "model").filter(|model| !model.is_empty())?;
         if let Some((prefix, _)) = model.split_once('/')
             && let Ok(provider) = prefix.parse::<ProviderId>()
-            && !REGISTRY_ONLY.contains(&provider)
+            && !matches!(
+                <&'static str>::from(provider),
+                "abliteration"
+                    | "aihubmix"
+                    | "crusoe"
+                    | "empiriolabs"
+                    | "gmi"
+                    | "llamagate"
+                    | "sarvam"
+                    | "veniceai"
+            )
         {
             return Some(prefix.to_owned());
         }

@@ -4,8 +4,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::passthrough_policies::sdk_timeout::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutValue, resolve_sdk_timeout,
 };
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::RouterError;
+use betterlite_sdk::{call_setup::RequestMap, router_completion::types::RouterError};
 use serde_json::Number;
 use std::cmp::Ordering;
 const DEFAULT_TIMEOUT: f64 = 600.0_f64;
@@ -61,6 +60,11 @@ fn router_timeouts(config: &DeploymentsConfig) -> RouterTimeouts {
             .or_else(|| timeout_level(config.default_litellm_params.get("timeout"))),
     }
 }
+fn timeout_json(seconds: f64) -> Result<Json, RouterError> {
+    Number::from_f64(seconds)
+        .map(Json::Number)
+        .ok_or_else(|| RouterError::from(format!("the timeout {seconds} is not a finite number")))
+}
 pub(super) fn passthrough_timeout(
     request: &RequestMap,
     deployment: &JsonObject,
@@ -75,9 +79,7 @@ pub(super) fn passthrough_timeout(
         settings_timeout,
     )
     .map_err(|error| RouterError::from(error.to_string()))?;
-    Number::from_f64(seconds)
-        .map(Json::Number)
-        .ok_or_else(|| RouterError::from(format!("the timeout {seconds} is not a finite number")))
+    timeout_json(seconds)
 }
 const fn any_timeout(
     request: &RequestTimeouts,
@@ -108,9 +110,7 @@ pub(super) fn blocking_timeout(
     }
     let seconds = resolve_sdk_timeout(&request_values, &deployment_values, &router, None, 0.0_f64)
         .map_err(|error| RouterError::from(error.to_string()))?;
-    Number::from_f64(seconds)
-        .map(Json::Number)
-        .ok_or_else(|| RouterError::from(format!("the timeout {seconds} is not a finite number")))
+    timeout_json(seconds)
 }
 pub(super) fn apply_defaults(
     request: &mut RequestMap,

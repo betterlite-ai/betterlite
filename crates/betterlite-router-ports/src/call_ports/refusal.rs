@@ -4,8 +4,7 @@ use betterlite_config::sections::fallback_plans;
 use betterlite_core::api::messages_options::refusal::safeguard_refusal_stop_details;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_categories::contracts::RefusalResponse;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_generic::ports::RefusalChecks;
+use betterlite_sdk::{call_setup::RequestMap, router_generic::ports::RefusalChecks};
 use std::sync::Arc;
 #[derive(Default)]
 pub struct RefusalConfig {
