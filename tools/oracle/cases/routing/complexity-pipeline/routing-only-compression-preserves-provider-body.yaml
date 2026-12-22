@@ -1,0 +1,16 @@
+kind: probe
+name: routing-only-compression-preserves-provider-body
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0, 0, 0]
+    operation:
+      complexity_pipeline:
+        mode: "heuristic"
+        messages: [{"role": "user", "content": "LITELLM ESCALATE preserve my original text"}]
+        resolved: [{"role": "user", "content": "hello"}]
+        vision: []
+        unhealthy: null
+        windows: {}
+        default_model: null
+compare:
+  ignore: []
