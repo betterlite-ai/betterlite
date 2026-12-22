@@ -698,8 +698,9 @@ async fn translations_stream_attributes_end_of_stream_only_holds_finish_chunk() 
         kind: IteratorKind::ApplyGuardrail,
         buffer_until_moderated_default: false,
     };
+    let callback = Arc::clone(&guard);
     let mut outputs = translations.iterator_hook(
-        CallbackContract(Arc::clone(&guard)),
+        CallbackContract(callback),
         source,
         call,
         Some("/v1/chat/completions"),
