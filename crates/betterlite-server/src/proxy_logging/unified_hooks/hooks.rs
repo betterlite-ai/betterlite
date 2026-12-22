@@ -39,7 +39,8 @@ impl ProductionUnifiedHooks {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10341 takes the inner hooks' handle from an Arc of this local struct
     pub fn pipeline_hooks(&self) -> Arc<dyn PipelineUnifiedHooks> {
-        let hooks: Arc<dyn PipelineUnifiedHooks> = self.unified.clone();
+        let inner = Arc::clone(&self.unified);
+        let hooks: Arc<dyn PipelineUnifiedHooks> = inner;
         hooks
     }
 }
@@ -61,7 +62,8 @@ pub fn unified_hooks(
             tool: skip.skip_tool_message,
         },
     });
-    let own_hooks: Arc<dyn OwnGuardrailHooks> = state.shared.guardrails.classes.clone();
+    let classes = Arc::clone(&state.shared.guardrails.classes);
+    let own_hooks: Arc<dyn OwnGuardrailHooks> = classes;
     Ok(Arc::new(ProductionUnifiedHooks {
         unified: inner,
         own_hooks,

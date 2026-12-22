@@ -176,13 +176,14 @@ fn response_content(response: &JsonValue) -> Option<&str> {
 }
 
 fn guardrail_records(data: &JsonMap) -> Vec<&JsonMap> {
-    let bucket = ["litellm_metadata", "metadata"]
+    let metadata_bucket = ["litellm_metadata", "metadata"]
         .into_iter()
         .find_map(|key| data.get(key).and_then(JsonValue::as_object));
-    let Some(bucket) = bucket else {
+    let Some(metadata_bucket) = metadata_bucket else {
         return Vec::new();
     };
-    let Some(JsonValue::Array(entries)) = bucket.get("standard_logging_guardrail_information")
+    let Some(JsonValue::Array(entries)) =
+        metadata_bucket.get("standard_logging_guardrail_information")
     else {
         return Vec::new();
     };
@@ -451,7 +452,8 @@ async fn unified_hooks_shares_the_installed_registry_and_pipeline_handle() {
     let installed = translations(&state.shared.proxy_logging).expect("the registry is installed");
     let production = unified_hooks(&state).expect("the production hooks build");
     assert!(Arc::ptr_eq(&production.unified.registry, &installed));
-    let inner: Arc<dyn PipelineUnifiedHooks> = production.unified.clone();
+    let concrete = Arc::clone(&production.unified);
+    let inner: Arc<dyn PipelineUnifiedHooks> = concrete;
     assert!(Arc::ptr_eq(&production.pipeline_hooks(), &inner));
 }
 
