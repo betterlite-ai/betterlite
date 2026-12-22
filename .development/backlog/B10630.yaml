@@ -1,0 +1,13 @@
+id: B10630
+milestone: M8 platform
+title: invitation_routes' queue fixture builds its scheduler through betterlite-router-ports, so invitation_routes can leave betterlite-server
+status: todo
+depends_on: []
+file: tasks/B10630-invitation-scheduler-fixture.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
