@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 
+use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
 
 pub type CustomSecretFuture<'borrowed, T> =
@@ -19,6 +21,28 @@ pub enum CustomValue {
     String(String),
     Array(Vec<Self>),
     Object(BTreeMap<String, Self>),
+}
+
+impl From<&CustomValue> for JsonValue {
+    fn from(value: &CustomValue) -> Self {
+        match value {
+            CustomValue::Null => Self::Null,
+            CustomValue::Bool(flag) => Self::Bool(*flag),
+            CustomValue::Integer(number) => Self::from(*number),
+            CustomValue::Number(text) => serde_json::from_str::<Self>(text)
+                .ok()
+                .filter(Self::is_number)
+                .unwrap_or_else(|| Self::String(text.clone())),
+            CustomValue::String(text) => Self::String(text.clone()),
+            CustomValue::Array(items) => Self::Array(items.iter().map(Self::from).collect()),
+            CustomValue::Object(entries) => Self::Object(
+                entries
+                    .iter()
+                    .map(|(name, item)| (name.clone(), Self::from(item)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -39,6 +63,12 @@ pub enum CustomSecretError {
     },
     #[error("custom secret manager operation failed")]
     Operation(#[source] CustomOperationFailure),
+    #[error("custom secret manager host call failed")]
+    Host {
+        operation: CustomSecretOperation,
+        #[source]
+        source: io::Error,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
