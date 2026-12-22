@@ -185,7 +185,7 @@ async fn plugins_load_from_the_config_file() {
         assert_eq!(docs.url, "http://plugin.test");
         let plugin_key = docs.plugin_key.as_ref().expect("the plugin key is set");
         assert_eq!(plugin_key.expose_secret(), "resolved-plugin-key");
-    }
+    };
     handoff.stop().await;
 }
 
