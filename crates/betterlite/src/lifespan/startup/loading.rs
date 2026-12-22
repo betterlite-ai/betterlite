@@ -16,8 +16,8 @@ use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::Shared;
-use crate::db_config_overlay::environ::Workers;
-use crate::db_config_overlay::reload::resolve_startup;
+use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
+use crate::db_config_overlay::reload::{PendingReload, resolve_reload};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
 use crate::db_object_sync::prompts::Prompts;
 use crate::lifespan::config_load::alerting::apply_alerting;
@@ -161,14 +161,17 @@ async fn file_state(
     let raw = read_config(&source, &runner.inputs.environment, &values.workers)
         .await
         .map_err(|error| StepError::new("proxy_config", error))?;
-    let file = resolve_startup(
-        raw,
-        runner.secrets.as_ref(),
-        runner.inputs.environment.clone(),
-        &values.workers,
-    )
-    .await
-    .map_err(|error| StepError::new("proxy_config", error))?;
+    // start has no database-owned values yet, so the reload scrub gets an empty set
+    let pending = PendingReload {
+        config: raw,
+        lookup: runner.secrets.as_ref().clone(),
+        owned: Vec::new(),
+    };
+    let (file, oidc_cache) =
+        resolve_reload(pending, runner.inputs.environment.clone(), &values.workers)
+            .await
+            .map_err(|error| StepError::new("proxy_config", error))?;
+    restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
     let store = runner
         .inputs
         .config
