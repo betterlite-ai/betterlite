@@ -43,6 +43,8 @@ scope:
     - tools/oracle/helpers/b064/**
     - tools/oracle/src/helpers/server/b064.rs
     - tools/oracle/src/helpers/server/b064/**
+    - crates/betterlite-server/src/scim_user_patch.rs
+    - crates/betterlite-server/src/scim_user_patch/validation.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2711-L2816

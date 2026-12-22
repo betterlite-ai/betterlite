@@ -12,8 +12,8 @@ use super::support::{
     create_body, credential, credential_values, decrypt_text, payload, principal, registry, row,
     state, text,
 };
-use crate::auth::auth_key_lookup::master_key_context;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
+use betterlite_server_base::auth_context::master_key_context;
 
 #[tokio::test]
 async fn create_stores_encrypted_values_and_records_the_actor() {
