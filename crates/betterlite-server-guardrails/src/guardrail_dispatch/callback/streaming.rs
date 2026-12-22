@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
-use crate::guardrail_dispatch::vendor_hook::VendorHook as _;
 
 mod tests;
 
