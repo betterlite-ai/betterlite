@@ -58,7 +58,7 @@ pub struct RawSecretManager {
 
 impl RawSecretManager {
     #[must_use]
-    pub fn new(lookup: SecretLookup, python_hooks: Arc<PythonHooks>) -> Self {
+    pub const fn new(lookup: SecretLookup, python_hooks: Arc<PythonHooks>) -> Self {
         Self {
             lookup,
             settings: None,
@@ -94,7 +94,10 @@ impl RawSecretManager {
             self.settings = Some(resolved_settings(settings, &system, env)?);
         }
         let settings = self.settings.clone().unwrap_or_default();
-        let config_file = config_file_for(config_file_path, self.python_hooks.as_ref());
+        let config_file = config_file_path.map(|file_path| ConfigFile {
+            path: file_path,
+            python_hooks: self.python_hooks.as_ref(),
+        });
         let state = select_secret_manager(
             Some(system.as_str()),
             &settings,
@@ -145,16 +148,6 @@ impl RawSecretManager {
             Some(SecretValue::Bool(_)) | None => None,
         })
     }
-}
-
-fn config_file_for<'config>(
-    path: Option<&'config Path>,
-    python_hooks: &'config PythonHooks,
-) -> Option<ConfigFile<'config>> {
-    path.map(|file_path| ConfigFile {
-        path: file_path,
-        python_hooks,
-    })
 }
 
 // LiteLLM resolves the manager settings on a deep copy, so the config keeps its references for the main pass

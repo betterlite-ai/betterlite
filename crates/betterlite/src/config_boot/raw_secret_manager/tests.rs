@@ -70,7 +70,7 @@ class Manager(CustomSecretManager):
         return self.sync_read_secret(secret_name, optional_params)
 
     def sync_read_secret(self, secret_name, optional_params=None, timeout=None):
-        with open("__MARKER__", "a") as marker:
+        with open(__MARKER__, "a") as marker:
             marker.write(secret_name + "\n")
         if secret_name == "ORACLE_KEY":
             return "sk-python-oracle"

@@ -46,7 +46,7 @@ class Manager(CustomSecretManager):
 const IMPORT_ONCE: &str = r#"
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
-with open("__MARKER__", "a") as marker:
+with open(__MARKER__, "a") as marker:
     marker.write("imported\n")
 
 class Manager(CustomSecretManager):

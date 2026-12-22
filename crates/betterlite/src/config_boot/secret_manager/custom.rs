@@ -32,7 +32,20 @@ pub(super) fn custom_client(
         HooksError::SecretManager {
             source: CustomLoaderError::MissingManager,
         } => ConfigBootError::CustomManagerField,
-        other => step_error("loading the custom secret manager", other),
+        other @ HooksError::Interpreter { .. }
+        | other @ HooksError::InterpreterTask { .. }
+        | other @ HooksError::InterpreterMissing
+        | other @ HooksError::RuntimeStarting
+        | other @ HooksError::Load { .. }
+        | other @ HooksError::SecretManager { .. }
+        | other @ HooksError::CallbackIsClass { .. }
+        | other @ HooksError::CallbackNotDispatchable { .. }
+        | other @ HooksError::Validate { .. }
+        | other @ HooksError::Call(_)
+        | other @ HooksError::StartupSpec { .. }
+        | other @ HooksError::Startup { .. } => {
+            step_error("loading the custom secret manager", other)
+        }
     })?;
     Ok(Some(SecretManagerClient::Custom(Arc::new(manager))))
 }
