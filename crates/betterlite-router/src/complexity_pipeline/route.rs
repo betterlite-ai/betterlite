@@ -15,10 +15,13 @@ use super::decision::Evidence;
 use super::turn::Turn;
 use super::{Cause, JsonMap, Observations, Outcome, Pipeline, PipelineError, PluginMessages, Tier};
 
-pub(super) fn plugin_messages<Structured: Serialize>(
+pub(super) fn plugin_messages<Structured>(
     request: &ClassifyRequest<'_>,
     messages: &[Structured],
-) -> Result<PluginMessages, PipelineError> {
+) -> Result<PluginMessages, PipelineError>
+where
+    Structured: Serialize,
+{
     let raw = serde_json::to_value(request.messages.unwrap_or_default())?;
     let structured = serde_json::to_value(messages)?;
     Ok(PluginMessages {

@@ -1,4 +1,5 @@
 use betterlite_config::sections::complexity_sessions as session_config;
+use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::response_tool_calls::structured::{MappedHandler, RouteCallTypes};
 use std::collections::BTreeMap;
@@ -19,8 +20,8 @@ use crate::complexity_sessions::ports::SessionPinCache;
 use crate::complexity_turn_overrides::error::TurnOverrideError;
 use crate::complexity_turn_overrides::keywords::LexicalRules;
 use crate::context_placement::error::PlacementError;
-use crate::routing_plugins::RoutingPlugin;
 use crate::routing_plugins::error::RoutingPluginError;
+use crate::routing_plugins::{PluginMessages, RoutingPlugin};
 use crate::semantic_router::service::CallerContext;
 
 use serde::Serialize;
@@ -39,7 +40,6 @@ use crate::llm_classifier::error::ClassifierError;
 use crate::llm_classifier::outcome::{Classification, ClassifierOutcome};
 use crate::llm_classifier::service::{ClassifierRequest, ClassifierService};
 use crate::router_predicates::JsonMap;
-use crate::routing_plugins::PluginMessages;
 use crate::routing_plugins::classify::{PluginClassifier, default_model_outcome};
 use crate::tier_artifact_predictor::artifact::TierNumber;
 use crate::tier_artifact_predictor::predictor::TierArtifactPredictor;
@@ -286,8 +286,8 @@ pub struct Pipeline<'deps> {
     pub pins: &'deps dyn SessionPinCache,
 }
 
-pub trait Translations: RouteCallTypes<&'static str> + Sync {
-    fn mappings(&self) -> Vec<MappedHandler<'_, &'static str>>;
+pub trait Translations: RouteCallTypes<CallType> + Sync {
+    fn mappings(&self) -> Vec<MappedHandler<'_, CallType>>;
 }
 
 #[derive(Default)]

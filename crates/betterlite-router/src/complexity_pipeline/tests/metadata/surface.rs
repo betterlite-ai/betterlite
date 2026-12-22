@@ -1,3 +1,4 @@
+use betterlite_core::routes::CallType;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use betterlite_prompts::response_tool_calls::structured::{
@@ -13,27 +14,27 @@ use crate::complexity_pipeline::fixtures::scenario::Mode;
 struct Input(&'static str);
 
 impl StructuredMessageHandler for Input {
-    fn get_structured_messages(&self, kwargs: &Object) -> Option<Vec<Message>> {
-        Some(messages(kwargs.get(self.0)?.as_str()?))
+    fn get_structured_messages(&self, request_kwargs: &Object) -> Option<Vec<Message>> {
+        Some(messages(request_kwargs.get(self.0)?.as_str()?))
     }
 }
 
 pub(super) struct Routes;
-impl RouteCallTypes<&'static str> for Routes {
-    fn call_types_for_route(&self, route: &str) -> Option<Vec<&'static str>> {
-        (route == "/v1/responses").then(|| vec!["responses"])
+impl RouteCallTypes<CallType> for Routes {
+    fn call_types_for_route(&self, route: &str) -> Option<Vec<CallType>> {
+        (route == "/v1/responses").then(|| vec![CallType::Responses])
     }
 }
 
 impl Translations for Routes {
-    fn mappings(&self) -> Vec<MappedHandler<'_, &'static str>> {
+    fn mappings(&self) -> Vec<MappedHandler<'_, CallType>> {
         vec![
             MappedHandler {
-                call_types: &["other"],
+                call_types: &[CallType::Completion],
                 handler: &Input("other"),
             },
             MappedHandler {
-                call_types: &["responses"],
+                call_types: &[CallType::Responses],
                 handler: &Input("input"),
             },
         ]
