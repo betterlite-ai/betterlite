@@ -187,7 +187,11 @@ async fn detect_pangea_post_call_allows_and_records_applied_in_litellm_metadata(
     let Some(GuardrailValue::Object(input)) = body.get("input") else {
         panic!("Pangea request has no input object");
     };
-    assert!(input.contains_key("choices"));
+    let Some(GuardrailValue::Array(choices)) = input.get("choices") else {
+        panic!("Pangea request has no choices array");
+    };
+    assert_eq!(choices.len(), 1);
+    assert!(requests[0].body.contains("\"there\""));
 }
 
 #[tokio::test]

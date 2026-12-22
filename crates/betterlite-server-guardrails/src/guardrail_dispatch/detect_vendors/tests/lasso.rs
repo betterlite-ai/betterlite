@@ -213,6 +213,34 @@ async fn detect_lasso_reads_environment_fallbacks() {
 }
 
 #[tokio::test]
+async fn detect_lasso_raw_values_override_env_and_empty_raw_falls_back() {
+    let fixture = fixtures::serve_lasso(200, LASSO_ALLOW).await;
+    let settings = env_ports(&[
+        ("LASSO_API_KEY", "env-key"),
+        ("LASSO_API_BASE", &fixture.base),
+        ("LASSO_USER_ID", "env-user"),
+        ("LASSO_CONVERSATION_ID", "env-conv"),
+    ]);
+    let config = format!(
+        r#"{{"guardrail":"lasso","mode":["pre_call"],"default_on":true,"api_base":"{}","user_id":"raw-user","conversation_id":""}}"#,
+        fixture.base
+    );
+    let (live, _) = live_with(settings, "lasso-raw", &config).await;
+    let mut data = call_data("call-1");
+    run_pre(&live, &key("{}"), &mut data, "completion")
+        .await
+        .unwrap();
+    let requests = fixture.recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("lasso-api-key"), Some("env-key"));
+    assert_eq!(requests[0].header("lasso-user-id"), Some("raw-user"));
+    assert_eq!(
+        requests[0].header("lasso-conversation-id"),
+        Some("env-conv")
+    );
+}
+
+#[tokio::test]
 async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
     let fixture = fixtures::serve_lasso(500, "{}").await;
     let (live, _) = live("lasso-status", &lasso_params(&fixture.base)).await;

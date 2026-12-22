@@ -170,3 +170,35 @@ async fn detect_ibm_streaming_relays_every_chunk_without_a_request() {
     assert_eq!(collected, items);
     assert_eq!(fixture.requests(), 0);
 }
+
+#[tokio::test]
+async fn detect_ibm_build_accepts_every_event_hook_name() {
+    let fixture = fixtures::serve_ibm(200, IBM_ALLOW).await;
+    let modes = r#"["pre_call","post_call","during_call","logging_only","pre_mcp_call","during_mcp_call","post_mcp_call","realtime_input_transcription"]"#;
+    let params = format!(
+        r#"{{"guardrail":"ibm_guardrails","mode":{modes},"default_on":true,"auth_token":"t","base_url":"{}","detector_id":"d"}}"#,
+        fixture.base
+    );
+    let (live, _) = live("ibm-hook-names", &params).await;
+    assert_eq!(super::vendor_name(&live), "IBMGuardrailDetector");
+}
+
+#[tokio::test]
+async fn detect_ibm_merges_existing_metadata_applied_guardrails() {
+    let fixture = fixtures::serve_ibm(200, IBM_ALLOW).await;
+    let (live, _) = live("ibm-merge", &ibm_params(&fixture.base, "")).await;
+    let mut data = object(
+        r#"{"model":"gpt","messages":[{"role":"user","content":"hello"}],"metadata":{"applied_guardrails":["dup","dup","guard-ibm-merge"],"trace":"keep"}}"#,
+    );
+    let returned = run_pre(&live, &key("{}"), &mut data, "completion")
+        .await
+        .unwrap();
+    assert_eq!(
+        applied_guardrails(&returned),
+        vec!["dup", "dup", "guard-ibm-merge"]
+    );
+    let Some(GuardrailValue::Object(metadata)) = returned.get("metadata") else {
+        panic!("the IBM metadata bucket is not an object");
+    };
+    assert_eq!(metadata.get("trace"), Some(&value(r#""keep""#)));
+}
