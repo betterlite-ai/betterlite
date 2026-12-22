@@ -5,7 +5,8 @@ use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
-    apply_vendors, decisions, model_armor, pillar, prompt_security, router_kinds, scan_vendors,
+    apply_vendors, decisions, inspect_vendors, model_armor, pillar, prompt_security, router_kinds,
+    scan_vendors,
 };
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -64,6 +65,10 @@ macro_rules! vendor_dispatch {
                 | HookKind::AzureTextModerations(_) | HookKind::Agent365(_) => {
                     scan_vendors::build(self, kind, base)
                 }
+                HookKind::CiscoAiDefense(args) => inspect_vendors::cisco::build(self, args, base),
+                HookKind::PanwPrismaAirs(args) => inspect_vendors::panw::build(self, args, base),
+                HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
+                HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
@@ -84,11 +89,6 @@ impl ClassPorts {
         Pangea => PANGEA,
         GuardrailsAi => GUARDRAILS_AI,
         Repelloai => REPELLOAI,
-
-        CiscoAiDefense => CISCO_AI_DEFENSE,
-        PanwPrismaAirs => PANW_PRISMA_AIRS,
-        MicrosoftPurview => MICROSOFT_PURVIEW,
-        Straiker => STRAIKER,
 
         CustomCode => CUSTOM_CODE,
 
