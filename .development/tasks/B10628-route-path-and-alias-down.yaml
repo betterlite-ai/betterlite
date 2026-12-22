@@ -1,0 +1,159 @@
+id: B10628
+title: decoded_route_path moves to betterlite-auth and resolve_model_group_alias to betterlite-router, so pre_call_step can leave betterlite-server
+description: >-
+  A prep step for the next server split move (.development/decisions/2026-12-07-server-split-reexports.md).
+  betterlite-server's lib test build still dies on the 16 GB runner, so the next move has to take more modules out.
+  server-move.pl's stay check keeps pre_call_step (14 files, 2,655 lines) in betterlite-server on two imports only:
+  crates/betterlite-server/src/pre_call_step/router_branch.rs line 7,
+  crate::auth::auth_context_sources::alias::resolve_model_group_alias, and
+  crates/betterlite-server/src/pre_call_step/step.rs line 30, crate::auth::route_match::decoded_route_path. Both
+  are pure functions. This task moves each one once to the lowest crate that every side already depends on, and
+  pre_call_step then names nothing under crate::auth.
+
+
+  decoded_route_path (crates/betterlite-server/src/auth/route_match.rs) percent-decodes a request path, and gives
+  None past 8,192 bytes or on invalid UTF-8. It uses only percent-encoding. It moves with its MAX_ROUTE_PATH_BYTES
+  constant and its #[must_use] into crates/betterlite-auth/src/route_match/canonical.rs, next to get_request_route,
+  as a `pub fn` with the same body. betterlite-auth already depends on percent-encoding, and every crate
+  pre_call_step can move into already depends on betterlite-auth. Its tests path_decoder and path_decoder_size_limit
+  and replays_the_route_path_corpus move from the server's route_match/tests.rs to
+  crates/betterlite-auth/src/route_match/tests.rs. The replay reads `#[files("fuzz/corpus/route_path/*")]` relative
+  to betterlite-auth. The fuzz target and its corpus follow the decoder. crates/betterlite-server/fuzz/fuzz_targets/route_path.rs
+  and the 7 files in crates/betterlite-server/fuzz/corpus/route_path/ move to the same paths under
+  crates/betterlite-auth/fuzz/. The `[[bin]]` block named route_path moves from the server's fuzz Cargo.toml to the
+  auth one, in the same form as its neighbors there. The target then imports
+  betterlite_auth::route_match::canonical::decoded_route_path. The server's route_match.rs keeps the name for
+  stage() and the 17 other server files that import crate::auth::route_match::decoded_route_path, through one
+  column-0 line, `pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;`. No caller changes,
+  and server-move.pl follows that line when a caller's module moves. step.rs imports
+  betterlite_auth::route_match::canonical::decoded_route_path directly.
+
+
+  resolve_model_group_alias (crates/betterlite-server/src/auth/auth_context_sources/alias.rs) ports LiteLLM's
+  router_utils/common_utils.py function of the same name: a stored model_group_alias value becomes the target group,
+  or None. It reads betterlite-models' Json and builds betterlite-router's AliasTarget, so it can't go to
+  betterlite-auth, since betterlite-router depends on betterlite-auth. It moves as a `pub fn` with the same body and
+  comment into crates/betterlite-router/src/model_catalog_lookup/alias.rs, below AliasTarget::resolved, the method it
+  calls. The alias_entry_shapes test moves unchanged into a new
+  crates/betterlite-router/src/model_catalog_lookup/tests/alias.rs, declared `mod alias;` in
+  model_catalog_lookup/tests.rs beside cache, index, listing and lookup, and it imports
+  crate::model_catalog_lookup::alias::resolve_model_group_alias. Delete the server's auth_context_sources/alias.rs
+  and auth_context_sources/tests/aliases.rs, with the `pub mod alias;` line in auth_context_sources.rs and the `mod
+  aliases;` line in auth_context_sources/tests.rs. The three callers import
+  betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias: the server's
+  auth_context_sources/selection.rs, pre_call_step/router_branch.rs and the oracle helper
+  tools/oracle/src/helpers/auth/context_sources/settings.rs. The oracle helper's package, betterlite-oracle-auth,
+  gains `betterlite-router = { path = "../../../../../crates/betterlite-router" }` in
+  tools/oracle/src/helpers/auth/Cargo.toml, in key order. deny.toml's betterlite-router entry gains
+  "betterlite-oracle-auth" in its sorted wrappers list, as betterlite-oracle and betterlite-oracle-server already
+  have. In Cargo.lock the betterlite-oracle-auth package gains "betterlite-router" in its sorted dependencies
+  list. `cargo update --workspace --offline` writes the same line, and the dispatched cargo allows it.
+scope:
+  paths:
+  - crates/betterlite-auth/src/route_match/canonical.rs
+  - crates/betterlite-auth/src/route_match/tests.rs
+  - crates/betterlite-auth/fuzz/Cargo.toml
+  - crates/betterlite-auth/fuzz/fuzz_targets/route_path.rs
+  - crates/betterlite-auth/fuzz/corpus/route_path/**
+  - crates/betterlite-server/fuzz/Cargo.toml
+  - crates/betterlite-server/fuzz/fuzz_targets/route_path.rs
+  - crates/betterlite-server/fuzz/corpus/route_path/**
+  - crates/betterlite-server/src/auth/route_match.rs
+  - crates/betterlite-server/src/auth/route_match/tests.rs
+  - crates/betterlite-server/src/pre_call_step/step.rs
+  - crates/betterlite-server/src/pre_call_step/router_branch.rs
+  - crates/betterlite-router/src/model_catalog_lookup/alias.rs
+  - crates/betterlite-router/src/model_catalog_lookup/tests.rs
+  - crates/betterlite-router/src/model_catalog_lookup/tests/alias.rs
+  - crates/betterlite-server/src/auth/auth_context_sources.rs
+  - crates/betterlite-server/src/auth/auth_context_sources/alias.rs
+  - crates/betterlite-server/src/auth/auth_context_sources/selection.rs
+  - crates/betterlite-server/src/auth/auth_context_sources/tests.rs
+  - crates/betterlite-server/src/auth/auth_context_sources/tests/aliases.rs
+  - tools/oracle/src/helpers/auth/context_sources/settings.rs
+  - tools/oracle/src/helpers/auth/Cargo.toml
+  - deny.toml
+  - Cargo.lock
+  lint_tables: false
+references:
+- why: The plan this step comes from, with the other prep steps.
+  url: https://github.com/betterlite-ai/betterlite/blob/main/.development/decisions/2026-12-07-server-split-reexports.md
+- why: LiteLLM keeps resolve_model_group_alias in its router utils, so the Rust port moves to betterlite-router.
+  url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L43-L61
+dod:
+- text: >-
+    No file under crates/betterlite-server/src/pre_call_step names a crate::auth path. step.rs takes
+    decoded_route_path from betterlite_auth::route_match::canonical, router_branch.rs takes resolve_model_group_alias
+    from betterlite_router::model_catalog_lookup::alias, and the pre_call_step tests pass, so server-move.pl's stay
+    check passes pre_call_step.
+  proof: [pre-call-step-free]
+- text: >-
+    decoded_route_path and MAX_ROUTE_PATH_BYTES live in betterlite-auth's route_match::canonical with the body they
+    had, the server's route_match.rs defines no decoded_route_path of its own, and path_decoder and
+    path_decoder_size_limit run in betterlite-auth.
+  proof: [auth-decoder]
+- text: >-
+    The server's route_match.rs re-exports decoded_route_path with one column-0 pub(crate) use line, so stage() and
+    the 17 other server callers compile unchanged and the route_match tests pass.
+  proof: [server-reexport]
+- text: >-
+    The route_path fuzz target, its [[bin]] block and its 7 corpus files live in crates/betterlite-auth/fuzz and no
+    longer in crates/betterlite-server/fuzz, the target calls betterlite-auth's decoded_route_path, and
+    replays_the_route_path_corpus runs in betterlite-auth.
+  proof: [route-path-corpus]
+- text: >-
+    resolve_model_group_alias is a public fn in betterlite-router's model_catalog_lookup::alias with the body it had,
+    and alias_entry_shapes runs there.
+  proof: [router-alias]
+- text: >-
+    The server's auth_context_sources::alias module and its aliases test are gone, nothing in crates/ or
+    tools/oracle/src names auth::auth_context_sources::alias, selection.rs takes the function from betterlite-router,
+    and the auth_context_sources tests pass.
+  proof: [server-alias-gone]
+- text: >-
+    The oracle helper's settings.rs takes resolve_model_group_alias from betterlite-router, betterlite-oracle-auth
+    depends on betterlite-router, and deny.toml's betterlite-router wrappers name betterlite-oracle-auth.
+  proof: [oracle-router-import]
+checks:
+  mutants_tests: 'test(/^model_catalog_lookup::tests::alias::/) | test(/^route_match::tests::path_decoder/)'
+  optional: [mutants]
+  commands:
+  - id: pre-call-step-free
+    why: pre_call_step still names a crate::auth path, so the stay check keeps it in betterlite-server.
+    run: test -z "$(grep -rn 'crate::auth::' crates/betterlite-server/src/pre_call_step.rs crates/betterlite-server/src/pre_call_step)" && grep -q 'betterlite_auth::route_match::canonical::decoded_route_path' crates/betterlite-server/src/pre_call_step/step.rs && grep -q 'betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias' crates/betterlite-server/src/pre_call_step/router_branch.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pre_call_step::/)'
+  - id: auth-decoder
+    why: decoded_route_path is still defined in betterlite-server, or its decoder tests do not run in betterlite-auth.
+    run: grep -qE '^pub fn decoded_route_path\(' crates/betterlite-auth/src/route_match/canonical.rs && test -z "$(grep -nE 'fn decoded_route_path\(' crates/betterlite-server/src/auth/route_match.rs)" && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^route_match::tests::path_decoder/)'
+  - id: server-reexport
+    why: The server's callers lost the name, or the route_match stage tests fail.
+    run: grep -qE '^pub\(crate\) use betterlite_auth::route_match::canonical::decoded_route_path;' crates/betterlite-server/src/auth/route_match.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::route_match::/)'
+  - id: route-path-corpus
+    why: The fuzz target or its corpus still sits in the server's fuzz crate, or the corpus replay does not run in betterlite-auth.
+    run: test -n "$(git ls-files crates/betterlite-auth/fuzz/corpus/route_path)" && test -z "$(git ls-files crates/betterlite-server/fuzz/corpus/route_path crates/betterlite-server/fuzz/fuzz_targets/route_path.rs)" && grep -q 'betterlite_auth::route_match::canonical::decoded_route_path' crates/betterlite-auth/fuzz/fuzz_targets/route_path.rs && grep -q '^name = "route_path"' crates/betterlite-auth/fuzz/Cargo.toml && test -z "$(grep -n '^name = "route_path"' crates/betterlite-server/fuzz/Cargo.toml)" && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^route_match::tests::replays_the_route_path_corpus/)'
+  - id: router-alias
+    why: resolve_model_group_alias is not in betterlite-router, or its entry shape test does not run there.
+    run: grep -qE '^pub fn resolve_model_group_alias\(' crates/betterlite-router/src/model_catalog_lookup/alias.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^model_catalog_lookup::tests::alias::/)'
+  - id: server-alias-gone
+    why: The server still has its alias module or test, a caller names the old path, or the auth context source tests fail.
+    run: test -z "$(git ls-files crates/betterlite-server/src/auth/auth_context_sources/alias.rs crates/betterlite-server/src/auth/auth_context_sources/tests/aliases.rs)" && test -z "$(git grep -nE '(crate|betterlite_server)::auth::auth_context_sources::alias' -- crates tools/oracle/src)" && grep -q 'betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias' crates/betterlite-server/src/auth/auth_context_sources/selection.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_context_sources::/)'
+  - id: oracle-router-import
+    why: The oracle helper still reaches the function through betterlite-server, or its package may not depend on betterlite-router.
+    run: grep -q 'betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias' tools/oracle/src/helpers/auth/context_sources/settings.rs && grep -qE '^betterlite-router = ' tools/oracle/src/helpers/auth/Cargo.toml && grep -qE 'crate = "betterlite-router", wrappers = \[[^]]*"betterlite-oracle-auth"' deny.toml
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The 17 other betterlite-server files that import crate::auth::route_match::decoded_route_path (the auth stages, virtual_key_auth, routes, health_services and api::vector_search_routes); they keep their import through the re-export."
+  - "The route_pattern fuzz target and corpus stay in betterlite-server's fuzz crate, with their replay test in betterlite-auth."
+  - "betterlite-auth's own auth_context_sources::alias module (AliasResolver), a different module that stays as it is."
+  - "Moving pre_call_step or any other module out of betterlite-server; the architect runs server-move.pl after this lands."
+pitfalls:
+  - "In betterlite-server change only use and mod lines and delete the moved code; the mutants check mutates every changed line inside a function, and one server mutant makes its baseline build betterlite-server's lib test, the build CI's runner kills for memory."
+  - "Imports go unused once the code leaves: percent_decode_str in the server's route_match.rs, and std::fs with std::path::PathBuf in its route_match/tests.rs, since only the corpus replay used them. Clippy runs with -D warnings, so drop them; betterlite-auth's route_match/tests.rs needs PathBuf added beside Path."
+  - "Move the corpus with git mv so every file keeps its bytes: at-limit is exactly 8,192 bytes and over-limit 8,193, with no trailing newline."
+  - "Keep the re-export at column 0 among the use lines at the top of the server's route_match.rs; server-move.pl only reads `pub use` and `pub(crate) use` lines that start the line."
+  - "Nothing may name crate::auth::auth_context_sources::alias or betterlite_server::auth::auth_context_sources::alias afterwards, but betterlite-auth's own auth_context_sources::alias (AliasResolver) is a different module and stays."
+  - "betterlite-auth's route_match/tests.rs writes `#[rstest::rstest]` with no rstest import and reaches its modules through super::, so the moved tests use that form and call super::canonical::decoded_route_path."
+review_level: standard
+budget:
+  max_changed_lines: 200
+  max_new_expects: 0
