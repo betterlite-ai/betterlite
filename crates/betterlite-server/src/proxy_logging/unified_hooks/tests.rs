@@ -345,7 +345,7 @@ async fn unified_hooks_pipeline_port_keeps_one_record_on_block() {
     let mut request_data = guard_map(FORBIDDEN_REQUEST);
     let outcome = run_pipeline_pre(&state, &mut request_data).await;
     let status = match outcome {
-        Err(GuardrailFailure::Http { status, .. }) => status,
+        Err(GuardrailFailure::HttpObject { status, .. }) => status,
         other => panic!("the pipeline port returned {other:?} for the forbidden request"),
     };
     assert_eq!(status, 400_u16);
