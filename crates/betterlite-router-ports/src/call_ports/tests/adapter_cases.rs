@@ -148,6 +148,17 @@ fn providers_fallbacks_registry() {
 }
 
 #[test]
+fn provider_registry_inference() {
+    let mut router = two_deployments();
+    Arc::get_mut(&mut router).unwrap().inferred = Box::new(|_| None);
+    let adapter = GenericProvidersAdapter {
+        source: Arc::clone(&router),
+    };
+    let params = JsonObject::from([(String::from("model"), json("\"veniceai/gpt-4o\""))]);
+    assert_eq!(GenericProviders::provider(&adapter, &params), None);
+}
+
+#[test]
 fn endpoints_rewrite_plain_models() {
     let adapter = EndpointModelsAdapter {
         source: Arc::new(two_deployments()),
