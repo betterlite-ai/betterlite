@@ -166,16 +166,10 @@ pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBa
         build: context,
         registry: &mut collected,
     };
-    initialize_guardrail(request, init).map_err(DetectVendorError::from)?;
-    let Some(callback) = collected.0 else {
-        return Err(ClassBuildError::from(DetectVendorError::Unsupported {
-            vendor: "noma",
-            reason: "initialize_guardrail did not register a guardrail".to_owned(),
-        }));
-    };
-    match callback.as_ref() {
+    let callback = initialize_guardrail(request, init).map_err(DetectVendorError::from)?;
+    match callback {
         NomaCallback::Legacy(guard) => Ok(LiveGuardrail::Vendor(Box::new(NomaHook {
-            guard: Arc::clone(guard),
+            guard,
             counter: ports.stream_parts.counter.clone(),
         }))),
         NomaCallback::V2(guard) => Ok(contract_live(guard.as_ref().clone(), "NomaV2Guardrail")),
@@ -230,7 +224,7 @@ impl StreamAssembly for NomaAssembly {
     fn replay(&self, response: GuardrailValue) -> Result<GuardrailValue, NomaAssemblyError> {
         match chat_chunk(&response) {
             Some(StreamChunk::Json(chunk)) => Ok(chunk),
-            Some(StreamChunk::Bytes(_bytes)) | None => Err(NomaAssemblyError::Replay),
+            Some(StreamChunk::Bytes(_)) | None => Err(NomaAssemblyError::Replay),
         }
     }
 }

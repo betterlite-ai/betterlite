@@ -53,7 +53,7 @@ pub(super) async fn live_with_tracker(
     (live, base, tracker)
 }
 
-pub(super) async fn live(id: &str, params: &str) -> (LiveGuardrail, GuardrailBase) {
+pub(super) async fn live_vendor(id: &str, params: &str) -> (LiveGuardrail, GuardrailBase) {
     live_with(ports(), id, params).await
 }
 

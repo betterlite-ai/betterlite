@@ -28,10 +28,9 @@ use betterlite_guardrails::third_party_init_a::guardrails_ai::GuardrailsAiArgs;
 use betterlite_guardrails::third_party_init_a::lasso::LassoFolderArgs;
 use secrecy::SecretString;
 
-use self::test_ports::{base_for, env_ports, live, one_mode, params, ports};
+use self::test_ports::{base_for, env_ports, live_vendor, one_mode, params, ports};
 use self::vendor_support::object;
 use super::super::live::LiveGuardrail;
-use super::super::vendor_hook::VendorHook as _;
 use super::{
     guardrails_ai as vendor_guardrails_ai, ibm as vendor_ibm, lasso as vendor_lasso,
     noma as vendor_noma, pangea as vendor_pangea, repello as vendor_repello,
@@ -82,7 +81,7 @@ fn build_error(result: Result<LiveGuardrail, ClassBuildError>) -> ClassBuildErro
 
 #[tokio::test]
 async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
-    let (ibm, _) = live(
+    let (ibm, _) = live_vendor(
         "ibm-kind",
         r#"{"guardrail":"ibm_guardrails","mode":["pre_call","during_call","post_call"],"default_on":true,"auth_token":"t","base_url":"http://127.0.0.1:9","detector_id":"d"}"#,
     )
@@ -90,7 +89,7 @@ async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
     assert_eq!(vendor_name(&ibm), "IBMGuardrailDetector");
     assert_overrides(&ibm, true, true, true, true);
 
-    let (lasso, _) = live(
+    let (lasso, _) = live_vendor(
         "lasso-kind",
         r#"{"guardrail":"lasso","mode":["pre_call","during_call","post_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9"}"#,
     )
@@ -98,7 +97,7 @@ async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
     assert_eq!(vendor_name(&lasso), "LassoGuardrail");
     assert_overrides(&lasso, true, true, true, false);
 
-    let (noma, _) = live(
+    let (noma, _) = live_vendor(
         "noma-kind",
         r#"{"guardrail":"noma","mode":["pre_call","during_call","post_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9"}"#,
     )
@@ -109,7 +108,7 @@ async fn detect_vendor_kinds_report_ibm_lasso_and_noma_overrides() {
 
 #[tokio::test]
 async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides() {
-    let (pangea, _) = live(
+    let (pangea, _) = live_vendor(
         "pangea-kind",
         r#"{"guardrail":"pangea","mode":["pre_call","post_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9"}"#,
     )
@@ -117,7 +116,7 @@ async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides()
     assert_eq!(vendor_name(&pangea), "PangeaHandler");
     assert_overrides(&pangea, true, false, true, false);
 
-    let (guardrails, _) = live(
+    let (guardrails, _) = live_vendor(
         "guardrails-kind",
         r#"{"guardrail":"guardrails_ai","mode":["pre_call","post_call"],"default_on":true,"guard_name":"my-guard","api_base":"http://127.0.0.1:9"}"#,
     )
@@ -125,7 +124,7 @@ async fn detect_vendor_kinds_report_pangea_guardrails_ai_and_repello_overrides()
     assert_eq!(vendor_name(&guardrails), "GuardrailsAI");
     assert_overrides(&guardrails, true, false, true, false);
 
-    let (repello, _) = live(
+    let (repello, _) = live_vendor(
         "repello-kind",
         r#"{"guardrail":"repelloai","mode":["pre_call","post_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9","asset_id":"asset-1"}"#,
     )
@@ -141,7 +140,7 @@ async fn detect_noma_use_v2_builds_the_v2_class_and_answers_apply_guardrail() {
         r#"{{"guardrail":"noma","mode":["pre_call"],"default_on":true,"api_key":"noma-key","api_base":"{}","use_v2":true}}"#,
         fixture.base
     );
-    let (live, _) = live("noma-use-v2", &config).await;
+    let (live, _) = live_vendor("noma-use-v2", &config).await;
     assert_eq!(vendor_name(&live), "NomaV2Guardrail");
     assert!(live.overrides().apply_guardrail);
     let inputs: GuardrailApiInputs = serde_json::from_str(r#"{"texts":["hello"]}"#).unwrap();

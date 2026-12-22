@@ -2,7 +2,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_message_scope::Object;
 
 use super::fixtures;
-use super::test_ports::{env_ports, key, live, live_with};
+use super::test_ports::{env_ports, key, live_vendor, live_with};
 use super::vendor_support::{
     CHAT_DATA, CHAT_RESULT, LOGGING_KWARGS, LOGGING_RESULT, applied_guardrails, detail_text,
     http_failure, http_plain_failure, last_user_content, object, run_pre, value,
@@ -26,7 +26,7 @@ fn chat_data() -> Object {
 #[tokio::test]
 async fn detect_guardrails_ai_pre_call_rewrites_last_user_message() {
     let fixture = fixtures::serve_guardrails_ai(200, GAI_ALLOW).await;
-    let (live, _) = live("gai-pre-allow", &gai_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("gai-pre-allow", &gai_params(&fixture.base, "")).await;
     let mut data = chat_data();
     data.insert(
         "guardrails".to_owned(),
@@ -52,7 +52,7 @@ async fn detect_guardrails_ai_pre_call_falls_back_to_raw_output_and_original() {
         r#"{"callId":"c1","rawLlmOutput":"raw","validatedOutput":"","validationPassed":true}"#,
     )
     .await;
-    let (live, _) = live("gai-pre-raw", &gai_params(&raw.base, "")).await;
+    let (live, _) = live_vendor("gai-pre-raw", &gai_params(&raw.base, "")).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -64,7 +64,7 @@ async fn detect_guardrails_ai_pre_call_falls_back_to_raw_output_and_original() {
         r#"{"callId":"c1","rawLlmOutput":"","validatedOutput":"","validationPassed":true}"#,
     )
     .await;
-    let (live, _) = live("gai-pre-empty", &gai_params(&empty.base, "")).await;
+    let (live, _) = live_vendor("gai-pre-empty", &gai_params(&empty.base, "")).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -79,7 +79,7 @@ async fn detect_guardrails_ai_pre_call_inputs_format_rewrites_message() {
         r#"{"modelname":"m","modelversion":"v","outputs":[{"name":"text","shape":[1],"data":["masked"],"datatype":"BYTES"}]}"#,
     )
     .await;
-    let (live, _) = live(
+    let (live, _) = live_vendor(
         "gai-pre-inputs",
         &gai_params(
             &fixture.base,
@@ -107,7 +107,7 @@ async fn detect_guardrails_ai_pre_call_inputs_format_rewrites_message() {
 #[tokio::test]
 async fn detect_guardrails_ai_pre_call_blocks_llm_output() {
     let block = fixtures::serve_guardrails_ai(200, GAI_BLOCK).await;
-    let (live, _) = live("gai-pre-block", &gai_params(&block.base, "")).await;
+    let (live, _) = live_vendor("gai-pre-block", &gai_params(&block.base, "")).await;
     let mut data = chat_data();
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 400);
@@ -125,7 +125,7 @@ async fn detect_guardrails_ai_pre_call_blocks_llm_output() {
 #[tokio::test]
 async fn detect_guardrails_ai_pre_call_blocks_inputs_as_json_or_text() {
     let json_block = fixtures::serve_guardrails_ai(400, r#"{"error":"blocked"}"#).await;
-    let (live, _) = live(
+    let (live, _) = live_vendor(
         "gai-pre-json-block",
         &gai_params(
             &json_block.base,
@@ -142,7 +142,7 @@ async fn detect_guardrails_ai_pre_call_blocks_inputs_as_json_or_text() {
     );
 
     let text_block = fixtures::serve_guardrails_ai(400, "plain text").await;
-    let (live, _) = live(
+    let (live, _) = live_vendor(
         "gai-pre-text-block",
         &gai_params(
             &text_block.base,
@@ -162,7 +162,7 @@ async fn detect_guardrails_ai_pre_call_blocks_inputs_as_json_or_text() {
 #[tokio::test]
 async fn detect_guardrails_ai_pre_call_maps_missing_output_and_upstream_status() {
     let missing = fixtures::serve_guardrails_ai(200, r#"{"outputs":[]}"#).await;
-    let (live, _) = live(
+    let (live, _) = live_vendor(
         "gai-pre-missing",
         &gai_params(
             &missing.base,
@@ -177,7 +177,7 @@ async fn detect_guardrails_ai_pre_call_maps_missing_output_and_upstream_status()
     assert!(detail.contains("no output data"));
 
     let upstream = fixtures::serve_guardrails_ai(502, "{}").await;
-    let (live, _) = live("gai-pre-upstream", &gai_params(&upstream.base, "")).await;
+    let (live, _) = live_vendor("gai-pre-upstream", &gai_params(&upstream.base, "")).await;
     let mut data = chat_data();
     let (status, detail) =
         http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
@@ -188,7 +188,7 @@ async fn detect_guardrails_ai_pre_call_maps_missing_output_and_upstream_status()
 #[tokio::test]
 async fn detect_guardrails_ai_pre_call_ignores_non_completion_and_missing_messages() {
     let fixture = fixtures::serve_guardrails_ai(200, GAI_BLOCK).await;
-    let (live, _) = live("gai-pre-skip", &gai_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("gai-pre-skip", &gai_params(&fixture.base, "")).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "text_completion")
         .await
@@ -212,7 +212,7 @@ async fn detect_guardrails_ai_pre_call_ignores_non_completion_and_missing_messag
 #[tokio::test]
 async fn detect_guardrails_ai_post_call_records_applied_and_blocks_violation() {
     let allow = fixtures::serve_guardrails_ai(200, GAI_ALLOW).await;
-    let (live, _) = live("gai-post-allow", &gai_params(&allow.base, "")).await;
+    let (live, _) = live_vendor("gai-post-allow", &gai_params(&allow.base, "")).await;
     let mut data = chat_data();
     data.insert(
         "guardrails".to_owned(),
@@ -232,7 +232,7 @@ async fn detect_guardrails_ai_post_call_records_applied_and_blocks_violation() {
     assert_eq!(body.get("tenant"), Some(&value(r#""t1""#)));
 
     let block = fixtures::serve_guardrails_ai(200, GAI_BLOCK).await;
-    let (live, _) = live("gai-post-block", &gai_params(&block.base, "")).await;
+    let (live, _) = live_vendor("gai-post-block", &gai_params(&block.base, "")).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
@@ -254,7 +254,7 @@ async fn detect_guardrails_ai_post_call_skips_gate_non_chat_and_empty_content() 
         r#"{{"guardrail":"guardrails_ai","mode":["post_call"],"default_on":false,"guard_name":"my-guard","api_base":"{}"}}"#,
         fixture.base
     );
-    let (live, _) = live("gai-post-gated", &gated).await;
+    let (live, _) = live_vendor("gai-post-gated", &gated).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let returned = live
@@ -263,7 +263,7 @@ async fn detect_guardrails_ai_post_call_skips_gate_non_chat_and_empty_content() 
         .unwrap();
     assert_eq!(returned, None);
 
-    let (live, _) = live("gai-post-skip", &gai_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("gai-post-skip", &gai_params(&fixture.base, "")).await;
     let mut data = chat_data();
     let mut response = value(r#"{"id":"t1","object":"text_completion","choices":[]}"#);
     let returned = live
@@ -287,7 +287,7 @@ async fn detect_guardrails_ai_post_call_skips_gate_non_chat_and_empty_content() 
 #[tokio::test]
 async fn detect_guardrails_ai_logging_hook_rewrites_only_completion_calls() {
     let fixture = fixtures::serve_guardrails_ai(200, GAI_ALLOW).await;
-    let (live, _) = live("gai-log", &gai_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("gai-log", &gai_params(&fixture.base, "")).await;
     let mut kwargs = object(LOGGING_KWARGS);
     kwargs.insert(
         "guardrails".to_owned(),
@@ -326,7 +326,7 @@ async fn detect_guardrails_ai_logging_hook_rewrites_only_completion_calls() {
 #[tokio::test]
 async fn detect_guardrails_ai_logging_hook_propagates_block() {
     let fixture = fixtures::serve_guardrails_ai(200, GAI_BLOCK).await;
-    let (live, _) = live("gai-log-block", &gai_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("gai-log-block", &gai_params(&fixture.base, "")).await;
     let mut kwargs = object(LOGGING_KWARGS);
     let before = kwargs.clone();
     let mut result = value(LOGGING_RESULT);

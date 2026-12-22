@@ -80,7 +80,7 @@ impl VendorHook for IbmHook {
         merge_applied(data, source_litellm, names);
         Ok(None)
     });
-    hook_streaming_iterator!(this, stream, {
+    hook_streaming_iterator!(_this, stream, {
         streaming::async_streaming_iterator_hook(stream.input, stream.output).await;
         Ok(None)
     });

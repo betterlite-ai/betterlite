@@ -2,7 +2,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_message_scope::Object;
 
 use super::fixtures;
-use super::test_ports::{key, live};
+use super::test_ports::{key, live_vendor};
 use super::vendor_support::{
     CHAT_RESULT, applied_guardrails, detail_text, http_failure, last_user_content, object,
     response_content, run_pre, value,
@@ -26,7 +26,7 @@ fn chat_data() -> Object {
 #[tokio::test]
 async fn detect_pangea_pre_call_allows_and_sends_request_without_key_fields() {
     let fixture = fixtures::serve_pangea(200, PANGEA_ALLOW).await;
-    let (live, _) = live("pangea-pre-allow", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-pre-allow", &pangea_params(&fixture.base)).await;
     let mut data = chat_data();
     let caller =
         key(r#"{"user_id":"user-1","user_email":"user@example.com","key_alias":"alias-1"}"#);
@@ -65,7 +65,7 @@ async fn detect_pangea_pre_call_transforms_chat_messages() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{"messages":[{"role":"user","content":"masked"}]}}}"#,
     )
     .await;
-    let (live, _) = live("pangea-pre-transform", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-pre-transform", &pangea_params(&fixture.base)).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -80,7 +80,7 @@ async fn detect_pangea_pre_call_transforms_text_completion_prompt() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{"messages":[{"role":"user","content":"masked"}]}}}"#,
     )
     .await;
-    let (live, _) = live("pangea-pre-text", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-pre-text", &pangea_params(&fixture.base)).await;
     let mut data = object(r#"{"model":"gpt","prompt":"hello"}"#);
     let returned = run_pre(&live, &key("{}"), &mut data, "text_completion")
         .await
@@ -97,7 +97,7 @@ async fn detect_pangea_pre_call_transforms_text_completion_prompt() {
 #[tokio::test]
 async fn detect_pangea_pre_call_blocks_flagged_prompt() {
     let fixture = fixtures::serve_pangea(200, PANGEA_BLOCK).await;
-    let (live, _) = live("pangea-pre-block", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-pre-block", &pangea_params(&fixture.base)).await;
     let mut data = chat_data();
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 400);
@@ -115,7 +115,7 @@ async fn detect_pangea_pre_call_blocks_flagged_prompt() {
 #[tokio::test]
 async fn detect_pangea_pre_call_maps_backend_and_missing_prompt_errors() {
     let failing = fixtures::serve_pangea(500, "{}").await;
-    let (live, _) = live("pangea-pre-error", &pangea_params(&failing.base)).await;
+    let (live, _) = live_vendor("pangea-pre-error", &pangea_params(&failing.base)).await;
     let mut data = chat_data();
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 500);
@@ -130,7 +130,7 @@ async fn detect_pangea_pre_call_maps_backend_and_missing_prompt_errors() {
     assert!(detail_text(&detail, "exceptions").is_some());
 
     let idle = fixtures::serve_pangea(200, PANGEA_ALLOW).await;
-    let (live, _) = live("pangea-missing-prompt", &pangea_params(&idle.base)).await;
+    let (live, _) = live_vendor("pangea-missing-prompt", &pangea_params(&idle.base)).await;
     let mut data = object(r#"{"model":"gpt"}"#);
     let (status, detail) =
         http_failure(run_pre(&live, &key("{}"), &mut data, "text_completion").await);
@@ -146,7 +146,7 @@ async fn detect_pangea_gate_off_skips_pre_and_post_requests() {
         r#"{{"guardrail":"pangea","mode":["pre_call","post_call"],"default_on":false,"api_key":"pangea-key","api_base":"{}"}}"#,
         fixture.base
     );
-    let (live, _) = live("pangea-gated", &params).await;
+    let (live, _) = live_vendor("pangea-gated", &params).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -164,7 +164,7 @@ async fn detect_pangea_gate_off_skips_pre_and_post_requests() {
 #[tokio::test]
 async fn detect_pangea_post_call_allows_and_records_applied_in_litellm_metadata() {
     let fixture = fixtures::serve_pangea(200, PANGEA_ALLOW).await;
-    let (live, _) = live("pangea-post-allow", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-post-allow", &pangea_params(&fixture.base)).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let returned = live
@@ -201,7 +201,7 @@ async fn detect_pangea_post_call_transforms_chat_and_text_completion_choices() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{"choices":[{"index":0,"message":{"role":"assistant","content":"masked"}}]}}}"#,
     )
     .await;
-    let (live, _) = live("pangea-post-transform", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-post-transform", &pangea_params(&fixture.base)).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let returned = live
@@ -217,7 +217,7 @@ async fn detect_pangea_post_call_transforms_chat_and_text_completion_choices() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{"choices":[{"text":"masked"}]}}}"#,
     )
     .await;
-    let (live, _) = live("pangea-post-text", &pangea_params(&text_fixture.base)).await;
+    let (live, _) = live_vendor("pangea-post-text", &pangea_params(&text_fixture.base)).await;
     let mut data = object(r#"{"model":"gpt","prompt":"hello"}"#);
     let mut response =
         value(r#"{"id":"t1","object":"text_completion","choices":[{"text":"there"}]}"#);
@@ -238,7 +238,7 @@ async fn detect_pangea_post_call_transforms_chat_and_text_completion_choices() {
 #[tokio::test]
 async fn detect_pangea_post_call_blocks_and_reports_missing_choices() {
     let block = fixtures::serve_pangea(200, PANGEA_BLOCK).await;
-    let (live, _) = live("pangea-post-block", &pangea_params(&block.base)).await;
+    let (live, _) = live_vendor("pangea-post-block", &pangea_params(&block.base)).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
@@ -256,7 +256,7 @@ async fn detect_pangea_post_call_blocks_and_reports_missing_choices() {
         r#"{"result":{"blocked":false,"transformed":true,"output":{}}}"#,
     )
     .await;
-    let (live, _) = live("pangea-post-broken", &pangea_params(&broken.base)).await;
+    let (live, _) = live_vendor("pangea-post-broken", &pangea_params(&broken.base)).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
@@ -270,7 +270,7 @@ async fn detect_pangea_post_call_blocks_and_reports_missing_choices() {
 #[tokio::test]
 async fn detect_pangea_post_call_skips_without_messages_or_chat_object() {
     let fixture = fixtures::serve_pangea(200, PANGEA_BLOCK).await;
-    let (live, _) = live("pangea-post-skip", &pangea_params(&fixture.base)).await;
+    let (live, _) = live_vendor("pangea-post-skip", &pangea_params(&fixture.base)).await;
     let mut data = object(r#"{"model":"gpt"}"#);
     let mut response = value(CHAT_RESULT);
     let returned = live

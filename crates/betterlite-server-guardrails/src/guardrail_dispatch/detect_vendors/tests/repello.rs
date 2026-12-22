@@ -3,7 +3,7 @@ use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_message_scope::Object;
 
 use super::fixtures;
-use super::test_ports::{env_ports, key, live, live_with};
+use super::test_ports::{env_ports, key, live_vendor, live_with};
 use super::vendor_support::{
     CHAT_DATA, CHAT_RESULT, STREAM_DATA, applied_guardrails, chunk_items, detail_text,
     http_failure, http_plain_failure, object, other_failure, run_pre, run_stream, value,
@@ -27,7 +27,7 @@ fn chat_data() -> Object {
 #[tokio::test]
 async fn detect_repello_pre_call_allows_and_records_applied() {
     let fixture = fixtures::serve_repello(200, REPELLO_ALLOW).await;
-    let (live, _) = live("repello-pre-allow", &repello_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("repello-pre-allow", &repello_params(&fixture.base, "")).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -49,7 +49,7 @@ async fn detect_repello_pre_call_allows_and_records_applied() {
 #[tokio::test]
 async fn detect_repello_pre_call_allows_flagged_verdict() {
     let fixture = fixtures::serve_repello(200, REPELLO_FLAGGED).await;
-    let (live, _) = live("repello-pre-flagged", &repello_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("repello-pre-flagged", &repello_params(&fixture.base, "")).await;
     let mut data = chat_data();
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -64,7 +64,7 @@ async fn detect_repello_pre_call_allows_flagged_verdict() {
 #[tokio::test]
 async fn detect_repello_pre_call_blocks_with_formatted_policies() {
     let fixture = fixtures::serve_repello(200, REPELLO_BLOCK).await;
-    let (live, _) = live("repello-pre-block", &repello_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("repello-pre-block", &repello_params(&fixture.base, "")).await;
     let mut data = chat_data();
     let (status, detail) =
         http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
@@ -75,7 +75,7 @@ async fn detect_repello_pre_call_blocks_with_formatted_policies() {
     );
 
     let bare = fixtures::serve_repello(200, REPELLO_BLOCK_BARE).await;
-    let (live, _) = live("repello-pre-bare", &repello_params(&bare.base, "")).await;
+    let (live, _) = live_vendor("repello-pre-bare", &repello_params(&bare.base, "")).await;
     let mut data = chat_data();
     let (status, detail) =
         http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
@@ -83,7 +83,7 @@ async fn detect_repello_pre_call_blocks_with_formatted_policies() {
     assert_eq!(detail, "Blocked by RepelloAI Argus guardrail.");
 
     let unknown = fixtures::serve_repello(200, r#"{"verdict":"surprising"}"#).await;
-    let (live, _) = live("repello-pre-unknown", &repello_params(&unknown.base, "")).await;
+    let (live, _) = live_vendor("repello-pre-unknown", &repello_params(&unknown.base, "")).await;
     let mut data = chat_data();
     let (status, detail) =
         http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
@@ -94,7 +94,7 @@ async fn detect_repello_pre_call_blocks_with_formatted_policies() {
 #[tokio::test]
 async fn detect_repello_pre_call_maps_config_and_transient_errors() {
     let config = fixtures::serve_repello(401, "{}").await;
-    let (live, _) = live("repello-config", &repello_params(&config.base, "")).await;
+    let (live, _) = live_vendor("repello-config", &repello_params(&config.base, "")).await;
     let mut data = chat_data();
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 500);
@@ -112,7 +112,7 @@ async fn detect_repello_pre_call_maps_config_and_transient_errors() {
     );
 
     let transient = fixtures::serve_repello(502, "{}").await;
-    let (live, _) = live("repello-transient", &repello_params(&transient.base, "")).await;
+    let (live, _) = live_vendor("repello-transient", &repello_params(&transient.base, "")).await;
     let mut data = chat_data();
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 500);
@@ -130,7 +130,7 @@ async fn detect_repello_pre_call_maps_config_and_transient_errors() {
 #[tokio::test]
 async fn detect_repello_pre_call_maps_invalid_json_error() {
     let invalid = fixtures::serve_repello(200, "not json").await;
-    let (live, _) = live("repello-invalid", &repello_params(&invalid.base, "")).await;
+    let (live, _) = live_vendor("repello-invalid", &repello_params(&invalid.base, "")).await;
     let mut data = chat_data();
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 500);
@@ -151,7 +151,7 @@ async fn detect_repello_pre_call_maps_invalid_json_error() {
 #[tokio::test]
 async fn detect_repello_fail_open_allows_transient_failure() {
     let fixture = fixtures::serve_repello(502, "{}").await;
-    let (live, _) = live(
+    let (live, _) = live_vendor(
         "repello-open",
         &repello_params(&fixture.base, r#","unreachable_fallback":"fail_open""#),
     )
@@ -171,7 +171,7 @@ async fn detect_repello_gate_off_skips_requests() {
         r#"{{"guardrail":"repelloai","mode":["pre_call","post_call"],"default_on":false,"api_key":"repello-key","api_base":"{}","asset_id":"asset-1"}}"#,
         fixture.base
     );
-    let (gated_live, _) = live("repello-gated", &gated).await;
+    let (gated_live, _) = live_vendor("repello-gated", &gated).await;
     let mut data = chat_data();
     let returned = run_pre(&gated_live, &key("{}"), &mut data, "completion")
         .await
@@ -189,7 +189,7 @@ async fn detect_repello_gate_off_skips_requests() {
 #[tokio::test]
 async fn detect_repello_missing_text_skips_requests() {
     let fixture = fixtures::serve_repello(200, REPELLO_BLOCK).await;
-    let (live, _) = live("repello-notext", &repello_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("repello-notext", &repello_params(&fixture.base, "")).await;
     let mut data = object(r#"{"model":"gpt"}"#);
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -216,7 +216,7 @@ async fn detect_repello_missing_text_skips_requests() {
 #[tokio::test]
 async fn detect_repello_post_call_scans_response_and_blocks() {
     let allow = fixtures::serve_repello(200, REPELLO_ALLOW).await;
-    let (live, _) = live("repello-post-allow", &repello_params(&allow.base, "")).await;
+    let (live, _) = live_vendor("repello-post-allow", &repello_params(&allow.base, "")).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let before = response.clone();
@@ -236,7 +236,7 @@ async fn detect_repello_post_call_scans_response_and_blocks() {
     );
 
     let block = fixtures::serve_repello(200, REPELLO_BLOCK).await;
-    let (live, _) = live("repello-post-block", &repello_params(&block.base, "")).await;
+    let (live, _) = live_vendor("repello-post-block", &repello_params(&block.base, "")).await;
     let mut data = chat_data();
     let mut response = value(CHAT_RESULT);
     let (status, detail) = http_plain_failure(
@@ -253,7 +253,7 @@ async fn detect_repello_post_call_scans_response_and_blocks() {
 #[tokio::test]
 async fn detect_repello_streaming_scans_assembled_response_and_replays_chunks() {
     let fixture = fixtures::serve_repello(200, REPELLO_ALLOW).await;
-    let (live, _) = live("repello-stream-allow", &repello_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("repello-stream-allow", &repello_params(&fixture.base, "")).await;
     let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let items = chunk_items();
@@ -276,7 +276,7 @@ async fn detect_repello_streaming_scans_assembled_response_and_replays_chunks() 
 #[tokio::test]
 async fn detect_repello_streaming_blocks_flagged_output() {
     let fixture = fixtures::serve_repello(200, REPELLO_BLOCK).await;
-    let (live, _) = live("repello-stream-block", &repello_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("repello-stream-block", &repello_params(&fixture.base, "")).await;
     let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
@@ -293,7 +293,7 @@ async fn detect_repello_streaming_gate_off_relays_without_request() {
         r#"{{"guardrail":"repelloai","mode":["pre_call","post_call"],"default_on":false,"api_key":"repello-key","api_base":"{}","asset_id":"asset-1"}}"#,
         fixture.base
     );
-    let (live, _) = live("repello-stream-gated", &gated).await;
+    let (live, _) = live_vendor("repello-stream-gated", &gated).await;
     let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let items = chunk_items();

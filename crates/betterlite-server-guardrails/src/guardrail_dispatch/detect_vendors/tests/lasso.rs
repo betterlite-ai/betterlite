@@ -5,7 +5,7 @@ use betterlite_guardrails::lasso::ConversationCache as _;
 
 use super::super::lasso::MemoryCache;
 use super::fixtures;
-use super::test_ports::{env_ports, key, live, live_with};
+use super::test_ports::{env_ports, key, live_vendor, live_with};
 use super::vendor_support::{
     CHAT_RESULT, detail_text, http_failure, http_plain_failure, object, run_pre, value,
 };
@@ -28,7 +28,7 @@ fn call_data(call_id: &str) -> Object {
 #[tokio::test]
 async fn detect_lasso_pre_call_allows_and_sends_prompt_payload() {
     let fixture = fixtures::serve_lasso(200, LASSO_ALLOW).await;
-    let (live, _) = live("lasso-pre-allow", &lasso_params(&fixture.base)).await;
+    let (live, _) = live_vendor("lasso-pre-allow", &lasso_params(&fixture.base)).await;
     let mut data = call_data("call-1");
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -57,7 +57,7 @@ async fn detect_lasso_pre_call_allows_and_sends_prompt_payload() {
 #[tokio::test]
 async fn detect_lasso_pre_call_blocks_violation_with_detail() {
     let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
-    let (live, _) = live("lasso-pre-block", &lasso_params(&fixture.base)).await;
+    let (live, _) = live_vendor("lasso-pre-block", &lasso_params(&fixture.base)).await;
     let mut data = call_data("call-1");
     let (status, detail) = http_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
     assert_eq!(status, 400);
@@ -75,7 +75,7 @@ async fn detect_lasso_pre_call_blocks_violation_with_detail() {
 #[tokio::test]
 async fn detect_lasso_moderation_allows_and_blocks() {
     let allow = fixtures::serve_lasso(200, LASSO_ALLOW).await;
-    let (live, _) = live("lasso-mod-allow", &lasso_params(&allow.base)).await;
+    let (live, _) = live_vendor("lasso-mod-allow", &lasso_params(&allow.base)).await;
     let mut data = call_data("call-1");
     live.moderation(Some(&key("{}")), &mut data, "completion")
         .await
@@ -85,7 +85,7 @@ async fn detect_lasso_moderation_allows_and_blocks() {
     assert_eq!(body.get("messageType"), Some(&value(r#""PROMPT""#)));
 
     let block = fixtures::serve_lasso(200, LASSO_BLOCK).await;
-    let (live, _) = live("lasso-mod-block", &lasso_params(&block.base)).await;
+    let (live, _) = live_vendor("lasso-mod-block", &lasso_params(&block.base)).await;
     let mut data = call_data("call-1");
     let (status, _detail) = http_failure(
         live.moderation(Some(&key("{}")), &mut data, "completion")
@@ -97,7 +97,7 @@ async fn detect_lasso_moderation_allows_and_blocks() {
 #[tokio::test]
 async fn detect_lasso_post_call_reuses_conversation_and_sends_completion() {
     let fixture = fixtures::serve_lasso(200, LASSO_ALLOW).await;
-    let (live, _) = live("lasso-post", &lasso_params(&fixture.base)).await;
+    let (live, _) = live_vendor("lasso-post", &lasso_params(&fixture.base)).await;
     let mut data = call_data("call-1");
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -133,7 +133,7 @@ async fn detect_lasso_post_call_reuses_conversation_and_sends_completion() {
 #[tokio::test]
 async fn detect_lasso_post_call_blocks_violation() {
     let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
-    let (live, _) = live("lasso-post-block", &lasso_params(&fixture.base)).await;
+    let (live, _) = live_vendor("lasso-post-block", &lasso_params(&fixture.base)).await;
     let mut data = call_data("call-1");
     let mut response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
@@ -150,7 +150,7 @@ async fn detect_lasso_post_call_blocks_violation() {
 #[tokio::test]
 async fn detect_lasso_post_call_leaves_unexpected_response_alone() {
     let fixture = fixtures::serve_lasso(200, LASSO_BLOCK).await;
-    let (live, _) = live("lasso-unexpected", &lasso_params(&fixture.base)).await;
+    let (live, _) = live_vendor("lasso-unexpected", &lasso_params(&fixture.base)).await;
     let mut data = call_data("call-1");
     let mut response = value(r#"{"id":"r1","object":"text_completion"}"#);
     let before = response.clone();
@@ -169,7 +169,7 @@ async fn detect_lasso_gate_off_skips_pre_and_post_requests() {
         r#"{{"guardrail":"lasso","mode":["pre_call","during_call","post_call"],"default_on":false,"api_key":"lasso-key","api_base":"{}"}}"#,
         fixture.base
     );
-    let (live, _) = live("lasso-gated", &params).await;
+    let (live, _) = live_vendor("lasso-gated", &params).await;
     let mut data = call_data("call-1");
     let returned = run_pre(&live, &key("{}"), &mut data, "completion")
         .await
@@ -247,7 +247,7 @@ async fn detect_lasso_raw_values_override_env_and_empty_raw_falls_back() {
 #[tokio::test]
 async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
     let fixture = fixtures::serve_lasso(500, "{}").await;
-    let (live, _) = live("lasso-status", &lasso_params(&fixture.base)).await;
+    let (live, _) = live_vendor("lasso-status", &lasso_params(&fixture.base)).await;
     let mut data = call_data("call-1");
     let (status, detail) =
         http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
@@ -255,7 +255,7 @@ async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
     assert_eq!(detail, "API error: 500");
 
     let ok = fixtures::serve_lasso(200, LASSO_ALLOW).await;
-    let (live, _) = live("lasso-bad-id", &lasso_params(&ok.base)).await;
+    let (live, _) = live_vendor("lasso-bad-id", &lasso_params(&ok.base)).await;
     let mut data = object(
         r#"{"model":"gpt","messages":[{"role":"user","content":"hello"}],"litellm_call_id":7}"#,
     );

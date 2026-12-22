@@ -2,19 +2,27 @@ use std::collections::BTreeMap;
 use std::future::ready;
 use std::iter::repeat;
 
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
+use betterlite_guardrails::noma_lifecycle::NomaCallback;
+use betterlite_guardrails::noma_lifecycle::initializer::{
+    BuildContext, GuardrailRequest, InitContext, initialize_guardrail,
+};
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{base_builder, policy_builder};
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use tokio::sync::mpsc;
 
 use super::fixtures;
-use super::test_ports::{key, live, live_with_tracker, ports};
+use super::test_ports::{key, live_vendor, live_with_tracker, params, ports};
 use super::vendor_support::{
     CHAT_DATA, CHAT_RESULT, FIRST_CHUNK, STREAM_DATA, chunk_items, detail_text, http_failure,
     http_plain_failure, object, other_failure, run_pre, run_stream, value,
 };
+use crate::guardrail_dispatch::collected::Collected;
 use crate::guardrail_dispatch::stream::{StreamCall, VendorStream};
 use crate::guardrail_dispatch::tests::NoAssembly;
 
@@ -26,6 +34,35 @@ fn noma_params(base: &str, extra: &str) -> String {
     format!(
         r#"{{"guardrail":"noma","mode":["pre_call","during_call","post_call"],"default_on":true,"api_key":"noma-key","api_base":"{base}"{extra}}}"#
     )
+}
+
+#[test]
+fn detect_noma_initializer_registers_the_callback_in_collected() {
+    let settings = ports();
+    let environment: &dyn EnvironmentLookup = &*settings.environment;
+    let client_builder = policy_builder(
+        base_builder(),
+        &settings.client.policy,
+        TransportLimits::DEFAULT,
+    );
+    let context = BuildContext {
+        env: environment,
+        client_builder,
+        tasks: settings.client.tracker.clone(),
+        strict_modes: settings.strict_modes,
+    };
+    let parsed = params(&noma_params("http://127.0.0.1:9", ""));
+    let request = GuardrailRequest {
+        params: &parsed,
+        guardrail_name: "guard-noma",
+    };
+    let mut collected = Collected::<NomaCallback>(None);
+    let init = InitContext {
+        build: context,
+        registry: &mut collected,
+    };
+    initialize_guardrail(request, init).unwrap();
+    assert!(collected.0.is_some());
 }
 
 fn context(body: &str) -> Object {
@@ -45,7 +82,7 @@ fn scan_data() -> Object {
 #[tokio::test]
 async fn detect_noma_pre_call_sends_key_fields_and_allows() {
     let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live("noma-pre-allow", &noma_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("noma-pre-allow", &noma_params(&fixture.base, "")).await;
     let mut data = scan_data();
     let caller =
         key(r#"{"user_id":"user-1","user_email":"user@example.com","key_alias":"alias-1"}"#);
@@ -73,7 +110,7 @@ async fn detect_noma_pre_call_sends_key_fields_and_allows() {
 #[tokio::test]
 async fn detect_noma_pre_call_defaults_application_and_uses_user_id_without_email() {
     let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live("noma-pre-ids", &noma_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("noma-pre-ids", &noma_params(&fixture.base, "")).await;
     let mut data = scan_data();
     run_pre(
         &live,
@@ -88,7 +125,7 @@ async fn detect_noma_pre_call_defaults_application_and_uses_user_id_without_emai
     assert_eq!(ctx.get("userId"), Some(&value(r#""only-user""#)));
 
     let configured = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live(
+    let (live, _) = live_vendor(
         "noma-pre-configured",
         &noma_params(&configured.base, r#","application_id":"app-1""#),
     )
@@ -110,7 +147,7 @@ async fn detect_noma_pre_call_defaults_application_and_uses_user_id_without_emai
 #[tokio::test]
 async fn detect_noma_pre_call_blocks_with_scan_result_details() {
     let fixture = fixtures::serve_noma(200, NOMA_BLOCK).await;
-    let (live, _) = live("noma-pre-block", &noma_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("noma-pre-block", &noma_params(&fixture.base, "")).await;
     let mut data = scan_data();
     let (status, detail) = http_failure(
         run_pre(
@@ -135,7 +172,7 @@ async fn detect_noma_pre_call_blocks_with_scan_result_details() {
 #[tokio::test]
 async fn detect_noma_pre_call_maps_backend_failure_to_http() {
     let fixture = fixtures::serve_noma(503, "{}").await;
-    let (live, _) = live("noma-pre-error", &noma_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("noma-pre-error", &noma_params(&fixture.base, "")).await;
     let mut data = scan_data();
     let (status, detail) =
         http_plain_failure(run_pre(&live, &key("{}"), &mut data, "completion").await);
@@ -146,7 +183,7 @@ async fn detect_noma_pre_call_maps_backend_failure_to_http() {
 #[tokio::test]
 async fn detect_noma_moderation_allows_and_blocks() {
     let allow = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live("noma-mod-allow", &noma_params(&allow.base, "")).await;
+    let (live, _) = live_vendor("noma-mod-allow", &noma_params(&allow.base, "")).await;
     let mut data = scan_data();
     live.moderation(
         Some(&key(r#"{"user_id":"user-1"}"#)),
@@ -163,7 +200,7 @@ async fn detect_noma_moderation_allows_and_blocks() {
     );
 
     let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
-    let (live, _) = live("noma-mod-block", &noma_params(&block.base, "")).await;
+    let (live, _) = live_vendor("noma-mod-block", &noma_params(&block.base, "")).await;
     let mut data = scan_data();
     let (status, detail) = http_failure(
         live.moderation(Some(&key("{}")), &mut data, "completion")
@@ -179,7 +216,7 @@ async fn detect_noma_moderation_allows_and_blocks() {
 #[tokio::test]
 async fn detect_noma_post_call_scans_response_and_blocks() {
     let allow = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live("noma-post-allow", &noma_params(&allow.base, "")).await;
+    let (live, _) = live_vendor("noma-post-allow", &noma_params(&allow.base, "")).await;
     let mut data = scan_data();
     let mut response = value(CHAT_RESULT);
     let caller = key(r#"{"user_id":"user-1","user_email":"user@example.com"}"#);
@@ -198,7 +235,7 @@ async fn detect_noma_post_call_scans_response_and_blocks() {
     assert!(requests[0].body.contains(r#""there""#));
 
     let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
-    let (live, _) = live("noma-post-block", &noma_params(&block.base, "")).await;
+    let (live, _) = live_vendor("noma-post-block", &noma_params(&block.base, "")).await;
     let mut data = object(CHAT_DATA);
     let mut response = value(CHAT_RESULT);
     let (status, detail) = http_failure(
@@ -215,7 +252,7 @@ async fn detect_noma_post_call_scans_response_and_blocks() {
 #[tokio::test]
 async fn detect_noma_streaming_scans_assembled_response_and_replays_one_chunk() {
     let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live("noma-stream-allow", &noma_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("noma-stream-allow", &noma_params(&fixture.base, "")).await;
     let stream_key: UserApiKey = BTreeMap::from([(
         "user_email".to_owned(),
         GuardrailValue::Text("stream@example.com".to_owned()),
@@ -251,7 +288,7 @@ async fn detect_noma_streaming_scans_assembled_response_and_replays_one_chunk() 
 #[tokio::test]
 async fn detect_noma_streaming_blocks_flagged_chunk_and_propagates_errors() {
     let block = fixtures::serve_noma(200, NOMA_BLOCK).await;
-    let (live, _) = live("noma-stream-block", &noma_params(&block.base, "")).await;
+    let (live, _) = live_vendor("noma-stream-block", &noma_params(&block.base, "")).await;
     let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
@@ -270,7 +307,7 @@ async fn detect_noma_streaming_blocks_flagged_chunk_and_propagates_errors() {
     assert!(requests[0].body.contains(r#""hello""#));
 
     let failing = fixtures::serve_noma(500, "{}").await;
-    let (live, _) = live("noma-stream-error", &noma_params(&failing.base, "")).await;
+    let (live, _) = live_vendor("noma-stream-error", &noma_params(&failing.base, "")).await;
     let mut data = object(STREAM_DATA);
     let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
     let (status, detail) = http_plain_failure(outcome);
@@ -282,7 +319,7 @@ async fn detect_noma_streaming_blocks_flagged_chunk_and_propagates_errors() {
 #[tokio::test]
 async fn detect_noma_streaming_without_chunks_makes_no_request() {
     let fixture = fixtures::serve_noma(200, NOMA_ALLOW).await;
-    let (live, _) = live("noma-stream-empty", &noma_params(&fixture.base, "")).await;
+    let (live, _) = live_vendor("noma-stream-empty", &noma_params(&fixture.base, "")).await;
     let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let (outcome, collected) = run_stream(&live, &stream_key, &mut data, Vec::new()).await;
@@ -317,7 +354,7 @@ async fn detect_noma_monitor_mode_spawns_background_scan_on_client_tracker() {
 
 #[tokio::test]
 async fn detect_noma_streaming_rejects_an_oversized_stream_before_it_ends() {
-    let (live, _) = live("noma-stream-budget", &noma_params("http://127.0.0.1:9", "")).await;
+    let (live, _) = live_vendor("noma-stream-budget", &noma_params("http://127.0.0.1:9", "")).await;
     let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let chunk = value(FIRST_CHUNK);
