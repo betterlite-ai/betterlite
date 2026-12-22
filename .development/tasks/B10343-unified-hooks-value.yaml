@@ -34,6 +34,13 @@ description: >-
   answers the block; unified_hooks errors before B10342's registry is installed.
 scope:
   paths:
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_stream/round.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_chat/chat.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/unified.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/chat_guardrail_translation/rewrites.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/chat_guardrail_translation/rewrites/process_output/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/chat_guardrail_translation/rewrites/process_output.rs"
     - "crates/betterlite-server/src/proxy_logging/translations/registry.rs"
     - "crates/betterlite-server/src/proxy_logging/tests/unmapped_call_types.rs"
     - crates/betterlite-server/src/proxy_logging/unified_hooks.rs
