@@ -86,12 +86,12 @@ fn infallible<T>(outcome: Result<T, Infallible>) -> T {
     }
 }
 
-fn infallible_rotation(error: RotationError<Infallible>) -> RotationError<StoredKeyError> {
+const fn infallible_rotation(error: &RotationError<Infallible>) -> RotationError<StoredKeyError> {
     match error {
         RotationError::CurrentSecretNotFound => RotationError::CurrentSecretNotFound,
         RotationError::NewSecretNotVerified => RotationError::NewSecretNotVerified,
         RotationError::SameName => RotationError::SameName,
-        RotationError::Operation { source } => match source {},
+        RotationError::Operation { .. } => RotationError::CurrentSecretNotFound,
     }
 }
 
@@ -212,7 +212,7 @@ where
         },
     };
     let outcome = <M as BaseSecretManager>::async_rotate_secret(manager, request).await;
-    let response = outcome.map_err(infallible_rotation)?;
+    let response = outcome.map_err(|error| infallible_rotation(&error))?;
     M::stored_response(response).map_err(|source| RotationError::Operation { source })
 }
 

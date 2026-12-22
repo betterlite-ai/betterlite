@@ -339,15 +339,15 @@ async fn stored_vault_writer_rejects_invalid_response() {
 #[test]
 fn stored_rotation_error_preserves_variants() {
     assert!(matches!(
-        infallible_rotation(RotationError::CurrentSecretNotFound),
+        infallible_rotation(&RotationError::CurrentSecretNotFound),
         RotationError::CurrentSecretNotFound
     ));
     assert!(matches!(
-        infallible_rotation(RotationError::NewSecretNotVerified),
+        infallible_rotation(&RotationError::NewSecretNotVerified),
         RotationError::NewSecretNotVerified
     ));
     assert!(matches!(
-        infallible_rotation(RotationError::SameName),
+        infallible_rotation(&RotationError::SameName),
         RotationError::SameName
     ));
 }
@@ -380,7 +380,7 @@ impl RecordingConjur {
             .unwrap_or_else(PoisonError::into_inner)
             .push(SeenConjur {
                 route: route.clone(),
-                body: request_body.map(|request| request.expose_secret().to_owned()),
+                body: request_body.map(|secret| secret.expose_secret().to_owned()),
             });
         let (status, response_body) = self
             .routes
