@@ -5,11 +5,11 @@ use super::{Cause, Json, PipelineError, rstest};
 use crate::complexity_pipeline::fixtures::{Mode, Scenario};
 use crate::complexity_placement_gates::error::GateError;
 
-fn messages(text: &str) -> Vec<Message> {
+pub(super) fn messages(text: &str) -> Vec<Message> {
     serde_json::from_str(&format!(r#"[{{"role":"user","content":"{text}"}}]"#)).unwrap()
 }
 
-fn setup() -> Scenario {
+pub(super) fn setup() -> Scenario {
     let mut scene = Scenario::default();
     scene.settings.housekeeping_cheapest = true;
     scene
@@ -58,10 +58,7 @@ async fn complexity_pipeline_behaviors(
     );
     if text.contains("ESCALATE") {
         assert_eq!(record["escalated"], Json::Bool(true));
-        assert_eq!(
-            record.get("signals").is_some(),
-            cause == Cause::Housekeeping
-        );
+        assert_eq!(record.contains_key("signals"), cause == Cause::Housekeeping);
     }
 }
 
@@ -124,11 +121,12 @@ mod complexity_pipeline_boundaries {
     #[tokio::test]
     async fn image_rejection() {
         let scene = setup();
-        let body:Vec<_>=serde_json::from_str(r#"[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.org/i"}}]}]"#).unwrap();
+        let raw = r#"[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.org/i"}}]}]"#;
+        let body: Vec<_> = serde_json::from_str(raw).unwrap();
         let Err(PipelineError::Gate(error @ GateError::NoVisionCandidate { .. })) =
             scene.decide(&body).await
         else {
-            panic!("expected a modality error")
+            panic!("expected a modality error");
         };
         assert_eq!(error.status_code(), 400);
         assert_eq!(error.error_type(), "BadRequestError");

@@ -9,14 +9,19 @@ use betterlite_config::sections::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::message_content::Message;
+use indexmap::IndexMap;
 use rand::{Rng, SeedableRng as _, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
+use super::turn::{PendingCompaction, Semantic};
 use crate::affinity_claims::AffinityClaims;
 use crate::affinity_claims::error::AffinityError;
 use crate::affinity_claims::local::LocalPins;
 use crate::bandit_math::sampler::QualitySampler;
+use crate::cache_cost_routing::CacheCostRouting;
 use crate::catalog_updates::catalog::DeploymentCatalog;
+use crate::classifier_context::images::VisionSettings;
+use crate::compaction_state::SharedCompactionState;
 use crate::complexity_adaptive_placement::AdaptivePlacement;
 use crate::complexity_adaptive_placement::facts::ModelFacts;
 use crate::complexity_adaptive_placement::settings::PlacementSettings;
@@ -32,11 +37,13 @@ use crate::context_placement::ContextPlacement;
 use crate::context_placement::request::OutOfBand;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_predicates::JsonMap;
-use crate::routing_plugins::RoutingPlugin;
 use crate::routing_plugins::classify::PluginClassifier;
+use crate::routing_plugins::{RoutingContext, RoutingPlugin};
 use crate::routing_value_store::StoreSettings;
+use crate::semantic_router::service::CallerContext;
 use crate::tier_definitions::checks::ClassifierFallback;
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
+use betterlite_prompts::response_tool_calls::structured::StructuredMessageHandler;
 
 use self::ports::KeepBase;
 use super::{Classifier, ComplexityDecision, Observations, Pipeline, PipelineError};
@@ -57,6 +64,11 @@ pub enum Mode {
 #[derive(Default)]
 pub struct Scenario {
     pub mode: Mode,
+    pub warm: Option<CacheCostRouting<'static>>,
+    pub handler: Option<&'static (dyn StructuredMessageHandler + Sync)>,
+    pub classification: Mutex<Option<RoutingContext>>,
+    pub classifier_vision: Option<VisionSettings>,
+    pub semantic: Option<Arc<dyn Semantic>>,
     pub settings: Settings,
     pub session: complexity_sessions::Config,
     pub default_model: Option<String>,
@@ -65,14 +77,7 @@ pub struct Scenario {
     pub windows: BTreeMap<String, u64>,
     pub probes: Mutex<Vec<String>>,
     pub pin: Mutex<Option<Json>>,
-    pub pending: bool,
-}
-
-fn entry(model: &str) -> TierModelEntry {
-    TierModelEntry {
-        model_name: model.to_owned(),
-        params: JsonMap::new(),
-    }
+    pub compaction: Option<SharedCompactionState<()>>,
 }
 
 fn catalog(scene: &Scenario) -> (TierSet, DeploymentCatalog) {
@@ -84,10 +89,20 @@ fn catalog(scene: &Scenario) -> (TierSet, DeploymentCatalog) {
         ("COMPLEX", "sight"),
         ("REASONING", "deep"),
     ] {
+        let entry = TierModelEntry {
+            model_name: model.to_owned(),
+            params: IndexMap::new(),
+        };
         let pool = if scene.mode == Mode::Filtered && name == "MEDIUM" {
-            TierPool::Pool(vec![entry("blocked"), entry(model)])
+            TierPool::Pool(vec![
+                TierModelEntry {
+                    model_name: "blocked".to_owned(),
+                    params: IndexMap::new(),
+                },
+                entry,
+            ])
         } else {
-            TierPool::Single(entry(model))
+            TierPool::Single(entry)
         };
         pools.insert(name.to_owned(), pool);
         deployments.push(DeploymentSpec {
@@ -122,6 +137,7 @@ fn claims() -> Result<AffinityClaims, TierPlacementError> {
 }
 
 impl Scenario {
+    #[cfg(test)]
     pub async fn decide(
         &self,
         body: &[Message],
@@ -161,15 +177,16 @@ impl Scenario {
             deployment_pin: false,
             session_affinity_ttl_seconds: 3600,
         };
+        let messages = self.handler.is_none().then_some(body);
         let request = SessionRequest {
             model: "probe",
             request_kwargs: kwargs,
-            messages: Some(body),
+            messages,
             resolved,
             input: None,
             specific_deployment: false,
             out_of_band: OutOfBand::default(),
-            compaction_pending: self.pending,
+            compaction_pending: false,
         };
         self.select(&placement, request, random).await
     }
@@ -220,11 +237,43 @@ impl Scenario {
             Mode::Heuristic | Mode::Adaptive => Classifier::Heuristic(plugin.scorer),
             Mode::Cancelled | Mode::Filtered | Mode::Defaulted => Classifier::Custom(plugin),
         };
+        let adaptive = self.adaptive(tiers)?;
+        let policy: Arc<dyn RoutingPlugin> = Arc::new(KeepBase);
+        let pipeline = Pipeline {
+            gates,
+            classifier,
+            plugins: &[policy],
+            lexical: &LexicalRules::compile(tiers, &self.settings.keyword_tier_rules)?,
+            semantic: self.semantic.as_deref(),
+            vision: self.classifier_vision.as_ref(),
+            adaptive: adaptive.as_ref(),
+            cache_cost: self.warm.as_ref(),
+            session: &self.session,
+            pins: self,
+        };
+        let observations = Observations {
+            handler: self.handler,
+            compaction: self
+                .compaction
+                .as_ref()
+                .map(|state| -> &dyn PendingCompaction { state }),
+            encrypted_task: None,
+            deadline: None,
+            caller: CallerContext::default(),
+        };
+        pipeline
+            .classify_and_route(request, &observations, random)
+            .await
+    }
+
+    fn adaptive(&self, tiers: &TierSet) -> Result<Option<Mutex<AdaptivePlacement>>, PipelineError> {
         let adaptive = if self.mode == Mode::Adaptive {
             let defaults = PlacementSettings::default();
             let settings = PlacementSettings {
                 adaptive: true,
-                ..defaults
+                eligible: defaults.eligible,
+                weights: defaults.weights,
+                tier_distance_penalty: defaults.tier_distance_penalty,
             };
             let sampler = QualitySampler::Beta(Box::new(StdRng::seed_from_u64(7)));
             Some(Mutex::new(AdaptivePlacement::new(
@@ -236,21 +285,6 @@ impl Scenario {
         } else {
             None
         };
-        let policy: Arc<dyn RoutingPlugin> = Arc::new(KeepBase);
-        let pipeline = Pipeline {
-            gates,
-            classifier,
-            plugins: &[policy],
-            lexical: &LexicalRules::compile(tiers, &self.settings.keyword_tier_rules)?,
-            semantic: None,
-            vision: None,
-            adaptive: adaptive.as_ref(),
-            cache_cost: None,
-            session: &self.session,
-            pins: self,
-        };
-        pipeline
-            .classify_and_route(request, &Observations::default(), random)
-            .await
+        Ok(adaptive)
     }
 }

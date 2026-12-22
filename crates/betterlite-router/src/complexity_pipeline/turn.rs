@@ -24,6 +24,7 @@ use super::{
     Cause, Classifier, Forecasts, JsonMap, Observations, Outcome, Pipeline, PipelineError,
     PluginMessages, SessionTurn,
 };
+use crate::compaction_state::{SharedCompactionState, compaction_pending};
 
 #[async_trait]
 pub trait Semantic: Send + Sync {
@@ -70,7 +71,6 @@ impl Turn {
         request: &ClassifyRequest<'_>,
         observations: &Observations<'_>,
     ) -> Result<Outcome, PipelineError> {
-        let settings = pipeline.gates.turn_settings;
         let markers = pipeline.gates.markers(request.request_kwargs);
         let messages = request.resolved_messages.unwrap_or_default();
         let (current, system) = current_ask_and_system_prompt(messages, &markers)?;
@@ -83,14 +83,21 @@ impl Turn {
         self.prompt = current.map(|ask| ask.text).unwrap_or_default();
         let newest = newest_turn_ask(messages, &markers)?.map(|ask| ask.text);
         self.escalation = newest.as_deref().and_then(|ask| {
-            matched_escalation_keyword(settings, pipeline.gates.placement.tiers, ask)
+            matched_escalation_keyword(
+                pipeline.gates.turn_settings,
+                pipeline.gates.placement.tiers,
+                ask,
+            )
         });
         if let Some(answer) = self.plan(pipeline, request)? {
             return Ok(answer);
         }
-        let verdict = self
+        if let Some(answer) = self
             .override_tier(pipeline, newest.as_deref(), &observations.caller)
-            .await?;
+            .await?
+        {
+            return Ok(answer);
+        }
         let input = ClassifierRequest {
             prompt: &self.prompt,
             system_prompt: system.as_ref().map(|value| value.text.as_str()),
@@ -99,15 +106,7 @@ impl Turn {
             request_kwargs: Some(request.request_kwargs),
             encrypted_task: observations.encrypted_task,
         };
-        if let Some(answer) = verdict {
-            return Ok(answer);
-        }
-        let (body, fields) = if matches!(pipeline.classifier, Classifier::Custom(_)) {
-            (plugin_messages(request)?, metadata(request))
-        } else {
-            (PluginMessages::default(), JsonMap::new())
-        };
-        pipeline.classifier.aclassify(&input, body, fields).await
+        classify_prompt(&pipeline.classifier, &input, request).await
     }
 
     pub(super) fn adjust(
@@ -262,4 +261,27 @@ fn has_images(
         pipeline.vision,
     )?
     .is_empty())
+}
+
+async fn classify_prompt(
+    classifier: &Classifier<'_>,
+    input: &ClassifierRequest<'_>,
+    request: &ClassifyRequest<'_>,
+) -> Result<Outcome, PipelineError> {
+    let (body, fields) = if matches!(classifier, Classifier::Custom(_)) {
+        (plugin_messages(request)?, metadata(request))
+    } else {
+        (PluginMessages::default(), JsonMap::new())
+    };
+    classifier.aclassify(input, body, fields).await
+}
+
+pub trait PendingCompaction: Sync {
+    fn pending(&self, kwargs: &JsonMap) -> bool;
+}
+
+impl<S: Send> PendingCompaction for SharedCompactionState<S> {
+    fn pending(&self, kwargs: &JsonMap) -> bool {
+        compaction_pending(Some(self), kwargs)
+    }
 }

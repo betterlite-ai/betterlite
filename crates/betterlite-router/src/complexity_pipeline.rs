@@ -1,5 +1,6 @@
 use betterlite_config::sections::complexity_sessions as session_config;
 use betterlite_models::decisions::Json;
+use betterlite_prompts::response_tool_calls::structured::StructuredMessageHandler;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
@@ -288,6 +289,8 @@ pub struct Pipeline<'deps> {
 #[derive(Default)]
 pub struct Observations<'call> {
     pub caller: CallerContext,
+    pub compaction: Option<&'call dyn turn::PendingCompaction>,
+    pub handler: Option<&'call (dyn StructuredMessageHandler + Sync)>,
     pub encrypted_task: Option<&'call Json>,
     pub deadline: Option<Instant>,
 }

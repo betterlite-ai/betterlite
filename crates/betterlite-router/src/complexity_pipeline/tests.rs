@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::sections::complexity_scoring as scoring;
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::complexity_scoring::classify::Scorer;
@@ -25,7 +26,7 @@ use super::{Classifier, PipelineError};
 fn tiers() -> TierSet {
     let entry = TierModelEntry {
         model_name: "deep".to_owned(),
-        params: JsonMap::new(),
+        params: IndexMap::new(),
     };
     TierSet {
         pools: BTreeMap::from([("REASONING".to_owned(), TierPool::Single(entry))]),
@@ -218,4 +219,8 @@ mod adaptive {
     const LOW: Tier = Tier::BuiltIn(ComplexityTier::Simple);
     const HIGH: Tier = Tier::BuiltIn(ComplexityTier::Reasoning);
 }
+mod classifiers;
+mod metadata;
+mod overrides;
+mod placement;
 mod routing;

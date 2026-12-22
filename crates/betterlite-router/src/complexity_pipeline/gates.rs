@@ -35,7 +35,12 @@ pub(super) async fn finalize(
         placed,
         GateRequest {
             request_kwargs: &mut *request.request_kwargs,
-            ..request
+            messages: request.messages,
+            input: request.input,
+            resolved_messages: request.resolved_messages,
+            context_fit: request.context_fit,
+            retained_pin: request.retained_pin,
+            deadline: request.deadline,
         },
         random,
     )

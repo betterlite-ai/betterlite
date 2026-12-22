@@ -25,30 +25,46 @@ struct Run<'deps, 'rng> {
 }
 
 // Session replay and fresh routing consume the same draw stream, one draw at a time.
-struct Draw<'run, 'deps, 'rng>(&'run Run<'deps, 'rng>);
+pub(super) struct Draw<'run, 'deps, 'rng>(
+    pub(super) &'run Mutex<&'deps mut (dyn Rng + Send + 'rng)>,
+);
 impl TryRng for Draw<'_, '_, '_> {
     type Error = Infallible;
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         self.0
-            .random
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .try_next_u32()
     }
     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         self.0
-            .random
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .try_next_u64()
     }
     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
         self.0
-            .random
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .try_fill_bytes(dst)
     }
+}
+
+fn resolve(
+    request: &SessionRequest<'_>,
+    observations: &Observations<'_>,
+) -> Result<Vec<ChatMessage>, PipelineError> {
+    let translated;
+    let messages = if let Some(original) = request.messages {
+        original
+    } else if let Some(handler) = observations.handler {
+        let kwargs = serde_json::from_value(serde_json::to_value(&*request.request_kwargs)?)?;
+        translated = handler.get_structured_messages(&kwargs).unwrap_or_default();
+        translated.as_slice()
+    } else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_value(serde_json::to_value(messages)?)?)
 }
 
 impl Pipeline<'_> {
@@ -62,9 +78,7 @@ impl Pipeline<'_> {
         let resolved = if let Some(messages) = request.resolved {
             messages
         } else {
-            converted = serde_json::from_value(serde_json::to_value(
-                request.messages.unwrap_or_default(),
-            )?)?;
+            converted = resolve(&request, observations)?;
             converted.as_slice()
         };
         let run = Run {
@@ -73,10 +87,20 @@ impl Pipeline<'_> {
             random: Mutex::new(random),
             result: Mutex::new(Ok(None)),
         };
+        let pending = observations
+            .compaction
+            .map_or(request.compaction_pending, |state| {
+                state.pending(request.request_kwargs)
+            });
         let input = SessionRequest {
             request_kwargs: &mut *request.request_kwargs,
             resolved: Some(resolved),
-            ..request
+            model: request.model,
+            messages: request.messages,
+            input: request.input,
+            specific_deployment: request.specific_deployment,
+            out_of_band: request.out_of_band,
+            compaction_pending: pending,
         };
         let result = run.execute(input).await?;
         if let Some(kwargs) = run
@@ -108,7 +132,7 @@ impl Run<'_, '_> {
             gates: self,
             adaptive: self.pipeline.adaptive.is_some(),
         };
-        Ok(Box::pin(routing.pre_route(input, &mut Draw(self))).await?)
+        Ok(Box::pin(routing.pre_route(input, &mut Draw(&self.random))).await?)
     }
 
     async fn fresh(
@@ -119,7 +143,7 @@ impl Run<'_, '_> {
             self.pipeline,
             &mut request,
             self.observations,
-            &mut Draw(self),
+            &mut Draw(&self.random),
         )
         .await?;
         let gate = GateRequest {
@@ -136,7 +160,7 @@ impl Run<'_, '_> {
             self.pipeline.cache_cost,
             response,
             gate,
-            &mut Draw(self),
+            &mut Draw(&self.random),
         )
         .await?)
     }
@@ -190,7 +214,7 @@ impl ResponseGates for Run<'_, '_> {
             None,
             response.clone(),
             gate,
-            &mut Draw(self),
+            &mut Draw(&self.random),
         )
         .await;
         let mut state = self.result.lock().unwrap_or_else(PoisonError::into_inner);

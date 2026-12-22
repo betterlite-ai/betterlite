@@ -68,9 +68,13 @@ impl SessionPinCache for Scenario {
 impl ClassifierPlugin for Scenario {
     async fn classify(
         &self,
-        _context: &RoutingContext,
+        context: &RoutingContext,
         _deadline: Duration,
     ) -> Result<Verdict, PluginCallError> {
+        *self
+            .classification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(context.clone());
         if self.mode == Mode::Cancelled {
             return Err(PluginCallError::Cancelled);
         }
