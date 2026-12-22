@@ -13,7 +13,6 @@ use indexmap::IndexMap;
 use rand::{Rng, SeedableRng as _, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
-use super::turn::{PendingCompaction, Semantic};
 use crate::affinity_claims::AffinityClaims;
 use crate::affinity_claims::error::AffinityError;
 use crate::affinity_claims::local::LocalPins;
@@ -25,6 +24,7 @@ use crate::compaction_state::SharedCompactionState;
 use crate::complexity_adaptive_placement::AdaptivePlacement;
 use crate::complexity_adaptive_placement::facts::ModelFacts;
 use crate::complexity_adaptive_placement::settings::PlacementSettings;
+use crate::complexity_pipeline::turn::{PendingCompaction, Semantic};
 use crate::complexity_placement::TierPlacement;
 use crate::complexity_placement::error::TierPlacementError;
 use crate::complexity_placement_gates::{PlacementGates, PlacementTierPicker};
@@ -43,12 +43,16 @@ use crate::routing_value_store::StoreSettings;
 use crate::semantic_router::service::CallerContext;
 use crate::tier_definitions::checks::ClassifierFallback;
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
-use betterlite_prompts::response_tool_calls::structured::StructuredMessageHandler;
 
-use self::ports::KeepBase;
-use super::{Classifier, ComplexityDecision, Observations, Pipeline, PipelineError};
+use super::ports::KeepBase;
+use crate::complexity_pipeline::{
+    Classifier, ComplexityDecision, Observations, Pipeline, PipelineError, Translations,
+};
 
-mod ports;
+const CONTEXT: context_placement::Config = context_placement::Config {
+    enabled: true,
+    buffer: context_placement::DEFAULT_BUFFER,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,7 +69,8 @@ pub enum Mode {
 pub struct Scenario {
     pub mode: Mode,
     pub warm: Option<CacheCostRouting<'static>>,
-    pub handler: Option<&'static (dyn StructuredMessageHandler + Sync)>,
+    pub translations: Option<&'static dyn Translations>,
+    pub policy: Arc<Mutex<Option<RoutingContext>>>,
     pub classification: Mutex<Option<RoutingContext>>,
     pub classifier_vision: Option<VisionSettings>,
     pub semantic: Option<Arc<dyn Semantic>>,
@@ -155,10 +160,7 @@ impl Scenario {
     ) -> Result<Option<ComplexityDecision>, PipelineError> {
         let (tiers, deployments) = catalog(self);
         let context = ContextPlacement {
-            config: &context_placement::Config {
-                enabled: true,
-                buffer: context_placement::DEFAULT_BUFFER,
-            },
+            config: &CONTEXT,
             deployments: &deployments,
             model_info: self,
             counter: self,
@@ -180,7 +182,7 @@ impl Scenario {
         let request = SessionRequest {
             model: "probe",
             request_kwargs: kwargs,
-            messages: self.handler.is_none().then_some(body),
+            messages: Some(body),
             resolved,
             input: None,
             specific_deployment: false,
@@ -191,15 +193,15 @@ impl Scenario {
         let scorer = Scorer::new(scoring.clone())?;
         let picker = PlacementTierPicker { placement };
         let (gates, plugin) = self.services(&picker, &scoring, &scorer);
-        self.classify(&gates, &plugin, request, random).await
+        self.route_request(&gates, &plugin, request, random).await
     }
 
-    fn services<'a>(
-        &'a self,
-        picker: &'a PlacementTierPicker<'a>,
-        scoring: &'a Config,
-        scorer: &'a Scorer,
-    ) -> (PlacementGates<'a>, PluginClassifier<'a>) {
+    fn services<'deps>(
+        &'deps self,
+        picker: &'deps PlacementTierPicker<'deps>,
+        scoring: &'deps Config,
+        scorer: &'deps Scorer,
+    ) -> (PlacementGates<'deps>, PluginClassifier<'deps>) {
         let placement = picker.placement;
         let gates = PlacementGates {
             config: complexity_placement_gates::Config {
@@ -227,7 +229,7 @@ impl Scenario {
         (gates, plugin)
     }
 
-    async fn classify(
+    async fn route_request(
         &self,
         gates: &PlacementGates<'_>,
         plugin: &PluginClassifier<'_>,
@@ -240,7 +242,7 @@ impl Scenario {
             Mode::Cancelled | Mode::Filtered | Mode::Defaulted => Classifier::Custom(plugin),
         };
         let adaptive = self.adaptive(tiers)?;
-        let policy: Arc<dyn RoutingPlugin> = Arc::new(KeepBase);
+        let policy: Arc<dyn RoutingPlugin> = Arc::new(KeepBase(Arc::clone(&self.policy)));
         let pipeline = Pipeline {
             gates,
             classifier,
@@ -254,7 +256,7 @@ impl Scenario {
             pins: self,
         };
         let observations = Observations {
-            handler: self.handler,
+            translations: self.translations,
             compaction: self
                 .compaction
                 .as_ref()

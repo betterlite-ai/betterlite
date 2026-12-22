@@ -5,7 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::message_content::Message;
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
-use betterlite_router::complexity_pipeline::fixtures::{Mode, Scenario};
+use betterlite_router::complexity_pipeline::fixtures::scenario::{Mode, Scenario};
 use betterlite_router::router_predicates::JsonMap;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;

@@ -1,6 +1,6 @@
 use betterlite_config::sections::complexity_sessions as session_config;
 use betterlite_models::decisions::Json;
-use betterlite_prompts::response_tool_calls::structured::StructuredMessageHandler;
+use betterlite_prompts::response_tool_calls::structured::{MappedHandler, RouteCallTypes};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
@@ -286,11 +286,15 @@ pub struct Pipeline<'deps> {
     pub pins: &'deps dyn SessionPinCache,
 }
 
+pub trait Translations: RouteCallTypes<&'static str> + Sync {
+    fn mappings(&self) -> Vec<MappedHandler<'_, &'static str>>;
+}
+
 #[derive(Default)]
 pub struct Observations<'call> {
     pub caller: CallerContext,
     pub compaction: Option<&'call dyn turn::PendingCompaction>,
-    pub handler: Option<&'call (dyn StructuredMessageHandler + Sync)>,
+    pub translations: Option<&'call dyn Translations>,
     pub encrypted_task: Option<&'call Json>,
     pub deadline: Option<Instant>,
 }

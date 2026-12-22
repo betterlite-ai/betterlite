@@ -36,9 +36,7 @@ impl Outcome {
                     .signals
                     .push(format!("plugin-filtered-pool:{}", pool.name()));
             }
-            if plan.is_none() {
-                return None;
-            }
+            plan?;
         }
         Some(pool)
     }

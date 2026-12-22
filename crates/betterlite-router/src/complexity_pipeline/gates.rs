@@ -1,7 +1,6 @@
 use rand::Rng;
 
 use crate::cache_cost_routing::{CacheCostRequest, CacheCostRouting, PreRoutingResponse};
-use crate::complexity_placement::pin::restamp_adaptive_choice;
 use crate::complexity_placement_gates::error::GateError;
 use crate::complexity_placement_gates::health::gate_health;
 use crate::complexity_placement_gates::modality::gate_modality;
@@ -17,18 +16,15 @@ pub(super) async fn finalize(
 ) -> Result<PreRoutingResponse, GateError> {
     let mut placed = response;
     if let Some(adjustment) = cache {
-        let adjusted = adjustment
+        placed = adjustment
             .apply(CacheCostRequest {
                 response: Some(placed.clone()),
                 messages: request.messages,
                 request_kwargs: request.request_kwargs,
                 context_fit: request.context_fit,
             })
-            .await;
-        if let Some(choice) = adjusted {
-            restamp_adaptive_choice(request.request_kwargs, &placed.model, &choice.model);
-            placed = choice;
-        }
+            .await
+            .unwrap_or(placed);
     }
     let compatible = gate_modality(
         gates,

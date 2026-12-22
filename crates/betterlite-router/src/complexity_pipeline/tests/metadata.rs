@@ -1,8 +1,5 @@
 use async_trait::async_trait;
 use betterlite_config::sections::cache_cost_routing::Config;
-use betterlite_prompts::arguments::json::Object;
-use betterlite_prompts::message_content::Message;
-use betterlite_prompts::response_tool_calls::structured::StructuredMessageHandler;
 use rand::{SeedableRng as _, rngs::StdRng};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
@@ -12,7 +9,7 @@ use super::{Json, JsonMap};
 use crate::cache_cost_routing::{
     CacheAwareChoice, CacheCostRouting, CachedModelChooser, ChooseCached, TierParams,
 };
-use crate::complexity_pipeline::fixtures::Mode;
+use crate::complexity_pipeline::fixtures::scenario::Mode;
 use crate::complexity_scoring::tier::ComplexityTier;
 use crate::routing_decision_headers::{
     RoutingValue, complexity_headers, replace_complexity_headers,
@@ -71,12 +68,12 @@ async fn complexity_pipeline_behaviors() {
     };
     assert_eq!(
         metadata["adaptive_router_chosen_model"],
-        Json::Text("base".to_owned())
+        Json::Text("fast".to_owned())
     );
     let Json::Object(nested) = &metadata["adaptive_router_decision"] else {
         panic!("missing decision");
     };
-    assert_eq!(nested["chosen_model"], Json::Text("base".to_owned()));
+    assert_eq!(nested["chosen_model"], Json::Text("fast".to_owned()));
     let record = response.routing_decision.unwrap();
     assert_eq!(record["cause"], Json::Text("prompt_cache_cost".to_owned()));
     check_headers(kwargs, record);
@@ -120,52 +117,5 @@ fn complexity_pipeline_boundaries() {
     assert!(complexity_headers(&RoutingValue::Null).is_empty());
 }
 
-struct Translated;
-impl StructuredMessageHandler for Translated {
-    fn get_structured_messages(&self, kwargs: &Object) -> Option<Vec<Message>> {
-        Some(messages(kwargs.get("input")?.as_str()?))
-    }
-}
-mod surface {
-    use super::{Json, JsonMap, StdRng, Translated, setup};
-    use rand::SeedableRng as _;
-    #[tokio::test]
-    async fn complexity_pipeline_behaviors() {
-        let mut scene = setup();
-        scene.handler = Some(&Translated);
-        let mut kwargs = JsonMap::from([("input".to_owned(), Json::Text("hello".to_owned()))]);
-        let result = scene
-            .run(&[], None, &mut kwargs, &mut StdRng::seed_from_u64(2))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(result.response.model, "fast");
-        assert_eq!(result.response.messages, None);
-    }
-}
-
-mod compression {
-    use super::{JsonMap, messages, setup};
-    use betterlite_openai::chat::ChatMessage;
-    use rand::{SeedableRng as _, rngs::StdRng};
-
-    #[tokio::test]
-    async fn complexity_pipeline_behaviors() {
-        let scene = setup();
-        let body = messages("force LITELLM ESCALATE");
-        let resolved: Vec<ChatMessage> =
-            serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
-        let answer = scene
-            .run(
-                &body,
-                Some(&resolved),
-                &mut JsonMap::new(),
-                &mut StdRng::seed_from_u64(2),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(answer.response.model, "fast");
-        assert_eq!(answer.response.messages, Some(body));
-    }
-}
+mod compression;
+mod surface;

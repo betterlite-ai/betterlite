@@ -1,4 +1,4 @@
-use std::sync::PoisonError;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::complexity_placement_gates::eligibility::{
@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 
-use super::{Mode, Scenario};
+use super::scenario::{Mode, Scenario};
 
 impl RouterModelInfo for Scenario {
     fn limit(&self, group: &str, _deployment: &DeploymentSpec, _key: ModelLimitKey) -> Option<u64> {
@@ -81,10 +81,11 @@ impl ClassifierPlugin for Scenario {
         Ok(Verdict::Declined)
     }
 }
-pub(super) struct KeepBase;
+pub(super) struct KeepBase(pub(super) Arc<Mutex<Option<RoutingContext>>>);
 #[async_trait]
 impl RoutingPlugin for KeepBase {
     async fn run(&self, context: &RoutingContext) -> Result<Vec<u8>, PluginCallError> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clone());
         let mut filtered = context.clone();
         filtered.candidate_models.retain(|name| name == "base");
         serde_json::to_vec(&filtered).map_err(|_error| PluginCallError::Unavailable)

@@ -3,6 +3,8 @@ use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_openai::chat::ChatMessage;
+use betterlite_prompts::message_content::Message;
+use betterlite_prompts::response_tool_calls::structured::resolve_structured_messages;
 use rand::{Rng, TryRng};
 
 use crate::cache_cost_routing::PreRoutingResponse;
@@ -50,27 +52,30 @@ impl TryRng for Draw<'_, '_, '_> {
     }
 }
 
-fn resolve(
-    request: &SessionRequest<'_>,
-    observations: &Observations<'_>,
-) -> Result<Vec<ChatMessage>, PipelineError> {
-    let translated;
-    let messages = if let Some(original) = request.messages {
-        original
-    } else if let Some(handler) = observations.handler {
-        let kwargs = serde_json::from_value(serde_json::to_value(&*request.request_kwargs)?)?;
-        translated = handler.get_structured_messages(&kwargs).unwrap_or_default();
-        translated.as_slice()
-    } else {
-        return Ok(Vec::new());
-    };
-    Ok(serde_json::from_value(serde_json::to_value(messages)?)?)
+impl Observations<'_> {
+    pub(super) fn resolve(
+        &self,
+        messages: Option<&[Message]>,
+        kwargs: &JsonMap,
+    ) -> Result<Vec<Message>, PipelineError> {
+        let Some(routes) = self.translations else {
+            return Ok(messages.unwrap_or_default().to_vec());
+        };
+        let fields = serde_json::from_value(serde_json::to_value(kwargs)?)?;
+        Ok(resolve_structured_messages(
+            messages.filter(|body| !body.is_empty()),
+            &fields,
+            &routes.mappings(),
+            routes,
+        )
+        .unwrap_or_default())
+    }
 }
 
 impl Pipeline<'_> {
     pub async fn classify_and_route(
         &self,
-        request: SessionRequest<'_>,
+        mut request: SessionRequest<'_>,
         observations: &Observations<'_>,
         random: &mut (dyn Rng + Send),
     ) -> Result<Option<ComplexityDecision>, PipelineError> {
@@ -78,7 +83,8 @@ impl Pipeline<'_> {
         let resolved = if let Some(messages) = request.resolved {
             messages
         } else {
-            converted = resolve(&request, observations)?;
+            let body = observations.resolve(request.messages, request.request_kwargs)?;
+            converted = serde_json::from_value(serde_json::to_value(body)?)?;
             converted.as_slice()
         };
         let run = Run {
@@ -87,22 +93,7 @@ impl Pipeline<'_> {
             random: Mutex::new(random),
             result: Mutex::new(Ok(None)),
         };
-        let pending = observations
-            .compaction
-            .map_or(request.compaction_pending, |state| {
-                state.pending(request.request_kwargs)
-            });
-        let input = SessionRequest {
-            request_kwargs: &mut *request.request_kwargs,
-            resolved: Some(resolved),
-            model: request.model,
-            messages: request.messages,
-            input: request.input,
-            specific_deployment: request.specific_deployment,
-            out_of_band: request.out_of_band,
-            compaction_pending: pending,
-        };
-        let result = run.execute(input).await?;
+        let result = run.execute(&mut request, resolved).await?;
         if let Some(kwargs) = run
             .result
             .into_inner()
@@ -120,8 +111,25 @@ impl Pipeline<'_> {
 impl Run<'_, '_> {
     async fn execute(
         &self,
-        input: SessionRequest<'_>,
+        request: &mut SessionRequest<'_>,
+        resolved: &[ChatMessage],
     ) -> Result<Option<PreRoutingResponse>, PipelineError> {
+        let pending = self
+            .observations
+            .compaction
+            .map_or(request.compaction_pending, |state| {
+                state.pending(request.request_kwargs)
+            });
+        let input = SessionRequest {
+            model: request.model,
+            request_kwargs: &mut *request.request_kwargs,
+            messages: request.messages,
+            resolved: Some(resolved),
+            input: request.input,
+            specific_deployment: request.specific_deployment,
+            out_of_band: request.out_of_band,
+            compaction_pending: pending,
+        };
         let routing = SessionRouting {
             placement: self.pipeline.gates.placement,
             session: self.pipeline.session,

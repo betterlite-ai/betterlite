@@ -22,7 +22,7 @@ use crate::semantic_router::service::{CallerContext, RouteEmbedder};
 use super::route::{metadata, plugin_messages};
 use super::{
     Cause, Classifier, Forecasts, JsonMap, Observations, Outcome, Pipeline, PipelineError,
-    PluginMessages, SessionTurn,
+    PluginMessages, SessionTurn as _,
 };
 use crate::compaction_state::{SharedCompactionState, compaction_pending};
 
@@ -106,7 +106,7 @@ impl Turn {
             request_kwargs: Some(request.request_kwargs),
             encrypted_task: observations.encrypted_task,
         };
-        classify_prompt(&pipeline.classifier, &input, request).await
+        classify_prompt(&pipeline.classifier, &input, request, observations).await
     }
 
     pub(super) fn adjust(
@@ -170,7 +170,7 @@ impl Turn {
                 Cause::LiteralKeywordMatch,
             ),
             KeywordMatching::Semantic => {
-                let tier = if let Some(index) = pipeline.semantic
+                let matched = if let Some(index) = pipeline.semantic
                     && !settings.keyword_tier_rules.is_empty()
                 {
                     index.lookup(&self.prompt, caller).await
@@ -178,7 +178,7 @@ impl Turn {
                     None
                 };
                 (
-                    tier.map(|tier| KeywordOverride {
+                    matched.map(|tier| KeywordOverride {
                         tier,
                         matched_keyword: None,
                     }),
@@ -195,10 +195,8 @@ impl Turn {
         {
             self.matched = Some(title);
             let mut answer = forced(tier, Cause::Housekeeping);
-            answer
-                .classification
-                .signals
-                .push("housekeeping".to_owned());
+            let signals = &mut answer.classification.signals;
+            signals.push("housekeeping".to_owned());
             return Ok(Some(answer));
         }
         Ok(None)
@@ -227,19 +225,20 @@ impl Turn {
             answer.tier = gates.escalate(&answer.tier)?;
             answer.signals.push("stall_escalation".to_owned());
         }
-        if self.floor.is_some() {
-            let tier = apply_plan_mode_floor(
-                gates.turn_settings,
-                gates.placement.tiers,
-                answer.tier.clone(),
-            )?;
-            if tier != answer.tier {
-                self.floored = true;
-                self.matched.clone_from(&self.sentinel);
-                answer.tier = tier;
-                if !keyword {
-                    answer.signals.push("plan_mode_floor".to_owned());
-                }
+        if self.floor.is_none() {
+            return Ok(());
+        }
+        let tier = apply_plan_mode_floor(
+            gates.turn_settings,
+            gates.placement.tiers,
+            answer.tier.clone(),
+        )?;
+        if tier != answer.tier {
+            self.floored = true;
+            self.matched.clone_from(&self.sentinel);
+            answer.tier = tier;
+            if !keyword {
+                answer.signals.push("plan_mode_floor".to_owned());
             }
         }
         Ok(())
@@ -267,9 +266,11 @@ async fn classify_prompt(
     classifier: &Classifier<'_>,
     input: &ClassifierRequest<'_>,
     request: &ClassifyRequest<'_>,
+    observations: &Observations<'_>,
 ) -> Result<Outcome, PipelineError> {
     let (body, fields) = if matches!(classifier, Classifier::Custom(_)) {
-        (plugin_messages(request)?, metadata(request))
+        let structured = observations.resolve(request.messages, request.request_kwargs)?;
+        (plugin_messages(request, &structured)?, metadata(request))
     } else {
         (PluginMessages::default(), JsonMap::new())
     };

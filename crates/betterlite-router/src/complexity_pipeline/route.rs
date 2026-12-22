@@ -1,5 +1,6 @@
 use betterlite_models::decisions::Json;
 use rand::Rng;
+use serde::Serialize;
 use std::mem::take;
 
 use crate::cache_cost_routing::PreRoutingResponse;
@@ -14,11 +15,12 @@ use super::decision::Evidence;
 use super::turn::Turn;
 use super::{Cause, JsonMap, Observations, Outcome, Pipeline, PipelineError, PluginMessages, Tier};
 
-pub(super) fn plugin_messages(
+pub(super) fn plugin_messages<Structured: Serialize>(
     request: &ClassifyRequest<'_>,
+    messages: &[Structured],
 ) -> Result<PluginMessages, PipelineError> {
     let raw = serde_json::to_value(request.messages.unwrap_or_default())?;
-    let structured = serde_json::to_value(request.resolved_messages.unwrap_or_default())?;
+    let structured = serde_json::to_value(messages)?;
     Ok(PluginMessages {
         raw_messages: serde_json::from_value(raw)?,
         structured_messages: serde_json::from_value(structured)?,
@@ -81,11 +83,7 @@ async fn place(
             | Cause::LiteralKeywordMatch
             | Cause::SemanticKeywordMatch
     );
-    let context = if fixed {
-        None
-    } else {
-        fit(pipeline, request, &answer.tier).await?
-    };
+    let context = fit(pipeline, request, &answer.tier, fixed).await?;
     let placed = apply_context_placement(
         answer.tier.clone(),
         take(&mut answer.signals),
@@ -117,7 +115,11 @@ async fn fit(
     pipeline: &Pipeline<'_>,
     request: &ClassifyRequest<'_>,
     tier: &Tier,
+    fixed: bool,
 ) -> Result<Option<Placement>, PipelineError> {
+    if fixed {
+        return Ok(None);
+    }
     let placement = pipeline.gates.placement;
     let input = PlacementRequest {
         tier,
@@ -162,7 +164,7 @@ async fn pick(
             tiers: placement.tiers,
             tier_key: query.tier.name(),
             allowed_models,
-            messages: plugin_messages(request)?,
+            messages: plugin_messages(request, request.resolved_messages.unwrap_or_default())?,
             metadata: metadata(request),
         };
         return Ok(pick_with_plugins(pipeline.plugins, policy, &mut random).await?);
