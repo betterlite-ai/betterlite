@@ -86,15 +86,14 @@ fn resolve_path(inspect_path: Option<&str>, inspection_type: InspectionType) -> 
     }
 }
 fn resolve_timeout(timeout: Option<f64>, env: &dyn EnvironmentLookup) -> f64 {
-    timeout
-        .map_or_else(
-            || {
-                env.lookup("CISCO_AI_DEFENSE_TIMEOUT")
-                    .and_then(|text| coerce_timeout(TimeoutValue::Text(&text)))
-            },
-            |seconds| coerce_timeout(TimeoutValue::Number(seconds)),
-        )
-        .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+    let resolved = timeout.map_or_else(
+        || {
+            let text = env.lookup("CISCO_AI_DEFENSE_TIMEOUT")?;
+            coerce_timeout(TimeoutValue::Text(&text))
+        },
+        |seconds| coerce_timeout(TimeoutValue::Number(seconds)),
+    );
+    resolved.unwrap_or(DEFAULT_TIMEOUT_SECONDS)
 }
 fn resolve_rules(args: &CiscoArgs) -> Vec<Rule> {
     args.enabled_rules
