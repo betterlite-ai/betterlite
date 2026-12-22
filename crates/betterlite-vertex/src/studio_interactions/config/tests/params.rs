@@ -1,3 +1,5 @@
+use std::error::Error as StdError;
+
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
@@ -8,7 +10,7 @@ use serde_json::Number;
 
 use super::super::error::GoogleInteractionError;
 use super::super::params::{InteractionParams, decision_json, interaction_options};
-use super::support::{parse, set_bool, set_text};
+use super::support::{assert_provider_failure, parse, set_bool, set_text};
 use crate::studio_interactions::request::InteractionOptions;
 
 fn refused_parse(field: &'static str, value: JsonValue) -> GoogleInteractionError {
@@ -123,7 +125,16 @@ fn params_parse_refuses_invalid_credentials_object(#[case] field: &'static str) 
     let error = InteractionParams::parse(&params)
         .err()
         .expect("the invalid credential object fails");
-    assert!(matches!(error, GoogleInteractionError::Params { field: failed } if failed == field));
+    assert_provider_failure(&error, 0);
+    assert!(matches!(
+        &error,
+        GoogleInteractionError::Credentials { field: failed, source }
+            if *failed == field && !source.message.is_empty()
+    ));
+    assert!(
+        StdError::source(&error).is_some(),
+        "the credential error stays the source"
+    );
 }
 
 #[test]

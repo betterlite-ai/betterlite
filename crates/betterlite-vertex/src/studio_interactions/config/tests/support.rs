@@ -424,18 +424,22 @@ pub(super) fn studio_config_with(
     )
 }
 
-pub(super) fn vertex_config(
-    mint: Arc<dyn MintAccessToken>,
-    handles: &StreamHandles,
-) -> GoogleInteractionsConfig {
+pub(super) fn vertex_config<M>(mint: Arc<M>, handles: &StreamHandles) -> GoogleInteractionsConfig
+where
+    M: MintAccessToken + 'static,
+{
     vertex_config_with(VertexSettings::default(), mint, handles)
 }
 
-pub(super) fn vertex_config_with(
+pub(super) fn vertex_config_with<M>(
     settings: VertexSettings,
-    mint: Arc<dyn MintAccessToken>,
+    mint: Arc<M>,
     handles: &StreamHandles,
-) -> GoogleInteractionsConfig {
+) -> GoogleInteractionsConfig
+where
+    M: MintAccessToken + 'static,
+{
+    let mint: Arc<dyn MintAccessToken> = mint;
     config_for(
         InteractionsProvider::VertexAi,
         shared(StudioSettings::default(), settings, mint),
@@ -444,8 +448,8 @@ pub(super) fn vertex_config_with(
 }
 
 pub(super) struct StreamHarness {
-    pub handles: StreamHandles,
-    dispatches: Arc<AtomicUsize>,
+    pub(super) handles: StreamHandles,
+    pub(super) dispatches: Arc<AtomicUsize>,
 }
 
 impl StreamHarness {

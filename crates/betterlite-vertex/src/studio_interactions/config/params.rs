@@ -86,53 +86,55 @@ pub(super) fn decision_json(value: &JsonValue) -> Json {
 }
 
 trait ParameterValue: Sized {
-    fn read(value: &JsonValue) -> Option<Self>;
+    fn read(value: &JsonValue, field: &'static str) -> Result<Self, GoogleInteractionError>;
 }
 
 impl ParameterValue for String {
-    fn read(value: &JsonValue) -> Option<Self> {
+    fn read(value: &JsonValue, field: &'static str) -> Result<Self, GoogleInteractionError> {
         let JsonValue::Text(text) = value else {
-            return None;
+            return Err(GoogleInteractionError::Params { field });
         };
-        Some(text.clone())
+        Ok(text.clone())
     }
 }
 
 impl ParameterValue for bool {
-    fn read(value: &JsonValue) -> Option<Self> {
+    fn read(value: &JsonValue, field: &'static str) -> Result<Self, GoogleInteractionError> {
         let JsonValue::Bool(flag) = value else {
-            return None;
+            return Err(GoogleInteractionError::Params { field });
         };
-        Some(*flag)
+        Ok(*flag)
     }
 }
 
 impl ParameterValue for ConfiguredCredentials {
-    fn read(value: &JsonValue) -> Option<Self> {
+    fn read(value: &JsonValue, field: &'static str) -> Result<Self, GoogleInteractionError> {
         let document = match value {
             JsonValue::Text(_) | JsonValue::Object(_) => decision_json(value),
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
-                return None;
+                return Err(GoogleInteractionError::Params { field });
             }
         };
-        configured_credentials(Some(&document)).ok().flatten()
+        configured_credentials(Some(&document))
+            .map_err(|source| GoogleInteractionError::Credentials { field, source })?
+            .ok_or(GoogleInteractionError::Params { field })
     }
 }
 
-fn optional_param<T: ParameterValue>(
+fn optional_param<T>(
     params: &Params,
     field: &'static str,
-) -> Result<Option<T>, GoogleInteractionError> {
+) -> Result<Option<T>, GoogleInteractionError>
+where
+    T: ParameterValue,
+{
     let Some(value) = params.get(field) else {
         return Ok(None);
     };
     if matches!(value, JsonValue::Null) {
         return Ok(None);
     }
-    match T::read(value) {
-        Some(parsed) => Ok(Some(parsed)),
-        None => Err(GoogleInteractionError::Params { field }),
-    }
+    T::read(value, field).map(Some)
 }
 
 fn json_param(params: &Params, name: &str) -> Option<Json> {

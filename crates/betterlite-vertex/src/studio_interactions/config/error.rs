@@ -4,6 +4,7 @@ use betterlite_core::api::agents::item::error::ProviderFailure;
 use betterlite_core::api::interactions::streaming::error::{
     InteractionSourceError, InteractionStreamError,
 };
+use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_http::interactions::base::ResponseHeaders;
 use thiserror::Error;
 
@@ -29,12 +30,18 @@ pub enum GoogleInteractionError {
         "the interaction parameter {field} does not have the type the interactions API declares"
     )]
     Params { field: &'static str },
+    #[error("the interaction credentials {field} could not be read: {source}")]
+    Credentials {
+        field: &'static str,
+        #[source]
+        source: VertexTokenError,
+    },
     #[error("blocking Vertex interaction access was requested inside a Tokio runtime")]
     BlockingInRuntime,
     #[error("the interaction record could not be converted")]
     Record(#[from] serde_json::Error),
     #[error("the interaction stream could not be prepared")]
-    Stream(Box<InteractionStreamError<InteractionSourceError, Self>>),
+    Stream(#[source] Box<InteractionStreamError<InteractionSourceError, Self>>),
     #[error("the Vertex interaction runtime could not be built")]
     Runtime(#[source] IoError),
 }
@@ -77,6 +84,7 @@ impl GoogleInteractionError {
                 | VertexInteractionsError::InteractionId(_),
             )
             | Self::Params { .. }
+            | Self::Credentials { .. }
             | Self::BlockingInRuntime
             | Self::Record(_)
             | Self::Stream(_)

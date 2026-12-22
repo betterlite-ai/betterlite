@@ -1,9 +1,11 @@
+use std::error::Error as _;
 use std::io::Error as IoError;
 use std::sync::Arc;
 
 use betterlite_core::api::interactions::streaming::error::{
     FieldTypeError, InteractionSourceError, InteractionStreamError,
 };
+use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_http::error::HttpError;
 use betterlite_http::interactions::base::{ErrorClasses, Logging, Params, ResponseHeaders};
 use betterlite_http::interactions::create::asynchronous::async_create_interaction;
@@ -100,17 +102,30 @@ fn failure_other_error_kinds_report_status_zero() {
             source: HttpError::Timeout,
         },
     };
+    let credentials = GoogleInteractionError::Credentials {
+        field: "vertex_credentials",
+        source: VertexTokenError {
+            message: "unreadable credentials".to_owned(),
+        },
+    };
+    let stream_field = GoogleInteractionError::Stream(Box::new(InteractionStreamError::FieldType(
+        FieldTypeError { field: "api_base" },
+    )));
     assert_provider_failure(&GoogleInteractionError::BlockingInRuntime, 0);
     assert_provider_failure(&GoogleInteractionError::Record(record), 0);
     assert_provider_failure(
         &GoogleInteractionError::Runtime(IoError::other("runtime")),
         0,
     );
-    assert_provider_failure(
-        &GoogleInteractionError::Stream(Box::new(InteractionStreamError::FieldType(
-            FieldTypeError { field: "api_base" },
-        ))),
-        0,
+    assert_provider_failure(&credentials, 0);
+    assert!(
+        credentials.source().is_some(),
+        "credentials keep their cause"
+    );
+    assert_provider_failure(&stream_field, 0);
+    assert!(
+        stream_field.source().is_some(),
+        "stream setup keeps its cause"
     );
     assert_provider_failure(
         &GoogleInteractionError::Stream(Box::new(InteractionStreamError::Transform {

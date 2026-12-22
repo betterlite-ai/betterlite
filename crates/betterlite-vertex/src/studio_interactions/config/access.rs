@@ -8,7 +8,6 @@ use betterlite_http::interactions::base::{ErrorClasses, Params, ResponseHeaders}
 use tokio::runtime::{Builder, Handle};
 
 use crate::vertex_interactions::error::VertexInteractionsError;
-use crate::vertex_interactions::mint::MintAccessToken as _;
 
 use super::GoogleInteractionsConfig;
 use super::error::GoogleInteractionError;

@@ -107,10 +107,9 @@ impl VertexInteractionsConfig {
         &self,
         call: &InteractionCall<'_>,
     ) -> Result<VertexInteractionsTarget, VertexInteractionsError> {
-        match self.mint_for_interaction_call(call).await {
-            Ok(access) => target_from_access(call, &access),
-            Err(error) => Err(VertexInteractionsError::Mint(error)),
-        }
+        self.mint_for_interaction_call(call)
+            .await
+            .and_then(|access| target_from_access(call, &access))
     }
 
     pub async fn get_complete_url(
