@@ -88,6 +88,7 @@ scope:
     - crates/betterlite-server-management/src/key_event_sinks/tests/stored_manager.rs
     - crates/betterlite-server/src/routes/key_update/events.rs
     - crates/betterlite-server/src/routes/key_update/events/**
+    - crates/betterlite-server-passthrough/src/passthrough_openai_routes/tests/testing.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L288-L356
