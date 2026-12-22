@@ -34,6 +34,10 @@ use crate::generic_guardrail_contracts::GuardrailToolParam;
 use crate::guardrail_base::contract::GuardrailContract as _;
 use crate::guardrail_records::error::GuardrailSpanError;
 use crate::guardrail_records::record::{GuardrailInvocationRecord, GuardrailSpanSink};
+use crate::unified_dispatch::flags::{
+    STREAMING_BUFFER_RELEASE_ON_SCAN, STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE,
+};
 
 struct DiscardSink;
 
@@ -69,6 +73,78 @@ fn handler_for(api_base: &str, fail_on_error: Option<bool>) -> CrowdStrikeAidr {
         },
     )
     .expect("the constructor gets both secrets")
+}
+
+fn handler_with_streaming(streaming: StreamingParams) -> CrowdStrikeAidr {
+    let mut args = constructor(Some("test-key"), Some("https://cs.test"), None);
+    args.streaming = streaming;
+    CrowdStrikeAidr::new(
+        &args,
+        &BTreeMap::<String, String>::new(),
+        Dependencies {
+            client: reqwest::Client::default(),
+            sink: Box::new(DiscardSink),
+            now: SystemTime::now,
+        },
+    )
+    .expect("the constructor gets both secrets")
+}
+
+#[test]
+fn streaming_attributes_defaults() {
+    let guardrail = handler_for("https://cs.test", None);
+    assert_eq!(
+        guardrail.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(false),
+            ),
+            (
+                STREAMING_BUFFER_RELEASE_ON_SCAN.to_owned(),
+                GuardrailValue::Boolean(false),
+            ),
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(false),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(5),
+            ),
+        ])
+    );
+}
+
+#[test]
+fn streaming_attributes_configured() {
+    let guardrail = handler_with_streaming(StreamingParams {
+        buffer_until_moderated: Some(true),
+        buffer_release_on_scan: Some(true),
+        end_of_stream_only: Some(true),
+        sampling_rate: Some(2),
+    });
+    assert_eq!(
+        guardrail.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                STREAMING_BUFFER_RELEASE_ON_SCAN.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(2),
+            ),
+        ])
+    );
 }
 
 fn payload() -> GuardPayload {
