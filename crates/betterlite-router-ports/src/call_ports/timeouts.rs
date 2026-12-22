@@ -60,7 +60,15 @@ fn router_timeouts(config: &DeploymentsConfig) -> RouterTimeouts {
             .or_else(|| timeout_level(config.default_litellm_params.get("timeout"))),
     }
 }
-fn timeout_json(seconds: f64) -> Result<Json, RouterError> {
+fn resolved_timeout(
+    request: &RequestTimeouts,
+    deployment: &DeploymentTimeouts,
+    router: &RouterTimeouts,
+    configured: Option<f64>,
+    settings_timeout: f64,
+) -> Result<Json, RouterError> {
+    let seconds = resolve_sdk_timeout(request, deployment, router, configured, settings_timeout)
+        .map_err(|error| RouterError::from(error.to_string()))?;
     Number::from_f64(seconds)
         .map(Json::Number)
         .ok_or_else(|| RouterError::from(format!("the timeout {seconds} is not a finite number")))
@@ -70,16 +78,13 @@ pub(super) fn passthrough_timeout(
     deployment: &JsonObject,
     config: &DeploymentsConfig,
 ) -> Result<Json, RouterError> {
-    let settings_timeout = config.pass_through_timeout.unwrap_or(DEFAULT_TIMEOUT);
-    let seconds = resolve_sdk_timeout(
+    resolved_timeout(
         &request_timeouts(request),
         &deployment_timeouts(deployment),
         &router_timeouts(config),
         config.configured_request_timeout,
-        settings_timeout,
+        config.pass_through_timeout.unwrap_or(DEFAULT_TIMEOUT),
     )
-    .map_err(|error| RouterError::from(error.to_string()))?;
-    timeout_json(seconds)
 }
 const fn any_timeout(
     request: &RequestTimeouts,
@@ -108,9 +113,7 @@ pub(super) fn blocking_timeout(
     if !any_timeout(&request_values, &deployment_values, &router) {
         return Ok(Json::Null);
     }
-    let seconds = resolve_sdk_timeout(&request_values, &deployment_values, &router, None, 0.0_f64)
-        .map_err(|error| RouterError::from(error.to_string()))?;
-    timeout_json(seconds)
+    resolved_timeout(&request_values, &deployment_values, &router, None, 0.0_f64)
 }
 pub(super) fn apply_defaults(
     request: &mut RequestMap,
