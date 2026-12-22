@@ -4,7 +4,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::adaptive_classification::request_type::RequestType;
-use crate::capability_classifier::decision::{Forecasts, JevForecast};
+use crate::capability_classifier::decision::{DecisionError, Forecasts, JevForecast};
 use crate::capability_classifier::error::CapabilityError;
 use crate::capability_classifier::service::{CapabilityRequest, CapabilityService};
 use crate::complexity_scoring::classify::{PromptInput, Scorer};
@@ -23,10 +23,15 @@ use crate::tier_artifact_predictor::predictor::TierArtifactPredictor;
 use crate::tier_definitions::model::TierSet;
 use crate::two_solver_classifier::service::TwoSolverService;
 
+pub mod adaptive;
+pub mod decision;
+pub mod gates;
 mod tests;
 
 #[derive(Debug, Error)]
 pub enum PipelineError {
+    #[error(transparent)]
+    Forecast(#[from] DecisionError),
     #[error(transparent)]
     Classifier(#[from] ClassifierError),
     #[error(transparent)]
