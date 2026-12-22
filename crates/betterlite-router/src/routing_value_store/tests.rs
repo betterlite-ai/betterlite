@@ -15,6 +15,7 @@ use super::{
 };
 
 mod boundaries;
+mod local_store;
 
 struct TestClock(Arc<Mutex<f64>>);
 
