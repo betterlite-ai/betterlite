@@ -20,12 +20,12 @@ pub(super) struct Catalog {
 }
 
 impl Routes {
-    pub(super) async fn catalog(&self) -> Result<Option<Arc<Catalog>>, Box<Response>> {
-        let failed = || Box::new(internal_error());
+    pub(super) fn catalog(&self) -> Result<Option<Arc<Catalog>>, Box<Response>> {
         let router = match (self.server.shared.router.get(), &self.standby) {
             (Some(active), _) => active,
-            (None, Some(pending)) => pending.clone().await.ok_or_else(failed)?,
-            (None, None) => return Ok(None),
+            (None, Some(configured)) => Arc::clone(configured),
+            (None, None) if self.server.config.model_list.is_empty() => return Ok(None),
+            (None, None) => return Err(Box::new(internal_error())),
         };
         let snapshot = router.catalog_snapshot();
         Ok(Some(Arc::new(Catalog { router, snapshot })))

@@ -26,8 +26,7 @@ use crate::api::vector_management_read::caller::CallerView;
 use crate::auth::auth_identity::AuthContext;
 use crate::passthrough_saas_routes::body::request_body_bytes;
 use crate::pre_call_step::{PreCall, PreCallInput};
-use crate::proxy_router::router::ProxyRouter;
-use crate::state::ServerState;
+use crate::{proxy_router::router::ProxyRouter, state::ServerState};
 
 mod azure;
 mod catalog;
@@ -42,15 +41,16 @@ pub(crate) const LOOKUPS: [&str; 2] = [
     "/v1/videos/characters/{character_id}",
 ];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+type Setup = Shared<BoxFuture<'static, Option<Arc<Routes>>>>;
 
 pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pub(crate) standby: Option<Shared<BoxFuture<'static, Option<Arc<ProxyRouter>>>>>,
+    pub(crate) standby: Option<Arc<ProxyRouter>>,
     pub(crate) dispatch: Dispatch,
 }
 
-pub(crate) fn mount(state: Routes) -> Router {
+pub(crate) fn mount(state: Setup) -> Router {
     let mut router = Router::new()
         .route("/v1/videos/characters", post(handle))
         .route("/videos/characters", post(handle));
@@ -58,7 +58,7 @@ pub(crate) fn mount(state: Routes) -> Router {
         let lookup = get(handle).fallback(|| async { detail_response(405, "Method Not Allowed") });
         router = router.route(path, lookup);
     }
-    router.with_state(Arc::new(state))
+    router.with_state(state)
 }
 
 fn caller(parts: &Parts) -> Result<UserAPIKeyAuth, Box<Response>> {
@@ -73,22 +73,19 @@ fn caller(parts: &Parts) -> Result<UserAPIKeyAuth, Box<Response>> {
         .map_err(|source| Box::new(source.into_response()))
 }
 
-async fn handle(
-    State(state): State<Arc<Routes>>,
-    path: Option<Path<String>>,
-    mut request: Request,
-) -> Response {
+async fn handle(State(init): State<Setup>, id: Option<Path<String>>, mut req: Request) -> Response {
     let result = async {
-        let bytes = request_body_bytes(&mut request).await?;
-        let (parts, _) = request.into_parts();
+        let bytes = request_body_bytes(&mut req).await?;
+        let (parts, _) = req.into_parts();
         let key = caller(&parts)?;
-        let catalog = state.catalog().await?;
-        let input = match path {
+        let state = init.await.ok_or_else(|| Box::new(internal_error()))?;
+        let catalog = state.catalog()?;
+        let input = match id {
             None => input::create(&parts, &bytes),
-            Some(Path(id)) => {
+            Some(Path(raw)) => {
                 let settings = &state.server.config.sections.request_body;
                 let resolver = catalog.as_deref().map(|view| -> &dyn Resolver { view });
-                input::get(settings, &parts, &bytes, &id, resolver)
+                input::get(settings, &parts, &bytes, &raw, resolver)
             }
         }?;
         let call = Call {
