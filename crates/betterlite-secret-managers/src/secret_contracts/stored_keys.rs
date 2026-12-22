@@ -79,7 +79,7 @@ fn vault_outcome(result: VaultOperationResult) -> Result<StoredKeyMap, StoredKey
     }
 }
 
-const fn infallible<T>(outcome: Result<T, Infallible>) -> T {
+fn infallible<T>(outcome: Result<T, Infallible>) -> T {
     match outcome {
         Ok(value) => value,
         Err(never) => match never {},

@@ -173,9 +173,10 @@ fn stored_manager_team_settings_convert_to_the_writer_map() {
 
 #[test]
 fn stored_manager_non_object_fails_as_params() {
-    let error =
-        StoredKeyParams::try_from(JsonData::String("not-an-object".to_owned())).unwrap_err();
-    assert_eq!(error, StoredKeyParamsError::NotObject);
+    let Err(error) = StoredKeyParams::try_from(JsonData::String("not-an-object".to_owned())) else {
+        panic!("a non-object secret manager setting must fail conversion");
+    };
+    assert!(matches!(&error, StoredKeyParamsError::NotObject));
     let failed: SinkError<StoredKeyManager> = SinkError::Params { source: error };
     assert_eq!(
         failed.to_string(),

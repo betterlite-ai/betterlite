@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_pyhost::json_values::{JsonObject, JsonValue};
+use betterlite_pyhost::json_values::JsonValue;
 use betterlite_secret_managers::secret_contracts::options::{
     DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
 };
@@ -14,43 +14,28 @@ use secrecy::SecretString;
 
 use super::team_params::TeamSecretSettings;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum StoredKeyParamsError {
     #[error("the secret manager settings must be a JSON object")]
     NotObject,
+    #[error("the secret manager settings could not be converted to JSON")]
+    Serialize(#[source] serde_json::Error),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StoredKeyParams(pub StoredKeyMap);
-
-fn json_value(value: JsonData) -> JsonValue {
-    match value {
-        JsonData::Null => JsonValue::Null,
-        JsonData::Bool(flag) => JsonValue::Bool(flag),
-        JsonData::Number(number) => JsonValue::Number(number),
-        JsonData::String(text) => JsonValue::String(text),
-        JsonData::Array(items) => JsonValue::Array(items.into_iter().map(json_value).collect()),
-        JsonData::Object(entries) => {
-            let mut map = JsonObject::new();
-            for (name, item) in entries {
-                drop(map.insert(name, json_value(item)));
-            }
-            JsonValue::Object(map)
-        }
-    }
-}
 
 impl TryFrom<JsonData> for StoredKeyParams {
     type Error = StoredKeyParamsError;
 
     fn try_from(value: JsonData) -> Result<Self, Self::Error> {
-        let JsonData::Object(entries) = value else {
+        if !matches!(&value, JsonData::Object(_)) {
+            return Err(StoredKeyParamsError::NotObject);
+        }
+        let value = serde_json::to_value(value).map_err(StoredKeyParamsError::Serialize)?;
+        let JsonValue::Object(map) = value else {
             return Err(StoredKeyParamsError::NotObject);
         };
-        let mut map = JsonObject::new();
-        for (name, item) in entries {
-            drop(map.insert(name, json_value(item)));
-        }
         Ok(Self(map))
     }
 }
