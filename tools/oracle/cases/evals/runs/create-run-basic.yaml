@@ -1,0 +1,51 @@
+kind: http_scenario
+name: create-run-basic
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+steps:
+  - name: missing-key
+    request:
+      method: POST
+      path: /v1/evals/eval_42/runs?model=judge
+      headers: {content-type: application/json}
+      body:
+        data_source: {type: jsonl, source: {type: file_id, id: file_17}}
+        name: baseline
+        metadata: {suite: smoke}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own authentication message
+  - name: master-key
+    request:
+      method: POST
+      path: /v1/evals/eval_42/runs?model=judge
+      headers: {authorization: Bearer sk-master, content-type: application/json}
+      body:
+        data_source: {type: jsonl, source: {type: file_id, id: file_17}}
+        name: baseline
+        metadata: {suite: smoke}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: run_8
+          eval_id: eval_42
+          created_at: 1700000000
+          status: queued
+          data_source: {type: jsonl, source: {type: file_id, id: file_17}}
+          name: baseline
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id, x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
