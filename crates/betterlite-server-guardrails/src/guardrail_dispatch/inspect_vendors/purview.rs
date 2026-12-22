@@ -36,7 +36,6 @@ use super::hooks::{
     POST, PRE, STREAM, hook_identity, hook_post_success, hook_pre_call, hook_streaming_iterator,
 };
 use super::stream_buffer::{drain, forward};
-use crate::guardrails::unified_guardrail::apply_record::InvocationClock as _;
 struct PurviewHook {
     guard: Arc<MicrosoftPurviewDLPGuardrail>,
     base: GuardrailBase,

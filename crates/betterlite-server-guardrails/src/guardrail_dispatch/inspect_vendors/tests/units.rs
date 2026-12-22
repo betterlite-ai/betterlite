@@ -310,6 +310,22 @@ fn inspect_panw_config_applies_defaults_when_sparse() {
 }
 
 #[test]
+fn inspect_panw_mask_on_block_enables_content_masks_despite_false_flags() {
+    let args = initialize_panw_prisma_airs(
+        &params(
+            r#"{"guardrail":"panw_prisma_airs","mode":"pre_call","api_key":"k","mask_on_block":true,"mask_request_content":false,"mask_response_content":false}"#,
+        ),
+        Some("guard-panw"),
+    )
+    .unwrap();
+    let configured = panw_resolve(&args, &BTreeMap::new()).unwrap();
+
+    assert!(configured.masking.mask_on_block);
+    assert!(configured.masking.content.request_content);
+    assert!(configured.masking.content.response_content);
+}
+
+#[test]
 fn inspect_panw_config_reads_environment_and_defaults() {
     let args = initialize_panw_prisma_airs(
         &params(r#"{"guardrail":"panw_prisma_airs","mode":"pre_call","mask_on_block":null}"#),

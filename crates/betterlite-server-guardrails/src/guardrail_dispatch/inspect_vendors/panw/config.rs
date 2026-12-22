@@ -18,19 +18,27 @@ pub(crate) fn resolve(
 ) -> Result<Configured, InspectVendorError> {
     let key = param::<String>(args, "api_key", "a string")?
         .filter(|value| !value.is_empty())
-        .or_else(|| env.lookup(API_KEY_VAR).filter(|env_k| !env_k.is_empty()));
+        .or_else(|| {
+            env.lookup(API_KEY_VAR)
+                .filter(|api_key| !api_key.is_empty())
+        });
     let missing = InspectVendorError::Panw(PanwConstructError::MissingApiKey);
     let api_key = SecretString::from(key.ok_or(missing)?);
     let api_base = param::<String>(args, "api_base", "a string")?
         .filter(|base_value| !base_value.is_empty())
-        .or_else(|| env.lookup(API_BASE_VAR).filter(|env_b| !env_b.is_empty()))
+        .or_else(|| {
+            env.lookup(API_BASE_VAR)
+                .filter(|api_base| !api_base.is_empty())
+        })
         .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
     let mask = param::<bool>(args, "mask_on_block", "a boolean")?.unwrap_or(false);
     let app_name = param::<String>(args, "app_name", "a string")?
         .filter(|raw| !raw.is_empty())
         .map_or_else(|| "LiteLLM".to_owned(), |label| format!("LiteLLM-{label}"));
-    let request = param::<bool>(args, "mask_request_content", "a boolean")?.unwrap_or(mask);
-    let response = param::<bool>(args, "mask_response_content", "a boolean")?.unwrap_or(mask);
+    let request =
+        param::<bool>(args, "mask_request_content", "a boolean")?.unwrap_or(false) || mask;
+    let response =
+        param::<bool>(args, "mask_response_content", "a boolean")?.unwrap_or(false) || mask;
     let template = param::<String>(args, "violation_message_template", "a string")?;
     let field = "experimental_use_latest_role_message_only";
     Ok(Configured {

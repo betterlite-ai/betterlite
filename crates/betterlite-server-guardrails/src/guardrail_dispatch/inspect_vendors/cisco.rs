@@ -55,9 +55,13 @@ struct CiscoHook {
     inspection_type: InspectionType,
 }
 impl CiscoHook {
-    fn should_run(&self, data: &Object, ev: GuardrailEventHooks) -> Result<bool, GuardrailFailure> {
+    fn should_run(
+        &self,
+        data: &Object,
+        event: GuardrailEventHooks,
+    ) -> Result<bool, GuardrailFailure> {
         self.base
-            .should_run_guardrail(data, ev, &BTreeSet::new())
+            .should_run_guardrail(data, event, &BTreeSet::new())
             .map_err(GuardrailFailure::from)
     }
     async fn inspect_data(

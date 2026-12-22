@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 
 use super::{Fixture, Seen, record, reply};
 
-pub(super) async fn serve(status: u16, reply_body: &str) -> Fixture {
+pub async fn serve(status: u16, reply_body: &str) -> Fixture {
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&seen);
     let canned = reply_body.to_owned();
