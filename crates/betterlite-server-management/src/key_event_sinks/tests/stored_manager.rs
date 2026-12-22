@@ -1,0 +1,261 @@
+use std::collections::BTreeMap;
+use std::future::ready;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_secret_managers::secret_contracts::options::{
+    DeleteOptions, SecretOptions, SecretRotation, SecretTags, SecretTimeout, SecretWrite,
+};
+use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
+use betterlite_secret_managers::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
+use betterlite_secret_managers::secret_contracts::{
+    BaseSecretManager, RotationError, SecretFuture,
+};
+use secrecy::{ExposeSecret as _, SecretString};
+
+use super::support::object;
+use crate::key_event_sinks::error::SinkError;
+use crate::key_event_sinks::stored_manager::{
+    StoredKeyManager, StoredKeyParams, StoredKeyParamsError,
+};
+use crate::key_event_sinks::team_params::TeamSecretSettings;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    Read {
+        name: String,
+        params: Option<StoredKeyMap>,
+        timeout: Option<SecretTimeout>,
+    },
+    Write {
+        name: String,
+        value: String,
+        description: Option<String>,
+        tags: Option<SecretTags>,
+        params: Option<StoredKeyMap>,
+        timeout: Option<SecretTimeout>,
+    },
+    Delete {
+        name: String,
+        window: u32,
+        params: Option<StoredKeyMap>,
+        timeout: Option<SecretTimeout>,
+    },
+    Rotate {
+        current: String,
+        new: String,
+        value: String,
+        params: Option<StoredKeyMap>,
+        timeout: Option<SecretTimeout>,
+    },
+}
+
+struct RecordingWriter {
+    calls: Arc<Mutex<Vec<Call>>>,
+    response: StoredKeyMap,
+    read_value: Option<SecretString>,
+}
+
+impl RecordingWriter {
+    fn record(&self, call: Call) {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+}
+
+impl StoredKeyWriter for RecordingWriter {
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        options: SecretOptions<'borrowed, StoredKeyMap>,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
+        self.record(Call::Read {
+            name: secret_name.to_owned(),
+            params: options.optional_params.cloned(),
+            timeout: options.timeout,
+        });
+        Box::pin(ready(Ok(self.read_value.clone())))
+    }
+
+    fn async_write_secret<'borrowed>(
+        &'borrowed self,
+        write: SecretWrite<'borrowed, StoredKeyMap>,
+    ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
+        self.record(Call::Write {
+            name: write.secret_name.to_owned(),
+            value: write.secret_value.expose_secret().to_owned(),
+            description: write.description.map(str::to_owned),
+            tags: write.tags.cloned(),
+            params: write.options.optional_params.cloned(),
+            timeout: write.options.timeout,
+        });
+        Box::pin(ready(Ok(self.response.clone())))
+    }
+
+    fn async_delete_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        options: DeleteOptions<'borrowed, StoredKeyMap>,
+    ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
+        self.record(Call::Delete {
+            name: secret_name.to_owned(),
+            window: options.recovery_window_in_days,
+            params: options.operation.optional_params.cloned(),
+            timeout: options.operation.timeout,
+        });
+        Box::pin(ready(Ok(self.response.clone())))
+    }
+
+    fn async_rotate_secret<'borrowed>(
+        &'borrowed self,
+        rotation: SecretRotation<'borrowed, StoredKeyMap>,
+    ) -> SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>> {
+        self.record(Call::Rotate {
+            current: rotation.current_secret_name.to_owned(),
+            new: rotation.new_secret_name.to_owned(),
+            value: rotation.new_secret_value.expose_secret().to_owned(),
+            params: rotation.options.optional_params.cloned(),
+            timeout: rotation.options.timeout,
+        });
+        Box::pin(ready(Ok(self.response.clone())))
+    }
+}
+
+#[test]
+fn stored_manager_team_settings_convert_to_the_writer_map() {
+    let settings: TeamSecretSettings =
+        object(r#"{"namespace":"team-ns","nested":{"count":2,"items":[true,null,"text"]}}"#);
+    let params = StoredKeyParams::try_from(settings).unwrap();
+    let expected: StoredKeyMap = serde_json::from_str(
+        r#"{"namespace":"team-ns","nested":{"count":2,"items":[true,null,"text"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(params.0, expected);
+}
+
+#[test]
+fn stored_manager_non_object_fails_as_params() {
+    let error =
+        StoredKeyParams::try_from(JsonData::String("not-an-object".to_owned())).unwrap_err();
+    assert_eq!(error, StoredKeyParamsError::NotObject);
+    let failed: SinkError<StoredKeyManager> = SinkError::Params { source: error };
+    assert_eq!(
+        failed.to_string(),
+        "the team's secret_manager_settings do not fit the secret manager's parameters"
+    );
+}
+
+#[tokio::test]
+async fn stored_manager_forwards_operations_to_the_writer() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let response: StoredKeyMap = serde_json::from_str(r#"{"stored":true}"#).unwrap();
+    let writer: Arc<dyn StoredKeyWriter> = Arc::new(RecordingWriter {
+        calls: Arc::clone(&calls),
+        response: response.clone(),
+        read_value: Some(SecretString::from("sk-read")),
+    });
+    let manager = StoredKeyManager { writer };
+    let params = StoredKeyParams::try_from(object(r#"{"region":"eu"}"#)).unwrap();
+    let expected: StoredKeyMap = serde_json::from_str(r#"{"region":"eu"}"#).unwrap();
+    let timeout = SecretTimeout::Total(Duration::from_secs(4));
+    let value = SecretString::from("sk-new");
+    let tags = SecretTags::Mapping(BTreeMap::from([("team".to_owned(), "core".to_owned())]));
+    let read = manager
+        .async_read_secret(
+            "litellm/alias",
+            SecretOptions {
+                optional_params: None,
+                timeout: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.expose_secret(), "sk-read");
+    let written = manager
+        .async_write_secret(SecretWrite {
+            secret_name: "litellm/alias",
+            secret_value: &value,
+            description: Some("desc"),
+            options: SecretOptions {
+                optional_params: Some(&params),
+                timeout: None,
+            },
+            tags: Some(&tags),
+        })
+        .await
+        .unwrap();
+    assert_eq!(written, response);
+    let deleted = manager
+        .async_delete_secret(
+            "litellm/alias",
+            DeleteOptions {
+                recovery_window_in_days: 7,
+                operation: SecretOptions {
+                    optional_params: Some(&params),
+                    timeout: Some(timeout),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted, response);
+    let rotated = manager
+        .async_rotate_secret(SecretRotation {
+            current_secret_name: "litellm/old",
+            new_secret_name: "litellm/new",
+            new_secret_value: &value,
+            options: SecretOptions {
+                optional_params: Some(&params),
+                timeout: Some(timeout),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(rotated, response);
+    let error = manager
+        .sync_read_secret(
+            "litellm/alias",
+            SecretOptions {
+                optional_params: Some(&params),
+                timeout: None,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(error, StoredKeyError::SyncRead));
+    let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(
+        recorded,
+        [
+            Call::Read {
+                name: "litellm/alias".to_owned(),
+                params: None,
+                timeout: None,
+            },
+            Call::Write {
+                name: "litellm/alias".to_owned(),
+                value: "sk-new".to_owned(),
+                description: Some("desc".to_owned()),
+                tags: Some(tags),
+                params: Some(expected.clone()),
+                timeout: None,
+            },
+            Call::Delete {
+                name: "litellm/alias".to_owned(),
+                window: 7,
+                params: Some(expected.clone()),
+                timeout: Some(timeout),
+            },
+            Call::Rotate {
+                current: "litellm/old".to_owned(),
+                new: "litellm/new".to_owned(),
+                value: "sk-new".to_owned(),
+                params: Some(expected),
+                timeout: Some(timeout),
+            },
+        ]
+    );
+}
