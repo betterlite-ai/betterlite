@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use betterlite_core::api::vertex_location::VertexLocationError;
+use betterlite_models::api_base_lookup::{ApiBaseError, ApiBaseHooks as _, LoginFreeProvider};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use rstest::rstest;
 
-use crate::model_urls::base_url::get_vertex_base_url;
+use crate::model_urls::base_url::{VertexApiBaseHooks, get_vertex_base_url};
 use crate::model_urls::embedding::{EmbeddingUrlInput, get_embedding_url};
 use crate::model_urls::error::VertexUrlError;
 use crate::model_urls::gemini::{GeminiUrlInput, get_gemini_url};
@@ -716,4 +717,57 @@ fn catalog_lookup_is_case_sensitive() {
     )
     .unwrap();
     assert_eq!(other_case.endpoint, Endpoint::Predict);
+}
+
+#[test]
+fn vertex_api_base_hooks_have_no_login_free_base() {
+    let hooks = VertexApiBaseHooks;
+    assert_eq!(
+        hooks.login_free_api_base(LoginFreeProvider::GithubCopilot),
+        None
+    );
+    assert_eq!(hooks.login_free_api_base(LoginFreeProvider::Chatgpt), None);
+}
+
+#[rstest]
+#[case::global(
+    "global",
+    false,
+    "https://aiplatform.googleapis.com/v1/projects/proj/locations/global/publishers/anthropic/models/claude-sonnet:rawPredict"
+)]
+#[case::regional_stream(
+    "us-central1",
+    true,
+    "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/anthropic/models/claude-sonnet:streamRawPredict"
+)]
+#[case::geography(
+    "us",
+    false,
+    "https://aiplatform.us.rep.googleapis.com/v1/projects/proj/locations/us/publishers/anthropic/models/claude-sonnet:rawPredict"
+)]
+fn vertex_api_base_hooks_build_claude_urls(
+    #[case] location: &str,
+    #[case] stream: bool,
+    #[case] expected: &str,
+) {
+    let hooks = VertexApiBaseHooks;
+    let url = hooks
+        .vertex_claude_url(location, PROJECT, "claude-sonnet", stream)
+        .unwrap();
+    assert_eq!(url, expected);
+}
+
+#[test]
+fn vertex_api_base_hooks_refuse_a_bad_location() {
+    let hooks = VertexApiBaseHooks;
+    let error = hooks
+        .vertex_claude_url("evil.com#", PROJECT, "claude-sonnet", false)
+        .err()
+        .expect("the bad location fails");
+    assert_eq!(
+        error,
+        ApiBaseError::InvalidVertexLocation {
+            message: "invalid vertex_location format".to_owned(),
+        }
+    );
 }
