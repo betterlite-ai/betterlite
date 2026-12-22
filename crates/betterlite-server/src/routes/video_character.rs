@@ -1,7 +1,6 @@
-use super::model_info_shared::build_router;
 use crate::api::video_character_routes::{Routes, mount};
-use crate::app::inference::pre_call::pre_call_step;
 use crate::state::ServerState;
+use crate::{app::inference::pre_call::pre_call_step, routes::model_info_shared::build_router};
 use axum::Router;
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use futures_util::FutureExt as _;
@@ -29,3 +28,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     mount(pending.boxed().shared())
 }
+
+mod tests;
