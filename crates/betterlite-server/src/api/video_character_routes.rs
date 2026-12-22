@@ -14,7 +14,7 @@ use betterlite_core::operation::video_create_character::{Routing, VideoCreateCha
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_logging::logging_state::LoggingState as Log;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_router_ports::proxy_router::error::ProxyRouterError;
+use futures_util::future::{BoxFuture, Shared};
 use uuid::Uuid;
 
 use self::input::{Input, Resolver};
@@ -46,7 +46,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pub(crate) standby: Option<Result<Arc<ProxyRouter>, ProxyRouterError>>,
+    pub(crate) standby: Option<Shared<BoxFuture<'static, Option<Arc<ProxyRouter>>>>>,
     pub(crate) dispatch: Dispatch,
 }
 
@@ -82,7 +82,7 @@ async fn handle(
         let bytes = request_body_bytes(&mut request).await?;
         let (parts, _) = request.into_parts();
         let key = caller(&parts)?;
-        let catalog = state.catalog()?;
+        let catalog = state.catalog().await?;
         let input = match path {
             None => input::create(&parts, &bytes),
             Some(Path(id)) => {

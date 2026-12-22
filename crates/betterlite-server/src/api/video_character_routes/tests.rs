@@ -20,6 +20,7 @@ use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_base::auth_context::testing::master_caller;
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 
 use axum::Router;
@@ -34,6 +35,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::server::Serving;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::encode_character_id;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -624,7 +626,11 @@ fn for_test(parts: Option<RouterParts>) -> Routes {
     Routes {
         server,
         pre_call: Arc::new(Inspect),
-        standby: parts.map(|config| ProxyRouter::build(config).map(Arc::new)),
+        standby: parts.map(|config| {
+            async move { Some(Arc::new(ProxyRouter::build(config).unwrap())) }
+                .boxed()
+                .shared()
+        }),
         dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
     }
 }
@@ -635,7 +641,7 @@ fn for_test(parts: Option<RouterParts>) -> Routes {
 #[tokio::test]
 async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
     let state = for_test(None);
-    assert!(state.catalog().unwrap().is_none());
+    assert!(state.catalog().await.unwrap().is_none());
     let app = super::mount(state);
     let mut call = request(method, path);
     call.extensions_mut().insert(master_caller());
@@ -671,13 +677,39 @@ fn routing_config() -> Config {
 }
 
 #[tokio::test]
+async fn active_router_skips_standby() {
+    let routes = for_test(Some(RouterParts::from_config(&empty_config(), false)));
+    let handle = &routes.server.shared.router;
+    assert!(
+        handle
+            .install_from_config(&routing_config(), false)
+            .unwrap()
+    );
+    let active = routes.catalog().await.unwrap().unwrap();
+    assert!(active.is_recognized_model("m1"));
+    assert!(routes.standby.as_ref().unwrap().peek().is_none());
+}
+
+#[tokio::test]
+async fn unavailable_standby() {
+    let mut routes = for_test(None);
+    routes.standby = Some(ready(None).boxed().shared());
+    let Err(response) = routes.catalog().await else {
+        panic!("a failed catalog build must reject the request");
+    };
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
 async fn catalog_routing() {
     let config = routing_config();
     let server = state_for(&config);
-    let normal = for_test(Some(RouterParts::from_config(&config, false)))
-        .catalog()
-        .unwrap()
-        .unwrap();
+    let routes = for_test(Some(RouterParts::from_config(&config, false)));
+    let standby = routes.standby.as_ref().unwrap();
+    assert!(standby.peek().is_none());
+    let normal = routes.catalog().await.unwrap().unwrap();
+    let repeated = routes.catalog().await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&normal.router, &repeated.router));
     assert!(normal.is_recognized_model("m1"));
     assert!(!normal.is_recognized_model("m3"));
     assert!(normal.model_names_has("m1"));
@@ -702,6 +734,7 @@ async fn specific_and_blocked() {
     let mut parts = RouterParts::from_config(&config, false);
     let normal = for_test(Some(RouterParts::from_config(&config, false)))
         .catalog()
+        .await
         .unwrap()
         .unwrap();
     let chosen = normal
@@ -721,7 +754,7 @@ async fn specific_and_blocked() {
     parts.entries[0]
         .model_info
         .insert("blocked".to_owned(), Json::Bool(true));
-    let blocked = for_test(Some(parts)).catalog().unwrap().unwrap();
+    let blocked = for_test(Some(parts)).catalog().await.unwrap().unwrap();
     assert!(
         blocked
             .choose(&server.executor, "dep1", None, false)
@@ -751,7 +784,7 @@ async fn team_catalog() {
         "team_public_model_name".to_owned(),
         Json::Text("team".to_owned()),
     );
-    let catalog = for_test(Some(parts)).catalog().unwrap().unwrap();
+    let catalog = for_test(Some(parts)).catalog().await.unwrap().unwrap();
     assert!(catalog.has_default_or_pattern());
     assert!(catalog.team_public_model_names_has("team"));
     assert!(!catalog.team_public_model_names_has("no"));

@@ -1,9 +1,8 @@
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use axum::response::Response;
 use betterlite_core::api::video_router_calls::route::VideoRouteView;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_credentials::selection::{
@@ -21,14 +20,11 @@ pub(super) struct Catalog {
 }
 
 impl Routes {
-    pub(super) fn catalog(&self) -> Result<Option<Arc<Catalog>>, Box<Response>> {
+    pub(super) async fn catalog(&self) -> Result<Option<Arc<Catalog>>, Box<Response>> {
+        let failed = || Box::new(internal_error());
         let router = match (self.server.shared.router.get(), &self.standby) {
             (Some(active), _) => active,
-            (None, Some(Ok(configured))) => Arc::clone(configured),
-            (None, Some(Err(source))) => {
-                tracing::error!(%source,"video catalog unavailable");
-                return Err(Box::new(internal_error()));
-            }
+            (None, Some(pending)) => pending.clone().await.ok_or_else(failed)?,
             (None, None) => return Ok(None),
         };
         let snapshot = router.catalog_snapshot();
@@ -93,27 +89,25 @@ impl Catalog {
         team: Option<&str>,
         specific: bool,
     ) -> Option<&'call ChatDeployment> {
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        let group;
         let rows = if specific {
-            self.snapshot
-                .models
-                .iter()
-                .filter(|row| litellm_model(row) == model)
-                .cloned()
-                .collect()
-        } else if let Some(row) = queries.lookup.get_deployment(model).ok().flatten() {
-            vec![row.clone()]
+            self.snapshot.models.as_slice()
+        } else if let Some(row) = lookup.get_deployment(model).ok().flatten() {
+            slice::from_ref(row)
         } else {
-            queries.lookup.get_model_list(Some(model), team).ok()?
+            group = lookup.get_model_list(Some(model), team).ok()?;
+            &group
         };
         let candidates: Vec<_> = executor
             .deployments
             .iter()
             .filter(|deployment| {
                 rows.iter().any(|row| {
-                    deployment_usable_by_team(row, team)
+                    row.id() == Some(deployment.model_id.as_str())
+                        && (!specific || litellm_model(row) == model)
+                        && deployment_usable_by_team(row, team)
                         && !is_deployment_blocked(row)
-                        && row.id() == Some(deployment.model_id.as_str())
                 })
             })
             .collect();
