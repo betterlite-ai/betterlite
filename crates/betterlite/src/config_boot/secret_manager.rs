@@ -24,6 +24,7 @@ use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccess
 use betterlite_secret_managers::vault::HashicorpSecretManager;
 use tokio::time::Instant as TokioInstant;
 
+use self::custom::{ConfigFile, custom_client};
 use self::dispatch_params::dispatch_settings;
 use super::error::ConfigBootError;
 
@@ -35,7 +36,7 @@ const AWS_SECRET_MANAGER_STEP: &str = "initializing the AWS Secrets Manager clie
 pub fn select_secret_manager(
     key_management_system: Option<&str>,
     key_management_settings: &Settings,
-    config_file_path: Option<&Path>,
+    config_file: Option<ConfigFile<'_>>,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
 ) -> Result<ManagerState, ConfigBootError> {
@@ -46,7 +47,7 @@ pub fn select_secret_manager(
     let Some(client) = build_client(
         system,
         key_management_settings,
-        config_file_path,
+        config_file,
         env,
         litellm_ssl_verify,
     )?
@@ -90,7 +91,7 @@ const fn unselected_manager() -> ManagerState {
 fn build_client(
     system: KeyManagementSystem,
     settings: &Settings,
-    config_file_path: Option<&Path>,
+    config_file: Option<ConfigFile<'_>>,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
 ) -> Result<Option<SecretManagerClient>, ConfigBootError> {
@@ -111,7 +112,7 @@ fn build_client(
             GoogleSecretSettings::resolve(env, GoogleOptions::default()),
             "initializing the Google Secret Manager client",
         ),
-        KeyManagementSystem::Custom => custom_client(settings, config_file_path),
+        KeyManagementSystem::Custom => custom_client(settings, config_file),
         KeyManagementSystem::Local => Err(ConfigBootError::InvalidKeyManagementSystem),
     }
 }
@@ -251,18 +252,7 @@ fn aws_kms_client(env: &BTreeMap<String, String>) -> Result<SecretManagerClient,
     Ok(SecretManagerClient::AwsKms(Arc::new(client)))
 }
 
-const fn custom_client(
-    settings: &Settings,
-    config_file_path: Option<&Path>,
-) -> Result<Option<SecretManagerClient>, ConfigBootError> {
-    if config_file_path.is_none() {
-        return Err(ConfigBootError::CustomManagerConfigPath);
-    }
-    if settings.custom_secret_manager.is_none() {
-        return Err(ConfigBootError::CustomManagerField);
-    }
-    Ok(Some(SecretManagerClient::Uninitialized))
-}
+pub mod custom;
 
 mod dispatch_params;
 

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::env::home_dir;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
 use betterlite_config::sections::chatgpt_token_store::home::HomeEnvironment;
@@ -12,6 +13,7 @@ use betterlite_config::types::Config;
 use betterlite_redact::setting_redaction::dump_redacted_config;
 use betterlite_redact::structured::Payload;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
@@ -114,13 +116,14 @@ pub async fn load(
     path: &str,
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
+    python_hooks: &Arc<PythonHooks>,
 ) -> Result<Config, LifespanError> {
     let location = Path::new(path);
     let resolved = read_config(location)
         .and_then(|config| resolve_includes(config, location))
         .map_err(|source| LoadError::Includes { source })
         .map_err(|source| config_file_error(path, location, source))?;
-    let prepared = manager::prepare(resolved, location, environment, secrets).await?;
+    let prepared = manager::prepare(resolved, location, environment, secrets, python_hooks).await?;
     let manager::PreparedLoad {
         config: resolved_config,
         environment: loader_environment,
