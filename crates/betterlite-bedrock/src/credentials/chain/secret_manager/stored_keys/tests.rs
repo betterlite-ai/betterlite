@@ -246,7 +246,7 @@ async fn stored_keys_writer_rotates_to_new_name_with_team_params() {
         .await
         .unwrap();
     assert_eq!(
-        outcome.get("ARN").and_then(|value| value.as_str()),
+        outcome.get("ARN").and_then(|field| field.as_str()),
         Some("arn:new")
     );
     let sent = exchange.sent();

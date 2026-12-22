@@ -3,10 +3,12 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::credentials::chain::secret_manager::stored_keys::AwsStoredKeyWriter;
 use betterlite_bedrock::credentials::chain::secret_manager::{kms_client, secret_manager_client};
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::VerifySetting;
+use betterlite_secret_managers::aws::AwsSecretsManager;
 use betterlite_secret_managers::aws::client_init::AwsKeyManagementSettings;
 use betterlite_secret_managers::aws_kms::initialization::validate_environment as validate_aws_kms;
 use betterlite_secret_managers::cyberark::{Clock, CyberArkSecretManager};
@@ -18,6 +20,7 @@ use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyWriter;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::aws_http::AwsHttpTransport;
 use betterlite_secret_managers::secret_read_dispatch::conjur_http::ConjurHttpTransport;
 use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
@@ -162,7 +165,8 @@ fn reader_client(
                     step_error("initializing the Vault secret manager", source)
                 })?,
             );
-            let client: Arc<dyn SyncSecretReader> = Arc::clone(&manager);
+            let client: Arc<dyn SyncSecretReader> =
+                Arc::<HashicorpSecretManager<VaultHttpTransport>>::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok((SecretManagerClient::Vault(client), Some(writer)))
         }
@@ -171,7 +175,8 @@ fn reader_client(
             let manager = Arc::new(CyberArkSecretManager::new(env, transport, clock).map_err(
                 |source| step_error("initializing the CyberArk secret manager", source),
             )?);
-            let client: Arc<dyn SyncSecretReader> = Arc::clone(&manager);
+            let client: Arc<dyn SyncSecretReader> =
+                Arc::<CyberArkSecretManager<ConjurHttpTransport>>::clone(&manager);
             let writer: Arc<dyn StoredKeyWriter> = manager;
             Ok((SecretManagerClient::CyberArk(client), Some(writer)))
         }
@@ -273,7 +278,8 @@ fn aws_secret_client(
         secret_manager_client(env, &aws_key_management_settings(settings))
             .map_err(|source| step_error(AWS_SECRET_MANAGER_STEP, source))?,
     );
-    let reader: Arc<dyn AwsSecretsManagerClient> = Arc::clone(&client);
+    let reader: Arc<dyn AwsSecretsManagerClient> =
+        Arc::<AwsSecretsManager<AwsCredentialChain, AwsHttpTransport>>::clone(&client);
     let writer: Arc<dyn StoredKeyWriter> = Arc::new(AwsStoredKeyWriter(client));
     Ok((SecretManagerClient::AwsSecretManager(reader), writer))
 }

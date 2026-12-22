@@ -10,7 +10,7 @@ use betterlite_secret_managers::secret_contracts::options::{
 use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
 use betterlite_secret_managers::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
 use betterlite_secret_managers::secret_contracts::{
-    BaseSecretManager, RotationError, SecretFuture,
+    BaseSecretManager as _, RotationError, SecretFuture,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 

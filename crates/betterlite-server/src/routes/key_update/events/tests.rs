@@ -525,7 +525,7 @@ fn recording_writer() -> (Arc<RecordingStored>, Arc<dyn StoredKeyWriter>) {
     let recorder = Arc::new(RecordingStored {
         calls: Mutex::new(Vec::new()),
     });
-    let writer: Arc<dyn StoredKeyWriter> = Arc::clone(&recorder);
+    let writer: Arc<dyn StoredKeyWriter> = Arc::<RecordingStored>::clone(&recorder);
     (recorder, writer)
 }
 
@@ -594,7 +594,7 @@ async fn deliver_generated(dispatch: &Arc<KeyEventDispatch>, request: &str, resp
         data: GenerateKeyRequest::read(&value).unwrap(),
         response: rotated_response(response),
     };
-    let delivery: Arc<dyn GeneratedDelivery> = Arc::clone(dispatch);
+    let delivery: Arc<dyn GeneratedDelivery> = Arc::<KeyEventDispatch>::clone(dispatch);
     delivery
         .deliver(event, KeyEventCaller::default(), None)
         .await;
@@ -699,7 +699,7 @@ async fn stored_rotated_moves_to_new_name() {
         lookup_with(writer),
         empty_team_lookup(),
     );
-    let delivery: Arc<dyn RotatedDelivery> = Arc::clone(&dispatch);
+    let delivery: Arc<dyn RotatedDelivery> = Arc::<KeyEventDispatch>::clone(&dispatch);
     delivery
         .deliver(
             RotatedEvent {
@@ -732,7 +732,7 @@ async fn stored_updated_renames_alias() {
         lookup_with(writer),
         empty_team_lookup(),
     );
-    let delivery: Arc<dyn UpdatedDelivery> = Arc::clone(&dispatch);
+    let delivery: Arc<dyn UpdatedDelivery> = Arc::<KeyEventDispatch>::clone(&dispatch);
     delivery
         .deliver(event(None), KeyEventCaller::default(), None)
         .await;
@@ -936,11 +936,11 @@ fn team_lookup_with(metadata: &str) -> TeamLookup {
     let team: LiteLLMTeamTableCachedObj =
         serde_json::from_str(&format!(r#"{{"team_id":"team-1","metadata":{metadata}}}"#)).unwrap();
     let fake = Arc::new(TeamSettingsCache(team));
-    let cache: Arc<dyn TeamCache> = Arc::clone(&fake);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&fake);
-    let store: Arc<dyn TeamStore> = Arc::clone(&fake);
-    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::clone(&fake);
-    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::clone(&fake);
+    let cache: Arc<dyn TeamCache> = Arc::<TeamSettingsCache>::clone(&fake);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<TeamSettingsCache>::clone(&fake);
+    let store: Arc<dyn TeamStore> = Arc::<TeamSettingsCache>::clone(&fake);
+    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::<TeamSettingsCache>::clone(&fake);
+    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::<TeamSettingsCache>::clone(&fake);
     TeamLookup {
         cache,
         permission_cache,
