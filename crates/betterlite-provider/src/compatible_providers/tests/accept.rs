@@ -8,6 +8,7 @@ use crate::prepared::{PreparedChat, PreparedRequest};
 use crate::provider::Adapter as _;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use std::collections::BTreeSet;
 
@@ -87,6 +88,8 @@ fn experimental_handler_sends_no_accept() {
     );
     let prepared = prepare_chat("deepinfra", &selected, CHAT_BODY);
     assert!(prepared.http.headers.get("accept").is_none());
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert_eq!(body.get("stream"), Some(&Json::Bool(false)));
 }
 
 #[test]
