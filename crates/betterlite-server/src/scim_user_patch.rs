@@ -1,7 +1,7 @@
 pub mod projection;
 mod route;
 mod tests;
-mod validation;
+pub(crate) mod validation;
 
 use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
