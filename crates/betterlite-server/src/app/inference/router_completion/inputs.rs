@@ -82,10 +82,6 @@ impl Inputs {
         let plans = &state.config.sections.fallback_plans;
         let cooldown_policy = Arc::clone(&runtime.cooldowns);
         let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
-        let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
-            store: Arc::clone(&state.shared.tool_calls),
-            master_key: state.config.general_settings.master_key.is_some(),
-        });
         Ok(RoutingConfig {
             services: Arc::clone(&self.services),
             limits: Arc::clone(&self.limits),
@@ -102,8 +98,16 @@ impl Inputs {
             cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
             fallback_groups: fallback_groups(&plans.fallbacks),
-            tool_calls,
+            tool_calls: Self::tool_calls(state),
             tokens: Arc::clone(&self.tokens),
+        })
+    }
+
+    #[must_use]
+    pub(super) fn tool_calls(state: &ServerState) -> Arc<dyn ToolCallViews> {
+        Arc::new(CallerToolCalls {
+            store: Arc::clone(&state.shared.tool_calls),
+            master_key: state.config.general_settings.master_key.is_some(),
         })
     }
 
