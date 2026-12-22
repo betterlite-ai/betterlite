@@ -175,6 +175,7 @@ where
             return Ok(Some(response.body));
         };
         let original = response.body.clone();
+        let before_records = standard_log_count(request.data, None);
         let call = TranslationCall {
             user_api_key_dict: Some(request.user_api_key_dict),
             request_data: Some(&mut *request.data),
@@ -182,7 +183,6 @@ where
             stream_transform_sink: None,
             deliver_ended_stream_rewrites: false,
         };
-        let before_records = standard_log_count(request.data, None);
         let outcome = translation
             .process_output_response(response.body, &to_apply, call)
             .await;
