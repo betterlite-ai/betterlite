@@ -8,7 +8,6 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
-use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 
@@ -18,7 +17,9 @@ use crate::guardrails::callback_caps::traits::{
 };
 
 use super::fixtures::{self, Fixture};
-use super::test_ports::{env_ports, key, live, live_with, one_mode, sample_inputs, texts};
+use super::test_ports::{
+    env_ports, gate_settings, key, live, live_with, one_mode, sample_inputs, texts,
+};
 use super::vendor_support::{
     CHAT_DATA, CHAT_RESULT, STREAM_DATA, chunk_items, detail_text, http_failure, map_text, object,
     response_content, run_stream, sse_error, value,
@@ -29,13 +30,11 @@ const PANW_BLOCK: &str = r#"{"action":"block","category":"injection","scan_id":"
 const PANW_BLOCK_MASKED: &str = r#"{"action":"block","category":"pii","scan_id":"scan-2","prompt_masked_data":{"data":"MASKED"}}"#;
 
 fn gate_base(mode: &str, default_on: bool) -> GuardrailBase {
-    let settings = GuardrailSettings {
-        guardrail_name: Some("guard-panw".to_owned()),
-        event_hook: Some(one_mode(mode)),
-        default_on,
-        ..GuardrailSettings::default()
-    };
-    GuardrailBase::new(settings, false).unwrap()
+    GuardrailBase::new(
+        gate_settings("guard-panw", one_mode(mode), default_on),
+        false,
+    )
+    .unwrap()
 }
 
 fn runs(live: &LiveGuardrail, base: &GuardrailBase, event: GuardrailEventHooks) -> bool {

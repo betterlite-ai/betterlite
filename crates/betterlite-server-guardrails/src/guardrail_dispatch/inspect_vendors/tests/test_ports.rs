@@ -74,12 +74,28 @@ pub(super) fn sample_inputs() -> GuardrailApiInputs {
 }
 
 pub(super) fn base_for(name: &str, mode: LitellmParamsMode) -> GuardrailBase {
-    let settings = GuardrailSettings {
-        guardrail_name: Some(name.to_owned()),
-        event_hook: Some(mode),
-        ..GuardrailSettings::default()
-    };
-    GuardrailBase::new(settings, false).unwrap()
+    GuardrailBase::new(gate_settings(name, mode, false), false).unwrap()
+}
+
+pub(super) fn gate_settings(
+    name: &str,
+    mode: LitellmParamsMode,
+    default_on: bool,
+) -> GuardrailSettings {
+    let mut settings = GuardrailSettings::default();
+    set_gate_settings(&mut settings, name, mode, default_on);
+    settings
+}
+
+fn set_gate_settings(
+    settings: &mut GuardrailSettings,
+    name: &str,
+    mode: LitellmParamsMode,
+    default_on: bool,
+) {
+    settings.guardrail_name = Some(name.to_owned());
+    settings.event_hook = Some(mode);
+    settings.default_on = default_on;
 }
 
 pub(super) fn one_mode(hook: &str) -> LitellmParamsMode {

@@ -12,7 +12,7 @@ use betterlite_guardrails::cisco_configuration::event_hooks::{
 };
 use betterlite_guardrails::guardrail_registry::classes::inspect_vendor_error::InspectVendorError;
 use betterlite_guardrails::third_party_init_a::cisco::{CiscoArgs, CiscoRule};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
 const DEFAULT_API_BASE: &str = "https://us.api.inspect.aidefense.security.cisco.com";
 const API_KEY_VAR: &str = "CISCO_AI_DEFENSE_API_KEY";
@@ -21,10 +21,7 @@ pub(crate) fn resolve(
     args: &CiscoArgs,
     env: &dyn EnvironmentLookup,
 ) -> Result<Configured, InspectVendorError> {
-    let configured_key = args
-        .api_key
-        .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret);
+    let configured_key = args.api_key.as_ref().map(ExposeSecret::expose_secret);
     let env_key = env.lookup(API_KEY_VAR).filter(|entry| !entry.is_empty());
     let key = configured_key
         .filter(|secret| !secret.is_empty())
