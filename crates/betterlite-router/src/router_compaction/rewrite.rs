@@ -17,8 +17,7 @@ use crate::router_compaction::error::{RouterCompactionError, refusal};
 use crate::router_compaction::parent::{NO_MODEL, older, read, with_conversation};
 use crate::router_compaction::port::{CompactionCall, CompactionPort, Summarizing};
 use crate::router_compaction::summary::{
-    SUMMARY_PREFIX, Summary, SummaryCall, generate_summary, identity, summary_privacy,
-    summary_request,
+    SUMMARY_PREFIX, Summary, SummaryCall, identity, summary_privacy, summary_request,
 };
 use crate::router_predicates::JsonMap;
 
@@ -107,7 +106,8 @@ impl<Port: CompactionPort> Rewrite<'_, '_, Port> {
         };
         task.1
             .get_or_init(|| async {
-                generate_summary(&summary_call, &provider, &child.request, &child.compactor)
+                summary_call
+                    .generate_summary(&provider, &child.request, &child.compactor)
                     .await
                     .map_err(Arc::new)
             })

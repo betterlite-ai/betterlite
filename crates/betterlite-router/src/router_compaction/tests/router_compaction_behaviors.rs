@@ -120,10 +120,10 @@ async fn an_executor_takes_the_summary_without_the_auth_object() {
 }
 
 #[rstest]
-#[case::nothing_set(r"{}", false, false, false)]
+#[case::nothing_set("{}", false, false, false)]
 #[case::request_turns_logging_off(r#"{"turn_off_message_logging":true}"#, false, false, true)]
-#[case::inherited_privacy(r"{}", true, false, true)]
-#[case::proxy_setting(r"{}", false, true, true)]
+#[case::inherited_privacy("{}", true, false, true)]
+#[case::proxy_setting("{}", false, true, true)]
 #[case::request_keeps_logging_over_the_setting(
     r#"{"turn_off_message_logging":false}"#,
     false,
@@ -264,9 +264,9 @@ fn the_call_name_picks_the_surface(#[case] name: &str, #[case] surface: Option<S
 }
 
 #[rstest]
-#[case::on(Some(ContextCompaction::On(config())), r"{}", true)]
-#[case::off(Some(ContextCompaction::Off), r"{}", false)]
-#[case::absent(None, r"{}", false)]
+#[case::on(Some(ContextCompaction::On(config())), "{}", true)]
+#[case::off(Some(ContextCompaction::Off), "{}", false)]
+#[case::absent(None, "{}", false)]
 #[case::client_managed(
     Some(ContextCompaction::On(config())),
     r#"{"previous_response_id":"r"}"#,

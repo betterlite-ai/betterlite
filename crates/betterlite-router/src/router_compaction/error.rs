@@ -9,7 +9,6 @@ use crate::compaction_executor::CompactionExecutorError;
 use crate::compaction_history::error::{CompactionError, ErrorKind};
 use crate::static_eligibility::tokens::ContextWindowExceeded;
 
-// _reject, _unavailable and the plain payload errors
 #[must_use]
 pub fn refusal(kind: ErrorKind, model: &str, reason: &str) -> CompactionError {
     CompactionError {

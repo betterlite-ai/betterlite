@@ -51,11 +51,10 @@ impl CompactionCounter for Counted {
     }
 }
 
-async fn candidates<Port: CompactionPort>(
-    port: &Port,
-    names: &[String],
-    received: &str,
-) -> Vec<Candidate> {
+async fn candidates<Port>(port: &Port, names: &[String], received: &str) -> Vec<Candidate>
+where
+    Port: CompactionPort,
+{
     let provider = AnthropicCompaction {
         lookup: port.lookup(),
     };
@@ -95,13 +94,16 @@ async fn candidates<Port: CompactionPort>(
     found
 }
 
-pub async fn select_compactor<Port: CompactionPort>(
+pub async fn select_compactor<Port>(
     port: &Port,
     config: &ContextCompactionConfig,
     names: &[String],
     request: &JsonMap,
     older: &SummaryRequest,
-) -> Result<Selection, RouterCompactionError<Port::Error>> {
+) -> Result<Selection, RouterCompactionError<Port::Error>>
+where
+    Port: CompactionPort,
+{
     let needed = port
         .count(request)
         .await
@@ -122,19 +124,21 @@ pub struct Arming<'arming> {
     pub parent_model: Option<String>,
 }
 
-// allow_escalation with a router: arming stays on only when a compactor can take the history
 pub struct Escalation<'call, Port> {
     pub port: &'call Port,
     pub prefix: &'call dyn ResponsesPrefix,
     pub messages: Option<&'call [Json]>,
 }
 
-pub async fn arm_compaction<Port: CompactionPort, Summary>(
+pub async fn arm_compaction<Port, Summary>(
     state: Option<&SharedCompactionState<Summary>>,
     kwargs: &JsonMap,
     arming: Arming<'_>,
     escalation: Option<Escalation<'_, Port>>,
-) -> Result<(), RouterCompactionError<Port::Error>> {
+) -> Result<(), RouterCompactionError<Port::Error>>
+where
+    Port: CompactionPort,
+{
     let Some(shared) = state else {
         return Ok(());
     };
@@ -160,7 +164,10 @@ pub async fn arm_compaction<Port: CompactionPort, Summary>(
         .parent_model
         .unwrap_or_else(|| field_text(kwargs, "model").unwrap_or_default().to_owned());
     payload.insert("model".to_owned(), Json::Text(model));
-    match has_compactor(&router, &armed, &names, payload, found_surface).await {
+    match router
+        .has_compactor(&armed, &names, payload, found_surface)
+        .await
+    {
         Ok(()) => Ok(()),
         Err(RouterCompactionError::Compaction(error)) if error.kind == ErrorKind::Unavailable => {
             shared.lock().unwrap_or_else(PoisonError::into_inner).config = None;
@@ -170,20 +177,22 @@ pub async fn arm_compaction<Port: CompactionPort, Summary>(
     }
 }
 
-async fn has_compactor<Port: CompactionPort>(
-    escalation: &Escalation<'_, Port>,
-    config: &ContextCompactionConfig,
-    names: &[String],
-    mut payload: JsonMap,
-    surface: Surface,
-) -> Result<(), RouterCompactionError<Port::Error>> {
-    if let Some(messages) = escalation.messages
-        && surface != Surface::Responses
-    {
-        payload.insert("messages".to_owned(), Json::List(messages.to_vec()));
+impl<Port: CompactionPort> Escalation<'_, Port> {
+    async fn has_compactor(
+        &self,
+        config: &ContextCompactionConfig,
+        names: &[String],
+        mut payload: JsonMap,
+        surface: Surface,
+    ) -> Result<(), RouterCompactionError<Port::Error>> {
+        if let Some(messages) = self.messages
+            && surface != Surface::Responses
+        {
+            payload.insert("messages".to_owned(), Json::List(messages.to_vec()));
+        }
+        let input = older(&payload, surface, self.prefix, config.max_tokens)?;
+        let request: JsonMap = read(&input.request, "messages")?;
+        select_compactor(self.port, config, names, &request, &input.request).await?;
+        Ok(())
     }
-    let input = older(&payload, surface, escalation.prefix, config.max_tokens)?;
-    let request: JsonMap = read(&input.request, "messages")?;
-    select_compactor(escalation.port, config, names, &request, &input.request).await?;
-    Ok(())
 }

@@ -3,7 +3,6 @@ use betterlite_router::router_predicates::JsonMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
-// an armed chat call routed to one target deployment with one compactor group, or reject_recursive_compactor when recursive
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub(super) recursive: bool,

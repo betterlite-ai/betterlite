@@ -163,7 +163,6 @@ impl<'router> CompactionPort for RouterPort<'router> {
 
 type Status400 = fn(Box<ResponseDetails<400>>) -> ErrorClass;
 
-// _reject's and the loopback's BadRequestError, _unavailable's and _pre_call_checks' ContextWindowExceededError, all with llm_provider ""
 #[must_use]
 pub(super) fn router_error(
     error: &RouterCompactionError<TokenCountError>,

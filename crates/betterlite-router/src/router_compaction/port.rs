@@ -9,7 +9,6 @@ use crate::compaction_executor::CompactionExecutor;
 use crate::compaction_history::compactor::ResponsesPrefix;
 use crate::compaction_history::contracts::ModelLimits;
 use crate::compaction_state::SharedCompactionState;
-use crate::router_compaction::error::RouterCompactionError;
 use crate::router_compaction::summary::Summary;
 use crate::router_predicates::JsonMap;
 
@@ -64,16 +63,4 @@ pub struct CompactionCall<'call, Port: CompactionPort> {
     pub target: Target,
     pub privacy: PrivacyContext,
     pub summarizing: Option<Summarizing<'call, Port::Error>>,
-}
-
-impl<Port: CompactionPort> CompactionCall<'_, Port> {
-    pub async fn count(
-        &self,
-        payload: &JsonMap,
-    ) -> Result<i64, RouterCompactionError<Port::Error>> {
-        self.port
-            .count(payload)
-            .await
-            .map_err(RouterCompactionError::Count)
-    }
 }

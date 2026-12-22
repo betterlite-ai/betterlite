@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,7 +46,6 @@ const fn protocol_name(protocol: CompactionProtocol) -> &'static str {
     }
 }
 
-// the older history as a request: no stream, no retries or fallbacks, the caller's identity and session
 pub fn summary_request(
     older: &SummaryRequest,
     payload: &JsonMap,
@@ -98,7 +98,6 @@ pub fn identity(
     Ok(hex::encode(Sha256::digest(&encoded)))
 }
 
-// should_redact_message_logging over the parent payload, ORed into the privacy the call inherited
 pub fn summary_privacy(
     payload: &JsonMap,
     inherited: PrivacyContext,
@@ -111,58 +110,57 @@ pub fn summary_privacy(
     Ok(private || inherited.message_logging_disabled)
 }
 
-async fn summary_response<PortError>(
-    call: &SummaryCall<'_, PortError>,
-    child: &Mapping,
-) -> Result<Mapping, SummaryError<PortError>> {
-    match call.executor {
-        Some(executor) => executor
-            .execute(
-                call.protocol,
-                child,
-                call.parent_model,
-                call.logging_disabled,
-            )
-            .await
-            .map_err(SummaryError::Executor),
-        None => {
-            let privacy = PrivacyContext {
-                message_logging_disabled: call.logging_disabled,
-            };
-            call.dispatch
-                .dispatch(call.protocol, child, privacy)
+impl<PortError: Error + Send + Sync + 'static> SummaryCall<'_, PortError> {
+    async fn response(&self, child: &Mapping) -> Result<Mapping, SummaryError<PortError>> {
+        match self.executor {
+            Some(executor) => executor
+                .execute(
+                    self.protocol,
+                    child,
+                    self.parent_model,
+                    self.logging_disabled,
+                )
                 .await
-                .map_err(SummaryError::Dispatch)
+                .map_err(SummaryError::Executor),
+            None => {
+                let privacy = PrivacyContext {
+                    message_logging_disabled: self.logging_disabled,
+                };
+                self.dispatch
+                    .dispatch(self.protocol, child, privacy)
+                    .await
+                    .map_err(SummaryError::Dispatch)
+            }
         }
     }
-}
 
-pub async fn generate_summary<PortError, Lookup>(
-    call: &SummaryCall<'_, PortError>,
-    provider: &AnthropicCompaction<'_, Lookup>,
-    child: &Mapping,
-    model: &str,
-) -> Result<String, SummaryError<PortError>>
-where
-    Lookup: ModelInfoLookup,
-{
-    let scoped = native_compaction_call(None, None, summary_response(call, child));
-    let response = match Duration::try_from_secs_f64(call.timeout_seconds) {
-        Ok(limit) => timeout(limit, scoped)
-            .await
-            .map_err(SummaryError::Timeout)??,
-        // asyncio.wait_for waits forever for a timeout too large for a Duration
-        Err(_) => scoped.await?,
-    };
-    provider
-        .extract_summary(call.protocol, &response)?
-        .ok_or_else(|| {
-            SummaryError::Incomplete(CompactionError {
-                kind: ErrorKind::Rejected,
-                model: model.to_owned(),
-                reason: "The provider did not return one complete native compaction block"
-                    .to_owned(),
-                source: None,
+    pub async fn generate_summary<Lookup>(
+        &self,
+        provider: &AnthropicCompaction<'_, Lookup>,
+        child: &Mapping,
+        model: &str,
+    ) -> Result<String, SummaryError<PortError>>
+    where
+        Lookup: ModelInfoLookup,
+    {
+        let scoped = native_compaction_call(None, None, self.response(child));
+        let response = match Duration::try_from_secs_f64(self.timeout_seconds) {
+            Ok(limit) => timeout(limit, scoped)
+                .await
+                .map_err(SummaryError::Timeout)??,
+            // asyncio.wait_for waits forever for a timeout too large for a Duration
+            Err(_) => scoped.await?,
+        };
+        provider
+            .extract_summary(self.protocol, &response)?
+            .ok_or_else(|| {
+                SummaryError::Incomplete(CompactionError {
+                    kind: ErrorKind::Rejected,
+                    model: model.to_owned(),
+                    reason: "The provider did not return one complete native compaction block"
+                        .to_owned(),
+                    source: None,
+                })
             })
-        })
+    }
 }

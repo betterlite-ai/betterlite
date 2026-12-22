@@ -15,7 +15,6 @@ use crate::compaction_history::history::portable_history;
 use crate::router_compaction::error::refusal;
 use crate::router_predicates::JsonMap;
 
-// the compactor input, the leading instructions and the latest turn it keeps
 pub struct Older<'payload> {
     pub request: SummaryRequest,
     pub instructions: &'payload [Json],
@@ -135,7 +134,6 @@ fn responses_request(
         .map(|older| (history.instruction_count, history.prefix_count, older))
 }
 
-// _portable_history, then _compactor_input over the older items
 pub fn older<'payload>(
     payload: &'payload JsonMap,
     surface: Surface,
