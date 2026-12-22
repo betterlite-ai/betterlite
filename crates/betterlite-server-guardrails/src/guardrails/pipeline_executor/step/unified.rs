@@ -79,7 +79,8 @@ fn call_type_named(name: &str) -> Option<CallType> {
 }
 
 // LiteLLM's litellm_logging_obj.call_type, which only the post-call fallback reads
-pub(super) fn logging_call_type(data: &RequestData) -> Option<CallType> {
+#[must_use]
+pub fn logging_call_type(data: &RequestData) -> Option<CallType> {
     let GuardrailValue::Object(logging) = data.get("litellm_logging_obj")? else {
         return None;
     };
