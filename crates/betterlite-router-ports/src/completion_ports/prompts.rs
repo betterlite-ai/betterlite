@@ -73,7 +73,7 @@ impl PromptPorts for AdapterPorts<'_> {
             Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
                 let message = String::from("specific_deployment must be a boolean");
                 return Err(RouterError::from(ErrorClass::BadRequest(Box::new(
-                    ResponseDetails::<400>::from(context(message, Some(model), "")),
+                    ResponseDetails::<400>::from(context(message, Some(model), Some(""))),
                 ))));
             }
         };

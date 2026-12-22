@@ -1,0 +1,6 @@
+task: B10306
+deviations:
+  - what: Straiker's DeliveryCall carries an empty StructuredMessageHandler mappings slice, so a request without messages on a translated route omits structured_messages resolved from its route handler.
+    why: betterlite has no production StructuredMessageHandler implementation for the chat, Responses or Anthropic route handlers yet; the translation registry and its ports stay outside this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/straiker/straiker.py#L251-L268
+kept_bugs: []
