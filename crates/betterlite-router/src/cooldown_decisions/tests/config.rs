@@ -1,18 +1,18 @@
-#![cfg(test)]
-
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::cooldown_decisions::{
     AllowedFailsPolicy as SectionPolicy, Settings,
 };
-use betterlite_router::cooldown_decisions::failure::Seconds;
-use betterlite_router::cooldown_decisions::policy::{
-    AllowedFailsPolicy, CooldownPolicy, FailureThresholds,
-};
+use betterlite_config::sections::cooldown_state as state_section;
 use rust_decimal::Decimal;
 
-use super::{CooldownDecisionError, cooldown_policy};
+use crate::cooldown_decisions::config::{
+    CooldownDecisionError, cooldown_policy, cooldown_settings,
+};
+use crate::cooldown_decisions::failure::Seconds;
+use crate::cooldown_decisions::policy::{AllowedFailsPolicy, CooldownPolicy, FailureThresholds};
+use crate::cooldown_state::settings::Settings as CacheSettings;
 
 const fn mapped_policy() -> SectionPolicy {
     SectionPolicy {
@@ -111,4 +111,30 @@ fn cooldown_policy_rejects_a_non_finite_failure_ratio() {
         cooldown_policy(&section),
         Err(CooldownDecisionError::FailureRatio { value, .. }) if value.is_nan()
     ));
+}
+
+#[test]
+fn the_router_settings_carry_every_configured_key() {
+    let section = Box::new(state_section::CooldownStateSettings {
+        enable_health_check_routing: true,
+        staleness_threshold: 90.0,
+        ignore_transient_errors: true,
+        read_interval_seconds: 0.25,
+    });
+    assert_eq!(
+        cooldown_settings(&section, 12.0),
+        CacheSettings {
+            default_cooldown_time: 12.0,
+            redis_read_interval_seconds: 0.25,
+            enable_health_check_routing: true,
+            staleness_threshold: 90.0,
+            ignore_transient_errors: true,
+        }
+    );
+}
+
+#[test]
+fn an_empty_section_keeps_the_router_defaults() {
+    let section = state_section::Settings::default();
+    assert_eq!(cooldown_settings(&section, 5.0), CacheSettings::default());
 }

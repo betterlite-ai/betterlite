@@ -5,6 +5,7 @@ use betterlite_db::tool_spend::TokioPause;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 // ast-grep-ignore: no-long-names
 use betterlite_server_passthrough::passthrough::route_registration::initialize_pass_through_endpoints;
@@ -40,6 +41,7 @@ pub(super) struct FileOverlay<'inputs> {
     pub(super) read: ConfigRead,
     pub(super) store_model_in_db: bool,
     pub(super) secrets: &'inputs Arc<SecretLookup>,
+    pub(super) python_hooks: &'inputs Arc<PythonHooks>,
     pub(super) logging: &'inputs Arc<ProxyLogging>,
     pub(super) environment: &'inputs Arc<AsyncMutex<Env>>,
     pub(super) database: Option<&'inputs DatabaseHandle>,
@@ -69,6 +71,7 @@ pub(super) async fn step(
         read,
         store_model_in_db: settings.store_model_in_db,
         secrets: &shared.secrets,
+        python_hooks: &shared.python_hooks,
         logging: &shared.proxy_logging,
         environment: &shared.environment,
         database,
@@ -155,6 +158,7 @@ fn file_overlay(
         source: feed.read.source,
         store_model_in_db: feed.store_model_in_db,
         secrets: feed.secrets.as_ref(),
+        python_hooks: feed.python_hooks,
         sink: LiveRuntimeSink {
             logging: Arc::clone(logging),
             overrides: Arc::clone(overrides),
