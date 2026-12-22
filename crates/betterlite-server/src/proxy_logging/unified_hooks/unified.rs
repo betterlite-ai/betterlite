@@ -207,7 +207,7 @@ fn write_request(
     Ok(())
 }
 
-fn remove_wrapper_record_when_guardrail_self_recorded(
+pub(super) fn remove_wrapper_record_when_guardrail_self_recorded(
     request: &mut BTreeMap<String, GuardrailValue>,
     before: &BTreeMap<String, GuardrailValue>,
     guardrail_name: &str,

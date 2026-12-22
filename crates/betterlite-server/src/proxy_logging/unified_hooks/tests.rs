@@ -25,6 +25,7 @@ use rstest::rstest;
 use super::clock::SystemClock;
 use super::hooks::{ProductionUnifiedHooks, UnifiedHooksError, unified_hooks};
 use super::kind::response_kind;
+use super::unified::remove_wrapper_record_when_guardrail_self_recorded;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
 use crate::guardrails::hook_execution::execute::{
@@ -245,9 +246,8 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
         serde_json::from_str(
             r#"{
                 "standard_logging_guardrail_information": [{
-                    "guardrail_name": "prior",
-                    "guardrail_provider": "prior_provider",
-                    "guardrail_status": "success"
+                    "guardrail_name": "filter",
+                    "guardrail_status": "prior"
                 }]
             }"#,
         )
@@ -264,7 +264,9 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
     assert_block(outcome);
     let records = guardrail_records(&body);
     assert_eq!(records.len(), 2_usize);
-    assert_eq!(text_field(records[0], "guardrail_name"), Some("prior"));
+    assert_eq!(text_field(records[0], "guardrail_name"), Some("filter"));
+    assert_eq!(text_field(records[0], "guardrail_status"), Some("prior"));
+    assert_eq!(text_field(records[0], "guardrail_provider"), None);
     assert_eq!(text_field(records[1], "guardrail_name"), Some("filter"));
     assert_eq!(
         text_field(records[1], "guardrail_provider"),
@@ -274,6 +276,20 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
         text_field(records[1], "guardrail_status"),
         Some("guardrail_intervened")
     );
+}
+
+#[test]
+fn unified_hooks_keeps_a_providerless_record_for_another_guardrail() {
+    let before = BTreeMap::new();
+    let mut request = guard_map(
+        r#"{"litellm_metadata":{"standard_logging_guardrail_information":[
+            {"guardrail_name":"other","guardrail_provider":"provider","guardrail_status":"success"},
+            {"guardrail_name":"filter","guardrail_status":"guardrail_intervened"}
+        ]}}"#,
+    );
+    let expected = request.clone();
+    remove_wrapper_record_when_guardrail_self_recorded(&mut request, &before, "filter");
+    assert_eq!(request, expected);
 }
 
 #[tokio::test]
