@@ -80,7 +80,7 @@ mod complexity_pipeline_boundaries {
     }
 
     #[rstest]
-    #[case::at_top("REASONING", "force", "deep", None)]
+    #[case::at_top("REASONING", "hello", "deep", None)]
     #[case::clamp("MEDIUM", "force", "base", None)]
     #[case::scored("MEDIUM", "title", "base", Some("plan_mode_floor"))]
     #[tokio::test]

@@ -1,11 +1,11 @@
 import asyncio
-from typing import Final, Literal, TypedDict
+from typing import Final, Literal
 from unittest.mock import patch
 
 from litellm.router import Router
 from litellm.router_strategy.complexity_router.complexity_router import ComplexityRouter
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import override
+from typing_extensions import TypedDict, override
 
 from probes.complexity_placement_gates import ProbeEligibility
 from probes.complexity_sessions import PreRoutingHook
