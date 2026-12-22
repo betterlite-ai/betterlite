@@ -55,7 +55,7 @@ impl VendorHook for PurviewHook {
             sink: this.sink.as_ref(),
             log_target: None,
         };
-        let call = parse_call_type(call_type);
+        let call = call_type.parse::<CallType>().ok();
         let hook = async_pre_call_hook;
         hook(this.guard.as_ref(), data, call, &mut context)
             .await
@@ -127,7 +127,7 @@ impl VendorHook for PurviewHook {
                 sink: Arc::clone(&self.sink),
             };
             let hook = purview_async_logging_hook::async_logging_hook;
-            hook(&engine, kwargs, result, parse_call_type(call_type)).await;
+            hook(&engine, kwargs, result, call_type.parse::<CallType>().ok()).await;
             Ok(())
         })
     }
@@ -194,12 +194,6 @@ pub(super) fn identity_of(key: Option<&UserAPIKeyAuth>) -> KeyIdentity<'_> {
     KeyIdentity {
         user_id: view.user_id,
         end_user_id: view.end_user_id,
-    }
-}
-pub(super) fn parse_call_type(name: &str) -> Option<CallType> {
-    match serde_json::to_string(name) {
-        Ok(encoded) => serde_json::from_str::<CallType>(&encoded).ok(),
-        Err(_) => None,
     }
 }
 pub(super) fn hook_failure(error: PurviewHookError) -> GuardrailFailure {

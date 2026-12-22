@@ -32,7 +32,7 @@ use secrecy::ExposeSecret as _;
 use super::super::cisco::config::resolve as cisco_resolve;
 use super::super::fields::{log_field, object_value, text_value};
 use super::super::hooks::{APPLY, MOD, POST, PRE, STREAM, overrides};
-use super::super::purview::{hook_failure, identity_of, parse_call_type, timeout_duration};
+use super::super::purview::{hook_failure, identity_of, timeout_duration};
 use super::test_ports::key;
 use crate::guardrail_dispatch::apply_vendors::APPLY_ONLY;
 use crate::guardrail_dispatch::tests::test_ports::ports;
@@ -225,15 +225,15 @@ fn inspect_purview_identity_and_call_type_helpers() {
     assert_eq!(identity.end_user_id, Some("end-1"));
 
     assert!(matches!(
-        parse_call_type("completion"),
+        "completion".parse::<CallType>().ok(),
         Some(CallType::Completion)
     ));
     assert!(matches!(
-        parse_call_type("anthropic_messages"),
+        "anthropic_messages".parse::<CallType>().ok(),
         Some(CallType::AnthropicMessages)
     ));
-    assert_eq!(parse_call_type("not_a_call_type"), None);
-    assert_eq!(parse_call_type(""), None);
+    assert_eq!("not_a_call_type".parse::<CallType>().ok(), None);
+    assert_eq!("".parse::<CallType>().ok(), None);
 }
 
 #[test]
