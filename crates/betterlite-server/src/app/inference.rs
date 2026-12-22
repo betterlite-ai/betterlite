@@ -56,7 +56,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         user_max_tokens: None,
         user_api_base: None,
     };
-    router.merge(vector_search_routes::routes(state, options))
+    let with_search = router.merge(vector_search_routes::routes(state, options));
+    evals::mount(with_search, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

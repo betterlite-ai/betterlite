@@ -79,6 +79,7 @@ pub(super) async fn resolve(
         &inputs.config,
         config_path.map(Path::new),
         &inputs.environment,
+        &inputs.python_hooks,
     )?;
     let environment =
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
