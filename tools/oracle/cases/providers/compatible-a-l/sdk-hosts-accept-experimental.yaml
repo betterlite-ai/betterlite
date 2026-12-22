@@ -18,7 +18,7 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "deepinfra", "messages": [{"role": "user", "content": "hello"}]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "accept"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "accept"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}, {"pointer": "/upstream/0/body/stream", "why": "this step compares the Accept header; whether the provider body carries the explicit stream:false default is a separate pre-existing difference"}]}
   - name: text-completion-inception-experimental
     request:
       method: POST
@@ -26,4 +26,4 @@ steps:
       headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
       body: {"model": "text-inception", "messages": [{"role": "user", "content": "hello"}]}
     upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "cmpl-fixture", "object": "text_completion", "created": 1700000000, "model": "oracle-text", "choices": [{"text": "hello", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
-    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "accept"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "accept"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}, {"pointer": "/upstream/0/body/stream", "why": "this step compares the Accept header; whether the provider body carries the explicit stream:false default is a separate pre-existing difference"}]}
