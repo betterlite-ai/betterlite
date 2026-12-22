@@ -9,11 +9,13 @@ use betterlite_auth::auth_cache::payload::PayloadError;
 use betterlite_auth::auth_tag_budgets::cache::{CachedValue, TagBudgetCache};
 use betterlite_auth::auth_tag_budgets::groups::ModelAccessGroupBudget;
 use betterlite_auth::auth_tag_budgets::rows::{BudgetRows, TagBudgetRowsFailure};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::database_failures::Settings as DatabaseFailuresSettings;
 use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -295,8 +297,27 @@ pub(super) fn tokenizer() -> Arc<Counter> {
     Arc::new(counter)
 }
 
-pub(super) fn responses_cache() -> Arc<DualLocalCache> {
-    Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the responses cache builds"))
+pub(super) fn responses_cache() -> Arc<ToolCallStore> {
+    Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).expect("the responses cache builds"))
+}
+
+pub(super) fn key_auth(api_key: &str) -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        String::from("api_key"),
+        JsonData::String(api_key.to_owned()),
+    )])))
+    .expect("the key auth builds")
+}
+
+pub(super) fn ports_with_cache(cache: Arc<ToolCallStore>) -> HookPorts {
+    let mut inputs = base_inputs(
+        Arc::new(RouterHandle::default()),
+        None,
+        Arc::new(RecordingTagCache::new()),
+        failure_counters(&empty_config()),
+    );
+    inputs.responses_cache = cache;
+    hook_ports(inputs)
 }
 
 pub(super) fn base_inputs(
@@ -313,6 +334,7 @@ pub(super) fn base_inputs(
         tokenizer: tokenizer(),
         failure_counters: counters,
         responses_cache: responses_cache(),
+        master_key: false,
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
     }
 }

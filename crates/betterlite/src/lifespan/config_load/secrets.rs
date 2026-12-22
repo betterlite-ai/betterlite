@@ -4,17 +4,17 @@ use std::sync::Arc;
 
 use betterlite_config::types::Config;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::shared_ports::secrets::production_secret_lookup;
 
 use super::error::ConfigLoadError;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 
 pub fn bootstrap_secrets(
+    secrets: Arc<SecretLookup>,
     config: &Config,
     config_file_path: Option<&Path>,
     environment: &BTreeMap<String, String>,
 ) -> Result<Arc<SecretLookup>, ConfigLoadError> {
-    let mut manager = RawSecretManager::new(production_secret_lookup(environment));
+    let mut manager = RawSecretManager::new(SecretLookup::clone(secrets.as_ref()));
     manager
         .initialize(
             &config.sections.secret_manager_bootstrap,
@@ -23,5 +23,5 @@ pub fn bootstrap_secrets(
             config.litellm_settings.ssl_verify.as_ref(),
         )
         .map_err(|source| ConfigLoadError::SecretsManager(Box::new(source)))?;
-    Ok(Arc::new(manager.lookup))
+    Ok(secrets)
 }
