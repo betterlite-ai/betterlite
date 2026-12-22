@@ -388,11 +388,9 @@ impl Default for ScriptedStream {
 }
 
 impl ScriptedStream {
-    pub(super) fn new(model: &str) -> Self {
-        Self {
-            model_name: Some(model.to_owned()),
-            ..Self::default()
-        }
+    pub(super) fn named(mut self, model: &str) -> Self {
+        self.model_name = Some(model.to_owned());
+        self
     }
 }
 

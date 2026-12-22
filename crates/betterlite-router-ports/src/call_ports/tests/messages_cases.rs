@@ -41,7 +41,7 @@ fn policy_messages() -> Arc<MessagesConfig> {
 }
 
 fn fallback_primary() -> (ScriptedStream, Arc<AtomicBool>) {
-    let mut primary = ScriptedStream::new("primary-model");
+    let mut primary = ScriptedStream::default().named("primary-model");
     primary.hidden = JsonObject::from([(String::from("custom"), json("\"value\""))]);
     primary.buffered = true;
     primary.chunk_list = Some(vec![json("\"chunk\"")]);
@@ -52,7 +52,7 @@ fn fallback_primary() -> (ScriptedStream, Arc<AtomicBool>) {
 }
 
 fn fallback_backup() -> (ScriptedStream, Arc<AtomicBool>) {
-    let mut backup = ScriptedStream::new("backup-model");
+    let mut backup = ScriptedStream::default().named("backup-model");
     backup.hidden = JsonObject::from([(String::from("fallback"), json("\"hidden\""))]);
     lock(&backup.frames).push_back(Ok(PING.to_vec()));
     let closed = Arc::clone(&backup.closed);
@@ -102,7 +102,7 @@ async fn fallback_case() -> (
 async fn messages_attempt_raw_stream() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
     let plain = PlannedAttempt::new();
-    let primary = ScriptedStream::new("raw-model");
+    let primary = ScriptedStream::default().named("raw-model");
     lock(&primary.frames).push_back(Err(bad_request("first")));
     lock(&primary.frames).push_back(Ok(b"later".to_vec()));
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
@@ -124,7 +124,7 @@ async fn messages_attempt_raw_stream() {
 async fn messages_strips_controls() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
     let plain = PlannedAttempt::new();
-    let primary = ScriptedStream::new("plain-model");
+    let primary = ScriptedStream::default().named("plain-model");
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
@@ -149,7 +149,7 @@ async fn messages_strips_controls() {
 async fn messages_attempt_wraps_stream() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
     let plain = PlannedAttempt::new();
-    let mut primary = ScriptedStream::new("primary-model");
+    let mut primary = ScriptedStream::default().named("primary-model");
     primary.hidden = JsonObject::from([(String::from("custom"), json("\"value\""))]);
     primary.buffered = true;
     primary.chunk_list = Some(vec![json("\"chunk\"")]);
@@ -191,7 +191,7 @@ async fn messages_attempt_wraps_stream() {
 async fn messages_wrapper_defaults() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
     let plain = PlannedAttempt::new();
-    let primary = ScriptedStream::new("plain-model");
+    let primary = ScriptedStream::default().named("plain-model");
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
         (String::from("model"), json("\"chat\"")),
@@ -233,7 +233,7 @@ async fn messages_attempt_passes_json() {
 async fn messages_attempt_no_fallback() {
     let adapter = messages_attempt(Arc::new(two_deployments()));
     let plain = PlannedAttempt::new();
-    let primary = ScriptedStream::new("primary-model");
+    let primary = ScriptedStream::default().named("primary-model");
     lock(&primary.frames).push_back(Err(server_error("boom")));
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([
@@ -259,7 +259,7 @@ async fn messages_attempt_no_fallback() {
 async fn messages_attempt_ordered() {
     let adapter = messages_attempt(Arc::new(ordered_deployments()));
     let plain = PlannedAttempt::new();
-    let primary = ScriptedStream::new("primary-model");
+    let primary = ScriptedStream::default().named("primary-model");
     lock(&primary.frames).push_back(Err(server_error("boom")));
     lock(&plain.outcomes).push_back(Ok(GenericOutcome::Stream(Box::new(primary))));
     let request = RequestMap::from([

@@ -7,7 +7,6 @@ use betterlite_models::passthrough_policies::sdk_timeout::{
 use betterlite_sdk::{call_setup::RequestMap, router_completion::types::RouterError};
 use serde_json::Number;
 use std::cmp::Ordering;
-const DEFAULT_TIMEOUT: f64 = 600.0_f64;
 pub(super) fn is_effective(value: Option<&Json>) -> bool {
     value.is_some_and(|current| match current {
         Json::Null => false,
@@ -83,7 +82,7 @@ pub(super) fn passthrough_timeout(
         &deployment_timeouts(deployment),
         &router_timeouts(config),
         config.configured_request_timeout,
-        config.pass_through_timeout.unwrap_or(DEFAULT_TIMEOUT),
+        config.pass_through_timeout.unwrap_or(600.0_f64),
     )
 }
 const fn any_timeout(
@@ -131,9 +130,7 @@ pub(super) fn apply_defaults(
             request.entry(name).or_insert(value);
         }
     }
-    let bucket = request
-        .entry(metadata_key.to_owned())
-        .or_insert(Json::Object(JsonObject::new()));
+    let bucket = request.entry(metadata_key.to_owned()).or_insert(Json::Null);
     if matches!(&*bucket, Json::Null) {
         *bucket = Json::Object(JsonObject::new());
     }
