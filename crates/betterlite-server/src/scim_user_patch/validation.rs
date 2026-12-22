@@ -2,23 +2,19 @@ use crate::error_handlers::request::{LocationPart, ValidationIssue};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
+use betterlite_server_base::json_body::json_error_position;
 use betterlite_server_management::scim_records::patch::Patch;
-use serde::Serialize;
 use serde_json::Deserializer;
 use serde_path_to_error::Segment;
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
-}
-
-pub(super) fn decode(body: &[u8]) -> Result<Patch, Box<Response>> {
+pub(crate) fn decode(body: &[u8]) -> Result<Patch, Box<Response>> {
     let mut decoder = Deserializer::from_slice(body);
     let mut loc = vec![LocationPart::Field("body".to_owned())];
     let (kind, msg) = match serde_path_to_error::deserialize(&mut decoder) {
         Ok(patch) => match decoder.end() {
             Ok(()) => return Ok(patch),
-            Err(error) => issue(&error, &mut loc),
+            Err(error) => issue(body, &error, &mut loc),
         },
         Err(error) => {
             for part in error.path() {
@@ -28,7 +24,7 @@ pub(super) fn decode(body: &[u8]) -> Result<Patch, Box<Response>> {
                     Segment::Unknown | Segment::Enum { .. } => {}
                 }
             }
-            issue(error.inner(), &mut loc)
+            issue(body, error.inner(), &mut loc)
         }
     };
     let detail = [ValidationIssue {
@@ -39,16 +35,23 @@ pub(super) fn decode(body: &[u8]) -> Result<Patch, Box<Response>> {
     Err(Box::new(
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ValidationBody { detail }),
+            Json(DetailBody { detail }),
         )
             .into_response(),
     ))
 }
 
-fn issue(error: &serde_json::Error, loc: &mut Vec<LocationPart>) -> (&'static str, &'static str) {
+fn issue(
+    body: &[u8],
+    error: &serde_json::Error,
+    loc: &mut Vec<LocationPart>,
+) -> (&'static str, &'static str) {
+    if body.is_empty() || body.trim_ascii() == b"null" {
+        return ("missing", "Field required");
+    }
     if !error.is_data() {
         loc.truncate(1);
-        loc.push(LocationPart::Index(error.column().saturating_sub(1)));
+        loc.push(LocationPart::Index(json_error_position(body, error)));
         return ("json_invalid", "JSON decode error");
     }
     let text = error.to_string();
