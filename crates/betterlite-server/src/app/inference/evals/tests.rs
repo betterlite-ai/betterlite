@@ -552,3 +552,29 @@ async fn run_lifecycle_no_alias(#[case] path: &str) {
     );
     assert!(matches!(capture(mock).await, Err(FixtureError::NoRequest)));
 }
+
+#[rstest]
+#[case::get(Method::GET, "/evals/{eval_id}/runs/{run_id}")]
+#[case::cancel(Method::POST, "/evals/{eval_id}/runs/{run_id}/cancel")]
+#[tokio::test]
+async fn run_lifecycle_no_router(#[case] method: Method, #[case] endpoint: &str) {
+    // The oracle boots with --config, which installs a router even without a model list.
+    let server = state("");
+    let app = with_key_auth(inference::mount(Router::new(), &server), &server);
+    let request = Request::builder()
+        .method(method)
+        .uri("/v1/evals/e/runs/r")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header("x-litellm-model", "missing")
+        .body(Body::empty())
+        .unwrap();
+    let failure = read_error(app.oneshot(request).await.unwrap(), StatusCode::BAD_REQUEST).await;
+    assert_eq!(failure.kind, "invalid_request_error");
+    assert_eq!(failure.param, None);
+    assert_eq!(
+        failure.message,
+        format!(
+            "{endpoint}: Invalid model name passed in model=missing. Call `/v1/models` to view available models for your key."
+        )
+    );
+}

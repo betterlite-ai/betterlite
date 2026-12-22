@@ -443,3 +443,46 @@ async fn provider_failure() {
     assert_eq!(failure.get("code").unwrap(), "404");
     assert_eq!(failure.get("param").unwrap(), &JsonValue::Null);
 }
+
+#[rstest]
+#[case::at_limit("{}", StatusCode::CONFLICT)]
+#[case::over_limit("{} ", StatusCode::PAYLOAD_TOO_LARGE)]
+#[tokio::test]
+async fn body_limit(#[case] raw: &'static str, #[case] expected: StatusCode) {
+    let mut config = empty_config();
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_002_f64);
+    let mut incoming = request(Method::DELETE, "", "", raw);
+    incoming.extensions_mut().insert(state_for(&config));
+    let recorder = Arc::new(Recorder::default());
+    let router = app(Arc::<Recorder>::clone(&recorder), None);
+    let response = router.oneshot(incoming).await.unwrap();
+    assert_eq!(response.status(), expected);
+    assert_eq!(recorder.0.get().is_some(), expected == StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn missing_key() {
+    let incoming = Request::get(PATH).body(Body::empty()).unwrap();
+    let response = admitted(None).oneshot(incoming).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[rstest]
+#[case::unsupported("?custom_llm_provider=azure")]
+#[case::unknown("?custom_llm_provider=invalid-name")]
+#[tokio::test]
+async fn provider_lookup_failure(#[case] query: &str) {
+    let router = admitted(Some(Arc::new(Accounts(String::new()))));
+    let response = router
+        .oneshot(request(Method::GET, query, "alias", ""))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers().get("x-litellm-call-id").unwrap(),
+        "run-call"
+    );
+    let failure = error(response, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_eq!(failure.get("type").unwrap(), "internal_server_error");
+    assert_eq!(failure.get("code").unwrap(), "500");
+    assert_eq!(failure.get("param").unwrap(), &JsonValue::Null);
+}
