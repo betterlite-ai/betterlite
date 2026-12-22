@@ -60,6 +60,8 @@ description: >-
   sent after the response would race.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/key_delete/tests.rs"
+    - "crates/betterlite-server/src/routes/key_delete.rs"
     - "crates/betterlite/src/lifespan/config_source/tests.rs"
     - "crates/betterlite/src/lifespan/config_source.rs"
     - crates/betterlite-secret-managers/src/secret_contracts.rs
