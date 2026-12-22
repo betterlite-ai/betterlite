@@ -1,7 +1,7 @@
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
-use crate::auth::auth_context_sources::alias::resolve_model_group_alias;
+use crate::model_catalog_lookup::alias::resolve_model_group_alias;
 
 #[rstest]
 #[case::absent(None, None)]

@@ -12,7 +12,7 @@ use betterlite_auth::route_match::classifier::is_llm_api_route;
 use betterlite_auth::route_match::templates::RouteValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::auth::auth_context_sources::alias::resolve_model_group_alias;
+use betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias;
 use serde_json::{Value, json};
 
 use super::{Input, LookupMode};
