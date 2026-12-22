@@ -1,0 +1,32 @@
+name: list-runs-provider-query
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+request:
+  method: GET
+  path: /v1/evals/eval_42/runs?custom_llm_provider=openai
+  headers: {authorization: Bearer sk-master, x-litellm-model: judge, content-type: application/json}
+  body:
+    custom_llm_provider: azure
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        - id: run_8
+          eval_id: eval_42
+          created_at: 1700000000
+          status: running
+          data_source: {type: jsonl, source: {type: file_id, id: file_17}}
+      first_id: run_8
+      last_id: run_8
+      has_more: true
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id, x-litellm-version]
+  upstream_headers: [authorization]
+  ignore: []
