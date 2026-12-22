@@ -331,8 +331,8 @@ async fn detect_noma_streaming_without_chunks_makes_no_request() {
 #[tokio::test]
 async fn detect_noma_monitor_mode_spawns_background_scan_on_client_tracker() {
     let fixture = fixtures::serve_noma_gated(200, NOMA_ALLOW).await;
-    let params = noma_params(&fixture.base, r#","monitor_mode":true"#);
-    let (live, _base, tracker) = live_with_tracker(ports(), "noma-monitor", &params).await;
+    let config = noma_params(&fixture.base, r#","monitor_mode":true"#);
+    let (live, _base, tracker) = live_with_tracker(ports(), "noma-monitor", &config).await;
     assert_eq!(tracker.len(), 0);
     let mut data = scan_data();
     let caller = key(r#"{"user_id":"user-1","user_email":"user@example.com"}"#);
