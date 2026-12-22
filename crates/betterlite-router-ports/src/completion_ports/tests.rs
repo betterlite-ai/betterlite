@@ -4,6 +4,7 @@ mod cache;
 mod errors;
 mod flows;
 mod observations;
+mod router_compaction_behaviors;
 mod routes;
 pub(crate) mod support;
 mod walks;
@@ -33,9 +34,7 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::{
-    Compaction as _, ErrorStamps as _, FallbackRuns as _, Routing as _,
-};
+use betterlite_sdk::router_completion::ports::{ErrorStamps as _, FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, FallbackRun, RouterError, Selection,
 };
@@ -48,7 +47,6 @@ use self::support::{
     Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
     fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
 };
-use super::compaction::CompactionAdapter;
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
 use super::routing_helpers::{RoutingView, facts_for};
@@ -393,28 +391,4 @@ async fn pre_call_limit_cools_once(
     assert_eq!(*lock(&cooldowns.0), expected);
     let passing = adapter(two_deployments());
     passing.check(&deployment, &request).await.unwrap();
-}
-
-#[tokio::test]
-async fn compaction_keeps_request() {
-    let router = two_deployments();
-    let deployment = first_deployment(&router);
-    let mut request = chat_request("chat");
-    request.insert(String::from("max_tokens"), Json::Number(Number::from(5_u8)));
-    let compaction = CompactionAdapter {
-        source: Arc::new(router),
-    };
-    let compacted = compaction
-        .compact(&deployment, request.clone(), "chat")
-        .await
-        .unwrap();
-    assert_eq!(compacted, request);
-    let absent = CompactionAdapter {
-        source: Arc::new(Absent),
-    };
-    let error = absent
-        .compact(&deployment, request, "chat")
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), NO_ROUTER);
 }
