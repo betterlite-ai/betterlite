@@ -1,13 +1,13 @@
 id: B10588
 milestone: M8 platform
 title: The A to L hosts LiteLLM sends through the OpenAI SDK send Accept application/json
-status: todo
+status: done
 depends_on: [B10587]
 file: tasks/B10588-compatible-a-l-accept-header.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4356
