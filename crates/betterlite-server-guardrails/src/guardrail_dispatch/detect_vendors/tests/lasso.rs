@@ -280,14 +280,14 @@ async fn detect_lasso_memory_cache_expires_entries_and_caps_size() {
     assert_eq!(cache.get_cache("expiring").unwrap(), None);
 
     let ttl = Duration::from_secs(60);
-    for index in 0..205_usize {
+    (0..205_usize).for_each(|index| {
         let inserted = format!("key-{index}");
         cache.set_cache(&inserted, "value", ttl).unwrap();
-    }
-    for ordinal in 0..5_usize {
+    });
+    (0..5_usize).for_each(|ordinal| {
         let evicted = format!("key-{ordinal}");
         assert_eq!(cache.get_cache(&evicted).unwrap(), None);
-    }
+    });
     assert_eq!(cache.get_cache("key-5").unwrap(), Some("value".to_owned()));
     assert_eq!(
         cache.get_cache("key-204").unwrap(),

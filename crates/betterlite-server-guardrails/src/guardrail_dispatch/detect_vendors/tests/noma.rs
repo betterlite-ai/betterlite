@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
+use std::future::ready;
+use std::iter::repeat;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
+use futures_util::StreamExt as _;
+use futures_util::stream::iter as stream_iter;
 use tokio::sync::mpsc;
 
 use super::fixtures;
@@ -320,14 +324,12 @@ async fn detect_noma_streaming_rejects_an_oversized_stream_before_it_ends() {
     let (writer, input) = mpsc::channel::<StreamItem>(16);
     let (output, mut reader) = mpsc::channel::<StreamItem>(16);
     let feed = async move {
-        let mut sent = 0_usize;
-        for _ in 0..100_000_usize {
-            if writer.send(StreamItem::Json(chunk.clone())).await.is_err() {
-                break;
-            }
-            sent += 1;
-        }
-        sent
+        let sender = &writer;
+        stream_iter(repeat(chunk).take(100_000_usize))
+            .then(move |item| async move { sender.send(StreamItem::Json(item)).await.is_ok() })
+            .take_while(|sent| ready(*sent))
+            .count()
+            .await
     };
     let stream: StreamCall<'_, NoAssembly> = StreamCall::Vendor(VendorStream {
         key: &stream_key,
