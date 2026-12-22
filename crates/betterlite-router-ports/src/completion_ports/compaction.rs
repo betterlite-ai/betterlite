@@ -201,7 +201,7 @@ pub(super) fn router_error(
         } else {
             return RouterError::from(error.to_string());
         };
-    let details = ResponseDetails::<400>::from(context(message, Some(origin), ""));
+    let details = ResponseDetails::<400>::from(context(message, Some(origin), Some("")));
     RouterError::from(class(Box::new(details)))
 }
 
