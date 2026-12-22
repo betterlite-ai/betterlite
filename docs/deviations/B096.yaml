@@ -19,9 +19,9 @@ deviations:
     why: The gateway admits only the declared paths, consistent with the other eval routes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L770-L774
 kept_bugs:
-  - what: An upstream GET 404 with an invalid_request_error envelope produces HTTP 400 when the reply fails Run validation.
-    why: LiteLLM validates GET replies before checking for errors. Clients can rely on the resulting invalid_request_error status and code. A valid Run still succeeds regardless of upstream status.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L373-L381
+  - what: A GET reply that fails Run validation is classified by OpenAI error phrases without the upstream status. An ordinary invalid_request_error yields 400 even on an upstream 404, while "Incorrect API key provided" falls through to 500 unless an earlier phrase matches.
+    why: LiteLLM validates GET replies before checking for errors. Clients can rely on the resulting error class and status. A valid Run still succeeds regardless of upstream status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L307-L381
   - what: An unsupported or unrecognized eval provider returns the proxy's handled 500 internal_server_error even though the SDK classifies the lookup failure as a bad request.
     why: LiteLLM maps this ValueError to APIConnectionError. Clients can distinguish that response from an invalid body using the status and error code.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2128-L2136

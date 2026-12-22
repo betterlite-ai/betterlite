@@ -16,6 +16,7 @@ use betterlite_models::decisions::Extra;
 use betterlite_openai::evals::types::Run;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use super::{Failure, RunFailure, RunLifecycleState};
 use crate::api::anthropic_messages_routes::restamp;
@@ -80,7 +81,10 @@ pub(super) async fn invoke(
     let request = args.request()?;
     let client = &state.server.shared.client;
     let env = environment(&state.server);
-    let handler = handlers::ProxyHandlers(HttpRunHandlers { client, env: &env });
+    let handler = handlers::ProxyHandlers {
+        http: HttpRunHandlers { client, env: &env },
+        invalid_reply: OnceCell::new(),
+    };
     let global = state.server.config.sections.routing_timeouts.global;
     let deps = EvalRunDeps {
         handler: &handler,
@@ -91,7 +95,9 @@ pub(super) async fn invoke(
     let logging = &mut prepared.logging;
     Ok(match action {
         RunAction::Get => {
-            let run = aget_run(&deps, &request, logging).await.map_err(Box::new)?;
+            let run = aget_run(&deps, &request, logging)
+                .await
+                .map_err(|error| handler.get_failure(error))?;
             run_response(run, &prepared.data, client_model)
         }
         RunAction::Cancel => Json(

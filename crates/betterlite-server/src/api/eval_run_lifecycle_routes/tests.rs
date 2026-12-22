@@ -489,6 +489,56 @@ async fn provider_failure() {
     StatusCode::INTERNAL_SERVER_ERROR,
     "internal_server_error"
 )]
+#[case::invalid_key(
+    r#"{"error":{"message":"Incorrect API key provided: sk-private","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "internal_server_error"
+)]
+#[case::rate_before_context(
+    r#"{"error":{"message":"Rate limit and exceed context limit","type":"invalid_request_error","code":"model_not_found"}}"#,
+    StatusCode::TOO_MANY_REQUESTS,
+    "throttling_error"
+)]
+#[case::context_before_model(
+    r#"{"error":{"message":"Input tokens exceed the configured limit","type":"invalid_request_error","code":"model_not_found"}}"#,
+    StatusCode::BAD_REQUEST,
+    "invalid_request_error"
+)]
+#[case::model_before_timeout(
+    r#"{"error":{"message":"A timeout occurred","type":"invalid_request_error","code":"model_not_found"}}"#,
+    StatusCode::NOT_FOUND,
+    "invalid_request_error"
+)]
+#[case::timeout_before_policy(
+    r#"{"error":{"message":"A timeout occurred","type":"invalid_request_error","code":"content_policy_violation"}}"#,
+    StatusCode::REQUEST_TIMEOUT,
+    "invalid_request_error"
+)]
+#[case::policy_before_key(
+    r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"content_policy_violation"}}"#,
+    StatusCode::BAD_REQUEST,
+    "invalid_request_error"
+)]
+#[case::encrypted_before_key(
+    r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_encrypted_content"}}"#,
+    StatusCode::BAD_REQUEST,
+    "invalid_request_error"
+)]
+#[case::rate_without_type(
+    r#"{"error":{"message":"Rate limit exceeded"}}"#,
+    StatusCode::TOO_MANY_REQUESTS,
+    "throttling_error"
+)]
+#[case::escaped_message(
+    r#"{"error":{"message":"Incorrect API\u0020key provided","type":"invalid_request_error"}}"#,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "internal_server_error"
+)]
+#[case::flat_reply(
+    r#"{"message":"A timeout occurred"}"#,
+    StatusCode::REQUEST_TIMEOUT,
+    "invalid_request_error"
+)]
 #[tokio::test]
 async fn get_error_body(#[case] answer: &str, #[case] status: StatusCode, #[case] kind: &str) {
     let (response, _sent) = exchange(Method::GET, "?model=alias", "404 Not Found", answer).await;
@@ -496,6 +546,14 @@ async fn get_error_body(#[case] answer: &str, #[case] status: StatusCode, #[case
     assert_eq!(failure.get("type").unwrap(), kind);
     assert_eq!(failure.get("code").unwrap(), status.as_str());
     assert_eq!(failure.get("param").unwrap(), &JsonValue::Null);
+    assert!(
+        !failure
+            .get("message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("sk-private")
+    );
 }
 
 #[tokio::test]
