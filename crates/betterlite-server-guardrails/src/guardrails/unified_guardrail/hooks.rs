@@ -33,60 +33,46 @@ use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_strea
 use crate::guardrails::unified_chat::GuardrailToApply;
 use crate::guardrails::unified_chat::stamps::StampSource;
 
-// LiteLLM accepts the logging object's call type only for these four
 const LOGGED_CALL_TYPES: [CallType; 4] = [
     CallType::PassThroughEndpoint,
     CallType::AllmPassthroughRoute,
     CallType::Ocr,
     CallType::Aocr,
 ];
-
-// the hook's event, then the one it uses for an MCP call type
 const PRE_CALL_EVENTS: [GuardrailEventHooks; 2] = [
     GuardrailEventHooks::PreCall,
     GuardrailEventHooks::PreMcpCall,
 ];
-
 const DURING_CALL_EVENTS: [GuardrailEventHooks; 2] = [
     GuardrailEventHooks::DuringCall,
     GuardrailEventHooks::DuringMcpCall,
 ];
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GuardrailSkipDefaults {
     pub system: bool,
     pub tool: bool,
 }
-
-// LiteLLM's guardrail_to_apply: the guardrail, its CustomGuardrail settings and its own skip flags
 pub struct GuardrailToRun<G> {
     pub guardrail: Arc<G>,
     pub base: Arc<GuardrailBase>,
     pub skip_flags: GuardrailSkipFlags,
 }
-
 pub struct HookRequest<'call> {
     pub data: &'call mut BTreeMap<String, GuardrailValue>,
     pub user_api_key_dict: &'call BTreeMap<String, GuardrailValue>,
     pub principal: &'call Principal,
     pub logging_obj: Option<&'call mut GuardrailLogTarget>,
-    // LiteLLM's litellm_logging_obj.call_type, read only by the post-call fallback
     pub logging_call_type: Option<CallType>,
 }
-
-// what the pre-call and during-call hooks take
 pub struct InputCall<'call, G> {
     pub guardrail: Option<&'call GuardrailToRun<G>>,
     pub request: HookRequest<'call>,
     pub call_type: HookCallType,
 }
-
-// the kind stands in for LiteLLM's isinstance checks on the response object
 pub struct CallResponse {
     pub body: GuardrailValue,
     pub kind: ResponseKind,
 }
-
 type Translation<S, A, H> = UnifiedTranslation<S, A, H>;
 
 pub struct UnifiedGuardrailHooks<S, A, H, R>
@@ -100,7 +86,6 @@ where
     pub clock: Arc<dyn InvocationClock>,
     pub skip_defaults: GuardrailSkipDefaults,
 }
-
 impl<S, A, H, R> UnifiedGuardrailHooks<S, A, H, R>
 where
     S: StampSource + Send + Sync,
@@ -122,8 +107,6 @@ where
         }
         Ok(())
     }
-
-    // the during-call hook never writes the applied-guardrails entry
     pub async fn moderation<G>(&self, call: InputCall<'_, G>) -> Result<(), GuardrailFailure>
     where
         G: GuardrailContract + Send + Sync,
@@ -132,8 +115,6 @@ where
             .await
             .map(|_data| ())
     }
-
-    // the gate, the adapter lookup, the key metadata and the input rewrite; the data comes back when it ran
     async fn rewrite_input<'call, G>(
         &self,
         call: InputCall<'call, G>,
@@ -167,14 +148,15 @@ where
             ..
         } = call.request;
         ensure_request_metadata(data, transform_user_key_metadata(Some(user_api_key_dict)));
-        entry
+        let before_records = record_count(data);
+        let outcome = entry
             .translation
             .process_input_messages(data, &to_apply, logging_obj)
-            .await?;
+            .await;
+        drop_duplicate_record(data, before_records);
+        outcome?;
         Ok(Some(data))
     }
-
-    // None when nothing ran, the response otherwise
     pub async fn post_call_success<G>(
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
@@ -202,17 +184,18 @@ where
             stream_transform_sink: None,
             deliver_ended_stream_rewrites: false,
         };
-        let checked = translation
+        let before_records = record_count(request.data);
+        let outcome = translation
             .process_output_response(response.body, &to_apply, call)
-            .await
-            .map_err(|failure| with_original_response(failure, original))?;
+            .await;
+        drop_duplicate_record(request.data, before_records);
+        let checked = outcome.map_err(|failure| with_original_response(failure, original))?;
         if !applied.base.settings.switches.records_own_information {
             self.recorder
                 .record(request.data, to_apply.guardrail_name.as_deref());
         }
         Ok(Some(checked))
     }
-
     fn output_translation<G>(
         &self,
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
@@ -241,7 +224,6 @@ where
         };
         Some(&entry.translation)
     }
-
     fn resolve_call_type(
         &self,
         route: Option<&str>,
@@ -254,8 +236,6 @@ where
             .or_else(|| infer_call_type(kind))
             .or_else(|| logged.filter(|call_type| LOGGED_CALL_TYPES.contains(call_type)))
     }
-
-    // the gate first, then the guardrail object the adapters read its name and skip flags from
     fn admitted<G>(
         &self,
         applied: &GuardrailToRun<G>,
@@ -291,5 +271,30 @@ where
         }))
     }
 }
-
+fn record_count(data: &BTreeMap<String, GuardrailValue>) -> usize {
+    let Some(GuardrailValue::Object(bucket)) = data
+        .get("litellm_metadata")
+        .or_else(|| data.get("metadata"))
+    else {
+        return 0;
+    };
+    match bucket.get("standard_logging_guardrail_information") {
+        Some(GuardrailValue::Array(records)) => records.len(),
+        Some(_) | None => 0,
+    }
+}
+fn drop_duplicate_record(data: &mut BTreeMap<String, GuardrailValue>, before: usize) {
+    let bucket_key = if data.contains_key("litellm_metadata") {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    if let Some(GuardrailValue::Object(bucket)) = data.get_mut(bucket_key)
+        && let Some(GuardrailValue::Array(records)) =
+            bucket.get_mut("standard_logging_guardrail_information")
+        && records.len().saturating_sub(before) > 1
+    {
+        records.pop();
+    }
+}
 mod tests;

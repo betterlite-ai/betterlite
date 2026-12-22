@@ -1,9 +1,11 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -12,11 +14,18 @@ use betterlite_config::types::Config;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_guardrails::unified_dispatch::registry::ResponseKind;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
+use betterlite_server_guardrails::guardrails::unified_guardrail::hooks::{
+    GuardrailToRun, HookRequest, InputCall,
+};
 use betterlite_server_guardrails::guardrails::unified_stream::round::request_log_target;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -25,13 +34,14 @@ use rstest::rstest;
 use super::clock::SystemClock;
 use super::hooks::{ProductionUnifiedHooks, UnifiedHooksError, unified_hooks};
 use super::kind::response_kind;
-use super::unified::drop_wrapper_record;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
 use crate::guardrails::hook_execution::execute::{
     CallContext, GuardrailHook, HookAnswer, UnifiedCall, UnifiedHooks as _,
 };
-use crate::guardrails::pipeline_executor::hooks::PipelineUnifiedHooks;
+use crate::guardrails::pipeline_executor::hooks::{
+    PipelineGuardrail as _, PipelineUnifiedHooks, StepGuardrail,
+};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock as _;
 use crate::guardrails::unified_guardrail::hooks::GuardrailSkipDefaults;
 use crate::proxy_logging::state::callbacks::callbacks;
@@ -60,6 +70,43 @@ const UNGUARDED_FORBIDDEN_REQUEST: &str =
 
 const CLEAN_RESPONSE: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"allowed"},"finish_reason":"stop"}]}"#;
 const FORBIDDEN_RESPONSE: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"forbidden"},"finish_reason":"stop"}]}"#;
+
+struct ProviderlessSelfRecord;
+
+impl GuardrailContract for ProviderlessSelfRecord {
+    fn apply_guardrail(
+        &self,
+        _inputs: GuardrailApiInputs,
+        request_data: &mut BTreeMap<String, GuardrailValue>,
+        _input_type: GuardrailInputType,
+        _logging_obj: Option<&mut GuardrailLogTarget>,
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        let bucket_key = if request_data.contains_key("litellm_metadata") {
+            "litellm_metadata"
+        } else {
+            "metadata"
+        };
+        let bucket = request_data
+            .entry(bucket_key.to_owned())
+            .or_insert_with(|| GuardrailValue::Object(BTreeMap::new()));
+        if let GuardrailValue::Object(metadata) = bucket {
+            let records = metadata
+                .entry("standard_logging_guardrail_information".to_owned())
+                .or_insert_with(|| GuardrailValue::Array(Vec::new()));
+            if let GuardrailValue::Array(entries) = records {
+                entries.push(guard_value(
+                    r#"{"guardrail_name":"filter","guardrail_status":"guardrail_intervened"}"#,
+                ));
+            }
+        }
+        async {
+            Err(GuardrailFailure::Http {
+                status: 400,
+                detail: "blocked".to_owned(),
+            })
+        }
+    }
+}
 
 fn config_with_extra(extra: &str) -> Config {
     ConfigLoader {
@@ -278,18 +325,137 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
     );
 }
 
-#[test]
-fn unified_hooks_keeps_a_providerless_record_for_another_guardrail() {
-    let before = BTreeMap::new();
-    let mut request = guard_map(
-        r#"{"litellm_metadata":{"standard_logging_guardrail_information":[
-            {"guardrail_name":"other","guardrail_provider":"provider","guardrail_status":"success"},
-            {"guardrail_name":"filter","guardrail_status":"guardrail_intervened"}
-        ]}}"#,
+#[tokio::test]
+async fn unified_hooks_keeps_prior_record_before_single_wrapper_record() {
+    let state = loaded_state().await;
+    let production = unified_hooks(&state).expect("the production hooks build");
+    let callback = filter_callback(&state).await;
+    let key = caller_key();
+    let mut body = data(CLEAN_REQUEST);
+    body.insert(
+        "litellm_metadata".to_owned(),
+        serde_json::from_str(
+            r#"{"standard_logging_guardrail_information":[{"guardrail_name":"old","guardrail_status":"prior"}]}"#,
+        )
+        .expect("the prior metadata parses"),
     );
-    let expected = request.clone();
-    drop_wrapper_record(&mut request, &before, "filter");
-    assert_eq!(request, expected);
+    run_call(
+        &production,
+        callback.as_ref(),
+        GuardrailHook::PreCall,
+        &mut body,
+        Some(&key),
+    )
+    .await
+    .expect("the clean request passes");
+    let records = guardrail_records(&body);
+    assert_eq!(records.len(), 2_usize);
+    assert_eq!(text_field(records[0], "guardrail_status"), Some("prior"));
+    assert_eq!(text_field(records[1], "guardrail_name"), Some("filter"));
+}
+
+#[tokio::test]
+async fn unified_hooks_keeps_one_providerless_guardrail_self_record() {
+    let state = loaded_state().await;
+    let production = unified_hooks(&state).expect("the production hooks build");
+    let callback = filter_callback(&state).await;
+    let live = callback
+        .guardrail()
+        .and_then(|guardrail| guardrail.as_live())
+        .expect("the filter callback is live");
+    let run = GuardrailToRun {
+        guardrail: Arc::new(ProviderlessSelfRecord),
+        base: Arc::clone(&live.base),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    };
+    let mut request_data = guard_map(CLEAN_REQUEST);
+    let key_fields = BTreeMap::new();
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+    )
+    .expect("the principal parses");
+    let outcome = production
+        .unified
+        .pre_call(InputCall {
+            guardrail: Some(&run),
+            request: HookRequest {
+                data: &mut request_data,
+                user_api_key_dict: &key_fields,
+                principal: &principal,
+                logging_obj: None,
+                logging_call_type: None,
+            },
+            call_type: HookCallType::Known(CallType::Acompletion),
+        })
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(GuardrailFailure::Http { status: 400, .. })
+    ));
+    let GuardrailValue::Object(metadata) = request_data
+        .get("litellm_metadata")
+        .expect("the hook prepares metadata")
+    else {
+        panic!("the metadata bucket is an object");
+    };
+    let Some(GuardrailValue::Array(records)) =
+        metadata.get("standard_logging_guardrail_information")
+    else {
+        panic!("the self-record is present");
+    };
+    assert_eq!(records.len(), 1_usize);
+    let GuardrailValue::Object(record) = records.first().expect("the self-record") else {
+        panic!("the self-record is an object");
+    };
+    assert!(!record.contains_key("guardrail_provider"));
+}
+
+#[tokio::test]
+async fn unified_hooks_pipeline_port_keeps_one_record_on_block() {
+    let state = loaded_state().await;
+    let production = unified_hooks(&state).expect("the production hooks build");
+    let callback = filter_callback(&state).await;
+    let live = callback
+        .guardrail()
+        .and_then(|guardrail| guardrail.as_live())
+        .expect("the filter callback is live");
+    let step = StepGuardrail {
+        handle: live,
+        own_hooks: state.shared.guardrails.classes.as_ref(),
+        name: "filter",
+    };
+    let run = GuardrailToRun {
+        base: Arc::clone(&live.base),
+        guardrail: Arc::new(step),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    };
+    let mut request_data = guard_map(FORBIDDEN_REQUEST);
+    let key_fields = BTreeMap::new();
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+    )
+    .expect("the principal parses");
+    let outcome = production
+        .pipeline_hooks()
+        .run_pre_call(InputCall {
+            guardrail: Some(&run),
+            request: HookRequest {
+                data: &mut request_data,
+                user_api_key_dict: &key_fields,
+                principal: &principal,
+                logging_obj: None,
+                logging_call_type: None,
+            },
+            call_type: HookCallType::Known(CallType::Acompletion),
+        })
+        .await;
+    let Err(GuardrailFailure::Http { status, .. }) = outcome else {
+        panic!("the forbidden request is blocked through the pipeline port");
+    };
+    assert_eq!(status, 400_u16);
+    let wire = serde_json::to_value(request_data).expect("the request is JSON");
+    let logged: JsonMap = serde_json::from_value(wire).expect("the logged request is an object");
+    assert_record(&logged, "guardrail_intervened");
 }
 
 #[tokio::test]
