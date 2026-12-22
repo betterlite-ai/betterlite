@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -84,26 +84,7 @@ impl GuardrailContract for ProviderlessSelfRecord {
         _input_type: GuardrailInputType,
         _logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        let bucket_key = if request_data.contains_key("litellm_metadata") {
-            "litellm_metadata"
-        } else {
-            "metadata"
-        };
-        let bucket = request_data
-            .entry(bucket_key.to_owned())
-            .or_insert_with(|| GuardrailValue::Object(BTreeMap::new()));
-        if let GuardrailValue::Object(metadata) = bucket {
-            let records = metadata
-                .entry("standard_logging_guardrail_information".to_owned())
-                .or_insert_with(|| GuardrailValue::Array(Vec::new()));
-            if let GuardrailValue::Array(entries) = records {
-                for _ in 0..self.records {
-                    entries.push(guard_value(
-                        r#"{"guardrail_name":"filter","guardrail_status":"guardrail_intervened"}"#,
-                    ));
-                }
-            }
-        }
+        append_providerless_records(request_data, self.records);
         let outcome = if self.fails {
             Err(GuardrailFailure::Http {
                 status: 400,
@@ -112,7 +93,32 @@ impl GuardrailContract for ProviderlessSelfRecord {
         } else {
             Ok(inputs)
         };
-        std::future::ready(outcome)
+        ready(outcome)
+    }
+}
+
+fn append_providerless_records(request_data: &mut BTreeMap<String, GuardrailValue>, count: usize) {
+    let bucket_key = if request_data.contains_key("litellm_metadata") {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    let bucket = request_data
+        .entry(bucket_key.to_owned())
+        .or_insert_with(|| GuardrailValue::Object(BTreeMap::new()));
+    let GuardrailValue::Object(metadata) = bucket else {
+        return;
+    };
+    let records = metadata
+        .entry("standard_logging_guardrail_information".to_owned())
+        .or_insert_with(|| GuardrailValue::Array(Vec::new()));
+    let GuardrailValue::Array(entries) = records else {
+        return;
+    };
+    for _ in 0..count {
+        entries.push(guard_value(
+            r#"{"guardrail_name":"filter","guardrail_status":"guardrail_intervened"}"#,
+        ));
     }
 }
 
@@ -164,6 +170,128 @@ async fn filter_callback(state: &ServerState) -> Arc<dyn ProxyCallback> {
                 == Some("filter")
         })
         .expect("the content filter callback is listed")
+}
+
+async fn providerless_run(
+    state: &ServerState,
+    records: usize,
+    fails: bool,
+    records_own_information: bool,
+) -> (
+    Arc<ProductionUnifiedHooks>,
+    GuardrailToRun<ProviderlessSelfRecord>,
+) {
+    let production = unified_hooks(state).expect("the production hooks build");
+    let callback = filter_callback(state).await;
+    let live = callback
+        .guardrail()
+        .and_then(|guardrail| guardrail.as_live())
+        .expect("the filter callback is live");
+    let mut base = (*live.base).clone();
+    base.settings.switches.records_own_information = records_own_information;
+    let run = GuardrailToRun {
+        guardrail: Arc::new(ProviderlessSelfRecord { records, fails }),
+        base: Arc::new(base),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    };
+    (production, run)
+}
+
+fn principal() -> Principal {
+    serde_json::from_str(r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#)
+        .expect("the principal parses")
+}
+
+fn standard_records(data: &BTreeMap<String, GuardrailValue>) -> &[GuardrailValue] {
+    let bucket = data
+        .get("litellm_metadata")
+        .or_else(|| data.get("metadata"))
+        .expect("the metadata bucket exists");
+    let GuardrailValue::Object(fields) = bucket else {
+        panic!("the metadata bucket is an object");
+    };
+    let Some(GuardrailValue::Array(records)) = fields.get("standard_logging_guardrail_information")
+    else {
+        panic!("standard logging records are an array");
+    };
+    records
+}
+
+async fn run_providerless(
+    production: &ProductionUnifiedHooks,
+    run: &GuardrailToRun<ProviderlessSelfRecord>,
+    request_data: &mut BTreeMap<String, GuardrailValue>,
+    post_call: bool,
+) -> Result<(), GuardrailFailure> {
+    let key_fields = BTreeMap::new();
+    let caller = principal();
+    let request = HookRequest {
+        data: request_data,
+        user_api_key_dict: &key_fields,
+        principal: &caller,
+        logging_obj: None,
+        logging_call_type: None,
+    };
+    if post_call {
+        production
+            .unified
+            .post_call_success(
+                Some(run),
+                request,
+                CallResponse {
+                    body: guard_value(CLEAN_RESPONSE),
+                    kind: ResponseKind::ChatCompletion,
+                },
+            )
+            .await
+            .map(|_response| ())
+    } else {
+        production
+            .unified
+            .pre_call(InputCall {
+                guardrail: Some(run),
+                request,
+                call_type: HookCallType::Known(CallType::Acompletion),
+            })
+            .await
+    }
+}
+
+async fn run_pipeline_pre(
+    state: &ServerState,
+    request_data: &mut BTreeMap<String, GuardrailValue>,
+) -> Result<(), GuardrailFailure> {
+    let production = unified_hooks(state).expect("the production hooks build");
+    let callback = filter_callback(state).await;
+    let live = callback
+        .guardrail()
+        .and_then(|guardrail| guardrail.as_live())
+        .expect("the filter callback is live");
+    let run = GuardrailToRun {
+        base: Arc::clone(&live.base),
+        guardrail: Arc::new(StepGuardrail {
+            handle: live,
+            own_hooks: state.shared.guardrails.classes.as_ref(),
+            name: "filter",
+        }),
+        skip_flags: PipelineGuardrail::skip_flags(live),
+    };
+    let key_fields = BTreeMap::new();
+    let caller = principal();
+    production
+        .pipeline_hooks()
+        .run_pre_call(InputCall {
+            guardrail: Some(&run),
+            request: HookRequest {
+                data: request_data,
+                user_api_key_dict: &key_fields,
+                principal: &caller,
+                logging_obj: None,
+                logging_call_type: None,
+            },
+            call_type: HookCallType::Known(CallType::Acompletion),
+        })
+        .await
 }
 
 fn data(wire: &str) -> JsonMap {
@@ -235,11 +363,10 @@ fn guardrail_records(data: &JsonMap) -> Vec<&JsonMap> {
     let metadata_bucket = ["litellm_metadata", "metadata"]
         .into_iter()
         .find_map(|key| data.get(key).and_then(JsonValue::as_object));
-    let Some(metadata_bucket) = metadata_bucket else {
+    let Some(bucket) = metadata_bucket else {
         return Vec::new();
     };
-    let Some(JsonValue::Array(entries)) =
-        metadata_bucket.get("standard_logging_guardrail_information")
+    let Some(JsonValue::Array(entries)) = bucket.get("standard_logging_guardrail_information")
     else {
         return Vec::new();
     };
@@ -336,43 +463,13 @@ async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_recor
 #[tokio::test]
 async fn unified_hooks_keeps_wrapper_record_after_non_array_prior_value() {
     let state = loaded_state().await;
-    let production = unified_hooks(&state).expect("the production hooks build");
-    let callback = filter_callback(&state).await;
-    let live = callback
-        .guardrail()
-        .and_then(|guardrail| guardrail.as_live())
-        .expect("the filter callback is live");
-    let run = GuardrailToRun {
-        guardrail: Arc::new(ProviderlessSelfRecord {
-            records: 0,
-            fails: false,
-        }),
-        base: Arc::clone(&live.base),
-        skip_flags: PipelineGuardrail::skip_flags(live),
-    };
+    let (production, run) = providerless_run(&state, 0, false, false).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
     request_data.insert(
         "metadata".to_owned(),
         guard_value(r#"{"standard_logging_guardrail_information":"prior"}"#),
     );
-    let key_fields = BTreeMap::new();
-    let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
-    )
-    .expect("the principal parses");
-    production
-        .unified
-        .pre_call(InputCall {
-            guardrail: Some(&run),
-            request: HookRequest {
-                data: &mut request_data,
-                user_api_key_dict: &key_fields,
-                principal: &principal,
-                logging_obj: None,
-                logging_call_type: None,
-            },
-            call_type: HookCallType::Known(CallType::Acompletion),
-        })
+    run_providerless(&production, &run, &mut request_data, false)
         .await
         .expect("the guardrail passes");
     let GuardrailValue::Object(metadata) = request_data
@@ -397,58 +494,14 @@ async fn unified_hooks_keeps_wrapper_record_after_non_array_prior_value() {
 #[tokio::test]
 async fn unified_hooks_keeps_one_providerless_guardrail_self_record() {
     let state = loaded_state().await;
-    let production = unified_hooks(&state).expect("the production hooks build");
-    let callback = filter_callback(&state).await;
-    let live = callback
-        .guardrail()
-        .and_then(|guardrail| guardrail.as_live())
-        .expect("the filter callback is live");
-    let mut base = (*live.base).clone();
-    base.settings.switches.records_own_information = true;
-    let run = GuardrailToRun {
-        guardrail: Arc::new(ProviderlessSelfRecord {
-            records: 1,
-            fails: true,
-        }),
-        base: Arc::new(base),
-        skip_flags: PipelineGuardrail::skip_flags(live),
-    };
+    let (production, run) = providerless_run(&state, 1, true, true).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
-    let key_fields = BTreeMap::new();
-    let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
-    )
-    .expect("the principal parses");
-    let outcome = production
-        .unified
-        .pre_call(InputCall {
-            guardrail: Some(&run),
-            request: HookRequest {
-                data: &mut request_data,
-                user_api_key_dict: &key_fields,
-                principal: &principal,
-                logging_obj: None,
-                logging_call_type: None,
-            },
-            call_type: HookCallType::Known(CallType::Acompletion),
-        })
-        .await;
+    let outcome = run_providerless(&production, &run, &mut request_data, false).await;
     assert!(matches!(
         outcome,
         Err(GuardrailFailure::Http { status: 400, .. })
     ));
-    let GuardrailValue::Object(metadata) = request_data
-        .get("litellm_metadata")
-        .or_else(|| request_data.get("metadata"))
-        .expect("the hook prepares metadata")
-    else {
-        panic!("the metadata bucket is an object");
-    };
-    let Some(GuardrailValue::Array(records)) =
-        metadata.get("standard_logging_guardrail_information")
-    else {
-        panic!("the self-record is present");
-    };
+    let records = standard_records(&request_data);
     assert_eq!(records.len(), 1_usize);
     let GuardrailValue::Object(record) = records.first().expect("the self-record") else {
         panic!("the self-record is an object");
@@ -459,113 +512,24 @@ async fn unified_hooks_keeps_one_providerless_guardrail_self_record() {
 #[tokio::test]
 async fn unified_hooks_keeps_every_providerless_record_when_guardrail_owns_records() {
     let state = loaded_state().await;
-    let production = unified_hooks(&state).expect("the production hooks build");
-    let callback = filter_callback(&state).await;
-    let live = callback
-        .guardrail()
-        .and_then(|guardrail| guardrail.as_live())
-        .expect("the filter callback is live");
-    let mut base = (*live.base).clone();
-    base.settings.switches.records_own_information = true;
-    let run = GuardrailToRun {
-        guardrail: Arc::new(ProviderlessSelfRecord {
-            records: 2,
-            fails: false,
-        }),
-        base: Arc::new(base),
-        skip_flags: PipelineGuardrail::skip_flags(live),
-    };
+    let (production, run) = providerless_run(&state, 2, false, true).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
-    let key_fields = BTreeMap::new();
-    let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
-    )
-    .expect("the principal parses");
-    production
-        .unified
-        .pre_call(InputCall {
-            guardrail: Some(&run),
-            request: HookRequest {
-                data: &mut request_data,
-                user_api_key_dict: &key_fields,
-                principal: &principal,
-                logging_obj: None,
-                logging_call_type: None,
-            },
-            call_type: HookCallType::Known(CallType::Acompletion),
-        })
+    run_providerless(&production, &run, &mut request_data, false)
         .await
         .expect("the guardrail passes");
-    let metadata = request_data
-        .get("litellm_metadata")
-        .or_else(|| request_data.get("metadata"))
-        .expect("the hook prepares metadata");
-    let GuardrailValue::Object(metadata) = metadata else {
-        panic!("the metadata bucket is an object");
-    };
-    let Some(GuardrailValue::Array(records)) =
-        metadata.get("standard_logging_guardrail_information")
-    else {
-        panic!("the self-records are present");
-    };
+    let records = standard_records(&request_data);
     assert_eq!(records.len(), 2_usize);
 }
 
 #[tokio::test]
 async fn unified_hooks_post_call_failure_keeps_one_providerless_self_record() {
     let state = loaded_state().await;
-    let production = unified_hooks(&state).expect("the production hooks build");
-    let callback = filter_callback(&state).await;
-    let live = callback
-        .guardrail()
-        .and_then(|guardrail| guardrail.as_live())
-        .expect("the filter callback is live");
-    let mut base = (*live.base).clone();
-    base.settings.switches.records_own_information = true;
-    let run = GuardrailToRun {
-        guardrail: Arc::new(ProviderlessSelfRecord {
-            records: 1,
-            fails: true,
-        }),
-        base: Arc::new(base),
-        skip_flags: PipelineGuardrail::skip_flags(live),
-    };
+    let (production, run) = providerless_run(&state, 1, true, true).await;
     let mut request_data = guard_map(CLEAN_REQUEST);
-    let key_fields = BTreeMap::new();
-    let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
-    )
-    .expect("the principal parses");
-    production
-        .unified
-        .post_call_success(
-            Some(&run),
-            HookRequest {
-                data: &mut request_data,
-                user_api_key_dict: &key_fields,
-                principal: &principal,
-                logging_obj: None,
-                logging_call_type: None,
-            },
-            CallResponse {
-                body: guard_value(CLEAN_RESPONSE),
-                kind: ResponseKind::ChatCompletion,
-            },
-        )
+    run_providerless(&production, &run, &mut request_data, true)
         .await
         .expect_err("the guardrail blocks");
-    let metadata = request_data
-        .get("litellm_metadata")
-        .or_else(|| request_data.get("metadata"))
-        .expect("the hook prepares metadata");
-    let GuardrailValue::Object(metadata) = metadata else {
-        panic!("the metadata bucket is an object");
-    };
-    let Some(GuardrailValue::Array(records)) =
-        metadata.get("standard_logging_guardrail_information")
-    else {
-        panic!("the self-records are present");
-    };
+    let records = standard_records(&request_data);
     assert_eq!(records.len(), 1_usize);
     let GuardrailValue::Object(record) = records.first().expect("the self-record") else {
         panic!("the self-record is an object");
@@ -576,42 +540,8 @@ async fn unified_hooks_post_call_failure_keeps_one_providerless_self_record() {
 #[tokio::test]
 async fn unified_hooks_pipeline_port_keeps_one_record_on_block() {
     let state = loaded_state().await;
-    let production = unified_hooks(&state).expect("the production hooks build");
-    let callback = filter_callback(&state).await;
-    let live = callback
-        .guardrail()
-        .and_then(|guardrail| guardrail.as_live())
-        .expect("the filter callback is live");
-    let step = StepGuardrail {
-        handle: live,
-        own_hooks: state.shared.guardrails.classes.as_ref(),
-        name: "filter",
-    };
-    let run = GuardrailToRun {
-        base: Arc::clone(&live.base),
-        guardrail: Arc::new(step),
-        skip_flags: PipelineGuardrail::skip_flags(live),
-    };
     let mut request_data = guard_map(FORBIDDEN_REQUEST);
-    let key_fields = BTreeMap::new();
-    let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
-    )
-    .expect("the principal parses");
-    let outcome = production
-        .pipeline_hooks()
-        .run_pre_call(InputCall {
-            guardrail: Some(&run),
-            request: HookRequest {
-                data: &mut request_data,
-                user_api_key_dict: &key_fields,
-                principal: &principal,
-                logging_obj: None,
-                logging_call_type: None,
-            },
-            call_type: HookCallType::Known(CallType::Acompletion),
-        })
-        .await;
+    let outcome = run_pipeline_pre(&state, &mut request_data).await;
     let Err(GuardrailFailure::Http { status, .. }) = outcome else {
         panic!("the forbidden request is blocked through the pipeline port");
     };
