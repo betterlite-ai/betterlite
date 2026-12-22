@@ -132,22 +132,17 @@ pub(super) fn create_provider(failure: CreateFailure) -> GoogleInteractionError 
 }
 
 pub(super) fn get_provider(failure: GetFailure) -> GoogleInteractionError {
-    match failure {
-        GetInteractionError::Provider(error) => error,
-        GetInteractionError::Client(_)
-        | GetInteractionError::Parameters(_)
-        | GetInteractionError::Transport(_) => {
-            panic!("expected a provider get error");
-        }
-    }
+    let GetInteractionError::Provider(error) = failure else {
+        panic!("expected a provider get error");
+    };
+    error
 }
 
 pub(super) fn lifecycle_provider(failure: LifecycleFailure) -> GoogleInteractionError {
-    if let LifecycleError::Provider(error) = failure {
-        error
-    } else {
+    let LifecycleError::Provider(error) = failure else {
         panic!("expected a provider lifecycle error");
-    }
+    };
+    error
 }
 
 pub(super) fn assert_no_request(server: Serving) {

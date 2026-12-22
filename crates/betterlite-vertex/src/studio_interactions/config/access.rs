@@ -7,34 +7,8 @@ use betterlite_http::interactions::base::access::{
 use betterlite_http::interactions::base::{ErrorClasses, Params, ResponseHeaders};
 use tokio::runtime::{Builder, Handle};
 
-use crate::vertex_interactions::error::VertexInteractionsError;
-
 use super::GoogleInteractionsConfig;
 use super::error::GoogleInteractionError;
-use super::params::InteractionParams;
-
-impl GoogleInteractionsConfig {
-    async fn vertex_access(
-        &self,
-        litellm_params: &Params,
-    ) -> Result<Option<ProviderAccess>, GoogleInteractionError> {
-        let params = InteractionParams::parse(litellm_params)?;
-        let vertex = params.vertex();
-        let access = self
-            .shared
-            .mint
-            .mint(
-                vertex.safe_get_vertex_ai_credentials(&self.shared.vertex),
-                vertex.safe_get_vertex_ai_project(&self.shared.vertex),
-            )
-            .await
-            .map_err(VertexInteractionsError::Mint)?;
-        Ok(Some(ProviderAccess {
-            token: access.token,
-            project: access.project,
-        }))
-    }
-}
 
 impl ErrorClasses for GoogleInteractionsConfig {
     type Error = GoogleInteractionError;

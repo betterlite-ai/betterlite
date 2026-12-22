@@ -297,7 +297,7 @@ async fn vertex_create_empty_minted_project_fails_before_request() {
     let params = params_for(&server);
     let mint = fake_mint("minted-token", "");
     let harness = StreamHarness::new(IndexMap::new());
-    let config = vertex_config(Arc::clone(&mint), &harness.handles);
+    let config = vertex_config(mint, &harness.handles);
     let optional = Params::new();
     let input = InteractionInput::Text("hello".to_owned());
     let request = vertex_request(Some(&input), &optional, &params);

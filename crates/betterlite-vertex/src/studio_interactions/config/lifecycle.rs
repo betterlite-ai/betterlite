@@ -106,34 +106,6 @@ impl InteractionLifecycleConfig for GoogleInteractionsConfig {
     }
 }
 
-impl GoogleInteractionsConfig {
-    fn prepared_lifecycle_request(
-        &self,
-        request: &InteractionIdRequest<'_>,
-        action: Lifecycle,
-    ) -> Result<PreparedRequest, GoogleInteractionError> {
-        let url = match self.provider {
-            InteractionsProvider::GoogleAiStudio => {
-                let params = StudioParams {
-                    api_key: request.api_key.cloned(),
-                };
-                urls::lifecycle_request(
-                    action,
-                    request.interaction_id,
-                    Some(request.api_base),
-                    &params,
-                    &self.shared.studio,
-                )?
-            }
-            InteractionsProvider::VertexAi => self.vertex_interaction_url(request, action)?,
-        };
-        Ok(PreparedRequest {
-            url,
-            params: Params::new(),
-        })
-    }
-}
-
 fn cancel_response(
     response: &UpstreamResponse,
 ) -> Result<CancelInteractionResult, GoogleInteractionError> {

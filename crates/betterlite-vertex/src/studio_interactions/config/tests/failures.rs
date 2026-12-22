@@ -386,7 +386,7 @@ async fn failure_vertex_invalid_location_fails_before_request() {
     set_text(&mut params, "vertex_location", "attacker.example/");
     let mint = fake_mint("minted-token", "minted-project");
     let harness = StreamHarness::new(IndexMap::new());
-    let config = vertex_config(Arc::clone(&mint), &harness.handles);
+    let config = vertex_config(mint, &harness.handles);
     let optional = Params::new();
     let input = InteractionInput::Text("hello".to_owned());
     let mut request = create_request(Some("gemini-2.5-flash"), Some(&input), &optional, &params);

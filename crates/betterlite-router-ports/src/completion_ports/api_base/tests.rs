@@ -6,10 +6,9 @@ use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
 use betterlite_models::decisions::Json;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
+use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 use indexmap::IndexMap;
 use rstest::rstest;
-
-use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 
 use super::RuntimeApiBase;
 use crate::proxy_router::parts::RouterParts;

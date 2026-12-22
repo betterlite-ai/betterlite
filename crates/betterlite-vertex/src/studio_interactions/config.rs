@@ -7,8 +7,8 @@ use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
 use betterlite_core::api::interactions::utils::selection::{
     InteractionConfigs, InteractionsProvider,
 };
-use betterlite_http::interactions::base::RequestHeaders;
 use betterlite_http::interactions::base::access::ProviderAccess;
+use betterlite_http::interactions::base::{Params, PreparedRequest, RequestHeaders};
 use betterlite_http::interactions::create::CompleteUrlRequest;
 use betterlite_http::interactions::get::{EnvironmentRequest, InteractionIdRequest};
 use betterlite_models::resolution::CatalogTables;
@@ -16,11 +16,12 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::studio_interactions::credentials::{self, StudioParams};
-use crate::studio_interactions::urls::Lifecycle;
+use crate::studio_interactions::urls::{self, Lifecycle};
 use crate::token_cache::probe::AccessToken;
 use crate::vertex_interactions::config::{
     InteractionCall, headers_from_access, lifecycle_from_access, target_from_access,
 };
+use crate::vertex_interactions::error::VertexInteractionsError;
 use crate::vertex_interactions::mint::MintAccessToken;
 use crate::vertex_interactions::target::VertexInteractionsTarget;
 
@@ -75,6 +76,53 @@ pub fn interaction_configs(
 }
 
 impl GoogleInteractionsConfig {
+    async fn vertex_access(
+        &self,
+        litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, GoogleInteractionError> {
+        let params = InteractionParams::parse(litellm_params)?;
+        let vertex = params.vertex();
+        let access = self
+            .shared
+            .mint
+            .mint(
+                vertex.safe_get_vertex_ai_credentials(&self.shared.vertex),
+                vertex.safe_get_vertex_ai_project(&self.shared.vertex),
+            )
+            .await
+            .map_err(VertexInteractionsError::Mint)?;
+        Ok(Some(ProviderAccess {
+            token: access.token,
+            project: access.project,
+        }))
+    }
+
+    fn prepared_lifecycle_request(
+        &self,
+        request: &InteractionIdRequest<'_>,
+        action: Lifecycle,
+    ) -> Result<PreparedRequest, GoogleInteractionError> {
+        let url = match self.provider {
+            InteractionsProvider::GoogleAiStudio => {
+                let params = StudioParams {
+                    api_key: request.api_key.cloned(),
+                };
+                urls::lifecycle_request(
+                    action,
+                    request.interaction_id,
+                    Some(request.api_base),
+                    &params,
+                    &self.shared.studio,
+                )?
+            }
+            InteractionsProvider::VertexAi => self.vertex_interaction_url(request, action)?,
+        };
+        Ok(PreparedRequest {
+            url,
+            params: Params::new(),
+        })
+    }
+
     fn studio_environment(&self, request: &EnvironmentRequest<'_>) -> RequestHeaders {
         let caller = caller_headers(request);
         let params = request.litellm_params.map(|_params| StudioParams {
