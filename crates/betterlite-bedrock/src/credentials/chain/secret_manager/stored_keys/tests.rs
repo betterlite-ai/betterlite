@@ -136,7 +136,7 @@ async fn stored_keys_writer_sends_create_with_team_params() {
         .await
         .unwrap();
     assert_eq!(
-        written.get("Name").and_then(|value| value.as_str()),
+        written.get("Name").and_then(|field| field.as_str()),
         Some("litellm/alias")
     );
     let sent = exchange.sent();
@@ -206,7 +206,7 @@ async fn stored_keys_writer_sends_delete_with_team_params() {
         .await
         .unwrap();
     assert_eq!(
-        outcome.get("ARN").and_then(|value| value.as_str()),
+        outcome.get("ARN").and_then(|field| field.as_str()),
         Some("arn:one")
     );
     let sent = exchange.sent();

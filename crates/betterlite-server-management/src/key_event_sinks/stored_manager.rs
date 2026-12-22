@@ -22,7 +22,7 @@ pub enum StoredKeyParamsError {
     Serialize(#[source] serde_json::Error),
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StoredKeyParams(pub StoredKeyMap);
 
 impl TryFrom<JsonData> for StoredKeyParams {
@@ -32,8 +32,8 @@ impl TryFrom<JsonData> for StoredKeyParams {
         if !matches!(&value, JsonData::Object(_)) {
             return Err(StoredKeyParamsError::NotObject);
         }
-        let value = serde_json::to_value(value).map_err(StoredKeyParamsError::Serialize)?;
-        let JsonValue::Object(map) = value else {
+        let serialized = serde_json::to_value(value).map_err(StoredKeyParamsError::Serialize)?;
+        let JsonValue::Object(map) = serialized else {
             return Err(StoredKeyParamsError::NotObject);
         };
         Ok(Self(map))
@@ -52,9 +52,7 @@ pub struct StoredKeyManager {
     pub writer: Arc<dyn StoredKeyWriter>,
 }
 
-fn to_map<'borrowed>(
-    options: SecretOptions<'borrowed, StoredKeyParams>,
-) -> SecretOptions<'borrowed, StoredKeyMap> {
+fn to_map(options: SecretOptions<'_, StoredKeyParams>) -> SecretOptions<'_, StoredKeyMap> {
     SecretOptions {
         optional_params: options.optional_params.map(|params| &params.0),
         timeout: options.timeout,
