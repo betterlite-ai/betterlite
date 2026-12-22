@@ -1,0 +1,103 @@
+use std::time::Duration;
+
+use axum::Json;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::eval_run_lifecycle::error::RunAction;
+use betterlite_core::api::eval_run_lifecycle::handlers::HttpRunHandlers;
+use betterlite_core::api::eval_run_lifecycle::{
+    EvalRunDeps, EvalRunRequest, acancel_run, adelete_run, aget_run,
+};
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Extra;
+use betterlite_openai::openai_base_config::{Headers, Object};
+use serde::Deserialize;
+
+use super::{Failure, RunFailure, RunLifecycleState};
+
+#[derive(Deserialize)]
+struct Arguments {
+    eval_id: String,
+    run_id: String,
+    custom_llm_provider: Option<String>,
+    extra_headers: Option<Headers>,
+    extra_query: Option<Object>,
+    timeout: Option<f64>,
+    #[serde(flatten)]
+    kwargs: Extra,
+}
+
+impl Arguments {
+    fn request(&self) -> Result<EvalRunRequest<'_>, Failure> {
+        let timeout = self.timeout.map(Duration::try_from_secs_f64).transpose()?;
+        Ok(EvalRunRequest {
+            eval_id: &self.eval_id,
+            run_id: &self.run_id,
+            custom_llm_provider: self.custom_llm_provider.as_deref(),
+            extra_headers: self.extra_headers.as_ref(),
+            extra_query: self.extra_query.as_ref(),
+            timeout,
+            kwargs: &self.kwargs,
+        })
+    }
+}
+
+impl RunLifecycleState {
+    fn environment(&self) -> PrePostEnv<'_> {
+        PrePostEnv {
+            debug: DebugSettings::default(),
+            globals: GlobalFlags::default(),
+            decision: Decision {
+                content: false,
+                key_info: false,
+            },
+            redactor: &self.server.executor.redactor,
+            log: &TracingSink,
+            input_callbacks: &[],
+            sentry: None,
+            logger_fn: None,
+            now: self.server.virtual_key_auth.clock.now().fixed_offset(),
+        }
+    }
+
+    pub(super) async fn invoke(
+        &self,
+        action: RunAction,
+        fields: Object,
+        logging: &mut LoggingState,
+    ) -> Result<Response, RunFailure> {
+        let args: Arguments =
+            serde_path_to_error::deserialize(JsonValue::Object(fields)).map_err(Failure::from)?;
+        let request = args.request()?;
+        let client = &self.server.shared.client;
+        let env = self.environment();
+        let handler = HttpRunHandlers { client, env: &env };
+        let deps = EvalRunDeps {
+            handler: &handler,
+            config: &self.config,
+            redactor: env.redactor,
+            request_timeout: client.limits.read_timeout,
+        };
+        Ok(match action {
+            RunAction::Get => {
+                Json(aget_run(&deps, &request, logging).await.map_err(Box::new)?).into_response()
+            }
+            RunAction::Cancel => Json(
+                acancel_run(&deps, &request, logging)
+                    .await
+                    .map_err(Box::new)?,
+            )
+            .into_response(),
+            RunAction::Delete => Json(
+                adelete_run(&deps, &request, logging)
+                    .await
+                    .map_err(Box::new)?,
+            )
+            .into_response(),
+        })
+    }
+}

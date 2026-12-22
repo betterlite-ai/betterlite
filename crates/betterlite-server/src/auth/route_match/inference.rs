@@ -12,11 +12,12 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
 ];
 
 // LiteLLM mounts evals separately from its OpenAI permission table.
-const EVAL_ROUTES: [&str; 4] = [
+const EVAL_ROUTES: [&str; 5] = [
     "/v1/evals",
     "/v1/evals/{eval_id}",
     "/v1/evals/{eval_id}/cancel",
     "/v1/evals/{eval_id}/runs",
+    "/v1/evals/{eval_id}/runs/{run_id}",
 ];
 
 pub(super) fn admits(route: &str, method: &str) -> bool {

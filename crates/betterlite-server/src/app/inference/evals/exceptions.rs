@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::eval_get_update::error::EvalsGetUpdateError;
 use betterlite_core::api::eval_http::error::EvalHttpError;
 use betterlite_core::api::eval_lifecycle::error::EvalLifecycleError;
+use betterlite_core::api::eval_run_lifecycle::error::EvalRunError;
 use betterlite_error::envelope::{WireField, allowed_response_headers, is_unsafe_header_name};
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_exception::{
@@ -16,6 +17,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_redact::secret::Redactor;
 
 use crate::api::eval_mutation_routes::{EvalExceptions, Failure, FailureCall};
+use crate::api::eval_run_lifecycle_routes::RunFailure;
 use crate::api::response_tail::header_input;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
@@ -36,7 +38,34 @@ use crate::state::ServerState;
 #[async_trait]
 impl EvalExceptions for ServerState {
     async fn handle_llm_api_exception(&self, failure: Failure, call: FailureCall<'_>) -> Response {
-        let mut exception = translate(failure, &self.executor.redactor);
+        let exception = translate(failure, &self.executor.redactor);
+        self.answer_eval_error(exception, call).await
+    }
+}
+
+impl ServerState {
+    pub(crate) async fn handle_run_failure(
+        &self,
+        failure: RunFailure,
+        call: FailureCall<'_>,
+    ) -> Response {
+        match failure {
+            RunFailure::Common(error) => self.handle_llm_api_exception(*error, call).await,
+            RunFailure::Operation(error) => {
+                let mut exception = sdk_error(&error.class, &self.executor.redactor);
+                if let EvalRunError::Handler(cause) = &error.error {
+                    provider_headers(&mut exception, cause);
+                }
+                self.answer_eval_error(exception, call).await
+            }
+        }
+    }
+
+    async fn answer_eval_error(
+        &self,
+        mut exception: ProxyException,
+        call: FailureCall<'_>,
+    ) -> Response {
         let path = call.request.uri.path();
         let raised = ProxyHookError::Proxy(Box::new(exception.clone()));
         let hook = HookCall {
