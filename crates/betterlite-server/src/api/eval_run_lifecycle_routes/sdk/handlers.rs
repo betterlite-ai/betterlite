@@ -38,8 +38,8 @@ impl ProxyHandlers<'_> {
                         .collect::<Vec<_>>()
                         .join("\n")
                 });
-            // Dispatch checks timeouts before OpenAI phrases. A message on the exception
-            // would replace error_str, so supply safe display text through the body.
+
+            // Put safe text in the body so dispatch still classifies error_str.
             let input = DispatchInput::Raw(Box::new(RawException {
                 model: String::new(),
                 custom_llm_provider: DEFAULT_PROVIDER.to_owned(),
