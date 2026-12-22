@@ -7,6 +7,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
@@ -19,8 +20,8 @@ use crate::guardrails::callback_caps::traits::{
 use super::fixtures::{self, Fixture};
 use super::test_ports::{env_ports, key, live, live_with, one_mode, sample_inputs, texts};
 use super::vendor_support::{
-    CHAT_DATA, CHAT_RESULT, STREAM_DATA, chunk_items, detail_text, map_text, object,
-    response_content, run_stream, value,
+    CHAT_DATA, CHAT_RESULT, STREAM_DATA, chunk_items, detail_text, http_failure, map_text, object,
+    response_content, run_stream, sse_error, value,
 };
 
 const PANW_ALLOW: &str = r#"{"action":"allow","category":"benign","scan_id":"scan-1"}"#;
@@ -33,6 +34,11 @@ fn gate_base(mode: &str, default_on: bool) -> GuardrailBase {
     settings.event_hook = Some(one_mode(mode));
     settings.default_on = default_on;
     GuardrailBase::new(settings, false).unwrap()
+}
+
+fn runs(live: &LiveGuardrail, base: &GuardrailBase, event: GuardrailEventHooks) -> bool {
+    live.should_run_guardrail(base, &Object::new(), event)
+        .unwrap()
 }
 
 #[tokio::test]
@@ -201,13 +207,8 @@ async fn inspect_cisco_pre_call_reads_environment_key_and_allows_clean_prompt() 
     let seen = fixture.recorded();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, "/api/v1/inspect/chat");
-    assert_eq!(
-        seen[0]
-            .headers
-            .get("x-cisco-ai-defense-api-key")
-            .and_then(|value| value.to_str().ok()),
-        Some("env-key")
-    );
+    let header = seen[0].header("x-cisco-ai-defense-api-key");
+    assert_eq!(header, Some("env-key"));
     assert!(seen[0].body.contains("hello"));
 }
 
@@ -225,9 +226,7 @@ async fn inspect_cisco_pre_call_blocks_flagged_prompt() {
     let (live, _base) = live("cisco-block", &params).await;
     let mut data = object(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"secret"}]}"#);
     let result = live.pre_call(&key("{}"), &mut data, "completion").await;
-    let Err(GuardrailFailure::HttpObject { status, detail }) = result else {
-        panic!("cisco pre_call did not return an HTTP object failure");
-    };
+    let (status, detail) = http_failure(result);
     assert_eq!(status, 400);
     assert_eq!(
         detail_text(&detail, "error"),
@@ -248,13 +247,8 @@ async fn inspect_cisco_pre_call_blocks_flagged_prompt() {
     );
     let seen = fixture.recorded();
     assert_eq!(seen.len(), 1);
-    assert_eq!(
-        seen[0]
-            .headers
-            .get("x-cisco-ai-defense-api-key")
-            .and_then(|value| value.to_str().ok()),
-        Some("cisco-key")
-    );
+    let header = seen[0].header("x-cisco-ai-defense-api-key");
+    assert_eq!(header, Some("cisco-key"));
     assert!(seen[0].body.contains("secret"));
 }
 
@@ -270,9 +264,7 @@ async fn inspect_cisco_moderation_blocks_flagged_prompt() {
     let result = live
         .moderation(Some(&key("{}")), &mut data, "completion")
         .await;
-    let Err(GuardrailFailure::HttpObject { status, detail }) = result else {
-        panic!("cisco moderation did not return an HTTP object failure");
-    };
+    let (status, detail) = http_failure(result);
     assert_eq!(status, 400);
     assert_eq!(detail_text(&detail, "guardrail"), Some("guard-cisco-mod"));
     assert_eq!(fixture.recorded().len(), 1);
@@ -313,12 +305,12 @@ async fn inspect_cisco_streaming_blocks_flagged_chunk() {
         fixture.base
     );
     let (live, _base) = live("cisco-stream-block", &params).await;
-    let key = BTreeMap::from([(
+    let stream_key = BTreeMap::from([(
         "user_id".to_owned(),
         GuardrailValue::Text("user-1".to_owned()),
     )]);
     let mut data = object(STREAM_DATA);
-    let (outcome, collected) = run_stream(&live, &key, &mut data, chunk_items()).await;
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
     outcome.unwrap();
     let expected = cisco_blocked_stream("guard-cisco-stream-block");
     assert_eq!(collected, vec![StreamItem::Bytes(expected)]);
@@ -336,32 +328,36 @@ async fn inspect_cisco_streaming_allows_clean_chunks() {
         fixture.base
     );
     let (live, _base) = live("cisco-stream-allow", &params).await;
-    let key = BTreeMap::from([(
+    let stream_key = BTreeMap::from([(
         "user_id".to_owned(),
         GuardrailValue::Text("user-1".to_owned()),
     )]);
     let mut data = object(STREAM_DATA);
     let items = chunk_items();
-    let (outcome, collected) = run_stream(&live, &key, &mut data, items.clone()).await;
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, items.clone()).await;
     outcome.unwrap();
     assert_eq!(collected, items);
     assert_eq!(fixture.recorded().len(), 1);
 }
 
 #[tokio::test]
-async fn inspect_cisco_streaming_passes_raw_bytes_through() {
+async fn inspect_cisco_streaming_blocks_raw_bytes_as_unsupported() {
     let fixture = fixtures::serve_cisco(200, r#"{"action":"block"}"#).await;
     let params = format!(
         r#"{{"guardrail":"cisco_ai_defense","mode":"post_call","default_on":true,"api_key":"cisco-key","api_base":"{}"}}"#,
         fixture.base
     );
     let (live, _base) = live("cisco-stream-bytes", &params).await;
-    let key = UserApiKey::new();
+    let stream_key = UserApiKey::new();
     let mut data = object(STREAM_DATA);
     let raw = StreamItem::Bytes(b"data: x\n\n".to_vec());
-    let (outcome, collected) = run_stream(&live, &key, &mut data, vec![raw.clone()]).await;
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, vec![raw]).await;
     outcome.unwrap();
-    assert_eq!(collected, vec![raw]);
+    let expected = "data: {\"error\":{\"message\":\"Cisco AI Defense: unsupported streaming format \u{2014} response withheld for safety\",\"type\":\"guardrail_unsupported_stream\",\"code\":400,\"guardrail\":\"guard-cisco-stream-bytes\"}}\n\n";
+    assert_eq!(
+        collected,
+        vec![StreamItem::Bytes(expected.as_bytes().to_vec())]
+    );
     assert_eq!(fixture.requests(), 0);
 }
 
@@ -373,44 +369,15 @@ async fn inspect_panw_should_run_follows_class_gate_and_mcp_compatibility() {
     )
     .await;
     let pre_call = gate_base("pre_call", true);
-    assert!(
-        live.should_run_guardrail(&pre_call, &Object::new(), GuardrailEventHooks::PreCall)
-            .unwrap()
-    );
-    assert!(
-        live.should_run_guardrail(&pre_call, &Object::new(), GuardrailEventHooks::PreMcpCall)
-            .unwrap()
-    );
-    assert!(
-        !live
-            .should_run_guardrail(&pre_call, &Object::new(), GuardrailEventHooks::PostCall)
-            .unwrap()
-    );
-    assert!(
-        !live
-            .should_run_guardrail(
-                &pre_call,
-                &Object::new(),
-                GuardrailEventHooks::DuringMcpCall
-            )
-            .unwrap()
-    );
+    assert!(runs(&live, &pre_call, GuardrailEventHooks::PreCall));
+    assert!(runs(&live, &pre_call, GuardrailEventHooks::PreMcpCall));
+    assert!(!runs(&live, &pre_call, GuardrailEventHooks::PostCall));
+    assert!(!runs(&live, &pre_call, GuardrailEventHooks::DuringMcpCall));
     let pre_mcp = gate_base("pre_mcp_call", true);
-    assert!(
-        live.should_run_guardrail(&pre_mcp, &Object::new(), GuardrailEventHooks::PreMcpCall)
-            .unwrap()
-    );
-    assert!(
-        !live
-            .should_run_guardrail(&pre_mcp, &Object::new(), GuardrailEventHooks::PreCall)
-            .unwrap()
-    );
+    assert!(runs(&live, &pre_mcp, GuardrailEventHooks::PreMcpCall));
+    assert!(!runs(&live, &pre_mcp, GuardrailEventHooks::PreCall));
     let disabled = gate_base("pre_call", false);
-    assert!(
-        !live
-            .should_run_guardrail(&disabled, &Object::new(), GuardrailEventHooks::PreCall)
-            .unwrap()
-    );
+    assert!(!runs(&live, &disabled, GuardrailEventHooks::PreCall));
 }
 
 #[tokio::test]
@@ -431,13 +398,7 @@ async fn inspect_panw_apply_allows_clean_prompt() {
     let seen = fixture.recorded();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, "/v1/scan/sync/request");
-    assert_eq!(
-        seen[0]
-            .headers
-            .get("x-pan-token")
-            .and_then(|value| value.to_str().ok()),
-        Some("panw-key")
-    );
+    assert_eq!(seen[0].header("x-pan-token"), Some("panw-key"));
     assert!(seen[0].body.contains("scan me"));
     assert!(seen[0].body.contains("profile-1"));
 }
@@ -459,9 +420,7 @@ async fn inspect_panw_apply_blocks_flagged_prompt() {
             None,
         )
         .await;
-    let Err(GuardrailFailure::HttpObject { status, detail }) = result else {
-        panic!("panw apply did not return an HTTP object failure");
-    };
+    let (status, detail) = http_failure(result);
     assert_eq!(status, 400);
     let Some(GuardrailValue::Object(error)) = detail.get("error") else {
         panic!("panw error detail did not carry an error object");
@@ -506,10 +465,10 @@ async fn inspect_panw_pre_call_allows_clean_prompt_and_blocks_flagged() {
         r#"{{"guardrail":"panw_prisma_airs","mode":"pre_call","default_on":true,"api_key":"panw-key","api_base":"{}","profile_name":"profile-1"}}"#,
         allow_fixture.base
     );
-    let (live, _base) = live("panw-pre-allow", &allow_params).await;
+    let (allowing, _allow_base) = live("panw-pre-allow", &allow_params).await;
     let mut data = object(CHAT_DATA);
     let before = data.clone();
-    let outcome = live
+    let outcome = allowing
         .pre_call(&key("{}"), &mut data, "completion")
         .await
         .unwrap();
@@ -524,19 +483,72 @@ async fn inspect_panw_pre_call_allows_clean_prompt_and_blocks_flagged() {
         r#"{{"guardrail":"panw_prisma_airs","mode":"pre_call","default_on":true,"api_key":"panw-key","api_base":"{}","profile_name":"profile-1"}}"#,
         block_fixture.base
     );
-    let (blocking, _base) = live("panw-pre-block", &block_params).await;
+    let (blocking, _block_base) = live("panw-pre-block", &block_params).await;
     let mut blocked = object(CHAT_DATA);
     let result = blocking
         .pre_call(&key("{}"), &mut blocked, "completion")
         .await;
-    let Err(GuardrailFailure::HttpObject { status, detail }) = result else {
-        panic!("panw pre_call did not return an HTTP object failure");
-    };
+    let (status, detail) = http_failure(result);
     assert_eq!(status, 400);
     let Some(GuardrailValue::Object(error)) = detail.get("error") else {
         panic!("panw pre_call detail did not carry an error object");
     };
     assert_eq!(map_text(error, "code"), Some("panw_prisma_airs_blocked"));
+}
+
+#[tokio::test]
+async fn inspect_panw_streaming_allows_clean_chunks() {
+    let fixture = fixtures::serve_panw(200, PANW_ALLOW).await;
+    let params = format!(
+        r#"{{"guardrail":"panw_prisma_airs","mode":"post_call","default_on":true,"api_key":"panw-key","api_base":"{}","profile_name":"profile-1"}}"#,
+        fixture.base
+    );
+    let (live, _base) = live("panw-stream-allow", &params).await;
+    let stream_key = UserApiKey::new();
+    let mut data = object(STREAM_DATA);
+    let items = chunk_items();
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, items.clone()).await;
+    outcome.unwrap();
+    assert_eq!(collected, items);
+    let seen = fixture.recorded();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/scan/sync/request");
+    assert!(seen[0].body.contains("hello"));
+}
+
+#[tokio::test]
+async fn inspect_panw_streaming_blocks_flagged_chunks() {
+    let fixture = fixtures::serve_panw(200, PANW_BLOCK).await;
+    let params = format!(
+        r#"{{"guardrail":"panw_prisma_airs","mode":"post_call","default_on":true,"api_key":"panw-key","api_base":"{}","profile_name":"profile-1"}}"#,
+        fixture.base
+    );
+    let (live, _base) = live("panw-stream-block", &params).await;
+    let stream_key = UserApiKey::new();
+    let mut data = object(STREAM_DATA);
+    let (outcome, collected) = run_stream(&live, &stream_key, &mut data, chunk_items()).await;
+    outcome.unwrap();
+    assert_eq!(collected.len(), 1);
+    let StreamItem::Bytes(bytes) = &collected[0] else {
+        panic!("panw streaming block did not yield an SSE error frame");
+    };
+    let error = sse_error(bytes);
+    assert_eq!(error.get("code"), Some(&GuardrailValue::SignedInteger(400)));
+    assert_eq!(map_text(&error, "action"), Some("block"));
+    assert_eq!(map_text(&error, "type"), Some("guardrail_violation"));
+    assert_eq!(
+        map_text(&error, "guardrail"),
+        Some("guard-panw-stream-block")
+    );
+    assert_eq!(map_text(&error, "category"), Some("injection"));
+    assert_eq!(
+        map_text(&error, "message"),
+        Some("Response blocked by PANW Prisma AI Security policy (Category: injection)")
+    );
+    let seen = fixture.recorded();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/scan/sync/request");
+    assert!(seen[0].body.contains("hello"));
 }
 
 async fn assert_default_logging_hook(id: &str, params: &str) {
@@ -574,8 +586,8 @@ async fn inspect_vendors_without_logging_hook_use_the_default() {
 async fn straiker_apply(
     fixture: &Fixture,
     id: &str,
-    inputs: betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs,
-) -> Result<betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs, GuardrailFailure> {
+    inputs: GuardrailApiInputs,
+) -> Result<GuardrailApiInputs, GuardrailFailure> {
     let params = format!(
         r#"{{"guardrail":"straiker","mode":"pre_call","api_key":"sk_live_test","api_base":"{}"}}"#,
         fixture.base

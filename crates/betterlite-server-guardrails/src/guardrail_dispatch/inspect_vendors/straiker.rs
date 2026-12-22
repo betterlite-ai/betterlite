@@ -1,12 +1,15 @@
-use super::common::{
-    APPLY, ClassBuildError, ClassPorts, GuardrailApiInputs, GuardrailBase, GuardrailInputType,
-    GuardrailLogTarget, HookFuture, InspectVendorError, LiveGuardrail, Object, VendorHook,
-    convert_json, hook_apply_guardrail, hook_identity, log_field,
-};
+use std::sync::Arc;
+
+use betterlite_core::api::messages_chat_output::output::MessageResponse;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::api::messages_chat_output::response::response_message;
-use betterlite_core::routes::CallType;
-use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_core::routes::{CallType, catalog::RouteCatalog};
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::guardrail_registry::classes::inspect_vendor_error::InspectVendorError;
 use betterlite_guardrails::straiker::delivery::attempts::RandomDelay;
 use betterlite_guardrails::straiker::delivery::blocked_turns::{BlockedTurns, system_clock};
 use betterlite_guardrails::straiker::delivery::settings::StraikerSettings;
@@ -19,7 +22,12 @@ use betterlite_guardrails::third_party_init_b::straiker::StraikerArgs;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes;
-use std::sync::Arc;
+
+use super::super::vendor_hook::{HookFuture, VendorHook};
+use super::super::{live::LiveGuardrail, ports::ClassPorts};
+use super::fields::log_field;
+use super::hooks::{APPLY, hook_apply_guardrail, hook_identity};
+use crate::guardrail_dispatch::scan_vendors::convert;
 pub(crate) fn build(
     ports: &ClassPorts,
     args: &StraikerArgs,
@@ -28,16 +36,15 @@ pub(crate) fn build(
     let settings = StraikerSettings::resolve(args).map_err(InspectVendorError::from)?;
     let delay = RandomDelay::try_new().map_err(InspectVendorError::from)?;
     let blocked_turns = BlockedTurns::new(system_clock()).map_err(InspectVendorError::from)?;
-    let delivery = StraikerDelivery {
-        settings,
-        transport: PooledPost {
-            client: ports.client.clone(),
-        },
-        delay,
-        blocked_turns,
-    };
     Ok(LiveGuardrail::Vendor(Box::new(StraikerHook {
-        delivery,
+        delivery: StraikerDelivery {
+            settings,
+            transport: PooledPost {
+                client: ports.client.clone(),
+            },
+            delay,
+            blocked_turns,
+        },
         catalog: Arc::clone(&ports.catalog),
         routes: Arc::clone(&ports.routes),
     })))
@@ -79,14 +86,8 @@ impl VendorHook for StraikerHook {
 }
 struct CatalogNames<'catalog>(&'catalog ModelCatalog);
 impl ProviderNames for CatalogNames<'_> {
-    fn provider_for(
-        &self,
-        model: &str,
-        _api_base: Option<&str>,
-        _api_key: Option<&str>,
-    ) -> Option<String> {
-        let metadata = self.0.metadata(model)?;
-        Some(metadata.provider.to_owned())
+    fn provider_for(&self, model: &str, _: Option<&str>, _: Option<&str>) -> Option<String> {
+        Some(self.0.metadata(model)?.provider.to_owned())
     }
 }
 struct CatalogRoutes<'catalog>(&'catalog RouteCatalog);
@@ -98,10 +99,10 @@ impl RouteCallTypes<CallType> for CatalogRoutes<'_> {
 struct ChatTranslator;
 impl AnthropicTranslator for ChatTranslator {
     fn translate(&self, response: &PromptObject) -> PromptObject {
-        convert_json::<ResponseRecord, _>(response)
+        convert::<PromptObject, ResponseRecord>(response)
             .ok()
             .and_then(|record| response_message(&record, None, None).ok())
-            .and_then(|message| convert_json::<PromptObject, _>(&message).ok())
+            .and_then(|message| convert::<MessageResponse, PromptObject>(&message).ok())
             .unwrap_or_else(|| response.clone())
     }
 }

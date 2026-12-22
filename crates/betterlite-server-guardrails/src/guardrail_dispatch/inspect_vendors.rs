@@ -1,10 +1,15 @@
 pub(super) mod cisco;
-mod common;
+mod fields;
+mod hooks;
 pub(super) mod panw;
 pub(super) mod purview;
 pub(super) mod straiker;
+mod stream_buffer;
 mod tests;
-use self::common::{GuardrailFailure, GuardrailValue, LiveGuardrail, Object};
+use super::live::LiveGuardrail;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_message_scope::Object;
 impl LiveGuardrail {
     pub async fn logging_hook(
         &self,

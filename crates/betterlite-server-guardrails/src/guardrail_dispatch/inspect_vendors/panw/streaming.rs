@@ -1,12 +1,19 @@
-use super::super::common::{
-    BTreeSet, GuardrailBase, GuardrailFailure, GuardrailValue, StreamItem, VendorStream,
-    convert_json, drain, forward, text_value,
-};
-use super::errors::object_failure;
-use super::hook_context;
-use super::masking::merge_response;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
+
+use super::super::fields::text_value;
+use super::super::stream_buffer::{drain, forward};
+use super::{errors::object_failure, masking::merge_response};
+use crate::guardrail_dispatch::scan_vendors::convert;
+use crate::guardrail_dispatch::stream::VendorStream;
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::guardrail_base::{GuardrailBase, failure::GuardrailFailure};
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::panw_prisma_airs::audit::GuardrailAudit;
 use betterlite_guardrails::panw_prisma_airs::construct::PanwPrismaAirs;
+use betterlite_guardrails::panw_prisma_airs::hooks::context::HookContext;
 use betterlite_guardrails::panw_prisma_airs::hooks::streaming::hook::streaming_iterator_hook;
 use betterlite_guardrails::panw_prisma_airs::hooks::streaming::{
     StreamAssembler, StreamAssemblyError, StreamChunk, StreamingResponse,
@@ -15,27 +22,35 @@ use betterlite_guardrails::prisma_airs_masking::Response as MaskingResponse;
 use betterlite_guardrails::tool_permission_responses::reconstruct::reconstruct_chunk;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use betterlite_streaming::streamed_response_assembly::response::Response as StreamedResponse;
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 pub(super) async fn stream<'call>(
     guard: &'call PanwPrismaAirs,
     base: &'call GuardrailBase,
+    clock: &dyn InvocationClock,
     mut stream: VendorStream<'call>,
 ) -> Result<Option<VendorStream<'call>>, GuardrailFailure> {
     let suppressed = BTreeSet::new();
-    let context = hook_context(base, &suppressed);
+    let context = HookContext {
+        selection: base,
+        suppressed: &suppressed,
+        new_id: Uuid::new_v4,
+    };
+    let elapsed = clock.now().duration_since(UNIX_EPOCH).map_err(|source| {
+        GuardrailFailure::Other(format!("the stream clock is before the epoch: {source}"))
+    })?;
+    let created = i64::try_from(elapsed.as_secs()).map_err(|overflow| {
+        GuardrailFailure::Other(format!("the stream clock is out of range: {overflow}"))
+    })?;
     let assembler = PanwAssembler {
         counter: CollectedCounter::bundled(),
-        created: current_seconds(),
+        created,
         assembled: Mutex::new(None),
     };
     let mut audit = GuardrailAudit::default();
-    let chunks = drain(&mut stream.input)
-        .await
-        .into_iter()
-        .map(to_chunk)
-        .collect();
+    let items = drain(&mut stream.input).await;
+    let chunks: Vec<StreamChunk> = items.into_iter().map(to_chunk).collect();
     let response = StreamingResponse {
         chunks,
         assembler: &assembler,
@@ -51,24 +66,17 @@ fn to_chunk(item: StreamItem) -> StreamChunk {
     match item {
         StreamItem::Bytes(bytes) => StreamChunk::Bytes(bytes),
         StreamItem::Json(value) => {
-            let model = matches!(
+            if matches!(
                 &value,
                 GuardrailValue::Object(fields)
                     if fields.get("object").and_then(text_value) == Some("chat.completion.chunk")
-            );
-            if model {
+            ) {
                 StreamChunk::Model(value)
             } else {
                 StreamChunk::Event(value)
             }
         }
     }
-}
-fn current_seconds() -> i64 {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
-    elapsed.map_or(0_i64, |delta| {
-        delta.as_secs().try_into().unwrap_or(i64::MAX)
-    })
 }
 struct PanwAssembler {
     counter: Option<CollectedCounter>,
@@ -80,38 +88,33 @@ impl StreamAssembler for PanwAssembler {
         &self,
         chunks: &[GuardrailValue],
     ) -> Result<Option<MaskingResponse>, StreamAssemblyError> {
-        let mut slot = self
-            .assembled
-            .lock()
-            .map_err(|_error| StreamAssemblyError)?;
+        let lock = self.assembled.lock();
+        let mut slot = lock.unwrap_or_else(PoisonError::into_inner);
         *slot = None;
         let records = chunks
             .iter()
-            .map(|chunk| convert_json::<Chunk, _>(chunk).map_err(|_error| StreamAssemblyError))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|chunk| convert::<GuardrailValue, Chunk>(chunk))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_error| StreamAssemblyError)?;
         let counter = self.counter.as_ref().ok_or(StreamAssemblyError)?;
         let assembled = assemble_collected(&records, counter, self.created)
             .map_err(|_error| StreamAssemblyError)?;
         let Some(StreamedResponse::Chat(chat)) = assembled else {
             return Ok(None);
         };
-        let value: GuardrailValue = convert_json(&*chat).map_err(|_error| StreamAssemblyError)?;
-        let parsed =
-            convert_json::<MaskingResponse, _>(&value).map_err(|_error| StreamAssemblyError)?;
-        *self
-            .assembled
-            .lock()
-            .map_err(|_error| StreamAssemblyError)? = Some(value);
+        let value = convert::<ChatResponse, GuardrailValue>(chat.as_ref())
+            .map_err(|_error| StreamAssemblyError)?;
+        let parsed = convert::<GuardrailValue, MaskingResponse>(&value)
+            .map_err(|_error| StreamAssemblyError)?;
+        *slot = Some(value);
         Ok(Some(parsed))
     }
     fn reassemble(
         &self,
         response: &MaskingResponse,
     ) -> Result<Vec<StreamChunk>, StreamAssemblyError> {
-        let mut slot = self
-            .assembled
-            .lock()
-            .map_err(|_error| StreamAssemblyError)?;
+        let lock = self.assembled.lock();
+        let mut slot = lock.unwrap_or_else(PoisonError::into_inner);
         let Some(assembled) = slot.as_mut() else {
             return Err(StreamAssemblyError);
         };

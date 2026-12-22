@@ -9,8 +9,8 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 
-use crate::guardrail_dispatch::inspect_vendors::common::ClassPorts;
 use crate::guardrail_dispatch::live::LiveGuardrail;
+use crate::guardrail_dispatch::ports::ClassPorts;
 use crate::guardrail_dispatch::tests::test_ports::ports;
 use crate::guardrail_dispatch::tests::{install, runtime};
 

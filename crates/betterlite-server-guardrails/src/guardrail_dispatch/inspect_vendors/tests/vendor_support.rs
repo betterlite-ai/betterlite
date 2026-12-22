@@ -53,10 +53,10 @@ pub(super) fn detail_text<'detail>(
     detail: &'detail IndexMap<String, GuardrailValue>,
     key: &str,
 ) -> Option<&'detail str> {
-    match detail.get(key) {
-        Some(GuardrailValue::Text(text)) => Some(text),
-        _ => None,
+    if let Some(GuardrailValue::Text(text)) = detail.get(key) {
+        return Some(text);
     }
+    None
 }
 
 pub(super) fn map_text<'map>(
@@ -68,6 +68,29 @@ pub(super) fn map_text<'map>(
         return None;
     };
     Some(text)
+}
+
+pub(super) fn http_failure<T>(
+    result: Result<T, GuardrailFailure>,
+) -> (u16, IndexMap<String, GuardrailValue>) {
+    let Err(GuardrailFailure::HttpObject { status, detail }) = result else {
+        panic!("expected an HTTP object failure");
+    };
+    (status, detail)
+}
+
+pub(super) fn sse_error(bytes: &[u8]) -> Object {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let body = text
+        .strip_prefix("data: ")
+        .unwrap()
+        .strip_suffix("\n\n")
+        .unwrap();
+    let frame = object(body);
+    let Some(GuardrailValue::Object(error)) = frame.get("error") else {
+        panic!("SSE frame did not carry an error object");
+    };
+    error.clone()
 }
 
 pub(super) fn response_content(response: &GuardrailValue) -> Option<String> {
@@ -83,10 +106,10 @@ pub(super) fn response_content(response: &GuardrailValue) -> Option<String> {
     let Some(GuardrailValue::Object(message)) = choice.get("message") else {
         return None;
     };
-    match message.get("content") {
-        Some(GuardrailValue::Text(text)) => Some(text.clone()),
-        _ => None,
+    if let Some(GuardrailValue::Text(text)) = message.get("content") {
+        return Some(text.clone());
     }
+    None
 }
 
 pub(super) async fn run_stream(
@@ -96,7 +119,7 @@ pub(super) async fn run_stream(
     items: Vec<StreamItem>,
 ) -> (Result<(), GuardrailFailure>, Vec<StreamItem>) {
     let capacity = items.len().saturating_mul(2).saturating_add(8);
-    let (mut writer, input) = mpsc::channel(capacity);
+    let (writer, input) = mpsc::channel(capacity);
     let (output, mut reader) = mpsc::channel(capacity);
     for item in items {
         writer.send(item).await.unwrap();
@@ -114,8 +137,8 @@ pub(super) async fn run_stream(
         }
     });
     let mut collected = Vec::new();
-    while let Some(item) = reader.recv().await {
-        collected.push(item);
+    while let Some(received) = reader.recv().await {
+        collected.push(received);
     }
     (outcome, collected)
 }
@@ -191,7 +214,7 @@ pub(super) fn scans(fixture: &Fixture) -> Vec<Scan> {
     fixture
         .recorded()
         .iter()
-        .filter(|request| request.path.ends_with("/processContent"))
+        .filter(|entry| entry.path.ends_with("/processContent"))
         .map(|request| {
             let body: ProcessBody = serde_json::from_str(&request.body).unwrap();
             let process = body.content_to_process;

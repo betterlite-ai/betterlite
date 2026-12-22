@@ -1,30 +1,29 @@
-use super::super::common::{
-    GuardrailApiInputs, GuardrailLogTarget, GuardrailValue, Object, convert_json, log_field,
-    object_value,
-};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::panw_prisma_airs::hooks::data::text;
 use betterlite_guardrails::panw_prisma_airs::tool_scan::{ToolCall, ToolFunction};
 use betterlite_guardrails::prisma_airs::inputs::Inputs;
 use betterlite_guardrails::prisma_airs::request_data::{
     LitellmParams, LoggingObject, ModelCallDetails, ProxyServerRequest, RequestData, ResponsesInput,
 };
-pub(crate) fn merge_inputs(
-    mut original: GuardrailApiInputs,
-    scanned: &Inputs,
-) -> GuardrailApiInputs {
-    let present = original.texts.is_some() || !scanned.texts.is_empty();
-    original.texts = present.then(|| scanned.texts.clone());
-    original.tool_calls = original
+
+use super::super::fields::{log_field, object_value};
+use crate::guardrail_dispatch::scan_vendors::convert;
+pub(crate) fn merge_inputs(mut inputs: GuardrailApiInputs, scanned: &Inputs) -> GuardrailApiInputs {
+    let present = inputs.texts.is_some() || !scanned.texts.is_empty();
+    inputs.texts = present.then(|| scanned.texts.clone());
+    inputs.tool_calls = inputs
         .tool_calls
         .map(|entries| restore_tool_calls(entries, &scanned.tool_calls));
-    original
+    inputs
 }
-fn restore_tool_calls(original: Vec<GuardrailValue>, scanned: &[ToolCall]) -> Vec<GuardrailValue> {
-    original
+fn restore_tool_calls(entries: Vec<GuardrailValue>, tools: &[ToolCall]) -> Vec<GuardrailValue> {
+    entries
         .into_iter()
         .enumerate()
         .map(|(index, mut call)| {
-            if let Some(function) = scanned.get(index).and_then(|entry| entry.function.as_ref()) {
+            if let Some(function) = tools.get(index).and_then(|entry| entry.function.as_ref()) {
                 update_tool_call(&mut call, function);
             }
             call
@@ -77,15 +76,13 @@ pub(crate) fn request_data(data: &Object) -> RequestData {
         instructions: text(data, "instructions").map(str::to_owned),
         input: data
             .get("input")
-            .and_then(|value| convert_json::<ResponsesInput, _>(value).ok()),
+            .and_then(|value| convert::<GuardrailValue, ResponsesInput>(value).ok()),
     }
 }
 pub(crate) fn logging_object(data: &Object, log: Option<&GuardrailLogTarget>) -> LoggingObject {
-    let metadata = log
-        .and_then(|target| target.model_call_params.as_ref())
-        .and_then(|params| params.get("metadata"))
-        .and_then(object_value)
-        .cloned();
+    let base = log.and_then(|target| target.model_call_params.as_ref());
+    let raw_metadata = base.and_then(|params| params.get("metadata"));
+    let metadata = raw_metadata.and_then(object_value).cloned();
     LoggingObject {
         litellm_call_id: log_field(data, log, &["litellm_call_id"]),
         model: log_field(data, log, &["model"]),

@@ -23,6 +23,12 @@ pub(super) struct Seen {
     pub(super) body: String,
 }
 
+impl Seen {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+}
+
 pub(super) struct Fixture {
     pub(super) base: String,
     pub(super) seen: Arc<Mutex<Vec<Seen>>>,
