@@ -138,6 +138,11 @@ impl StreamTranslations for RegistryTranslations {
             let name = callback.and_then(GuardrailCallback::guardrail_name);
             return stopped(name.unwrap_or("None"), NO_SETTINGS);
         };
+        let attributes = guardrail
+            .0
+            .guardrail()
+            .map(GuardrailCallback::streaming_attributes)
+            .unwrap_or_default();
         let applied = match self.applied_guardrail(guardrail, &base, call.user_api_key_dict) {
             Ok(applied) => applied,
             Err(error) => {
@@ -153,8 +158,11 @@ impl StreamTranslations for RegistryTranslations {
                 request_data: call.request_data,
                 user_api_key_dict: call.user_api_key_dict,
                 request_route,
-                // ProxyCallback carries no streaming_* attribute or guardrail_config, so LiteLLM's defaults apply
-                flags: StreamFlagSources::default(),
+                flags: StreamFlagSources {
+                    attributes,
+                    guardrail_config: BTreeMap::new(),
+                    optional_params: BTreeMap::new(),
+                },
                 buffer_until_moderated_default: call.buffer_until_moderated_default,
             };
             let mut outputs = pin!(run_streaming_iterator_hook(params, source));
