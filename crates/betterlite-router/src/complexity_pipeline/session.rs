@@ -142,48 +142,40 @@ impl Run<'_, '_> {
         };
         Ok(Box::pin(routing.pre_route(input, &mut Draw(&self.random))).await?)
     }
-
-    async fn fresh(
-        &self,
-        mut request: ClassifyRequest<'_>,
-    ) -> Result<PreRoutingResponse, PipelineError> {
-        let response = route(
-            self.pipeline,
-            &mut request,
-            self.observations,
-            &mut Draw(&self.random),
-        )
-        .await?;
-        let gate = GateRequest {
-            messages: request.messages,
-            input: request.input,
-            resolved_messages: request.resolved_messages,
-            request_kwargs: request.request_kwargs,
-            context_fit: request.context_fit,
-            retained_pin: None,
-            deadline: self.observations.deadline,
-        };
-        Ok(finalize(
-            self.pipeline.gates,
-            self.pipeline.cache_cost,
-            response,
-            gate,
-            &mut Draw(&self.random),
-        )
-        .await?)
-    }
 }
 
 #[async_trait]
 impl ClassifyRoute for Run<'_, '_> {
-    async fn classify_route(&self, request: ClassifyRequest<'_>) -> Option<PreRoutingResponse> {
+    async fn classify_route(&self, mut request: ClassifyRequest<'_>) -> Option<PreRoutingResponse> {
         if request
             .resolved_messages
             .is_none_or(<[ChatMessage]>::is_empty)
         {
             return None;
         }
-        match Box::pin(self.fresh(request)).await {
+        let fresh = async {
+            let mut random = Draw(&self.random);
+            let response =
+                route(self.pipeline, &mut request, self.observations, &mut random).await?;
+            finalize(
+                self.pipeline.gates,
+                self.pipeline.cache_cost,
+                response,
+                GateRequest {
+                    messages: request.messages,
+                    input: request.input,
+                    resolved_messages: request.resolved_messages,
+                    request_kwargs: request.request_kwargs,
+                    context_fit: request.context_fit,
+                    retained_pin: None,
+                    deadline: self.observations.deadline,
+                },
+                &mut random,
+            )
+            .await
+            .map_err(PipelineError::Gate)
+        };
+        match Box::pin(fresh).await {
             Ok(response) => Some(response),
             Err(error) => {
                 *self.result.lock().unwrap_or_else(PoisonError::into_inner) = Err(error);
