@@ -196,14 +196,14 @@ fn text_field<'record>(record: &'record JsonMap, key: &str) -> Option<&'record s
 
 fn assert_record(data: &JsonMap, status: &str) {
     let records = guardrail_records(data);
-    assert!(
-        records.iter().any(|record| {
-            text_field(record, "guardrail_name") == Some("filter")
-                && text_field(record, "guardrail_provider") == Some("litellm_content_filter")
-                && text_field(record, "guardrail_status") == Some(status)
-        }),
-        "expected the filter guardrail record with status {status}, got {records:?}"
+    assert_eq!(records.len(), 1_usize);
+    let record = records.first().expect("the guardrail record");
+    assert_eq!(text_field(record, "guardrail_name"), Some("filter"));
+    assert_eq!(
+        text_field(record, "guardrail_provider"),
+        Some("litellm_content_filter")
     );
+    assert_eq!(text_field(record, "guardrail_status"), Some(status));
 }
 
 fn logged_call_type(wire: &str) -> Option<CallType> {
@@ -231,6 +231,49 @@ async fn unified_hooks_pre_call_blocks_a_forbidden_word() {
     .await;
     assert_block(outcome);
     assert_record(&body, "guardrail_intervened");
+}
+
+#[tokio::test]
+async fn unified_hooks_block_keeps_prior_record_and_only_appends_guardrail_record() {
+    let state = loaded_state().await;
+    let production = unified_hooks(&state).expect("the production hooks build");
+    let callback = filter_callback(&state).await;
+    let key = caller_key();
+    let mut body = data(FORBIDDEN_REQUEST);
+    body.insert(
+        "litellm_metadata".to_owned(),
+        serde_json::from_str(
+            r#"{
+                "standard_logging_guardrail_information": [{
+                    "guardrail_name": "prior",
+                    "guardrail_provider": "prior_provider",
+                    "guardrail_status": "success"
+                }]
+            }"#,
+        )
+        .expect("the prior metadata parses"),
+    );
+    let outcome = run_call(
+        &production,
+        callback.as_ref(),
+        GuardrailHook::PreCall,
+        &mut body,
+        Some(&key),
+    )
+    .await;
+    assert_block(outcome);
+    let records = guardrail_records(&body);
+    assert_eq!(records.len(), 2_usize);
+    assert_eq!(text_field(records[0], "guardrail_name"), Some("prior"));
+    assert_eq!(text_field(records[1], "guardrail_name"), Some("filter"));
+    assert_eq!(
+        text_field(records[1], "guardrail_provider"),
+        Some("litellm_content_filter")
+    );
+    assert_eq!(
+        text_field(records[1], "guardrail_status"),
+        Some("guardrail_intervened")
+    );
 }
 
 #[tokio::test]

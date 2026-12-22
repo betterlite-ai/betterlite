@@ -98,7 +98,7 @@ impl UnifiedHooks for ProductionUnifiedHooks {
                 run_post_call(hooks, &guardrail_run, &mut input, response).await
             }
         };
-        write_request(data, &mut input.request, &before)?;
+        write_request(data, &mut input.request, &before, held.name)?;
         outcome
     }
 }
@@ -196,11 +196,78 @@ fn write_request(
     data: &mut JsonMap,
     request: &mut BTreeMap<String, GuardrailValue>,
     before: &BTreeMap<String, GuardrailValue>,
+    guardrail_name: &str,
 ) -> Result<(), ProxyHookError> {
+    remove_wrapper_record_when_guardrail_self_recorded(request, before, guardrail_name);
     if request == before {
         return Ok(());
     }
     let value = GuardrailValue::Object(take(request));
     *data = convert(&value)?;
     Ok(())
+}
+
+fn remove_wrapper_record_when_guardrail_self_recorded(
+    request: &mut BTreeMap<String, GuardrailValue>,
+    before: &BTreeMap<String, GuardrailValue>,
+    guardrail_name: &str,
+) {
+    let bucket_key = if request.contains_key("litellm_metadata") {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    let existing_count = standard_guardrail_record_count(before, bucket_key);
+    let Some(GuardrailValue::Object(bucket)) = request.get_mut(bucket_key) else {
+        return;
+    };
+    let Some(GuardrailValue::Array(records)) =
+        bucket.get_mut("standard_logging_guardrail_information")
+    else {
+        return;
+    };
+    let guardrail_recorded_itself = records
+        .iter()
+        .skip(existing_count)
+        .any(|record| has_guardrail_name(record, guardrail_name) && has_provider(record));
+    if !guardrail_recorded_itself {
+        return;
+    }
+    let mut index = 0_usize;
+    records.retain(|record| {
+        let is_existing = index < existing_count;
+        index += 1;
+        is_existing || !has_guardrail_name(record, guardrail_name) || has_provider(record)
+    });
+}
+
+fn standard_guardrail_record_count(
+    data: &BTreeMap<String, GuardrailValue>,
+    bucket_key: &str,
+) -> usize {
+    let Some(GuardrailValue::Object(bucket)) = data.get(bucket_key) else {
+        return 0;
+    };
+    let Some(GuardrailValue::Array(records)) = bucket.get("standard_logging_guardrail_information")
+    else {
+        return 0;
+    };
+    records.len()
+}
+
+fn has_guardrail_name(record: &GuardrailValue, expected: &str) -> bool {
+    let GuardrailValue::Object(fields) = record else {
+        return false;
+    };
+    matches!(fields.get("guardrail_name"), Some(GuardrailValue::Text(name)) if name == expected)
+}
+
+fn has_provider(record: &GuardrailValue) -> bool {
+    let GuardrailValue::Object(fields) = record else {
+        return false;
+    };
+    matches!(
+        fields.get("guardrail_provider"),
+        Some(GuardrailValue::Text(_))
+    )
 }
