@@ -144,13 +144,13 @@ where
             ..
         } = call.request;
         ensure_request_metadata(data, transform_user_key_metadata(Some(user_api_key_dict)));
-        let before_records = record_count(data);
+        let before_records = standard_log_count(data, None);
         let outcome = entry
             .translation
             .process_input_messages(data, &to_apply, logging_obj)
             .await;
         if !applied.base.settings.switches.records_own_information {
-            drop_duplicate_record(data, before_records);
+            standard_log_count(data, Some(before_records));
         }
         outcome?;
         Ok(Some(data))
@@ -182,12 +182,12 @@ where
             stream_transform_sink: None,
             deliver_ended_stream_rewrites: false,
         };
-        let before_records = record_count(request.data);
+        let before_records = standard_log_count(request.data, None);
         let outcome = translation
             .process_output_response(response.body, &to_apply, call)
             .await;
         if !applied.base.settings.switches.records_own_information {
-            drop_duplicate_record(request.data, before_records);
+            standard_log_count(request.data, Some(before_records));
         }
         let checked = outcome.map_err(|failure| with_original_response(failure, original))?;
         if !applied.base.settings.switches.records_own_information {
@@ -271,30 +271,28 @@ where
         }))
     }
 }
-fn record_count(data: &BTreeMap<String, GuardrailValue>) -> usize {
-    data.get("litellm_metadata")
-        .or_else(|| data.get("metadata"))
-        .and_then(|value| match value {
-            GuardrailValue::Object(bucket) => bucket.get("standard_logging_guardrail_information"),
-            _ => None,
-        })
-        .map_or(0, |value| match value {
-            GuardrailValue::Array(records) => records.len(),
-            value => usize::from(!matches!(value, GuardrailValue::Null)),
-        })
-}
-fn drop_duplicate_record(data: &mut BTreeMap<String, GuardrailValue>, before: usize) {
+fn standard_log_count(
+    data: &mut BTreeMap<String, GuardrailValue>,
+    previous_count: Option<usize>,
+) -> usize {
     if let Some(GuardrailValue::Object(bucket)) =
         data.get_mut(if data.contains_key("litellm_metadata") {
             "litellm_metadata"
         } else {
             "metadata"
         })
-        && let Some(GuardrailValue::Array(records)) =
-            bucket.get_mut("standard_logging_guardrail_information")
-        && records.len().saturating_sub(before) > 1
+        && let Some(value) = bucket.get_mut("standard_logging_guardrail_information")
     {
-        records.pop();
+        if let GuardrailValue::Array(records) = value {
+            if let Some(previous) = previous_count
+                && records.len().saturating_sub(previous) > 1
+            {
+                records.pop();
+            }
+            return records.len();
+        }
+        return usize::from(!matches!(value, GuardrailValue::Null));
     }
+    0
 }
 mod tests;
