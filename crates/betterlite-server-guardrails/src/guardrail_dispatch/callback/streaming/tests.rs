@@ -9,12 +9,75 @@ use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::unified_dispatch::flags::{
     STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE, STREAMING_TRANSFORM_MODE,
 };
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::tests::test_ports::{clock, ports, stream_parts};
 use crate::guardrail_dispatch::tests::{install, runtime};
-use crate::guardrails::callback_caps::traits::GuardrailCallback as _;
+use crate::guardrail_dispatch::vendor_hook::VendorHook;
+use crate::guardrails::callback_caps::errors::GuardrailGateError;
+use crate::guardrails::callback_caps::traits::{GuardrailCallback, GuardrailEvent, HookOverrides};
+
+struct PlainHook;
+
+impl VendorHook for PlainHook {
+    fn class_name(&self) -> &'static str {
+        "PlainHook"
+    }
+
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+}
+
+struct PlainCallback;
+
+impl GuardrailCallback for PlainCallback {
+    fn guardrail_name(&self) -> Option<&str> {
+        None
+    }
+
+    fn run_in_parallel(&self) -> bool {
+        false
+    }
+
+    fn scan_raw_request(&self) -> bool {
+        false
+    }
+
+    fn use_native_during_call_hook(&self) -> bool {
+        false
+    }
+
+    fn event_hook_is_set(&self) -> bool {
+        true
+    }
+
+    fn moderation_check(&self) -> Option<&str> {
+        None
+    }
+
+    fn should_run_guardrail(
+        &self,
+        _data: &JsonMap,
+        _event: GuardrailEvent,
+    ) -> Result<bool, GuardrailGateError> {
+        Ok(true)
+    }
+
+    fn mark_pre_call_hook_ran(&self, _data: &mut JsonMap) {}
+}
+
+#[test]
+fn a_vendor_hook_without_attributes_answers_empty() {
+    assert_eq!(PlainHook.streaming_attributes(), BTreeMap::new());
+}
+
+#[test]
+fn a_callback_without_attributes_answers_empty() {
+    assert_eq!(PlainCallback.streaming_attributes(), BTreeMap::new());
+}
 
 async fn held_callback(id: &str, params: &str) -> LiveCallback {
     let (held, store) = runtime(ports());

@@ -23,7 +23,7 @@ use crate::generic_guardrail_contracts::{
     GenericGuardrailAPISettings, GuardrailExtraValue, GuardrailInputType, GuardrailMessage,
     GuardrailOptions, GuardrailResponseAction, UnreachableFallback,
 };
-use crate::guardrail_base::contract::GuardrailContract as _;
+use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
 use crate::guardrail_message_scope::Object;
 use crate::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
@@ -119,6 +119,18 @@ fn guard_from_params(extras: &str) -> GenericApiGuardrail {
         extra_headers: args.extra_headers.unwrap_or_default(),
         guardrail_name: Some(args.name),
     }
+}
+
+struct DefaultStreamingContract;
+
+impl GuardrailContract for DefaultStreamingContract {}
+
+#[test]
+fn streaming_attributes_default_is_empty() {
+    assert_eq!(
+        DefaultStreamingContract.streaming_attributes(),
+        BTreeMap::new()
+    );
 }
 
 #[test]
