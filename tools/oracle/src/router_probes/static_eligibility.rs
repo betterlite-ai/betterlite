@@ -31,6 +31,7 @@ pub struct Entry {
     pub model_name: String,
     pub model: String,
     pub id: String,
+    pub region_name: Option<String>,
     pub base_model: Option<String>,
     pub max_input_tokens: Option<u64>,
     pub blocked: Option<bool>,
@@ -43,6 +44,7 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 pub struct Lookup {
     pub model: String,
+    pub allowed_model_region: Option<String>,
     pub input: Option<Json>,
     pub instructions: Option<String>,
     #[serde(default)]
@@ -110,6 +112,7 @@ async fn counted_facts(
         system: None,
         tools: lookup.tools.clone(),
         response_format: lookup.response_format,
+        allowed_model_region: lookup.allowed_model_region.clone(),
         target_order: lookup.target_order,
         input_token_count: None,
         compaction_pending: false,
