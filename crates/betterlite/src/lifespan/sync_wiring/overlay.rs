@@ -6,6 +6,7 @@ use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
 use tokio::sync::Mutex as AsyncMutex;
@@ -30,6 +31,7 @@ pub struct OverlayInputs<'inputs> {
     pub source: ConfigSource,
     pub store_model_in_db: bool,
     pub secrets: &'inputs SecretLookup,
+    pub python_hooks: &'inputs Arc<PythonHooks>,
     pub sink: LiveRuntimeSink,
     pub environment: &'inputs Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub pass_through: &'inputs Arc<PassThroughState>,
@@ -49,7 +51,11 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     let config = proxy_config(inputs.file_config, config_path, inputs.store_model_in_db)?;
     let state = OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(inputs.secrets.clone()),
+        secrets: RawSecretManager {
+            lookup: inputs.secrets.clone(),
+            settings: None,
+            python_hooks: Arc::clone(inputs.python_hooks),
+        },
         runtime: Arc::new(inputs.sink),
         startup_pass_through: startup.clone(),
         warned_shadowed: BTreeSet::new(),

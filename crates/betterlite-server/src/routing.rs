@@ -33,7 +33,6 @@ pub mod complexity_scoring;
 pub mod complexity_sessions;
 pub mod complexity_turn_overrides;
 pub mod context_placement;
-pub mod cooldown_decisions;
 pub mod cooldown_policy;
 pub mod cooldown_state;
 pub mod cost_routing;
