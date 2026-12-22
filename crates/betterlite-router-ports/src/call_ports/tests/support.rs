@@ -9,7 +9,8 @@ use betterlite_config::sections::weighted_failover;
 use betterlite_config::types::RouterSettings as ConfigSettings;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{
-    CallSettings, MessagesNativeCallInput, MessagesNativeCallResult, MessagesNativeRequest,
+    CallSettings, MessagesForwardCall, MessagesNativeCallInput, MessagesNativeCallResult,
+    MessagesNativeRequest,
 };
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
@@ -36,14 +37,16 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_completion::types::{
     Deployment, FallbackRun, RouterError, SyncAnswer, SyncAttempt,
 };
-use betterlite_sdk::router_generic::ports::GenericAttempt;
+use betterlite_sdk::router_generic::ports::{
+    GenericAttempt, MessagesCallAnswer, MessagesStreamSource,
+};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::deployments::DeploymentsConfig;
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
+use crate::call_ports::{MessagesDispatchResult, MessagesDispatcher};
 use crate::completion_ports::fallbacks::FallbacksConfig;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
@@ -417,15 +420,63 @@ impl GenericStream for ScriptedStream {
 
 pub(super) struct FakeDispatcher {
     pub(super) outcome: Mutex<Option<Result<MessagesNativeCallResult, MessagesFailure>>>,
+    pub(super) outcomes: Mutex<VecDeque<Result<MessagesNativeCallResult, MessagesFailure>>>,
+    pub(super) chat_outcome: Mutex<Option<Result<MessagesCallAnswer, MessagesFailure>>>,
+    pub(super) chat_model: Mutex<Option<String>>,
     pub(super) seen: Mutex<Option<MessagesDispatchInput>>,
+    pub(super) source: Arc<dyn MessagesStreamSource>,
     redactor: Redactor,
+}
+
+pub(super) struct StaticMessagesSource {
+    pub(super) hidden: JsonObject,
+    pub(super) buffered: bool,
+    pub(super) chunk_list: Option<Vec<Json>>,
+    pub(super) message_list: Option<Vec<Json>>,
+    pub(super) model_name: Option<String>,
+}
+
+impl MessagesStreamSource for StaticMessagesSource {
+    fn hidden_params(&self) -> HiddenParams {
+        self.hidden.clone()
+    }
+
+    fn has_buffered_provider_output(&self) -> bool {
+        self.buffered
+    }
+
+    fn chunks(&self) -> Option<Vec<Json>> {
+        self.chunk_list.clone()
+    }
+
+    fn messages(&self) -> Option<Vec<Json>> {
+        self.message_list.clone()
+    }
+
+    fn model(&self) -> Option<String> {
+        self.model_name.clone()
+    }
 }
 
 impl FakeDispatcher {
     pub(super) fn new() -> Arc<Self> {
+        Self::with_source(Arc::new(StaticMessagesSource {
+            hidden: JsonObject::new(),
+            buffered: false,
+            chunk_list: None,
+            message_list: None,
+            model_name: None,
+        }))
+    }
+
+    pub(super) fn with_source(source: Arc<dyn MessagesStreamSource>) -> Arc<Self> {
         Arc::new(Self {
             outcome: Mutex::new(None),
+            outcomes: Mutex::new(VecDeque::new()),
+            chat_outcome: Mutex::new(None),
+            chat_model: Mutex::new(None),
             seen: Mutex::new(None),
+            source,
             redactor: Redactor::new(16).unwrap(),
         })
     }
@@ -436,15 +487,53 @@ impl MessagesDispatcher for FakeDispatcher {
     async fn dispatch(
         &self,
         input: MessagesDispatchInput,
-    ) -> Result<MessagesNativeCallResult, MessagesFailure> {
+    ) -> Result<MessagesDispatchResult, MessagesFailure> {
         *lock(&self.seen) = Some(input);
-        lock(&self.outcome)
-            .take()
-            .unwrap_or_else(|| Err(MessagesFailure::plain(String::from("no scripted answer"))))
+        let queued = lock(&self.outcomes).pop_front();
+        let result = queued
+            .or_else(|| lock(&self.outcome).take())
+            .unwrap_or_else(|| Err(MessagesFailure::plain(String::from("no scripted answer"))))?;
+        Ok(MessagesDispatchResult {
+            result,
+            source: Arc::clone(&self.source),
+        })
+    }
+
+    async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
+        *lock(&self.chat_model) = Some(call.model);
+        lock(&self.chat_outcome).take().unwrap_or_else(|| {
+            Err(MessagesFailure::plain(String::from(
+                "no scripted chat answer",
+            )))
+        })
     }
 
     fn redactor(&self) -> &Redactor {
         &self.redactor
+    }
+}
+
+pub(super) fn forward_call(model: &str) -> MessagesForwardCall {
+    MessagesForwardCall {
+        model: model.to_owned(),
+        max_tokens: 32_i64,
+        messages: vec![message("hi")],
+        metadata: None,
+        stop_sequences: None,
+        stream: true,
+        system: None,
+        temperature: None,
+        thinking: None,
+        tool_choice: None,
+        tools: None,
+        top_k: None,
+        top_p: None,
+        api_key: None,
+        api_base: None,
+        client: None,
+        custom_llm_provider: String::from("anthropic"),
+        is_async: true,
+        kwargs: IndexMap::new(),
     }
 }
 
@@ -485,17 +574,33 @@ pub(super) fn mock_result(text: &str) -> MessagesNativeCallResult {
 
 pub(super) fn stream_result(frame: Vec<u8>) -> MessagesNativeCallResult {
     MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::Stream(Box::new(
-        ExecuteScriptedStream { frame: Some(frame) },
+        ExecuteScriptedStream {
+            frame: Some(frame),
+            error: None,
+        },
+    ))))
+}
+
+pub(super) fn failing_stream_result() -> MessagesNativeCallResult {
+    MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::Stream(Box::new(
+        ExecuteScriptedStream {
+            frame: None,
+            error: Some(MessagesExecuteError::AdvisorNotBuilt),
+        },
     ))))
 }
 
 pub(super) struct ExecuteScriptedStream {
     frame: Option<Vec<u8>>,
+    error: Option<MessagesExecuteError>,
 }
 
 #[async_trait]
 impl MessagesExecuteStream for ExecuteScriptedStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        Ok(self.frame.take())
+        match self.error.take() {
+            Some(error) => Err(error),
+            None => Ok(self.frame.take()),
+        }
     }
 }

@@ -13,8 +13,8 @@ use betterlite_sdk::router_generic::ports::{
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
 
 use super::support::{
-    Absent, chat_request, deployments_config, fallbacks_with_retries, first_deployment,
-    generic_fallbacks, json, seconds_of, two_deployments,
+    Absent, chat_request, deployments_config, entry, fallbacks_with_retries, first_deployment,
+    generic_fallbacks, json, parts, seconds_of, two_deployments,
 };
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
@@ -172,6 +172,30 @@ fn endpoints_rewrite_plain_models() {
 }
 
 #[test]
+fn endpoints_use_router_known_model_names() {
+    let router = Arc::new(
+        crate::proxy_router::router::ProxyRouter::build(parts(vec![entry(
+            "openai/gpt-4o",
+            "dep-a",
+            "openai/gpt-4o",
+        )]))
+        .unwrap(),
+    );
+    let adapter = EndpointModelsAdapter {
+        source: Arc::clone(&router),
+    };
+    let endpoint = "/v1/models/request-model";
+    let rewritten = EndpointModels::rewrite(
+        &adapter,
+        endpoint,
+        "request-model",
+        "openai/gpt-4o",
+        &RequestMap::new(),
+    );
+    assert_eq!(rewritten, "/v1/models/openai/gpt-4o");
+}
+
+#[test]
 fn deployments_metadata_merges() {
     let router = two_deployments();
     let deployment = rich_deployment();
@@ -294,6 +318,29 @@ fn deployments_choice_credentials() {
 }
 
 #[test]
+fn deployments_clientside_credentials_get_new_identity() {
+    let router = two_deployments();
+    let deployment = first_deployment(&router);
+    let adapter = GenericDeploymentsAdapter {
+        source: Arc::clone(&router),
+        config: Arc::new(deployments_config(JsonObject::new())),
+    };
+    let mut request = RequestMap::from([
+        (String::from("api_key"), json("\"sk-caller\"")),
+        (String::from("metadata"), json(r#"{"model_group":"chat"}"#)),
+    ]);
+    GenericDeployments::update(&adapter, &deployment, &mut request, "acompletion").unwrap();
+    let Some(Json::Object(model_info)) = request.get("model_info") else {
+        panic!("expected model info");
+    };
+    assert_ne!(model_info.get("id"), deployment.model_info.get("id"));
+    assert_eq!(
+        model_info.get("original_model_id"),
+        deployment.model_info.get("id")
+    );
+}
+
+#[test]
 fn deployments_defaults_merge() {
     let router = two_deployments();
     let deployment = first_deployment(&router);
@@ -351,6 +398,7 @@ fn deployments_timeout_selection() {
     let deployment = first_deployment(&router);
     let mut config = deployments_config(JsonObject::new());
     config.pass_through_timeout = Some(12.5_f64);
+    config.timeout = Some(30.0_f64);
     let adapter = GenericDeploymentsAdapter {
         source: Arc::clone(&router),
         config: Arc::new(config),
@@ -371,7 +419,10 @@ fn deployments_timeout_selection() {
     assert!(!generic.contains_key("metadata"));
     let mut blocking = chat_request("chat");
     GenericDeployments::update(&adapter, &deployment, &mut blocking, "acompletion").unwrap();
-    assert_eq!(blocking.get("timeout"), Some(&Json::Null));
+    assert_eq!(
+        seconds_of(blocking.get("timeout").cloned().unwrap()),
+        30.0_f64
+    );
     assert!(blocking.contains_key("metadata"));
 }
 

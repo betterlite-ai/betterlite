@@ -1,10 +1,7 @@
 use super::support::text_of;
 use crate::router_source::RouterSource;
-use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
-use betterlite_router::deployment_identity::passthrough::{
-    PassThroughCall, endpoint_for_deployment,
-};
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_openai::passthrough::transformation::replace_path_segment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_generic::ports::EndpointModels;
 use secrecy::SecretString;
@@ -16,17 +13,15 @@ fn strip_provider(
     model: &str,
     custom_llm_provider: Option<&str>,
     api_base: Option<&str>,
+    resolution: &ResolutionContext<'_>,
 ) -> Option<String> {
-    let tables = CatalogTables::new(BundledCatalog::default().get());
     let request = ResolutionRequest {
         model,
         custom_llm_provider,
         api_base,
         api_key: None::<&SecretString>,
     };
-    resolve(&request, &tables.context())
-        .ok()
-        .map(|found| found.model)
+    resolve(&request, resolution).ok().map(|found| found.model)
 }
 impl EndpointModels for EndpointModelsAdapter {
     fn rewrite(
@@ -36,19 +31,20 @@ impl EndpointModels for EndpointModelsAdapter {
         model_name: &str,
         request: &RequestMap,
     ) -> String {
-        if self.source.current().is_err() {
+        let Ok(router) = self.source.current() else {
+            return endpoint.to_owned();
+        };
+        if endpoint.is_empty() {
             return endpoint.to_owned();
         }
-        let call = PassThroughCall {
-            endpoint: Some(endpoint),
-            custom_llm_provider: text_of(request, "custom_llm_provider"),
-            api_base: text_of(request, "api_base"),
-            model,
+        let resolution = router.lookup.resolution();
+        let replacement = strip_provider(
             model_name,
-        };
-        let Some(rewritten) = endpoint_for_deployment(&call, strip_provider) else {
-            return endpoint.to_owned();
-        };
-        rewritten
+            text_of(request, "custom_llm_provider"),
+            text_of(request, "api_base"),
+            &resolution,
+        )
+        .unwrap_or_else(|| model_name.to_owned());
+        replace_path_segment(endpoint, model, &replacement)
     }
 }

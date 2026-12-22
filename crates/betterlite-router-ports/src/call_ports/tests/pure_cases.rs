@@ -616,6 +616,22 @@ fn blocking_timeout_fields() {
         seconds_of(blocking_timeout(&RequestMap::new(), &deployment_request, &config).unwrap()),
         8.0_f64
     );
+    let mut router_default = deployments_config(JsonObject::new());
+    router_default.timeout = Some(30.0_f64);
+    assert_eq!(
+        seconds_of(
+            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &router_default).unwrap()
+        ),
+        30.0_f64
+    );
+    let default_timeout =
+        deployments_config(JsonObject::from([(String::from("timeout"), json("31"))]));
+    assert_eq!(
+        seconds_of(
+            blocking_timeout(&RequestMap::new(), &JsonObject::new(), &default_timeout).unwrap()
+        ),
+        31.0_f64
+    );
 }
 
 #[test]
@@ -640,10 +656,11 @@ fn blocking_timeout_defaults() {
 fn blocking_timeout_streams() {
     let mut config = deployments_config(JsonObject::new());
     config.stream_timeout = Some(11.0_f64);
+    config.timeout = Some(14.0_f64);
     let no_stream = RequestMap::from([(String::from("stream"), Json::Bool(false))]);
     assert_eq!(
         blocking_timeout(&no_stream, &JsonObject::new(), &config).unwrap(),
-        Json::Null
+        json("14")
     );
     let stream_request = RequestMap::from([(String::from("stream"), Json::Bool(true))]);
     assert_eq!(

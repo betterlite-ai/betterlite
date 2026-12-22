@@ -57,7 +57,9 @@ fn router_timeouts(config: &DeploymentsConfig) -> RouterTimeouts {
         timeout: config
             .request_timeout
             .or(config.explicit_timeout)
-            .map(TimeoutValue::Number),
+            .or(config.timeout)
+            .map(TimeoutValue::Number)
+            .or_else(|| timeout_level(config.default_litellm_params.get("timeout"))),
     }
 }
 pub(super) fn passthrough_timeout(

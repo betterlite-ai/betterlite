@@ -20,4 +20,4 @@ pub mod streams;
 mod successors;
 pub mod sync_bridge;
 
-mod tests;
+pub(crate) mod tests;
