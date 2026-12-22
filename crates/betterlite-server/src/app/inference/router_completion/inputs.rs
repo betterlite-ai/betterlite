@@ -43,7 +43,8 @@ pub(super) struct Inputs {
 
 impl Inputs {
     pub(super) fn load(state: &Arc<ServerState>) -> Result<Self, RouterPortError> {
-        let router_source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
+        let router_handle = Arc::clone(&state.shared.router);
+        let router_source: Arc<dyn RouterSource> = router_handle;
         let client = Arc::new(state.shared.client.clone());
         let counter = Arc::new(
             runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
@@ -79,7 +80,8 @@ impl Inputs {
         runtime: &RoutingRuntime,
     ) -> Result<RoutingConfig, RouterPortError> {
         let plans = &state.config.sections.fallback_plans;
-        let cooldown: Arc<dyn SetCooldown> = Arc::clone(&runtime.cooldowns);
+        let cooldown_policy = Arc::clone(&runtime.cooldowns);
+        let cooldown: Arc<dyn SetCooldown> = cooldown_policy;
         let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),

@@ -52,7 +52,8 @@ fn base_adapters(
     runtime: &RoutingRuntime,
     inputs: &Inputs,
 ) -> Result<Base, RouterPortError> {
-    let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
+    let router_handle = Arc::clone(&state.shared.router);
+    let source: Arc<dyn RouterSource> = router_handle;
     let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
         source: Arc::clone(&source),
         config: Arc::new(inputs.routing_config(state, runtime)?),
@@ -86,6 +87,7 @@ fn base_adapters(
 }
 
 fn source_ports(base: &Base, inputs: &Inputs, runtime: &RoutingRuntime) -> SourcePorts {
+    let router_counters = Arc::clone(&runtime.counters);
     SourcePorts {
         stamps: Arc::new(StampsAdapter {
             source: Arc::clone(&base.source),
@@ -106,7 +108,7 @@ fn source_ports(base: &Base, inputs: &Inputs, runtime: &RoutingRuntime) -> Sourc
         }),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(&base.source),
-            counters: Arc::clone(&runtime.counters),
+            counters: router_counters,
         }),
     }
 }

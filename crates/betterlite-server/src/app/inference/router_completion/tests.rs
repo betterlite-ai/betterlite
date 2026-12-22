@@ -241,8 +241,10 @@ impl StandIn {
 
 fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletion {
     let runtime = state.token_limits.as_ref().unwrap();
-    let async_target: Arc<dyn CallTarget> = Arc::clone(target);
-    let sync_target: Arc<dyn CallTarget> = Arc::clone(target);
+    let async_stand_in = Arc::clone(target);
+    let sync_stand_in = Arc::clone(target);
+    let async_target: Arc<dyn CallTarget> = async_stand_in;
+    let sync_target: Arc<dyn CallTarget> = sync_stand_in;
     assemble_with_targets(state, runtime, async_target, sync_target).unwrap()
 }
 
@@ -570,7 +572,8 @@ fn routing_config_wires_the_configured_inputs() {
         json(r#"[{"chat":["safe"]}]"#)
     );
     assert_eq!(config.fallback_groups, vec![String::from("chat")]);
-    let expected: Arc<dyn SetCooldown> = Arc::clone(&runtime.cooldowns);
+    let cooldown_policy = Arc::clone(&runtime.cooldowns);
+    let expected: Arc<dyn SetCooldown> = cooldown_policy;
     assert!(Arc::ptr_eq(&config.cooldown, &expected));
 }
 
@@ -681,9 +684,11 @@ async fn count_for(
     let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(Window);
     config.limits = limits;
     let counter = Arc::new(Recorded::default());
-    let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::clone(&counter);
+    let recorded_counter = Arc::clone(&counter);
+    let tokens: Arc<dyn TokenCounter + Send + Sync> = recorded_counter;
     config.tokens = tokens;
-    let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
+    let router_handle = Arc::clone(&state.shared.router);
+    let source: Arc<dyn RouterSource> = router_handle;
     let adapter = RoutingAdapter {
         source,
         config: Arc::new(config),
@@ -790,7 +795,8 @@ fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
     let runtime = state.token_limits.as_ref().unwrap();
     let inputs = Inputs::load(state).unwrap();
     let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
-    let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
+    let router_handle = Arc::clone(&state.shared.router);
+    let source: Arc<dyn RouterSource> = router_handle;
     RoutingAdapter {
         source,
         config: Arc::new(config),
