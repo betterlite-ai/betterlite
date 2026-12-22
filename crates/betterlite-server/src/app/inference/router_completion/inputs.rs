@@ -38,6 +38,7 @@ pub(super) struct Inputs {
     pub(super) limits: Arc<dyn TokenLimits + Send + Sync>,
     pub(super) params: Arc<dyn ParamSupport + Send + Sync>,
     pub(super) tokens: Arc<dyn TokenCounter + Send + Sync>,
+    pub(super) tool_calls: Arc<dyn ToolCallViews>,
     pub(super) timeouts: RouterTimeouts,
 }
 
@@ -61,6 +62,10 @@ impl Inputs {
             source: Arc::clone(&router_source),
         });
         let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::new(RouterTokenCounter { counter });
+        let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
+            store: Arc::clone(&state.shared.tool_calls),
+            master_key: state.config.general_settings.master_key.is_some(),
+        });
         let timeouts = timeouts::resolve(&state.config.sections.routing_timeouts)
             .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?
             .router;
@@ -70,6 +75,7 @@ impl Inputs {
             limits,
             params,
             tokens,
+            tool_calls,
             timeouts,
         })
     }
@@ -98,16 +104,8 @@ impl Inputs {
             cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,
             fallback_groups: fallback_groups(&plans.fallbacks),
-            tool_calls: Self::tool_calls(state),
+            tool_calls: Arc::clone(&self.tool_calls),
             tokens: Arc::clone(&self.tokens),
-        })
-    }
-
-    #[must_use]
-    pub(super) fn tool_calls(state: &ServerState) -> Arc<dyn ToolCallViews> {
-        Arc::new(CallerToolCalls {
-            store: Arc::clone(&state.shared.tool_calls),
-            master_key: state.config.general_settings.master_key.is_some(),
         })
     }
 

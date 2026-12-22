@@ -86,12 +86,7 @@ fn base_adapters(
     })
 }
 
-fn source_ports(
-    state: &ServerState,
-    base: &Base,
-    inputs: &Inputs,
-    runtime: &RoutingRuntime,
-) -> SourcePorts {
+fn source_ports(base: &Base, inputs: &Inputs, runtime: &RoutingRuntime) -> SourcePorts {
     let router_counters = Arc::clone(&runtime.counters);
     SourcePorts {
         stamps: Arc::new(StampsAdapter {
@@ -110,7 +105,7 @@ fn source_ports(
         }),
         compaction: Arc::new(CompactionAdapter {
             source: Arc::clone(&base.source),
-            tool_calls: Inputs::tool_calls(state),
+            tool_calls: Arc::clone(&inputs.tool_calls),
             tokens: Arc::clone(&inputs.tokens),
         }),
         metrics: Arc::new(MetricsAdapter {
@@ -160,6 +155,6 @@ pub(super) fn parts(
 ) -> Result<RouterCompletionParts, RouterPortError> {
     let inputs = Inputs::load(state)?;
     let base = base_adapters(state, runtime, &inputs)?;
-    let ports = source_ports(state, &base, &inputs, runtime);
+    let ports = source_ports(&base, &inputs, runtime);
     Ok(parts_from(base, ports, async_target, sync_target))
 }
