@@ -1,0 +1,82 @@
+kind: http_scenario
+name: video-content-provider-pick
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: header-first
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz/content?custom_llm_provider=other
+      headers:
+        authorization: Bearer oracle-master
+        custom-llm-provider: "openai"
+        content-type: application/json
+      body: {custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
+  - name: empty-header
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz/content?custom_llm_provider=openai
+      headers:
+        authorization: Bearer oracle-master
+        custom-llm-provider: ""
+        content-type: application/json
+      body: {custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
+  - name: body-before-id
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm90aGVyO21vZGVsX2lkOnNvcmEtMjt2aWRlb19pZDp2aWRlb18xMjM=/content
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {custom_llm_provider: openai, variant: thumbnail}
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
+  - name: decoded
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz/content
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {custom_llm_provider: ""}
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
