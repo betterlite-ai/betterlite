@@ -3,12 +3,12 @@ from typing import Final, Literal
 from unittest.mock import patch
 
 from litellm.router import Router
-from litellm.router_strategy.complexity_router.complexity_router import ComplexityRouter
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 
 from probes.complexity_placement_gates import ProbeEligibility
 from probes.complexity_sessions import PreRoutingHook
+from probes.complexity_turn_overrides import ProbeRouter
 from probes.protocol import Operation, ProbeError, Strict
 from probes.routing_plugins import Classifier, ClassifierSpec, Keep, KeepSpec
 
@@ -78,17 +78,29 @@ class ComplexityPipeline(Operation):
     def run(self) -> Output:
         return asyncio.run(self.route())
 
+    async def invoke(self, hook: PreRoutingHook, metadata: dict[str, JsonValue]) -> Response:
+        result = await hook.async_pre_routing_hook(
+            model="probe", request_kwargs={"metadata": metadata}, messages=self.messages
+        )
+        if result is None:
+            raise ProbeError("invalid_request", "expected a routing decision")
+        # Health failover can attach read-only tier parameters that Pydantic cannot serialize.
+        return RESPONSE.validate_json(
+            result.model_dump_json(
+                include={"model": True, "messages": True, "routing_decision": {"tier", "cause", "signals"}}
+            )
+        )
+
     async def route(self) -> Output:
         router = Router()
         eligibility = ProbeEligibility({} if self.unhealthy is None else {self.unhealthy: "no_healthy"})
-        hook: PreRoutingHook = ComplexityRouter(
+        hook = ProbeRouter(
             model_name="probe",
             litellm_router_instance=router,
             complexity_router_config=self.config(),
             default_model=self.default_model,
         )
         metadata: dict[str, JsonValue] = {}
-        kwargs: dict[str, JsonValue] = {"metadata": metadata}
         resolved = self.messages if self.resolved is None else self.resolved
         with (
             patch.object(router, "get_model_list", self.deployments),
@@ -96,10 +108,7 @@ class ComplexityPipeline(Operation):
             patch.object(hook, "_counted_request_tokens", return_value=20),
             patch.object(hook, "_resolve_messages", return_value=resolved),
         ):
-            result = await hook.async_pre_routing_hook(model="probe", request_kwargs=kwargs, messages=self.messages)
-        if result is None:
-            raise ProbeError("invalid_request", "expected a routing decision")
-        response = RESPONSE.validate_json(result.model_dump_json())
+            response = await self.invoke(hook, metadata)
         decision = response["routing_decision"]
         adaptive = metadata.get("adaptive_router_decision")
         return Output(
