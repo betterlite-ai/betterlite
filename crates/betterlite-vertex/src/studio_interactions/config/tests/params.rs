@@ -11,6 +11,22 @@ use super::super::params::{InteractionParams, decision_json, interaction_options
 use super::support::{parse, set_bool, set_text};
 use crate::studio_interactions::request::InteractionOptions;
 
+fn refused_parse(field: &'static str, value: JsonValue) -> GoogleInteractionError {
+    let mut params = Params::new();
+    params.insert(field.to_owned(), value);
+    InteractionParams::parse(&params)
+        .err()
+        .expect("the wrong type fails")
+}
+
+fn refused_options(field: &'static str, value: JsonValue) -> GoogleInteractionError {
+    let mut params = Params::new();
+    params.insert(field.to_owned(), value);
+    interaction_options(&params)
+        .err()
+        .expect("the wrong option fails")
+}
+
 #[test]
 fn params_parse_reads_both_aliases() {
     let mut params = Params::new();
@@ -90,11 +106,7 @@ fn params_parse_treats_null_as_unset() {
 #[case::credentials("vertex_credentials", JsonValue::Bool(true))]
 #[case::ai_credentials("vertex_ai_credentials", JsonValue::Number(Number::from(2_i64)))]
 fn params_parse_refuses_wrong_types(#[case] field: &'static str, #[case] value: JsonValue) {
-    let mut params = Params::new();
-    params.insert(field.to_owned(), value);
-    let error = InteractionParams::parse(&params)
-        .err()
-        .expect("the wrong type fails");
+    let error = refused_parse(field, value);
     assert!(matches!(error, GoogleInteractionError::Params { field: failed } if failed == field));
 }
 
@@ -261,11 +273,7 @@ fn params_options_ignore_agent_config() {
 #[case::store_number("store", JsonValue::Number(Number::from(1_i64)))]
 #[case::background_number("background", JsonValue::Number(Number::from(1_i64)))]
 fn params_options_refuse_wrong_bool(#[case] field: &'static str, #[case] value: JsonValue) {
-    let mut params = Params::new();
-    params.insert(field.to_owned(), value);
-    let error = interaction_options(&params)
-        .err()
-        .expect("the wrong bool fails");
+    let error = refused_options(field, value);
     assert!(matches!(error, GoogleInteractionError::Params { field: failed } if failed == field));
 }
 
@@ -275,12 +283,13 @@ fn params_options_refuse_wrong_bool(#[case] field: &'static str, #[case] value: 
 #[case::mime_bool("response_mime_type", JsonValue::Bool(true))]
 #[case::mime_array("response_mime_type", JsonValue::Array(Vec::new()))]
 fn params_options_refuse_wrong_text(#[case] field: &'static str, #[case] value: JsonValue) {
-    let mut params = Params::new();
-    params.insert(field.to_owned(), value);
-    let error = interaction_options(&params)
-        .err()
-        .expect("the wrong text fails");
-    assert!(matches!(error, GoogleInteractionError::Params { field: failed } if failed == field));
+    let error = refused_options(field, value);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the interaction parameter {field} does not have the type the interactions API declares"
+        )
+    );
 }
 
 #[test]
@@ -324,17 +333,11 @@ fn params_modalities_accept_arrays_and_null() {
     JsonValue::Bool(false),
 ]))]
 fn params_modalities_refuse_other_shapes(#[case] value: JsonValue) {
-    let mut params = Params::new();
-    params.insert("response_modalities".to_owned(), value);
-    let error = interaction_options(&params)
-        .err()
-        .expect("the wrong modalities fail");
-    assert!(matches!(
-        error,
-        GoogleInteractionError::Params {
-            field: "response_modalities"
-        }
-    ));
+    let error = refused_options("response_modalities", value);
+    assert_eq!(
+        error.to_string(),
+        "the interaction parameter response_modalities does not have the type the interactions API declares"
+    );
 }
 
 #[test]
@@ -391,17 +394,11 @@ fn params_generation_config_accepts_objects() {
 #[case::text(JsonValue::Text("x".to_owned()))]
 #[case::array(JsonValue::Array(Vec::new()))]
 fn params_generation_config_refuses_non_objects(#[case] value: JsonValue) {
-    let mut params = Params::new();
-    params.insert("generation_config".to_owned(), value);
-    let error = interaction_options(&params)
-        .err()
-        .expect("the non-object generation config fails");
-    assert!(matches!(
-        error,
-        GoogleInteractionError::Params {
-            field: "generation_config"
-        }
-    ));
+    let error = refused_options("generation_config", value);
+    assert_eq!(
+        error.to_string(),
+        "the interaction parameter generation_config does not have the type the interactions API declares"
+    );
 }
 
 #[test]

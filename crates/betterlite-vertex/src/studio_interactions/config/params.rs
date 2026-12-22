@@ -21,13 +21,21 @@ pub(super) struct InteractionParams {
 
 impl InteractionParams {
     pub(super) fn parse(params: &Params) -> Result<Self, GoogleInteractionError> {
+        let project: Option<String> = optional_param(params, "vertex_project")?;
+        let ai_project: Option<String> = optional_param(params, "vertex_ai_project")?;
+        let location: Option<String> = optional_param(params, "vertex_location")?;
+        let ai_location: Option<String> = optional_param(params, "vertex_ai_location")?;
+        let credentials: Option<ConfiguredCredentials> =
+            optional_param(params, "vertex_credentials")?;
+        let ai_credentials: Option<ConfiguredCredentials> =
+            optional_param(params, "vertex_ai_credentials")?;
         Ok(Self {
-            project: text_param(params, "vertex_project")?,
-            ai_project: text_param(params, "vertex_ai_project")?,
-            location: text_param(params, "vertex_location")?,
-            ai_location: text_param(params, "vertex_ai_location")?,
-            credentials: credentials_param(params, "vertex_credentials")?,
-            ai_credentials: credentials_param(params, "vertex_ai_credentials")?,
+            project,
+            ai_project,
+            location,
+            ai_location,
+            credentials,
+            ai_credentials,
         })
     }
 
@@ -49,14 +57,14 @@ pub(super) fn interaction_options(
     Ok(InteractionOptions {
         tools: json_param(params, "tools"),
         system_instruction: json_param(params, "system_instruction"),
-        stream: bool_param(params, "stream")?,
-        store: bool_param(params, "store")?,
-        background: bool_param(params, "background")?,
+        stream: optional_param::<bool>(params, "stream")?,
+        store: optional_param::<bool>(params, "store")?,
+        background: optional_param::<bool>(params, "background")?,
         environment: json_param(params, "environment"),
         response_modalities: modalities(params)?,
-        previous_interaction_id: text_param(params, "previous_interaction_id")?,
+        previous_interaction_id: optional_param::<String>(params, "previous_interaction_id")?,
         response_format: json_param(params, "response_format"),
-        response_mime_type: text_param(params, "response_mime_type")?,
+        response_mime_type: optional_param::<String>(params, "response_mime_type")?,
         generation_config: generation_config(params)?,
     })
 }
@@ -77,29 +85,53 @@ pub(super) fn decision_json(value: &JsonValue) -> Json {
     }
 }
 
-fn text_param(
-    params: &Params,
-    field: &'static str,
-) -> Result<Option<String>, GoogleInteractionError> {
-    match params.get(field) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Text(value)) => Ok(Some(value.clone())),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        ) => Err(GoogleInteractionError::Params { field }),
+trait ParameterValue: Sized {
+    fn read(value: &JsonValue) -> Option<Self>;
+}
+
+impl ParameterValue for String {
+    fn read(value: &JsonValue) -> Option<Self> {
+        let JsonValue::Text(text) = value else {
+            return None;
+        };
+        Some(text.clone())
     }
 }
 
-fn bool_param(
+impl ParameterValue for bool {
+    fn read(value: &JsonValue) -> Option<Self> {
+        let JsonValue::Bool(flag) = value else {
+            return None;
+        };
+        Some(*flag)
+    }
+}
+
+impl ParameterValue for ConfiguredCredentials {
+    fn read(value: &JsonValue) -> Option<Self> {
+        let document = match value {
+            JsonValue::Text(_) | JsonValue::Object(_) => decision_json(value),
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
+                return None;
+            }
+        };
+        configured_credentials(Some(&document)).ok().flatten()
+    }
+}
+
+fn optional_param<T: ParameterValue>(
     params: &Params,
     field: &'static str,
-) -> Result<Option<bool>, GoogleInteractionError> {
-    match params.get(field) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Bool(value)) => Ok(Some(*value)),
-        Some(
-            JsonValue::Number(_) | JsonValue::Text(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        ) => Err(GoogleInteractionError::Params { field }),
+) -> Result<Option<T>, GoogleInteractionError> {
+    let Some(value) = params.get(field) else {
+        return Ok(None);
+    };
+    if matches!(value, JsonValue::Null) {
+        return Ok(None);
+    }
+    match T::read(value) {
+        Some(parsed) => Ok(Some(parsed)),
+        None => Err(GoogleInteractionError::Params { field }),
     }
 }
 
@@ -109,24 +141,6 @@ fn json_param(params: &Params, name: &str) -> Option<Json> {
         return None;
     }
     Some(decision_json(value))
-}
-
-fn credentials_param(
-    params: &Params,
-    field: &'static str,
-) -> Result<Option<ConfiguredCredentials>, GoogleInteractionError> {
-    let Some(value) = params.get(field) else {
-        return Ok(None);
-    };
-    let document = match value {
-        JsonValue::Null => return Ok(None),
-        JsonValue::Text(_) | JsonValue::Object(_) => decision_json(value),
-        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
-            return Err(GoogleInteractionError::Params { field });
-        }
-    };
-    configured_credentials(Some(&document))
-        .map_err(|_error| GoogleInteractionError::Params { field })
 }
 
 fn modalities(params: &Params) -> Result<Option<Vec<String>>, GoogleInteractionError> {

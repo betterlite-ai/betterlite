@@ -90,7 +90,7 @@ pub(crate) fn lifecycle_from_access(
 }
 
 impl VertexInteractionsConfig {
-    async fn mint_for(
+    async fn mint_for_interaction_call(
         &self,
         call: &InteractionCall<'_>,
     ) -> Result<AccessToken, VertexInteractionsError> {
@@ -107,8 +107,10 @@ impl VertexInteractionsConfig {
         &self,
         call: &InteractionCall<'_>,
     ) -> Result<VertexInteractionsTarget, VertexInteractionsError> {
-        let access = self.mint_for(call).await?;
-        target_from_access(call, &access)
+        match self.mint_for_interaction_call(call).await {
+            Ok(access) => target_from_access(call, &access),
+            Err(error) => Err(VertexInteractionsError::Mint(error)),
+        }
     }
 
     pub async fn get_complete_url(
@@ -130,8 +132,10 @@ impl VertexInteractionsConfig {
         call: &InteractionCall<'_>,
         caller: &IndexMap<String, String>,
     ) -> Result<RequestHeaders, VertexInteractionsError> {
-        let access = self.mint_for(call).await?;
-        Ok(headers_from_access(&access, caller))
+        Ok(headers_from_access(
+            &self.mint_for_interaction_call(call).await?,
+            caller,
+        ))
     }
 
     pub async fn lifecycle_request(
@@ -140,7 +144,11 @@ impl VertexInteractionsConfig {
         action: Lifecycle,
         interaction_id: &str,
     ) -> Result<LifecycleRequest, VertexInteractionsError> {
-        let access = self.mint_for(call).await?;
-        lifecycle_from_access(call, &access, action, interaction_id)
+        lifecycle_from_access(
+            call,
+            &self.mint_for_interaction_call(call).await?,
+            action,
+            interaction_id,
+        )
     }
 }

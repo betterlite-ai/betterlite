@@ -63,6 +63,10 @@ use crate::vertex_interactions::mint::{MintAccessToken, MintFuture};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+type CreateFailure = CreateInteractionError<GoogleInteractionError>;
+type GetFailure = GetInteractionError<GoogleInteractionError>;
+type LifecycleFailure = LifecycleError<GoogleInteractionError>;
+
 pub(super) fn secret(text: &str) -> SecretString {
     SecretString::from(text)
 }
@@ -90,16 +94,18 @@ pub(super) fn create_request<'request>(
 }
 
 pub(super) fn get_request<'request>(
-    interaction_id: &'request str,
-    litellm_params: &'request Params,
+    identifier: &'request str,
+    parameters: &'request Params,
 ) -> GetInteractionRequest<'request> {
+    let headers = RequestHeaders::new();
+    let timeout = None;
     GetInteractionRequest {
-        interaction_id,
-        litellm_params,
+        interaction_id: identifier,
+        litellm_params: parameters,
         api_key: None,
         provider: ProviderId::Gemini,
-        extra_headers: RequestHeaders::new(),
-        timeout: None,
+        extra_headers: headers,
+        timeout,
     }
 }
 
@@ -118,23 +124,14 @@ pub(super) fn lifecycle_request<'request>(
     }
 }
 
-pub(super) fn create_provider(
-    failure: CreateInteractionError<GoogleInteractionError>,
-) -> GoogleInteractionError {
-    match failure {
-        CreateInteractionError::Provider(error) => error,
-        CreateInteractionError::Client(_)
-        | CreateInteractionError::Parameters(_)
-        | CreateInteractionError::Input(_)
-        | CreateInteractionError::Transport(_) => {
-            panic!("expected a provider create error");
-        }
-    }
+pub(super) fn create_provider(failure: CreateFailure) -> GoogleInteractionError {
+    let CreateInteractionError::Provider(error) = failure else {
+        panic!("expected a provider create error");
+    };
+    error
 }
 
-pub(super) fn get_provider(
-    failure: GetInteractionError<GoogleInteractionError>,
-) -> GoogleInteractionError {
+pub(super) fn get_provider(failure: GetFailure) -> GoogleInteractionError {
     match failure {
         GetInteractionError::Provider(error) => error,
         GetInteractionError::Client(_)
@@ -145,16 +142,11 @@ pub(super) fn get_provider(
     }
 }
 
-pub(super) fn lifecycle_provider(
-    failure: LifecycleError<GoogleInteractionError>,
-) -> GoogleInteractionError {
-    match failure {
-        LifecycleError::Provider(error) => error,
-        LifecycleError::Client(_)
-        | LifecycleError::Parameters(_)
-        | LifecycleError::Transport(_) => {
-            panic!("expected a provider lifecycle error");
-        }
+pub(super) fn lifecycle_provider(failure: LifecycleFailure) -> GoogleInteractionError {
+    if let LifecycleError::Provider(error) = failure {
+        error
+    } else {
+        panic!("expected a provider lifecycle error");
     }
 }
 
@@ -170,8 +162,7 @@ pub(super) fn hidden_header(
     group: &str,
     name: &str,
 ) -> Option<String> {
-    let fields = api_object(response.hidden_params.get(group)?);
-    text_in(fields, name).map(str::to_owned)
+    text_in(api_object(response.hidden_params.get(group)?), name).map(str::to_owned)
 }
 
 pub(super) fn request_headers(pairs: &[(&str, &str)]) -> RequestHeaders {
@@ -437,11 +428,7 @@ pub(super) fn vertex_config(
     mint: Arc<dyn MintAccessToken>,
     handles: &StreamHandles,
 ) -> GoogleInteractionsConfig {
-    config_for(
-        InteractionsProvider::VertexAi,
-        shared(StudioSettings::default(), VertexSettings::default(), mint),
-        handles,
-    )
+    vertex_config_with(VertexSettings::default(), mint, handles)
 }
 
 pub(super) fn vertex_config_with(

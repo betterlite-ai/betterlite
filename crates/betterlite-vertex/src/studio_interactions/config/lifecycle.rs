@@ -87,28 +87,8 @@ impl InteractionLifecycleConfig for GoogleInteractionsConfig {
         request: &InteractionIdRequest<'_>,
     ) -> Result<PreparedRequest, Self::Error> {
         match self.provider {
-            InteractionsProvider::GoogleAiStudio => {
-                let params = StudioParams {
-                    api_key: request.api_key.cloned(),
-                };
-                let url = urls::lifecycle_request(
-                    Lifecycle::Cancel,
-                    request.interaction_id,
-                    Some(request.api_base),
-                    &params,
-                    &self.shared.studio,
-                )?;
-                Ok(PreparedRequest {
-                    url,
-                    params: Params::new(),
-                })
-            }
-            InteractionsProvider::VertexAi => {
-                let url = self.vertex_interaction_url(request, Lifecycle::Cancel)?;
-                Ok(PreparedRequest {
-                    url,
-                    params: Params::new(),
-                })
+            InteractionsProvider::GoogleAiStudio | InteractionsProvider::VertexAi => {
+                self.prepared_lifecycle_request(request, Lifecycle::Cancel)
             }
         }
     }
@@ -120,17 +100,51 @@ impl InteractionLifecycleConfig for GoogleInteractionsConfig {
     ) -> Result<Self::CancelOutput, Self::Error> {
         match self.provider {
             InteractionsProvider::GoogleAiStudio | InteractionsProvider::VertexAi => {
-                let headers = reply_headers(response);
-                let raw = RawResponse {
-                    status: response.status_code,
-                    headers: &headers,
-                    body: &response.body,
-                };
-                let record = decode::decode_studio_interaction::<StudioCancelResult>(&raw)?;
-                let converted: CancelInteractionResult =
-                    via_serde(&record).map_err(GoogleInteractionError::Record)?;
-                Ok(converted)
+                cancel_response(response)
             }
         }
     }
+}
+
+impl GoogleInteractionsConfig {
+    fn prepared_lifecycle_request(
+        &self,
+        request: &InteractionIdRequest<'_>,
+        action: Lifecycle,
+    ) -> Result<PreparedRequest, GoogleInteractionError> {
+        let url = match self.provider {
+            InteractionsProvider::GoogleAiStudio => {
+                let params = StudioParams {
+                    api_key: request.api_key.cloned(),
+                };
+                urls::lifecycle_request(
+                    action,
+                    request.interaction_id,
+                    Some(request.api_base),
+                    &params,
+                    &self.shared.studio,
+                )?
+            }
+            InteractionsProvider::VertexAi => self.vertex_interaction_url(request, action)?,
+        };
+        Ok(PreparedRequest {
+            url,
+            params: Params::new(),
+        })
+    }
+}
+
+fn cancel_response(
+    response: &UpstreamResponse,
+) -> Result<CancelInteractionResult, GoogleInteractionError> {
+    let headers = reply_headers(response);
+    let raw = RawResponse {
+        status: response.status_code,
+        headers: &headers,
+        body: &response.body,
+    };
+    let record = decode::decode_studio_interaction::<StudioCancelResult>(&raw)?;
+    let converted: CancelInteractionResult =
+        via_serde(&record).map_err(GoogleInteractionError::Record)?;
+    Ok(converted)
 }

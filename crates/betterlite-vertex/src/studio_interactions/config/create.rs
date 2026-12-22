@@ -63,23 +63,7 @@ impl CreateInteractionConfig for GoogleInteractionsConfig {
     fn transform_request(&self, request: &TransformRequest<'_>) -> Result<Params, Self::Error> {
         match self.provider {
             InteractionsProvider::GoogleAiStudio | InteractionsProvider::VertexAi => {
-                let options = interaction_options(request.optional_params)?;
-                let input = match request.input {
-                    None => None,
-                    Some(given) => {
-                        let value: DecisionJson =
-                            via_serde(given).map_err(GoogleInteractionError::Record)?;
-                        Some(value)
-                    }
-                };
-                let body = studio_request::transform_request(
-                    request.model,
-                    request.agent,
-                    input.as_ref(),
-                    &options,
-                )?;
-                let params: Params = via_serde(&body).map_err(GoogleInteractionError::Record)?;
-                Ok(params)
+                request_params(request)
             }
         }
     }
@@ -113,4 +97,19 @@ impl CreateInteractionConfig for GoogleInteractionsConfig {
             }
         }
     }
+}
+
+fn request_params(request: &TransformRequest<'_>) -> Result<Params, GoogleInteractionError> {
+    let options = interaction_options(request.optional_params)?;
+    let input = match request.input {
+        None => None,
+        Some(given) => {
+            let value: DecisionJson = via_serde(given).map_err(GoogleInteractionError::Record)?;
+            Some(value)
+        }
+    };
+    let body =
+        studio_request::transform_request(request.model, request.agent, input.as_ref(), &options)?;
+    let params: Params = via_serde(&body).map_err(GoogleInteractionError::Record)?;
+    Ok(params)
 }

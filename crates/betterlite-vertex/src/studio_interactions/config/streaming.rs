@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_core::api::interactions::contract::records::InteractionsLogging;
@@ -5,7 +6,7 @@ use betterlite_core::api::interactions::streaming::async_iterator::InteractionsS
 use betterlite_core::api::interactions::streaming::base::ChunkTransform;
 use betterlite_core::api::interactions::streaming::call_logging::CallStreamLogging;
 use betterlite_core::api::interactions::streaming::records::{
-    InteractionsStreamSetup, SharedApiBase,
+    InteractionsApiBase, InteractionsStreamSetup, SharedApiBase,
 };
 use betterlite_core::api::interactions::streaming::response::InteractionBufferedResponse;
 use betterlite_core::api::interactions::streaming::sync_iterator::SyncInteractionsStreamIterator;
@@ -16,6 +17,7 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_interactions::types::response::InteractionsStreamChunk;
 use betterlite_models::api_base_lookup::ApiBaseContext;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::resolution::ResolutionContext;
 
 use crate::model_urls::base_url::VertexApiBaseHooks;
 use crate::studio_interactions::decode;
@@ -46,6 +48,61 @@ impl ChunkTransform for GoogleInteractionsConfig {
     }
 }
 
+struct StreamResources<'config> {
+    hooks: VertexApiBaseHooks,
+    resolution: ResolutionContext<'config>,
+    model_alias_map: &'config BTreeMap<String, String>,
+}
+
+impl<'config> StreamResources<'config> {
+    fn for_config(config: &'config GoogleInteractionsConfig) -> Self {
+        Self {
+            hooks: VertexApiBaseHooks,
+            resolution: config.shared.tables.context(),
+            model_alias_map: &config.shared.model_alias_map,
+        }
+    }
+
+    const fn api_base(&self) -> SharedApiBase<'_> {
+        SharedApiBase {
+            context: ApiBaseContext {
+                model_alias_map: self.model_alias_map,
+                hooks: &self.hooks,
+                resolution: &self.resolution,
+            },
+        }
+    }
+}
+
+fn interactions_stream_setup<'setup>(
+    config: &'setup GoogleInteractionsConfig,
+    model: Option<&'setup str>,
+    api_base: &'setup dyn InteractionsApiBase,
+) -> InteractionsStreamSetup<'setup, GoogleInteractionsConfig, CallStreamLogging> {
+    InteractionsStreamSetup {
+        model,
+        config: Arc::new(config.clone()),
+        logging: CallStreamLogging::for_call(config.stream.clone()),
+        litellm_metadata: None,
+        custom_llm_provider: None,
+        api_base,
+    }
+}
+
+fn async_stream_iterator(
+    config: &GoogleInteractionsConfig,
+    response: StreamResponse,
+    model: Option<&str>,
+) -> Result<
+    InteractionsStreamIterator<StreamResponse, GoogleInteractionsConfig, CallStreamLogging>,
+    GoogleInteractionError,
+> {
+    let resources = StreamResources::for_config(config);
+    let api_base = resources.api_base();
+    let setup = interactions_stream_setup(config, model, &api_base);
+    InteractionsStreamIterator::new(response, setup).map_err(GoogleInteractionError::from)
+}
+
 impl AsyncStreamingConfig for GoogleInteractionsConfig {
     type AsyncStream =
         InteractionsStreamIterator<StreamResponse, GoogleInteractionsConfig, CallStreamLogging>;
@@ -58,25 +115,7 @@ impl AsyncStreamingConfig for GoogleInteractionsConfig {
     ) -> Result<Self::AsyncStream, Self::Error> {
         match self.provider {
             InteractionsProvider::GoogleAiStudio | InteractionsProvider::VertexAi => {
-                let hooks = VertexApiBaseHooks;
-                let resolution = self.shared.tables.context();
-                let api_base = SharedApiBase {
-                    context: ApiBaseContext {
-                        model_alias_map: &self.shared.model_alias_map,
-                        hooks: &hooks,
-                        resolution: &resolution,
-                    },
-                };
-                let setup = InteractionsStreamSetup {
-                    model,
-                    config: Arc::new(self.clone()),
-                    logging: CallStreamLogging::for_call(self.stream.clone()),
-                    litellm_metadata: None,
-                    custom_llm_provider: None,
-                    api_base: &api_base,
-                };
-                InteractionsStreamIterator::new(response, setup)
-                    .map_err(GoogleInteractionError::from)
+                async_stream_iterator(self, response, model)
             }
         }
     }
@@ -101,23 +140,9 @@ impl SyncStreamingConfig for GoogleInteractionsConfig {
                     headers: response.headers.into_iter().collect(),
                     body: response.body,
                 };
-                let hooks = VertexApiBaseHooks;
-                let resolution = self.shared.tables.context();
-                let api_base = SharedApiBase {
-                    context: ApiBaseContext {
-                        model_alias_map: &self.shared.model_alias_map,
-                        hooks: &hooks,
-                        resolution: &resolution,
-                    },
-                };
-                let setup = InteractionsStreamSetup {
-                    model,
-                    config: Arc::new(self.clone()),
-                    logging: CallStreamLogging::for_call(self.stream.clone()),
-                    litellm_metadata: None,
-                    custom_llm_provider: None,
-                    api_base: &api_base,
-                };
+                let resources = StreamResources::for_config(self);
+                let api_base = resources.api_base();
+                let setup = interactions_stream_setup(self, model, &api_base);
                 SyncInteractionsStreamIterator::new(buffered, setup)
                     .map_err(GoogleInteractionError::from)
             }
