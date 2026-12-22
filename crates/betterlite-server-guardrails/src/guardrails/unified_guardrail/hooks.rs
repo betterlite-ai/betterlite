@@ -1,6 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-
+use super::apply_record::{InvocationClock, RecordedGuardrail};
+use super::failures::with_original_response;
+use super::other_adapters::mcp::MCP_CALL_TYPES;
+use super::recorder::AppliedGuardrailRecorder;
+use super::translation::UnifiedTranslation;
+use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
+use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_stream::ChunkAssembler;
+use crate::guardrails::unified_chat::GuardrailToApply;
+use crate::guardrails::unified_chat::stamps::StampSource;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
@@ -22,17 +28,8 @@ use betterlite_guardrails::guardrail_translation::{
 use betterlite_guardrails::unified_dispatch::registry::{
     ResponseKind, TranslationRegistry, ensure_request_metadata, infer_call_type,
 };
-
-use super::apply_record::{InvocationClock, RecordedGuardrail};
-use super::failures::with_original_response;
-use super::other_adapters::mcp::MCP_CALL_TYPES;
-use super::recorder::AppliedGuardrailRecorder;
-use super::translation::UnifiedTranslation;
-use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
-use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_stream::ChunkAssembler;
-use crate::guardrails::unified_chat::GuardrailToApply;
-use crate::guardrails::unified_chat::stamps::StampSource;
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 const LOGGED_CALL_TYPES: [CallType; 4] = [
     CallType::PassThroughEndpoint,
     CallType::AllmPassthroughRoute,
@@ -74,7 +71,6 @@ pub struct CallResponse {
     pub kind: ResponseKind,
 }
 type Translation<S, A, H> = UnifiedTranslation<S, A, H>;
-
 pub struct UnifiedGuardrailHooks<S, A, H, R>
 where
     H: PostCallSuccessHook + Sync,
@@ -153,7 +149,9 @@ where
             .translation
             .process_input_messages(data, &to_apply, logging_obj)
             .await;
-        drop_duplicate_record(data, before_records);
+        if !applied.base.settings.switches.records_own_information {
+            drop_duplicate_record(data, before_records);
+        }
         outcome?;
         Ok(Some(data))
     }
@@ -188,7 +186,9 @@ where
         let outcome = translation
             .process_output_response(response.body, &to_apply, call)
             .await;
-        drop_duplicate_record(request.data, before_records);
+        if !applied.base.settings.switches.records_own_information {
+            drop_duplicate_record(request.data, before_records);
+        }
         let checked = outcome.map_err(|failure| with_original_response(failure, original))?;
         if !applied.base.settings.switches.records_own_information {
             self.recorder
@@ -272,24 +272,24 @@ where
     }
 }
 fn record_count(data: &BTreeMap<String, GuardrailValue>) -> usize {
-    let Some(GuardrailValue::Object(bucket)) = data
-        .get("litellm_metadata")
+    data.get("litellm_metadata")
         .or_else(|| data.get("metadata"))
-    else {
-        return 0;
-    };
-    match bucket.get("standard_logging_guardrail_information") {
-        Some(GuardrailValue::Array(records)) => records.len(),
-        Some(_) | None => 0,
-    }
+        .and_then(|value| match value {
+            GuardrailValue::Object(bucket) => bucket.get("standard_logging_guardrail_information"),
+            _ => None,
+        })
+        .map_or(0, |value| match value {
+            GuardrailValue::Array(records) => records.len(),
+            value => usize::from(!matches!(value, GuardrailValue::Null)),
+        })
 }
 fn drop_duplicate_record(data: &mut BTreeMap<String, GuardrailValue>, before: usize) {
-    let bucket_key = if data.contains_key("litellm_metadata") {
-        "litellm_metadata"
-    } else {
-        "metadata"
-    };
-    if let Some(GuardrailValue::Object(bucket)) = data.get_mut(bucket_key)
+    if let Some(GuardrailValue::Object(bucket)) =
+        data.get_mut(if data.contains_key("litellm_metadata") {
+            "litellm_metadata"
+        } else {
+            "metadata"
+        })
         && let Some(GuardrailValue::Array(records)) =
             bucket.get_mut("standard_logging_guardrail_information")
         && records.len().saturating_sub(before) > 1
