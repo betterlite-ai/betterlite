@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
@@ -325,12 +325,6 @@ async fn no_router(#[case] method: Method, #[case] endpoint: &str) {
     StatusCode::BAD_REQUEST,
     JsonValue::from("custom_llm_provider")
 )]
-#[case::timeout(
-    "alias",
-    r#"{"timeout":-1}"#,
-    StatusCode::BAD_REQUEST,
-    JsonValue::from("timeout")
-)]
 #[case::bad_model(
     "alias",
     r#"{"model":9}"#,
@@ -352,6 +346,22 @@ async fn rejects_bad_call(
     let failure = error(response, status).await;
     assert_eq!(failure.get("code").unwrap(), status.as_str());
     assert_eq!(failure.get("param").unwrap(), &param);
+}
+
+#[rstest]
+#[case::cancel_negative(Method::POST, r#"{"timeout":-1}"#)]
+#[case::delete_negative(Method::DELETE, r#"{"timeout":-1}"#)]
+#[case::cancel_overflow(Method::POST, r#"{"timeout":1e20}"#)]
+#[case::delete_overflow(Method::DELETE, r#"{"timeout":1e20}"#)]
+#[tokio::test]
+async fn invalid_timeout(#[case] method: Method, #[case] body: &'static str) {
+    let router = admitted(Some(Arc::new(Accounts(String::new()))));
+    let incoming = request(method, "", "alias", body);
+    let response = router.oneshot(incoming).await.unwrap();
+    let failure = error(response, StatusCode::BAD_REQUEST).await;
+    assert_eq!(failure.get("type").unwrap(), "invalid_request_error");
+    assert_eq!(failure.get("param").unwrap(), "timeout");
+    assert_eq!(failure.get("code").unwrap(), "400");
 }
 
 async fn exchange(method: Method, status: &str, answer: &str) -> (Response, Captured) {
@@ -496,6 +506,7 @@ async fn other_methods(#[case] method: Method, #[case] body: &str) {
     let router = app(Arc::<Recorder>::clone(&recorder), None);
     let response = router.oneshot(request(method, "", "", "")).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers().get(header::ALLOW).unwrap(), "GET");
     assert_eq!(to_bytes(response.into_body(), 512).await.unwrap(), body);
     assert!(recorder.0.get().is_none());
 }

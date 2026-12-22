@@ -6,6 +6,9 @@ deviations:
   - what: A caller-supplied api_base in a cancel or delete body returns HTTP 400.
     why: A request must never redirect the server's credentials to a caller-selected URL. Deployment configuration supplies the destination after pre-call.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+  - what: A finite cancel or delete timeout outside the nonnegative range of Duration returns HTTP 400 invalid_request_error with param timeout and code "400".
+    why: The SDK requires a representable duration, so the route identifies the invalid field before dispatch. LiteLLM forwards the float to the HTTP client, where a negative timeout expires immediately and produces HTTP 408 with a null param.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/evals/main.py#L1762-L1927
   - what: Deployment credentials are merged into the SDK arguments only.
     why: Keeping the original pre-call data separate prevents server credentials from reaching failure hooks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L578-L580

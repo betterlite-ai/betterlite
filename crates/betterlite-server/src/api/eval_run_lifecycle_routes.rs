@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::request::Parts;
+use axum::http::{header, request::Parts};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -85,7 +85,13 @@ pub fn routes(state: RunLifecycleState) -> Router {
     let cancel = post(handle).with_state((Arc::clone(&shared), RunAction::Cancel));
     let remove = delete(handle).with_state((shared, RunAction::Delete));
     // Axum would otherwise dispatch HEAD to the GET handler and bill an upstream call.
-    let unsupported = || async { detail_response(405, "Method Not Allowed") };
+    let unsupported = || async {
+        // Starlette advertises only the first matching route's method.
+        (
+            [(header::ALLOW, "GET")],
+            detail_response(405, "Method Not Allowed"),
+        )
+    };
     let methods = read
         .merge(cancel)
         .merge(remove)
