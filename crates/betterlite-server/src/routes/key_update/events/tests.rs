@@ -472,7 +472,7 @@ fn write_call(write: &SecretWrite<'_, StoredKeyMap>) -> StoredCall {
     }
 }
 
-fn delete_call(secret_name: &str, options: DeleteOptions<'_, StoredKeyMap>) -> StoredCall {
+fn delete_call(secret_name: &str, options: &DeleteOptions<'_, StoredKeyMap>) -> StoredCall {
     StoredCall::Delete {
         name: secret_name.to_owned(),
         window: options.recovery_window_in_days,
@@ -510,7 +510,7 @@ impl StoredKeyWriter for RecordingStored {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyMap>,
     ) -> MapFuture<'borrowed> {
-        self.finished_map(delete_call(secret_name, options))
+        self.finished_map(delete_call(secret_name, &options))
     }
 
     fn async_rotate_secret<'borrowed>(

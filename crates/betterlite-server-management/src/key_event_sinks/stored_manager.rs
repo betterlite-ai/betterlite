@@ -77,7 +77,7 @@ fn to_map<'borrowed>(
 }
 
 fn stored_write<'borrowed>(
-    write: SecretWrite<'borrowed, StoredKeyParams>,
+    write: &SecretWrite<'borrowed, StoredKeyParams>,
 ) -> SecretWrite<'borrowed, StoredKeyMap> {
     SecretWrite {
         secret_name: write.secret_name,
@@ -89,7 +89,7 @@ fn stored_write<'borrowed>(
 }
 
 fn stored_delete<'borrowed>(
-    options: DeleteOptions<'borrowed, StoredKeyParams>,
+    options: &DeleteOptions<'borrowed, StoredKeyParams>,
 ) -> DeleteOptions<'borrowed, StoredKeyMap> {
     DeleteOptions {
         recovery_window_in_days: options.recovery_window_in_days,
@@ -98,7 +98,7 @@ fn stored_delete<'borrowed>(
 }
 
 fn stored_rotate<'borrowed>(
-    rotation: SecretRotation<'borrowed, StoredKeyParams>,
+    rotation: &SecretRotation<'borrowed, StoredKeyParams>,
 ) -> SecretRotation<'borrowed, StoredKeyMap> {
     SecretRotation {
         current_secret_name: rotation.current_secret_name,
@@ -133,7 +133,7 @@ impl BaseSecretManager for StoredKeyManager {
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        self.writer.async_write_secret(stored_write(write))
+        self.writer.async_write_secret(stored_write(&write))
     }
 
     fn async_delete_secret<'borrowed>(
@@ -141,14 +141,14 @@ impl BaseSecretManager for StoredKeyManager {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        let stored = stored_delete(options);
-        self.writer.async_delete_secret(secret_name, stored)
+        self.writer
+            .async_delete_secret(secret_name, stored_delete(&options))
     }
 
     fn async_rotate_secret<'borrowed>(
         &'borrowed self,
         rotation: SecretRotation<'borrowed, StoredKeyParams>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>> {
-        self.writer.async_rotate_secret(stored_rotate(rotation))
+        self.writer.async_rotate_secret(stored_rotate(&rotation))
     }
 }

@@ -115,8 +115,8 @@ impl KeyEventDispatch {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let writer = current.as_ref().and_then(|state| state.writer.clone());
-        let manager = writer.map(|writer| StoredKeyManager { writer });
+        let selected = current.as_ref().and_then(|state| state.writer.clone());
+        let manager = selected.map(|writer| StoredKeyManager { writer });
         let secrets: SecretSink<'_, StoredKeyManager> = SecretSink {
             settings: &self.settings,
             manager: manager.as_ref(),

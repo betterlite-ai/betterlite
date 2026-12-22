@@ -339,15 +339,15 @@ async fn stored_vault_writer_rejects_invalid_response() {
 #[test]
 fn stored_rotation_error_preserves_variants() {
     assert!(matches!(
-        infallible_rotation(RotationError::CurrentSecretNotFound),
+        infallible_rotation(&RotationError::CurrentSecretNotFound),
         RotationError::CurrentSecretNotFound
     ));
     assert!(matches!(
-        infallible_rotation(RotationError::NewSecretNotVerified),
+        infallible_rotation(&RotationError::NewSecretNotVerified),
         RotationError::NewSecretNotVerified
     ));
     assert!(matches!(
-        infallible_rotation(RotationError::SameName),
+        infallible_rotation(&RotationError::SameName),
         RotationError::SameName
     ));
 }

@@ -93,25 +93,22 @@ fn read_call(secret_name: &str, options: SecretOptions<'_, StoredKeyMap>) -> Cal
     }
 }
 
-fn write_call(write: SecretWrite<'_, StoredKeyMap>) -> Call {
-    let SecretWrite {
-        secret_name,
-        secret_value,
-        description,
-        options,
-        tags,
-    } = write;
+fn write_call(write: &SecretWrite<'_, StoredKeyMap>) -> Call {
+    let name = write.secret_name.to_owned();
+    let value = write.secret_value.expose_secret().to_owned();
+    let description = write.description.map(str::to_owned);
+    let tags = write.tags.cloned();
     Call::Write {
-        name: secret_name.to_owned(),
-        value: secret_value.expose_secret().to_owned(),
-        description: description.map(str::to_owned),
-        tags: tags.cloned(),
-        params: options.optional_params.cloned(),
-        timeout: options.timeout,
+        name,
+        value,
+        description,
+        tags,
+        params: write.options.optional_params.cloned(),
+        timeout: write.options.timeout,
     }
 }
 
-fn delete_call(secret_name: &str, options: DeleteOptions<'_, StoredKeyMap>) -> Call {
+fn delete_call(secret_name: &str, options: &DeleteOptions<'_, StoredKeyMap>) -> Call {
     Call::Delete {
         name: secret_name.to_owned(),
         window: options.recovery_window_in_days,
@@ -143,7 +140,7 @@ impl StoredKeyWriter for RecordingWriter {
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyMap>,
     ) -> MapFuture<'borrowed> {
-        self.finished_map(write_call(write))
+        self.finished_map(write_call(&write))
     }
 
     fn async_delete_secret<'borrowed>(
@@ -151,7 +148,7 @@ impl StoredKeyWriter for RecordingWriter {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyMap>,
     ) -> MapFuture<'borrowed> {
-        self.finished_map(delete_call(secret_name, options))
+        self.finished_map(delete_call(secret_name, &options))
     }
 
     fn async_rotate_secret<'borrowed>(
