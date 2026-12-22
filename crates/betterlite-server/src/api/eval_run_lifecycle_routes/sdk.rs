@@ -22,6 +22,8 @@ use crate::api::anthropic_messages_routes::restamp;
 use crate::pre_call_step::PreCallOutput;
 use crate::state::ServerState;
 
+mod handlers;
+
 #[derive(Deserialize)]
 struct Arguments {
     eval_id: String,
@@ -78,7 +80,7 @@ pub(super) async fn invoke(
     let request = args.request()?;
     let client = &state.server.shared.client;
     let env = environment(&state.server);
-    let handler = HttpRunHandlers { client, env: &env };
+    let handler = handlers::ProxyHandlers(HttpRunHandlers { client, env: &env });
     let global = state.server.config.sections.routing_timeouts.global;
     let deps = EvalRunDeps {
         handler: &handler,

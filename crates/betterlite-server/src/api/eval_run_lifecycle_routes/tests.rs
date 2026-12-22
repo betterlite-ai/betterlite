@@ -474,6 +474,44 @@ async fn provider_failure() {
 }
 
 #[rstest]
+#[case::invalid_request(
+    r#"{"error":{"code":null,"message":"Run missing","param":null,"type":"invalid_request_error"}}"#,
+    StatusCode::BAD_REQUEST,
+    "invalid_request_error"
+)]
+#[case::other_error(
+    r#"{"error":{"type":"internal_server_error"}}"#,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "internal_server_error"
+)]
+#[case::missing_type(
+    r#"{"error":{"message":"missing"}}"#,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "internal_server_error"
+)]
+#[tokio::test]
+async fn get_error_body(#[case] answer: &str, #[case] status: StatusCode, #[case] kind: &str) {
+    let (response, _sent) = exchange(Method::GET, "?model=alias", "404 Not Found", answer).await;
+    let failure = error(response, status).await;
+    assert_eq!(failure.get("type").unwrap(), kind);
+    assert_eq!(failure.get("code").unwrap(), status.as_str());
+    assert_eq!(failure.get("param").unwrap(), &JsonValue::Null);
+}
+
+#[tokio::test]
+async fn get_valid_run_on_404() {
+    let answer = r#"{"id":"r","status":"failed","created_at":10,"eval_id":"e","data_source":{},"error":{"type":"invalid_request_error"}}"#;
+    let (response, _sent) = exchange(Method::GET, "?model=alias", "404 Not Found", answer).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+    let run: Run = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        run.error.unwrap().get("type").unwrap(),
+        "invalid_request_error"
+    );
+}
+
+#[rstest]
 #[case::at_limit("{}", StatusCode::CONFLICT)]
 #[case::over_limit("{} ", StatusCode::PAYLOAD_TOO_LARGE)]
 #[tokio::test]
