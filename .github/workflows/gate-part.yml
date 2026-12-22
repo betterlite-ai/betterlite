@@ -48,6 +48,8 @@ jobs:
       image: public.ecr.aws/docker/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
       volumes:
         - /usr/local/lib/android:/runner-android
+      # swapon needs it, and the hosted runner is a throwaway VM whose user already has root through sudo
+      options: --privileged
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16.6@sha256:557fea37a744d5f4c8faab304b0a90858b53ab119735a88c131fd19dab802f36
@@ -97,9 +99,18 @@ jobs:
           rm -rf /runner-android/*
           df -h /
 
-      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each; postgresql-client: psql for the step below
+      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; mount: swapon; redis-server: Redis tests start a server of their own from this binary, about 30 ms each; postgresql-client: psql for the step below
       - name: Install system packages
-        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
+        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq mount procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
+
+      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22)
+      - name: Add swap
+        run: |
+          fallocate -l 12G /__w/swapfile
+          chmod 600 /__w/swapfile
+          mkswap /__w/swapfile
+          swapon /__w/swapfile
+          grep -E '^(MemTotal|SwapTotal):' /proc/meminfo
 
       # a service container takes no server flags, so the settings tools/postgres-fixture/nextest-postgres.sh starts the local server with come in here: with fsync on, a test's DROP DATABASE ran past the fixture's 10 s timeout in runs 45464922306 and 46235151663
       - name: Turn off the test server's durability
