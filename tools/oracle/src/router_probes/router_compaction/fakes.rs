@@ -124,17 +124,16 @@ fn armed(
     request: &Request,
 ) -> Result<SharedCompactionState<Summary<serde_json::Error>>, OperationError> {
     let state = initialize_compaction_state(None, Surface::Chat);
-    {
-        let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
-        held.config = Some(ContextCompactionConfig {
-            model: None,
-            trigger_ratio: number(&request.trigger_ratio, "trigger_ratio")?,
-            max_tokens: request.max_tokens,
-            timeout_seconds: number(&request.timeout_seconds, "timeout_seconds")?,
-        });
-        held.candidates = vec!["compactor".to_owned()];
-        held.parent_model = Some("auto-router".to_owned())
-    };
+    let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+    held.config = Some(ContextCompactionConfig {
+        model: None,
+        trigger_ratio: number(&request.trigger_ratio, "trigger_ratio")?,
+        max_tokens: request.max_tokens,
+        timeout_seconds: number(&request.timeout_seconds, "timeout_seconds")?,
+    });
+    held.candidates = vec!["compactor".to_owned()];
+    held.parent_model = Some("auto-router".to_owned());
+    drop(held);
     Ok(state)
 }
 

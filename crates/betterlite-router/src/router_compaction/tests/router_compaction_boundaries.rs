@@ -1,4 +1,3 @@
-use std::pin::pin;
 use std::sync::atomic::Ordering;
 
 use betterlite_models::decisions::Json;
@@ -367,11 +366,10 @@ async fn a_summary_past_its_timeout_fails() {
 async fn a_dropped_call_cancels_its_summary_and_the_next_attempt_runs_it_again() {
     let mut fixture = fixture(config(), Surface::Chat);
     fixture.dispatch.reply = Reply::Pending;
-    {
-        let mut call = pin!(fixture.run(chat_payload(100, 15), None));
-        assert!(call.as_mut().now_or_never().is_none());
-        assert!(!fixture.dispatch.dropped.load(Ordering::SeqCst))
-    };
+    let mut call = Box::pin(fixture.run(chat_payload(100, 15), None));
+    assert!(call.as_mut().now_or_never().is_none());
+    assert!(!fixture.dispatch.dropped.load(Ordering::SeqCst));
+    drop(call);
     assert!(fixture.dispatch.dropped.load(Ordering::SeqCst));
     fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
     fixture.run(chat_payload(100, 15), None).await.unwrap();
@@ -409,10 +407,9 @@ async fn a_rerun_summary_keeps_the_privacy_of_its_first_attempt(
     } else {
         (None, None)
     };
-    {
-        let mut call = pin!(fixture.run(payload.clone(), first));
-        assert!(call.as_mut().now_or_never().is_none())
-    };
+    let mut call = Box::pin(fixture.run(payload.clone(), first));
+    assert!(call.as_mut().now_or_never().is_none());
+    drop(call);
     fixture.dispatch.reply = Reply::Summary(chat_reply("brief"));
     fixture.run(payload, second).await.unwrap();
     let seen = [&fixture.dispatch.seen, &stalled.seen, &answering.seen].map(|log| {

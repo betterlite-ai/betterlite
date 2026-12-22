@@ -260,12 +260,11 @@ pub(super) struct Fixture {
 // an armed chat call: window 400 and output 100 at trigger ratio 0.75 leave a 200-token budget
 pub(super) fn fixture(settings: ContextCompactionConfig, surface: Surface) -> Fixture {
     let state = initialize_compaction_state(None, surface);
-    {
-        let mut held = state.lock().unwrap();
-        held.config = Some(settings);
-        held.candidates = vec!["compactor".to_owned()];
-        held.parent_model = Some("auto-router".to_owned())
-    };
+    let mut held = state.lock().unwrap();
+    held.config = Some(settings);
+    held.candidates = vec!["compactor".to_owned()];
+    held.parent_model = Some("auto-router".to_owned());
+    drop(held);
     Fixture {
         port: FakePort {
             groups: vec![("compactor".to_owned(), vec![compactor("claude-x", 100_000)])],
