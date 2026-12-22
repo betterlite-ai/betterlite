@@ -221,6 +221,10 @@ async fn plugins_refuse_an_invalid_entry() {
 async fn stop_joins_a_tracked_config_thread() {
     let handoff = start_handoff(PLAIN).await;
     let workers = Arc::clone(&handoff.started().stop.config_workers);
+    assert!(
+        !workers.live.lock().unwrap().is_empty(),
+        "startup config workers were tracked"
+    );
     let finished = Arc::new(AtomicBool::new(false));
     let thread_finished = Arc::clone(&finished);
     let (release, released) = sync_channel(1);

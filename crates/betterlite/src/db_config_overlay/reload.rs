@@ -105,18 +105,6 @@ pub async fn resolve_reload(
         lookup,
         owned,
     } = pending;
-    let (mut values, oidc_cache) = resolve_on_workers(config, lookup, environment, workers).await?;
-    scrub_resolved_db_values(&mut values, &owned);
-    Ok((values, oidc_cache))
-}
-
-// _check_for_os_environ_vars, off the runtime since a manager read blocks and the lookup is already owned
-async fn resolve_on_workers(
-    config: ConfigMap,
-    lookup: SecretLookup,
-    environment: BTreeMap<String, String>,
-    workers: &Workers,
-) -> Result<ResolvedConfig, OverlayError> {
     let resolved = off_runtime(workers, move || {
         let mut values = config;
         let outcome = Resolver {
@@ -127,7 +115,8 @@ async fn resolve_on_workers(
         outcome.map(|()| (values, lookup.oidc_cache))
     })
     .await?;
-    let (values, oidc_cache) = resolved?;
+    let (mut values, oidc_cache) = resolved?;
+    scrub_resolved_db_values(&mut values, &owned);
     Ok((values, oidc_cache))
 }
 
