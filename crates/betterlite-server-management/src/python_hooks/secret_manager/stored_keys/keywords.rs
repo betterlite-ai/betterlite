@@ -3,7 +3,7 @@ use betterlite_secret_managers::secret_contracts::options::{
     SecretRotation, SecretTags, SecretWrite,
 };
 use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 fn stored_params(optional_params: Option<&StoredKeyMap>) -> JsonValue {
     match optional_params {
