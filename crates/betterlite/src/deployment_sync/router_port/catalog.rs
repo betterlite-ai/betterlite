@@ -23,7 +23,7 @@ use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
-use betterlite_router_ports::proxy_router::model_info::live_registration_info;
+use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;

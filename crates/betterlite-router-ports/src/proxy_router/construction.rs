@@ -1,10 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_core::cost::completion::lookup::CatalogLookup as ModelCostLookup;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{
@@ -14,22 +12,18 @@ use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolv
 use betterlite_router::access_windows::window::access_windows_config_error;
 use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
 use betterlite_router::deployment_clients::mismatch::credential_mismatch_warning;
 use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_pricing::PricingInputs;
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use super::build::{model_cost_lookup, routing_group_index, seeded_registry};
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
 use super::parts::RouterParts;
@@ -181,48 +175,4 @@ pub(super) fn build_catalog(
     outcome?;
     let cost_map_bytes = serde_json::to_vec(&registry.model_cost)?;
     Ok((handle.load_full(), ModelCostMap::parse(&cost_map_bytes)?))
-}
-
-// The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
-pub(super) struct BundledTables {
-    pub(super) bytes: Vec<u8>,
-    pub(super) cost_map: ModelCostMap,
-    pub(super) lookup: Arc<ModelCostLookup>,
-    pub(super) registry: ModelRegistry,
-}
-
-impl BundledTables {
-    pub(super) fn load(entries: &[ModelEntry]) -> Result<Self, ProxyRouterError> {
-        let bytes = (BundledCatalog::default().asset)()?;
-        let cost_map = ModelCostMap::parse(&bytes)?;
-        // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, entries)?);
-        let registry = seeded_registry(&bytes)?;
-        Ok(Self {
-            bytes,
-            cost_map,
-            lookup,
-            registry,
-        })
-    }
-}
-
-// The catalog's routing groups and discovery slots, computed from its named deployments.
-pub(super) struct CatalogIndexes {
-    pub(super) routing_groups: RoutingGroupIndex,
-    pub(super) discovery: DiscoveryCache,
-}
-
-impl CatalogIndexes {
-    pub(super) fn new(
-        parts: &RouterParts,
-        catalog: &DeploymentCatalog,
-    ) -> Result<Self, ProxyRouterError> {
-        // LiteLLM's known_model_names holds the deployments it created, not every config entry
-        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
-        Ok(Self {
-            routing_groups: routing_group_index(parts, &known)?,
-            discovery: DiscoveryCache::for_deployments(catalog.models.len()),
-        })
-    }
 }
