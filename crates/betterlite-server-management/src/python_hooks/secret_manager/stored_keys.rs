@@ -23,19 +23,20 @@ fn invalid_answer(
     answer: &JsonValue,
     expected: &str,
 ) -> CustomSecretError {
-    let type_name = match answer {
-        JsonValue::Null => "NoneType",
-        JsonValue::Bool(_) => "bool",
-        JsonValue::Number(number) => {
-            if number.is_i64() || number.is_u64() {
-                "int"
-            } else {
-                "float"
-            }
-        }
-        JsonValue::String(_) => "str",
-        JsonValue::Array(_) => "list",
-        JsonValue::Object(_) => "dict",
+    let type_name = if answer.is_null() {
+        "NoneType"
+    } else if answer.is_boolean() {
+        "bool"
+    } else if answer.is_string() {
+        "str"
+    } else if answer.is_array() {
+        "list"
+    } else if answer.is_object() {
+        "dict"
+    } else if answer.is_i64() || answer.is_u64() {
+        "int"
+    } else {
+        "float"
     };
     CustomSecretError::Operation(CustomOperationFailure {
         operation,
@@ -75,26 +76,30 @@ async fn call_custom_method(
 fn read_answer(
     operation: CustomSecretOperation,
     method: &str,
-    answer: &JsonValue,
+    answer: JsonValue,
 ) -> Result<Option<SecretString>, CustomSecretError> {
     if answer.is_null() {
         return Ok(None);
     }
-    if let Some(text) = answer.as_str() {
+    if let JsonValue::String(text) = answer {
         return Ok(Some(SecretString::from(text)));
     }
-    Err(invalid_answer(operation, method, answer, "str or None"))
+    Err(invalid_answer(operation, method, &answer, "str or None"))
 }
 
 fn map_answer(
     operation: CustomSecretOperation,
     method: &str,
-    answer: &JsonValue,
+    answer: JsonValue,
 ) -> Result<StoredKeyMap, CustomSecretError> {
-    let Some(map) = answer.as_object() else {
-        return Err(invalid_answer(operation, method, answer, "dict"));
-    };
-    Ok(map.clone())
+    match answer {
+        JsonValue::Object(map) => Ok(map),
+        other @ (JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_)) => Err(invalid_answer(operation, method, &other, "dict")),
+    }
 }
 
 enum Call<'borrowed> {
@@ -107,7 +112,7 @@ enum Call<'borrowed> {
 async fn run<T>(
     manager: &PythonSecretManager,
     request: Call<'_>,
-    decode: fn(CustomSecretOperation, &str, &JsonValue) -> Result<T, CustomSecretError>,
+    decode: fn(CustomSecretOperation, &str, JsonValue) -> Result<T, CustomSecretError>,
 ) -> Result<T, StoredKeyError> {
     let (operation, method, keywords) = match request {
         Call::Read(name, options) => (
@@ -135,7 +140,7 @@ async fn run<T>(
     let answer = call_custom_method(manager, operation, method, keywords)
         .await
         .map_err(StoredKeyError::Custom)?;
-    decode(operation, method, &answer).map_err(StoredKeyError::Custom)
+    decode(operation, method, answer).map_err(StoredKeyError::Custom)
 }
 
 async fn rotate_request(
