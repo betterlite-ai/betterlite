@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
@@ -48,7 +49,7 @@ fn configured(name: &str) -> Arc<ServerState> {
     .load(&source)
     .unwrap();
     let state = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let info = &mut parts.entries.first_mut().unwrap().model_info;
     info.insert("team_id".to_owned(), Json::Text("studio".to_owned()));
     info.insert(
