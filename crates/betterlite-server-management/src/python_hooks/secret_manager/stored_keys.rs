@@ -92,14 +92,10 @@ fn map_answer(
     method: &str,
     answer: JsonValue,
 ) -> Result<StoredKeyMap, CustomSecretError> {
-    match answer {
-        JsonValue::Object(map) => Ok(map),
-        other @ (JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::String(_)
-        | JsonValue::Array(_)) => Err(invalid_answer(operation, method, &other, "dict")),
+    if let JsonValue::Object(map) = answer {
+        return Ok(map);
     }
+    Err(invalid_answer(operation, method, &answer, "dict"))
 }
 
 enum Call<'borrowed> {
