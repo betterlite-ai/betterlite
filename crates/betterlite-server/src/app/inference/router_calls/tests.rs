@@ -16,6 +16,8 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::GuardrailDetails;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -23,6 +25,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -150,6 +153,7 @@ fn caller() -> UserAPIKeyAuth {
 
 // The aembedding call type no production executor serves yet: it records each call and answers two vectors.
 struct FakeEmbeddings {
+    failure: Option<ErrorClass>,
     seen: Mutex<Vec<RequestMap>>,
 }
 
@@ -157,6 +161,9 @@ struct FakeEmbeddings {
 impl GenericCallExecutor for FakeEmbeddings {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         self.seen.lock().unwrap().push(request.args);
+        if let Some(class) = &self.failure {
+            return Err(GenericError::from(class.clone()));
+        }
         Ok(GenericOutcome::Json(
             serde_json::from_str(EMBEDDINGS).unwrap(),
         ))
@@ -235,7 +242,7 @@ struct EmbedRun {
     executor: Arc<FakeEmbeddings>,
 }
 
-async fn embed_with(script: Script) -> EmbedRun {
+async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
     let state = installed(EMBED_CONFIG);
     let hooks = Arc::new(ScriptedHooks {
         script,
@@ -246,6 +253,7 @@ async fn embed_with(script: Script) -> EmbedRun {
     let installed_hooks: Arc<dyn ProxyHooks> = shared_hooks;
     install_hooks_service(&state.shared.proxy_logging, installed_hooks);
     let executor = Arc::new(FakeEmbeddings {
+        failure,
         seen: Mutex::new(Vec::new()),
     });
     let shared_executor = Arc::clone(&executor);
@@ -346,6 +354,7 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
 async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] duplicate: &str) {
     let state = installed(EMBED_CONFIG);
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(FakeEmbeddings {
+        failure: None,
         seen: Mutex::new(Vec::new()),
     });
     let executors: CallExecutors = names
@@ -429,7 +438,7 @@ async fn anthropic_messages_call_falls_back_on_a_500() {
 
 #[tokio::test]
 async fn embedder_runs_the_aembedding_hook_then_the_router() {
-    let run = embed_with(Script::Keep).await;
+    let run = embed_with(Script::Keep, None).await;
     let vectors = run.answer.unwrap();
     assert_eq!(
         bits(&vectors),
@@ -460,7 +469,7 @@ async fn embedder_runs_the_aembedding_hook_then_the_router() {
 
 #[tokio::test]
 async fn embedder_sends_the_texts_and_spend_metadata_to_the_router() {
-    let run = embed_with(Script::Keep).await;
+    let run = embed_with(Script::Keep, None).await;
     assert_eq!(run.answer.unwrap().len(), 2);
     let calls = run.executor.seen.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
@@ -482,7 +491,7 @@ async fn embedder_sends_what_the_hook_handed_back() {
     let rewritten = json_map(
         r#"{"model":"embed-two","input":["rewritten"],"metadata":{"tag":"hooked"},"ignored":true}"#,
     );
-    let run = embed_with(Script::Replace(rewritten)).await;
+    let run = embed_with(Script::Replace(rewritten), None).await;
     assert_eq!(run.answer.unwrap().len(), 2);
     let calls = run.executor.seen.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
@@ -498,6 +507,7 @@ async fn embedder_sends_what_the_hook_handed_back() {
         Some(&Json::Text(String::from("hooked")))
     );
     assert_eq!(metadata.get("user_api_key"), None);
+    assert_eq!(args.get("ignored"), None);
 }
 
 fn proxy_error(code: &str, message: &str) -> ProxyHookError {
@@ -524,7 +534,7 @@ async fn hook_error_with_a_status_is_an_embed_http_error(
     #[case] status: u16,
     #[case] message: &str,
 ) {
-    let run = embed_with(Script::Fail(failure)).await;
+    let run = embed_with(Script::Fail(failure), None).await;
     assert!(run.executor.seen.lock().unwrap().is_empty());
     let EmbedError::Http {
         status_code,
@@ -546,7 +556,7 @@ async fn hook_error_without_a_status_is_an_embedding_failure(
     #[case] failure: ProxyHookError,
     #[case] message: &str,
 ) {
-    let run = embed_with(Script::Fail(failure)).await;
+    let run = embed_with(Script::Fail(failure), None).await;
     assert!(run.executor.seen.lock().unwrap().is_empty());
     let EmbedError::Other(text) = embedding_failure(run) else {
         panic!("a hook error without a status became an HTTP error");
@@ -565,12 +575,42 @@ async fn hook_answer_that_is_no_embedding_request_fails(
     #[case] script: Script,
     #[case] named: &str,
 ) {
-    let run = embed_with(script).await;
+    let run = embed_with(script, None).await;
     assert!(run.executor.seen.lock().unwrap().is_empty());
     let EmbedError::Other(text) = embedding_failure(run) else {
         panic!("the reshaped request became an HTTP error");
     };
     assert!(text.contains(named), "{text}");
+}
+
+#[tokio::test]
+async fn router_http_error_keeps_status_and_detail() {
+    let class = ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+        guardrail_name: None,
+        message: String::from("blocked by policy"),
+        status_code: 403,
+        blocked_content: true,
+    }));
+    let run = embed_with(Script::Keep, Some(class)).await;
+    assert_eq!(run.executor.seen.lock().unwrap().len(), 1);
+    let EmbedError::Http {
+        status_code,
+        detail,
+    } = embedding_failure(run)
+    else {
+        panic!("the router error lost its HTTP status");
+    };
+    assert_eq!(status_code, 403);
+    assert_eq!(detail, "blocked by policy");
+}
+
+#[tokio::test]
+async fn plain_router_error_has_no_http_status() {
+    let run = embed_with(Script::Keep, Some(plain_error("embedding failed"))).await;
+    let EmbedError::Other(detail) = embedding_failure(run) else {
+        panic!("a plain exception became an HTTP error");
+    };
+    assert_eq!(detail, "embedding failed");
 }
 
 #[tokio::test]
