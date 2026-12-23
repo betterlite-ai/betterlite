@@ -61,6 +61,7 @@ scope:
     - crates/betterlite-guardrails/src/enkryptai/tests.rs
     - crates/betterlite-guardrails/src/javelin.rs
     - crates/betterlite-guardrails/src/javelin/tests.rs
+    - crates/betterlite-guardrails/src/enkryptai/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/aim/aim.py#L105-L464
