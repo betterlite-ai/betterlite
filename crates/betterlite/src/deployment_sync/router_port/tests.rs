@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
 use betterlite_config::sections::settings::JsonValue;
@@ -36,14 +37,18 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use serde_json::value::RawValue;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::catalog::{LiveLookup, LiveRuntime};
 use super::{HandleRouter, split_deployment};
 use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
 use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
-use crate::lifespan::router_boot::tests::support::test_client;
+use crate::lifespan::router_boot::tests::support::{
+    held_ollama_server, ollama_lookups, ollama_server, test_client,
+};
 
 pub(super) fn deployment(model_name: &str, id: &str) -> JsonObject {
     let mut litellm_params = JsonObject::new();
@@ -818,4 +823,89 @@ fn settings_update_clears_the_router_read_caches() {
     assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
     apply_ok(&port, &[("routing_groups", "[]")]);
     assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
+}
+
+fn ollama_deployment(id: &str) -> JsonObject {
+    let mut entry = deployment("runtime", id);
+    let Some(Json::Object(params)) = entry.get_mut("litellm_params") else {
+        panic!("missing deployment parameters");
+    };
+    params.insert(
+        "model".to_owned(),
+        Json::Text("ollama/test-runtime".to_owned()),
+    );
+    entry
+}
+
+fn assert_ollama_metadata(info: &JsonObject, context: i64) {
+    assert_eq!(
+        info.get("key"),
+        Some(&Json::Text("test-runtime".to_owned()))
+    );
+    assert_eq!(
+        info.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(context)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_ollama_metadata_stays_static() {
+    let (base, calls, _tasks) = ollama_server().await;
+    let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
+    port.build(build(Vec::new()));
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let installed = handle.get().expect("the live router is installed");
+    let first = installed
+        .model_info("ollama/test-runtime", None)
+        .expect("the registered model info");
+    assert_ollama_metadata(&first, 8192);
+    LiveLookup { router: &installed }.clear_caches();
+    assert_eq!(
+        installed.model_info("ollama/test-runtime", None),
+        Some(first)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_read_avoids_stale_cache() {
+    let (base, calls, received, release, _tasks) = held_ollama_server().await;
+    let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
+    port.build(build(Vec::new()));
+    let installed = handle.get().expect("the live router is installed");
+    let mut reads = JoinSet::new();
+    let reading = Arc::clone(&installed);
+    reads.spawn(async move { reading.model_info("ollama/test-runtime", None) });
+    assert!(
+        timeout(Duration::from_secs(5), received.notified())
+            .await
+            .is_ok(),
+        "the in-flight model info read reaches Ollama"
+    );
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    release.notify_one();
+    let stale = reads
+        .join_next()
+        .await
+        .expect("the in-flight read finishes")
+        .expect("the in-flight task succeeds")
+        .expect("the old-snapshot read resolves");
+    assert_eq!(
+        stale.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2048_i64)))
+    );
+    let fresh = installed
+        .model_info("ollama/test-runtime", None)
+        .expect("the stored snapshot read resolves");
+    assert_eq!(
+        fresh.get("key"),
+        Some(&Json::Text("test-runtime".to_owned()))
+    );
+    assert_eq!(
+        fresh.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(8192_i64)))
+    );
+    assert_eq!(fresh.get("supports_vision"), Some(&Json::Null));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
