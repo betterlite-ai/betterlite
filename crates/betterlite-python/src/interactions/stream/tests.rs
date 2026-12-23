@@ -11,6 +11,7 @@ use betterlite_vertex::studio_interactions::config::error::GoogleInteractionErro
 use futures_util::FutureExt as _;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, oneshot};
@@ -67,8 +68,10 @@ async fn finish_waits_for_logging() {
     logged.await.unwrap();
 }
 
-#[test]
-fn native_provider_failure() {
+#[rstest]
+#[case::studio(InteractionsProvider::GoogleAiStudio, "gemini")]
+#[case::vertex(InteractionsProvider::VertexAi, "vertex_ai")]
+fn native_provider_failure(#[case] provider: InteractionsProvider, #[case] name: &str) {
     let error = InteractionStreamError::Transform {
         source: GoogleInteractionError::Status {
             status: 400,
@@ -76,16 +79,11 @@ fn native_provider_failure() {
             headers: BTreeMap::new(),
         },
     };
-    for (provider, name) in [
-        (InteractionsProvider::GoogleAiStudio, "gemini"),
-        (InteractionsProvider::VertexAi, "vertex_ai"),
-    ] {
-        let class = native_class(&error, provider, "test-model", &redactor().unwrap());
-        assert_eq!(class.metadata().status_code, 400);
-        assert_eq!(class.metadata().provider.as_deref(), Some(name));
-        assert_eq!(class.metadata().model.as_deref(), Some("test-model"));
-        assert!(matches!(class, ErrorClass::BadRequest(_)));
-    }
+    let class = native_class(&error, provider, "test-model", &redactor().unwrap());
+    assert_eq!(class.metadata().status_code, 400);
+    assert_eq!(class.metadata().provider.as_deref(), Some(name));
+    assert_eq!(class.metadata().model.as_deref(), Some("test-model"));
+    assert!(matches!(class, ErrorClass::BadRequest(_)));
 }
 
 #[test]

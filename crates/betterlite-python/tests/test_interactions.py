@@ -1,7 +1,8 @@
 import asyncio
 import importlib
 import inspect
-from collections.abc import AsyncIterator, Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Generator, Iterator
+from contextlib import contextmanager
 from http import HTTPStatus
 from inspect import signature
 from typing import Final, Literal, Protocol, TypeAlias, TypedDict, TypeVar
@@ -153,20 +154,24 @@ async def async_stream(url: str) -> None:
             raise AssertionError("expected an async stream")
 
 
+def open_stream(model: str, args: Endpoint) -> InteractionsStream:
+    match api.create(model, input="Hi", stream=True, **args):
+        case InteractionsStream() as stream:
+            return stream
+        case object():
+            raise AssertionError("expected a stream")
+
+
 def test_stream() -> None:
     with Server() as server:
         args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
-        ours = api.create(MODEL, input="Hi", stream=True, **args)
+        ours = open_stream(MODEL, args)
         expected = REF.create(MODEL, input="Hi", stream=True, **args)
-        match ours:
-            case InteractionsStream():
-                events = [item.model_dump() for item in ours]
-                assert events
-                assert events == [item.model_dump() for item in expected]
-                ours.close()
-                assert next(ours, None) is None
-            case object():
-                raise AssertionError("expected a stream")
+        events = [item.model_dump() for item in ours]
+        assert events
+        assert events == [item.model_dump() for item in expected]
+        ours.close()
+        assert next(ours, None) is None
         asyncio.run(async_stream(server.url))
         assert server.calls[::2] == server.calls[1::2]
 
@@ -207,12 +212,28 @@ class Runner(Protocol):
     def __getattr__(self, name: str) -> VertexSettings: ...
 
 
-def test_create_vertex_settings() -> None:
+@contextmanager
+def saved_settings() -> Generator[VertexSettings, None, None]:
     runner: Runner = importlib.import_module("betterlite._interactions.runner")
     module = runner.betterlite
+    old_key, old_base = betterlite.api_key, betterlite.api_base
+    old_openai, old_proxy = betterlite.openai_key, betterlite.proxy_auth
     old_project, old_location = betterlite.vertex_project, betterlite.vertex_location
     previous = current_settings()
     try:
+        yield module
+    finally:
+        betterlite.api_key, betterlite.api_base = old_key, old_base
+        betterlite.openai_key, betterlite.proxy_auth = old_openai, old_proxy
+        betterlite.vertex_project, betterlite.vertex_location = old_project, old_location
+        if "vertex_credentials" in previous:
+            module.vertex_credentials = previous["vertex_credentials"]
+        elif "vertex_credentials" in current_settings():
+            del module.vertex_credentials
+
+
+def test_create_vertex_settings() -> None:
+    with saved_settings() as module:
         betterlite.vertex_project = "project"
         betterlite.vertex_location = "global"
         module.vertex_credentials = "first.json"
@@ -225,32 +246,20 @@ def test_create_vertex_settings() -> None:
         module.vertex_credentials = "other.json"
         updated, _payload = prepare({}, None, {})
         assert session(updated) is not first
-    finally:
-        betterlite.vertex_project, betterlite.vertex_location = old_project, old_location
-        if "vertex_credentials" in previous:
-            module.vertex_credentials = previous["vertex_credentials"]
-        else:
-            del module.vertex_credentials
 
 
 def test_create_settings() -> None:
-    old_key, old_base = betterlite.api_key, betterlite.api_base
-    old_proxy = betterlite.proxy_auth
-    with Server() as server:
-        try:
-            betterlite.api_base = server.url
-            betterlite.api_key = "bad-key"
-            with pytest.raises(BadRequestError):
-                dumped(api.create(MODEL, input="first"))
-            betterlite.api_key = "test-key"
-            betterlite.proxy_auth = Proxy()
-            result = api.create(MODEL, input="second", litellm_logging_obj=b"dropped")
-            assert dumped(result)["id"] == "i1"
-            assert server.calls[-1][2]["input"] == "second"
-            assert server.calls[-1][3] == "proxy"
-        finally:
-            betterlite.api_key, betterlite.api_base = old_key, old_base
-            betterlite.proxy_auth = old_proxy
+    with saved_settings(), Server() as server:
+        betterlite.api_base = server.url
+        betterlite.api_key = "bad-key"
+        with pytest.raises(BadRequestError):
+            dumped(api.create(MODEL, input="first"))
+        betterlite.api_key = "test-key"
+        betterlite.proxy_auth = Proxy()
+        result = api.create(MODEL, input="second", litellm_logging_obj=b"dropped")
+        assert dumped(result)["id"] == "i1"
+        assert server.calls[-1][2]["input"] == "second"
+        assert server.calls[-1][3] == "proxy"
 
 
 def test_create_responses() -> None:
@@ -261,50 +270,35 @@ def test_create_responses() -> None:
         assert result["status"] == "completed"
         assert server.calls[0]["path"] == RESPONSES_PATH
         assert server.calls[0]["body"]["model"] == "gpt-4o"
-        match api.create("openai/gpt-4o", input="Hi", stream=True, **args):
-            case InteractionsStream() as stream:
-                events = [event["event_type"] for event in stream]
-                assert "interaction.completed" in events
-            case object():
-                raise AssertionError("expected a bridged stream")
+        events = [event["event_type"] for event in open_stream("openai/gpt-4o", args)]
+        assert "interaction.completed" in events
 
 
 def test_create_responses_key() -> None:
-    old_key, old_openai = betterlite.api_key, betterlite.openai_key
-    try:
+    with saved_settings(), ResponsesServer() as server:
         betterlite.api_key = None
         betterlite.openai_key = GOOD_KEY
-        with ResponsesServer() as server:
-            result = dumped(api.create("openai/gpt-4o", input="Hi", api_base=server.url))
-            assert result["status"] == "completed"
-            assert header_of(server.calls[0], "Authorization") == f"Bearer {GOOD_KEY}"
-    finally:
-        betterlite.api_key, betterlite.openai_key = old_key, old_openai
+        result = dumped(api.create("openai/gpt-4o", input="Hi", api_base=server.url))
+        assert result["status"] == "completed"
+        assert header_of(server.calls[0], "Authorization") == f"Bearer {GOOD_KEY}"
 
 
 def test_stream_bridge_error() -> None:
     with Server() as server:
         args: Endpoint = {"api_key": GOOD_KEY, "api_base": f"{server.url}/v1"}
-        match api.create("openai/gpt-4o", input="Hi", stream=True, **args):
-            case InteractionsStream() as stream:
-                with pytest.raises(BadRequestError, match="bad input") as raised:
-                    next(stream)
-                check_bad_request(raised.value)
-                assert next(stream, None) is None
-            case object():
-                raise AssertionError("expected a bridged stream")
+        stream = open_stream("openai/gpt-4o", args)
+        with pytest.raises(BadRequestError, match="bad input") as raised:
+            next(stream)
+        check_bad_request(raised.value)
+        assert next(stream, None) is None
 
 
 def test_stream_close_early() -> None:
     with Server() as server:
-        args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
-        match api.create(MODEL, input="Hi", stream=True, **args):
-            case InteractionsStream() as stream:
-                stream.close()
-                stream.close()
-                assert next(stream, None) is None
-            case object():
-                raise AssertionError("expected a stream")
+        stream = open_stream(MODEL, {"api_base": server.url, "api_key": "test-key"})
+        stream.close()
+        stream.close()
+        assert next(stream, None) is None
 
 
 async def waiting_call(url: str, action: Action) -> Answer:
@@ -323,11 +317,11 @@ async def waiting_call(url: str, action: Action) -> Answer:
 
 async def while_waiting(server: Server, action: Action) -> None:
     pending = asyncio.create_task(waiting_call(server.url, action))
-    try:
-        assert await asyncio.to_thread(server.waiting.wait, 10)
-        assert not pending.done()
-    finally:
-        server.release.set()
+    waiting = await asyncio.to_thread(server.waiting.wait, 10)
+    finished_early = pending.done()
+    server.release.set()
+    assert waiting
+    assert not finished_early
     assert dumped(await pending)["id"] == "i1"
     with pytest.raises(BadRequestError) as raised:
         await api.acreate(MODEL, input="Hi", api_base=server.url, api_key="bad-key")
