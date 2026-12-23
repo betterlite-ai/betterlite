@@ -5303,6 +5303,7 @@ dependencies = [
  "betterlite-db",
  "betterlite-env",
  "betterlite-error",
+ "betterlite-guardrails",
  "betterlite-http",
  "betterlite-http-fixture",
  "betterlite-logging",
