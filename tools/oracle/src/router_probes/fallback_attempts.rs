@@ -128,6 +128,7 @@ fn settings(input: &Payload) -> Settings {
         context_window_fallbacks: Vec::new(),
         content_policy_fallbacks: Vec::new(),
         max_fallbacks: input.max_fallbacks.unwrap_or(DEFAULT_MAX_FALLBACKS),
+        expose_router_debug_in_errors: false,
     }
 }
 

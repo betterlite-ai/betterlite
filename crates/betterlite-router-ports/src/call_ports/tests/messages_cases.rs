@@ -35,6 +35,7 @@ fn policy_messages() -> Arc<MessagesConfig> {
             context_window_fallbacks: Vec::new(),
             content_policy_fallbacks: Vec::new(),
             max_fallbacks: 5,
+            expose_router_debug_in_errors: false,
         },
         weighted_failover: weighted_failover::Settings::default(),
     })
