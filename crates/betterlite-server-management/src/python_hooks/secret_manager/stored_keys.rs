@@ -24,19 +24,22 @@ fn invalid_answer(
     answer: &JsonValue,
     expected: &str,
 ) -> CustomSecretError {
-    let type_name = match answer {
-        JsonValue::Null => "NoneType",
-        JsonValue::Bool(_) => "bool",
-        JsonValue::Number(number) => {
-            if number.is_i64() || number.is_u64() {
-                "int"
-            } else {
-                "float"
-            }
+    let type_name = if answer.is_boolean() {
+        "bool"
+    } else if answer.is_string() {
+        "str"
+    } else if answer.is_array() {
+        "list"
+    } else if answer.is_object() {
+        "dict"
+    } else if let Some(number) = answer.as_number() {
+        if number.is_i64() || number.is_u64() {
+            "int"
+        } else {
+            "float"
         }
-        JsonValue::String(_) => "str",
-        JsonValue::Array(_) => "list",
-        JsonValue::Object(_) => "dict",
+    } else {
+        "NoneType"
     };
     CustomSecretError::Operation(CustomOperationFailure {
         operation,
@@ -91,17 +94,13 @@ fn read_answer(
     method: &str,
     answer: JsonValue,
 ) -> Result<Option<SecretString>, CustomSecretError> {
-    let JsonValue::String(text) = match answer {
-        JsonValue::Null => return Ok(None),
-        JsonValue::String(text) => text,
-        other @ (JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::Array(_)
-        | JsonValue::Object(_)) => {
-            return Err(invalid_answer(operation, method, &other, "str or None"));
-        }
-    };
-    Ok(Some(SecretString::from(text)))
+    if answer.is_null() {
+        return Ok(None);
+    }
+    if let Some(text) = answer.as_str() {
+        return Ok(Some(SecretString::from(text)));
+    }
+    Err(invalid_answer(operation, method, &answer, "str or None"))
 }
 
 fn map_answer(
@@ -111,11 +110,7 @@ fn map_answer(
 ) -> Result<StoredKeyMap, CustomSecretError> {
     match answer {
         JsonValue::Object(map) => Ok(map),
-        other @ (JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::String(_)
-        | JsonValue::Array(_)) => Err(invalid_answer(operation, method, &other, "dict")),
+        other => Err(invalid_answer(operation, method, &other, "dict")),
     }
 }
 
@@ -160,29 +155,6 @@ async fn run<T>(
     decode(operation, method, answer).map_err(StoredKeyError::Custom)
 }
 
-async fn read_request(
-    manager: &PythonSecretManager,
-    name: &str,
-    options: SecretOptions<'_, StoredKeyMap>,
-) -> Result<Option<SecretString>, StoredKeyError> {
-    run(manager, Call::Read(name, options), read_answer).await
-}
-
-async fn write_request(
-    manager: &PythonSecretManager,
-    write: SecretWrite<'_, StoredKeyMap>,
-) -> Result<StoredKeyMap, StoredKeyError> {
-    run(manager, Call::Write(write), map_answer).await
-}
-
-async fn delete_request(
-    manager: &PythonSecretManager,
-    name: &str,
-    options: DeleteOptions<'_, StoredKeyMap>,
-) -> Result<StoredKeyMap, StoredKeyError> {
-    run(manager, Call::Delete(name, options), map_answer).await
-}
-
 async fn rotate_request(
     manager: &PythonSecretManager,
     rotation: SecretRotation<'_, StoredKeyMap>,
@@ -198,14 +170,14 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: SecretOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
-        Box::pin(read_request(self, secret_name, options))
+        Box::pin(run(self, Call::Read(secret_name, options), read_answer))
     }
 
     fn async_write_secret<'borrowed>(
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(write_request(self, write))
+        Box::pin(run(self, Call::Write(write), map_answer))
     }
 
     fn async_delete_secret<'borrowed>(
@@ -213,7 +185,7 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(delete_request(self, secret_name, options))
+        Box::pin(run(self, Call::Delete(secret_name, options), map_answer))
     }
 
     fn async_rotate_secret<'borrowed>(
