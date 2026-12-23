@@ -357,6 +357,9 @@ fn hook_errors_answer_as_proxy_exceptions(
     let raised = hook_exception(error, RaisedAt::Handler);
     assert_eq!(raised.code, code);
     assert_eq!(raised.message, message);
+    // the handler shape types the error by its status, never with the except clause's "None"
+    assert_ne!(raised.error_type, "None");
+    assert_eq!(raised.param, None);
 }
 
 #[rstest]
