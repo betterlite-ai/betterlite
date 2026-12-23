@@ -28,8 +28,8 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body::denial_response;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::json_body::decode_body;
 
 mod tests;

@@ -23,8 +23,8 @@ use self::state::{InvitationDatabase, InvitationRouteState};
 use self::store::InvitationStoreError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
+use crate::error_body::unauthenticated;
 use crate::login_form::{LoginForm, should_hide_credentials_hint};
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::json_body::BodyError;
 
 const INVITATION_ID: &str = "invitation_id";

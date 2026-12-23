@@ -22,7 +22,7 @@ use chrono::{DateTime, Utc};
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 use self::error::CacheActivityError;
 use self::model::CacheActivityResponse;
