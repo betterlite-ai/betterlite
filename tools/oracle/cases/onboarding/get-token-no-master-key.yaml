@@ -1,7 +1,9 @@
 name: onboarding-get-token-no-master-key
+# Override the oracle's LITELLM_MASTER_KEY and let LiteLLM boot without a key.
 config: |
-  model_list: []
-env: {}
+  general_settings:
+    master_key: null
+env: {LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY: "true"}
 request:
   method: GET
   path: /onboarding/get_token?invite_link=invite

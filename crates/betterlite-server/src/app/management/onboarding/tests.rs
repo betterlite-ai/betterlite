@@ -412,7 +412,8 @@ struct Environment {
 
 const SEED: &str = r#"
 INSERT INTO "LiteLLM_UserTable" (user_id,user_role,user_email,models)
-VALUES ('alice','internal_user','alice@example.org','{}');
+VALUES ('admin','proxy_admin','admin@example.org','{}'),
+       ('alice','internal_user','alice@example.org','{}');
 INSERT INTO "LiteLLM_InvitationLink" (id,user_id,created_at,expires_at,created_by,updated_at,updated_by)
 VALUES ('invite','alice',now(),now()+interval '1 day','admin',now(),'admin');
 INSERT INTO "LiteLLM_VerificationToken" (token,user_id,team_id,models)
