@@ -50,7 +50,6 @@ const GROUP_INFO_CAPACITY: i64 = 64;
 // The same size for the resolved model info behind cached_deployment_model_info, its own lru in LiteLLM.
 const MODEL_INFO_CAPACITY: i64 = 64;
 
-// The self-hosted servers a live router asks for dynamic model info, and the credentials they read.
 #[derive(Clone, Debug)]
 pub struct SelfHostedLookups {
     pub client: ProxiedClient,
@@ -63,7 +62,6 @@ pub enum RouterMetadata {
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
 }
-
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
     pub catalog: RwLock<Arc<DeploymentCatalog>>,
@@ -86,7 +84,6 @@ pub struct ProxyRouter {
     pub metadata: RouterMetadata,
     // the live cost entries after an in-place registration, replacing the built map's entries for reads
     pub live_cost: LiveCostEntries,
-    // every reader shares the list the router was built with
     pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
     pub cache_responses: AtomicBool,
@@ -185,7 +182,10 @@ impl ProxyRouter {
     // The deployments of one consistent moment; a writer swaps in the next catalog and keeps this one readable.
     #[must_use]
     pub fn catalog_snapshot(&self) -> Arc<DeploymentCatalog> {
-        Arc::clone(&self.catalog.read().unwrap_or_else(PoisonError::into_inner))
+        let held = self.catalog.read().unwrap_or_else(PoisonError::into_inner);
+        let snapshot = Arc::clone(&held);
+        drop(held);
+        snapshot
     }
 
     // CatalogQueries over the snapshot and the router's live lookup handles.
