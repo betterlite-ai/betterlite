@@ -98,6 +98,13 @@ scope:
     - tools/oracle/src/gateway.rs
     - tools/oracle/src/gateway/restricted_python.rs
     - tools/oracle/src/gateway/restricted_python/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/code_kind_error.rs
+    - crates/betterlite-server/src/state/shared/offline.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
+    - crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs
+    - crates/betterlite/src/lifespan/startup/guardrails.rs
+    - crates/betterlite/src/lifespan/guardrail_classes/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/__init__.py#L30-L56
