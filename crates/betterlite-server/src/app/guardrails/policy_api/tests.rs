@@ -14,6 +14,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_openai::chat::{ChatRequest, MessageContent, Role};
 use betterlite_policy::competitor_enrich::prompts::build_variations_prompt;
+use betterlite_policy::records::db::PolicyListDBResponse;
 use betterlite_policy::records::inspection::{
     PolicyInfoResponse, PolicyListResponse, PolicyTestResponse,
 };
@@ -29,6 +30,7 @@ use super::{GuardrailRouteState, mount};
 use crate::app::guardrails::policy_mount;
 use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
+use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -87,7 +89,7 @@ async fn success(app: &Router, path: &str, body: &'static str) -> Bytes {
 #[case::stream(Method::POST, STREAM)]
 #[tokio::test]
 async fn mounted_paths_require_auth(#[case] method: Method, #[case] path: &str) {
-    let app = application(&server("", BTreeMap::new()));
+    let app = router(server("", BTreeMap::new()), Router::new(), Router::new());
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -144,6 +146,23 @@ async fn load_policy(state: &ServerState) {
         .init_policies(&sections.policy_engine)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn selector_reads_the_mounted_area() {
+    let state = server(POLICY, BTreeMap::new());
+    load_policy(&state).await;
+    let app = router(state, Router::new(), Router::new());
+    let list: PolicyListDBResponse =
+        serde_json::from_slice(&success(&app, "/policies/list", "").await).unwrap();
+    let [selected] = list.policies.as_slice() else {
+        panic!("expected the configured policy");
+    };
+    assert_eq!(selected.policy_name, "sample");
+    let path = format!("/policy/info/{}", selected.policy_name);
+    let info: PolicyInfoResponse = serde_json::from_slice(&success(&app, &path, "").await).unwrap();
+    assert_eq!(info.policy_name, selected.policy_name);
+    assert_eq!(info.resolved_guardrails, ["tools"]);
 }
 
 #[tokio::test]
