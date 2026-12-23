@@ -9,20 +9,14 @@ pub(super) fn invalid_answer(
     answer: &JsonValue,
     expected: &str,
 ) -> CustomSecretError {
-    let type_name = if answer.is_null() {
-        "NoneType"
-    } else if answer.is_boolean() {
-        "bool"
-    } else if answer.is_string() {
-        "str"
-    } else if answer.is_array() {
-        "list"
-    } else if answer.is_object() {
-        "dict"
-    } else if answer.is_i64() || answer.is_u64() {
-        "int"
-    } else {
-        "float"
+    let type_name = match answer {
+        JsonValue::Null => "NoneType",
+        JsonValue::Bool(_) => "bool",
+        JsonValue::Number(number) if number.is_f64() => "float",
+        JsonValue::Number(_) => "int",
+        JsonValue::String(_) => "str",
+        JsonValue::Array(_) => "list",
+        JsonValue::Object(_) => "dict",
     };
     CustomSecretError::Operation(CustomOperationFailure {
         operation,
