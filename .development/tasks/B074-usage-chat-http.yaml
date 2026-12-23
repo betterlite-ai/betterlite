@@ -109,7 +109,7 @@ description: >-
   provider request (endpoints.py L56-L60, common_utils.py L126-L150). betterlite's dev mode
   (B052, virtual_key_auth/builder/master.rs internal_user_identity and pipeline.rs
   finalize_stages) deliberately projects no caller, so the handler in
-  crates/betterlite-server/src/usage_ai_chat_route.rs gets no AuthContext and answers its own 401
+  crates/betterlite-server-ops/src/usage_ai_chat_route.rs gets no AuthContext and answers its own 401
   "the API key is not valid". Fix it in the route, not in the auth pipeline: decode the body
   first, as FastAPI validates UsageAIChatRequest before the handler body runs, and then answer
   UsageAiChatError::Caller(ManagementGuardError::ServiceAccountAnalytics) when the request has no
@@ -136,10 +136,10 @@ description: >-
 scope:
   paths:
     - tools/oracle/cases/http/usage-chat/**
-    - crates/betterlite-server/src/usage_ai_chat_route.rs
-    - crates/betterlite-server/src/usage_ai_chat_route/error.rs
-    - crates/betterlite-server/src/usage_ai_chat_route/tests/route.rs
-    - crates/betterlite-server/src/usage_ai_chat_route/tests/oneshot.rs
+    - crates/betterlite-server-ops/src/usage_ai_chat_route.rs
+    - crates/betterlite-server-ops/src/usage_ai_chat_route/error.rs
+    - crates/betterlite-server-ops/src/usage_ai_chat_route/tests/route.rs
+    - crates/betterlite-server-ops/src/usage_ai_chat_route/tests/oneshot.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/usage_endpoints/endpoints.py#L24-L76
@@ -193,9 +193,9 @@ checks:
     - id: route-tests
       why: The handler still answers 401 for a missing caller, checks the caller before the body, or a usage chat route test broke.
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::route_answers_403_for_a_missing_caller$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::oneshot_answers_422_before_a_missing_caller$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::/) | test(/^app::admin::usage_chat::tests::/)'
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::route_answers_403_for_a_missing_caller$/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::oneshot_answers_422_before_a_missing_caller$/)'
+        && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::/) | test(/^app::admin::usage_chat::tests::/)'
 oracle_cases:
   - tools/oracle/cases/http/usage-chat/plain-defaults.yaml
   - tools/oracle/cases/http/usage-chat/trimmed-model-history.yaml
