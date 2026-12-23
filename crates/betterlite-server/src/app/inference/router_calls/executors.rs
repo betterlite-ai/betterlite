@@ -5,6 +5,7 @@ use betterlite_bedrock::passthrough::sdk_call::BedrockSdkCall;
 use betterlite_core::api::passthrough_call::aws::AwsPassthrough;
 use betterlite_core::api::passthrough_call::ports::PassthroughPorts;
 use betterlite_logging::logging_state::correlation::CorrelationSettings;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_passthrough::{PassthroughRuntime, passthrough_executors};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -30,6 +31,8 @@ pub(super) fn passthrough(state: &Arc<ServerState>) -> Result<CallExecutors, Rou
     let runtime = Arc::new(SdkRuntime {
         start: Instant::now(),
     });
+    let runtime_clock = Arc::clone(&runtime);
+    let clock: Arc<dyn WrapperClock> = runtime_clock;
     Ok(passthrough_executors(
         shared.client.clone(),
         shared.environment.clone(),
@@ -37,7 +40,7 @@ pub(super) fn passthrough(state: &Arc<ServerState>) -> Result<CallExecutors, Rou
         Some(Arc::clone(&wiring.success)),
         PassthroughRuntime {
             correlation: CorrelationSettings::default(),
-            clock: Arc::clone(&runtime),
+            clock,
             ids: runtime,
         },
     ))
