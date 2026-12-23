@@ -171,17 +171,16 @@ fn call_settings(config: &Config) -> CallSettings {
 
 // The router's anthropic_messages executor: B1134's native dispatch over the route's own seams, without the route's entry pipeline
 pub(crate) struct GatewayRouterMessages {
-    gateway: GatewayMessagesDispatch,
-    redactor: Redactor,
+    parts: Arc<GatewayParts>,
+    host: Arc<host::GatewayHost>,
 }
 
 impl GatewayRouterMessages {
-    pub(crate) fn new(state: &ServerState) -> Result<Self, RedactionError> {
+    pub(crate) fn new(state: &ServerState) -> Result<Self, Arc<GatewaySetupError>> {
         let clock: host::Clock = Arc::new(|| Utc::now().fixed_offset());
-        Ok(Self {
-            gateway: GatewayMessagesDispatch::new(state, Arc::from(Vec::new()), clock),
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        })
+        let parts = GatewayMessagesDispatch::new(state, Arc::from(Vec::new()), clock).parts;
+        let host = parts.host.clone()?;
+        Ok(Self { parts, host })
     }
 }
 
@@ -191,41 +190,37 @@ impl MessagesDispatcher for GatewayRouterMessages {
         &self,
         mut input: MessagesDispatchInput,
     ) -> Result<RouterDispatch, MessagesFailure> {
-        let parts = self.gateway.parts.as_ref();
         // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
-        input.settings = parts.settings;
-        let host = parts
-            .host
-            .as_ref()
-            .map_err(|error| MessagesFailure::plain(error.to_string()))?;
+        input.settings = self.parts.settings;
+        let provider = &self.host.anthropic;
         let bound = input.request.as_ref();
         let model = bound.map_or_else(String::new, |request| request.model.clone());
         let catalogs = CatalogSources {
-            patterns: &host.anthropic.patterns,
-            runtime: &host.anthropic.source,
-            packaged: &host.anthropic.source,
+            patterns: &provider.patterns,
+            runtime: &provider.source,
+            packaged: &provider.source,
         };
         let cost = policies::GatewayMetadata {
-            cost: &host.anthropic.map,
+            cost: &provider.map,
         };
         let bridge = policies::GatewayBridge {
             capabilities: policies::GatewayBridgeCapabilities { metadata: &cost },
         };
         let native = MessagesNativeCallSeams {
-            selector: &parts.selector,
-            provider: &host.anthropic,
+            selector: &self.parts.selector,
+            provider,
             bridge: &bridge,
-            cache: &parts.cache,
+            cache: &self.parts.cache,
             mcp: &policies::GatewayMcp,
             catalogs: &catalogs,
         };
         let context = FailureContext {
             model: &model,
             provider: bound.and_then(|request| request.custom_llm_provider.as_deref()),
-            redactor: &self.redactor,
+            redactor: self.redactor(),
         };
         let native_port = port::GatewayNativePort {
-            host: parts.host.clone(),
+            host: Ok(Arc::clone(&self.host)),
         };
         let dispatched = MessagesPublicDispatch { native: &native }
             .dispatch::<GatewayMessagesConfig, port::GatewayNativePort>(&input, &native_port)
@@ -238,13 +233,8 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
-        let parts = self.gateway.parts.as_ref();
-        let host = parts
-            .host
-            .as_ref()
-            .map_err(|error| MessagesFailure::plain(error.to_string()))?;
         let model = call.model.clone();
-        let answer = bridge::chat_entry(parts, host, call)
+        let answer = bridge::chat_entry(&self.parts, &self.host, call)
             .await
             .map_err(chat_failure)?;
         Ok(MessagesCallAnswer {
@@ -254,7 +244,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 
     fn redactor(&self) -> &Redactor {
-        &self.redactor
+        &self.host.anthropic.redactor
     }
 }
 

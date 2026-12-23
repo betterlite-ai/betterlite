@@ -1,10 +1,16 @@
+use std::sync::Arc;
+
 use betterlite_config::loader::ConfigError;
-use betterlite_redact::error::RedactionError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use thiserror::Error;
 
 use crate::app::inference::router_completion::RouterPortError;
+use crate::routes::anthropic_messages::gateway::GatewaySetupError;
 use crate::server::ServerError;
+
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct MessagesSetup(pub(crate) Arc<GatewaySetupError>);
 
 // A startup failure of the router's call bundle; a failed call itself answers GenericError.
 #[derive(Debug, Error)]
@@ -21,6 +27,6 @@ pub enum RouterCallsError {
     AwsSettings(#[source] ConfigError),
     #[error("the logging pipeline could not be read: {0}")]
     Logging(#[source] Box<ServerError>),
-    #[error("the messages redactor could not be built: {0}")]
-    Redactor(#[source] RedactionError),
+    #[error("the messages host could not be built: {0}")]
+    Messages(#[source] MessagesSetup),
 }

@@ -11,6 +11,8 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -19,6 +21,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
@@ -31,6 +34,7 @@ use futures_util::future::BoxFuture;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use serde_json::Number;
 
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
@@ -45,7 +49,7 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError};
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
-use crate::routes::anthropic_messages::gateway::chat_failure;
+use crate::routes::anthropic_messages::gateway::{GatewayRouterMessages, chat_failure};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -56,8 +60,6 @@ const EMBEDDINGS: &str = r#"{"object":"list","model":"text-embedding-3-small","d
 const PASSTHROUGH_ARGS: &str = r#"{"model":"primary","method":"POST","endpoint":"chat/completions","json":{"model":"primary","messages":[{"role":"user","content":"hi"}]}}"#;
 const MESSAGES_ARGS: &str =
     r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
-const UNCAPPED_MESSAGES_ARGS: &str =
-    r#"{"model":"primary","messages":[{"role":"user","content":"hi"}]}"#;
 const MESSAGE_ANSWER: &str = r#"{"id":"msg_backup","type":"message","role":"assistant","model":"claude-3-5-haiku-20241022","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
 const MESSAGE_FAILURE: &str =
     r#"{"type":"error","error":{"type":"api_error","message":"upstream broke"}}"#;
@@ -68,7 +70,6 @@ fn environment() -> BTreeMap<String, String> {
         (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
         (String::from("MAX_RETRY_DELAY"), String::from("0")),
         (String::from("JITTER"), String::from("0")),
-        (String::from("DEFAULT_MAX_TOKENS"), String::from("77")),
     ])
 }
 
@@ -629,7 +630,7 @@ fn call_failure(status: Option<u16>, error_type: Option<&str>) -> MessagesCallEr
         status,
         message: String::from("bridge failed"),
         error_type: error_type.map(str::to_owned),
-        param: None,
+        param: Some(String::from("temperature")),
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
@@ -671,9 +672,9 @@ fn context_failure(status: u16) -> MessagesCallError {
     Some(401)
 )]
 #[case::class_name_kept(
-    call_failure(Some(429), Some("RateLimitError")),
-    "RateLimitError",
-    Some(429)
+    call_failure(Some(400), Some("ContextWindowExceededError")),
+    "ContextWindowExceededError",
+    Some(400)
 )]
 #[case::untyped_call(call_failure(None, None), "InternalServerError", None)]
 fn chat_bridge_failure_keeps_its_class_and_status(
@@ -691,20 +692,37 @@ fn chat_bridge_failure_keeps_its_class_and_status(
 
 #[tokio::test]
 async fn router_messages_read_the_proxy_call_settings() {
-    let upstream = answering_upstream(MESSAGE_ANSWER);
-    let models = [
-        "anthropic/claude-3-haiku-20240307",
-        "anthropic/claude-3-5-haiku-20241022",
-    ];
-    let state = installed(&fallback_config(models, upstream.address, upstream.address));
-    assert_eq!(state.config.litellm_settings.default_max_tokens, 77);
-    let calls = router_calls(&state).unwrap();
-    let outcome = calls
-        .generic
-        .anthropic_messages(json_request(UNCAPPED_MESSAGES_ARGS))
-        .await
-        .unwrap();
-    assert!(matches!(outcome, GenericOutcome::Json(_)));
+    let upstream = answering_upstream(
+        r#"{"id":"chatcmpl-1","object":"chat.completion","created":1730000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#,
+    );
+    let source = format!(
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: primary\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://{}/v1\n      api_key: deployment-key\n",
+        upstream.address
+    );
+    let state = installed(&source);
+    let dispatcher = GatewayRouterMessages::new(&state).unwrap();
+    let input = serde_json::from_str(
+        r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}}"#,
+    ).unwrap();
+    let dispatched = dispatcher.dispatch(input).await.unwrap();
+    let MessagesNativeCallResult::Chat(call) = dispatched.result else {
+        panic!("the proxy setting did not select the chat bridge");
+    };
+    let answer = dispatcher.chat(*call).await.unwrap();
+    let MessagesEntryResult::Response(body) = answer.answer else {
+        panic!("the bridge did not return a message");
+    };
+    assert!(serde_json::to_string(&body).unwrap().contains("bridged"));
     let sent = upstream.finish().unwrap();
-    assert!(sent.body.contains("\"max_tokens\":77"), "{}", sent.body);
+    assert!(sent.line.contains("/chat/completions"));
+    assert_eq!(
+        json_request(&sent.body).get("max_tokens"),
+        Some(&Json::Number(Number::from(77_u32)))
+    );
+    assert!(
+        dispatcher
+            .redactor()
+            .redact_string("Bearer abcdefghijklmnop")
+            .contains("REDACTED")
+    );
 }

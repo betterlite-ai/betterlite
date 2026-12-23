@@ -23,7 +23,7 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesEntry, RefusalChecks};
 use betterlite_sdk::router_single_calls::ports::{BlockingFallbacks, PreCallChecks};
 
-use super::error::RouterCallsError;
+use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::RouterPortError;
 use crate::routes::anthropic_messages::gateway::GatewayRouterMessages;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
@@ -98,7 +98,8 @@ fn messages_ports(
     fallbacks: Arc<FallbacksConfig>,
 ) -> Result<MessagesPorts, RouterCallsError> {
     let sections = &state.config.sections;
-    let dispatcher = GatewayRouterMessages::new(state).map_err(RouterCallsError::Redactor)?;
+    let dispatcher = GatewayRouterMessages::new(state)
+        .map_err(|source| RouterCallsError::Messages(MessagesSetup(source)))?;
     let config = MessagesConfig {
         fallbacks,
         plans: sections.fallback_plans.clone(),
