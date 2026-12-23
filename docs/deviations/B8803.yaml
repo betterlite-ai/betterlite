@@ -6,9 +6,12 @@ deviations:
   - what: When during_call_hook fails while the model call is still running, betterlite waits for the model call to finish and then answers the hook's error. LiteLLM's asyncio.gather raises the hook error at once and leaves the model call running unawaited.
     why: An unawaited call keeps running after the request is answered, a leaked task; waiting changes only when the same error arrives.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2601-L2629
-  - what: A ModifyResponseException or RejectedRequestError from a call hook answers as an error (status 500) on chat and completions. LiteLLM answers 200 with the guardrail's text as the assistant message or completion text.
-    why: The hook types betterlite has carry no response text to build that answer from; the ports belong to the guardrail tasks.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12025-L12100
+  - what: When a guardrail blocks a streamed /v1/completions request with a ModifyResponseException, the one stream chunk carries the guardrail's text, the error's model and the blocked answer's usage, the same body the non-stream branch answers. LiteLLM sets the text on the choice instead of on message.content, and ModelResponseIterator copies only message.content into a fresh chunk, so its chunk has a null text, no model and zero usage.
+    why: The guardrail's message is lost on the way to the client, lost data no working setup can rely on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12186-L12198
+  - what: The single-chunk stream a blocked /v1/completions request answers goes through the route's stream relay, so it carries the route's stream headers. LiteLLM's StreamingResponse for these branches sets no custom headers.
+    why: The relay is the one place that frames a completion stream and ends it with [DONE]; the extra x-litellm headers change nothing a client reads from the body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12248-L12253
 kept_bugs:
   - what: An HTTPException from the pre-call step or a call hook on /v1/completions and /v1/embeddings answers message "<status>: <detail>" with type and param set to the string "None".
     why: The except clauses read getattr(e, "type", "None") and getattr(e, "param", "None") over str(e); clients that match on those fields see exactly this today, so the strings stay.

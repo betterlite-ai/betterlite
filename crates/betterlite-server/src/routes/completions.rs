@@ -37,11 +37,13 @@ use crate::routes::chat::call_hooks::{CallFailure, RouteCall, request_data};
 use crate::state::ServerState;
 
 use self::answer::completion_answer;
+use self::blocked::hook_answer;
 use self::bridge::{chat_bridge, text_answer, text_stream};
-use self::error::{failure_answer, hook_failure, render, request_failure};
+use self::error::{failure_answer, render, request_failure};
 use self::stepped::{StepRequest, stepped_completion};
 
 mod answer;
+mod blocked;
 mod bridge;
 mod error;
 mod read_through;
@@ -201,6 +203,7 @@ async fn execute(
 ) -> Response {
     let include = call.include_call_id;
     let asked_model = request.model.clone();
+    let streaming = request.stream == Some(true);
     let endpoint = state.execution.endpoint(deployment).await;
     let operation = dispatch_operation(state, request, deployment, call.id);
     let context = dispatch_context();
@@ -217,7 +220,9 @@ async fn execute(
             return render(&failure_answer(unbuilt), call.id, include);
         }
         Err(CallFailure::Call(error)) => return render(&failure_answer(error), call.id, include),
-        Err(CallFailure::Hook(error)) => return hook_failure(error, call.id, include),
+        Err(CallFailure::Hook(error)) => {
+            return Box::pin(hook_answer(error, streaming, deployment, call)).await;
+        }
     };
     // common_request_processing._override_openai_response_model answers the model the client named
     if let Some(model) = asked_model {

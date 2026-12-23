@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
-use crate::routes::chat::call_hooks::failure::exception_response;
+use crate::routes::chat::call_hooks::failure::{clause_hook_exception, exception_response};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, StepSlot, request_data};
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
@@ -38,7 +38,7 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
 
-use self::stepped::{StepRequest, answered, embedding_hook_exception, stepped_embedding};
+use self::stepped::{StepRequest, answered, stepped_embedding};
 
 mod provider_route;
 mod read_through;
@@ -164,11 +164,9 @@ async fn execute(
         Err(CallFailure::Call(error)) => {
             dispatch_failure(error, call.id, Some(deployment), redactor)
         }
-        Err(CallFailure::Hook(error)) => exception_response(
-            &embedding_hook_exception(error),
-            call.id,
-            call.include_call_id,
-        ),
+        Err(CallFailure::Hook(error)) => {
+            exception_response(&clause_hook_exception(error), call.id, call.include_call_id)
+        }
     }
 }
 

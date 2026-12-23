@@ -15,13 +15,12 @@ use betterlite_redact::secret::Redactor;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::routes::chat::call_hooks::failure::{
-    clause_exception, exception_response, hook_exception, pre_call_response,
+    clause_exception, clause_hook_exception, exception_response, pre_call_response,
 };
 use crate::routes::chat::call_hooks::{Hooked, RouteCall, RouteHooks, provider_body};
 use crate::routes::chat::headers::success_headers;
@@ -137,11 +136,9 @@ pub(super) async fn answered(
     };
     match step.hooks.answer(&mut step.data, body, &mut headers).await {
         Ok(hooked) => (headers, Json(hooked)).into_response(),
-        Err(error) => exception_response(
-            &embedding_hook_exception(error),
-            call.id,
-            call.include_call_id,
-        ),
+        Err(error) => {
+            exception_response(&clause_hook_exception(error), call.id, call.include_call_id)
+        }
     }
 }
 
@@ -155,19 +152,5 @@ pub(super) fn embedding_step_exception(failure: PreCallFailure) -> ProxyExceptio
             raised
         }
         PreCallFailure::Http { status, detail } => clause_exception(status, &detail),
-    }
-}
-
-pub(super) fn embedding_hook_exception(error: ProxyHookError) -> ProxyException {
-    match error {
-        ProxyHookError::Http { status, detail } => {
-            clause_exception(status, &JsonValue::String(detail))
-        }
-        raised @ (ProxyHookError::Proxy(_)
-        | ProxyHookError::GuardrailRaised { .. }
-        | ProxyHookError::SensitiveDataRoute(_)
-        | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => hook_exception(raised),
     }
 }

@@ -11,7 +11,8 @@ use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 
-use super::error::{FailureAnswer, hook_failure, internal_failure, render};
+use super::blocked::hook_answer;
+use super::error::{FailureAnswer, internal_failure, render};
 
 // the completion's JSON answer; a stepped request's body is what post_call_success_hook hands back, with the headers hook's headers over the route's
 pub(super) async fn completion_answer(
@@ -36,10 +37,17 @@ pub(super) async fn completion_answer(
         Ok(value) => value,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
-    match step.hooks.answer(&mut step.data, value, &mut headers).await {
-        Ok(answered) => (headers, Json(answered)).into_response(),
-        Err(error) => hook_failure(error, call.id, include),
-    }
+    let refused = match step.hooks.answer(&mut step.data, value, &mut headers).await {
+        Ok(answered) => return (headers, Json(answered)).into_response(),
+        Err(refused) => refused,
+    };
+    let unhooked = RouteCall {
+        id: call.id,
+        started: call.started,
+        include_call_id: include,
+        stepped: None,
+    };
+    Box::pin(hook_answer(refused, false, deployment, unhooked)).await
 }
 
 // the body as its endpoint writes it; the handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*

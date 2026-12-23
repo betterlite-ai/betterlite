@@ -21,7 +21,7 @@ use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
-// a success logger that keeps the call id of every event it gets
+// a success logger that keeps the litellm_call_id of every event it gets; the payload's id is the response id
 #[derive(Default)]
 struct SeenSuccesses {
     ids: Mutex<Vec<String>>,
@@ -37,7 +37,7 @@ impl CallbackLogger for SeenSuccesses {
         self.ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(event.payload.id.clone());
+            .push(event.payload.litellm_call_id.clone().unwrap_or_default());
         Ok(())
     }
 }

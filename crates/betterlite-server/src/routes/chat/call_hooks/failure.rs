@@ -65,7 +65,28 @@ pub(crate) fn clause_exception(status: u16, detail: &JsonValue) -> ProxyExceptio
     let text = detail
         .as_str()
         .map_or_else(|| detail.to_string(), str::to_owned);
-    let mut raised = exception(format!("{status}: {text}"), status);
+    clause_raised(format!("{status}: {text}"), status)
+}
+
+// what a hook raised, as the completion and embeddings except clauses answer it: a ProxyException as raised, anything else by its message and status_code
+pub(crate) fn clause_hook_exception(error: ProxyHookError) -> ProxyException {
+    match error {
+        ProxyHookError::Proxy(exception) => *exception,
+        ProxyHookError::Http { status, detail } => {
+            clause_exception(status, &JsonValue::String(detail))
+        }
+        ProxyHookError::GuardrailRaised {
+            message, status, ..
+        } => clause_raised(message, status),
+        raised @ (ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Other(_)) => clause_raised(raised.to_string(), RAISED_STATUS),
+    }
+}
+
+fn clause_raised(message: String, status: u16) -> ProxyException {
+    let mut raised = exception(message, status);
     raised.error_type = String::from("None");
     raised.param = Some(String::from("None"));
     raised

@@ -7,10 +7,9 @@ use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::text_completion_request::CompletionRequestError;
 
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::proxy_logging::adapters::rate_limited_exception;
-use crate::routes::chat::call_hooks::failure::{clause_exception, hook_exception};
+use crate::routes::chat::call_hooks::failure::clause_exception;
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 
@@ -116,31 +115,12 @@ pub(super) fn pre_call_failure(
     }
 }
 
-// what a during-call or post-call hook raised, through the same except clause
-pub(super) fn hook_failure(
-    error: ProxyHookError,
+// the except clause's ProxyException(message, type, param, code): a raised ProxyException keeps all four
+pub(super) fn exception_failure(
+    exception: &ProxyException,
     call_id: &str,
     include_call_id: bool,
 ) -> Response {
-    match error {
-        ProxyHookError::Http { status, detail } => exception_failure(
-            &clause_exception(status, &JsonValue::String(detail)),
-            call_id,
-            include_call_id,
-        ),
-        raised @ (ProxyHookError::Proxy(_)
-        | ProxyHookError::GuardrailRaised { .. }
-        | ProxyHookError::SensitiveDataRoute(_)
-        | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => {
-            exception_failure(&hook_exception(raised), call_id, include_call_id)
-        }
-    }
-}
-
-// the except clause's ProxyException(message, type, param, code): a raised ProxyException keeps all four
-fn exception_failure(exception: &ProxyException, call_id: &str, include_call_id: bool) -> Response {
     let answer = FailureAnswer {
         status: exception.code.parse().unwrap_or(500),
         error_type: Some(exception.error_type.clone()),

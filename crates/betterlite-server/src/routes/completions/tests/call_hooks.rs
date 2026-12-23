@@ -8,10 +8,11 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use rstest::rstest;
 use serde_json::json;
 
 use super::{ANSWER, STREAM};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 use crate::routes::completions::error::internal_failure;
 
@@ -115,6 +116,85 @@ async fn a_completion_during_call_refusal_answers_the_except_clause() {
     assert_eq!(body["error"]["param"], "None");
     assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
     assert_eq!(test.hooks.calls().successes, 0);
+}
+
+fn modified() -> ProxyHookError {
+    ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+        message: String::from("blocked text"),
+        model: String::from("guarded-model"),
+        guardrail_name: None,
+        detection_info: BTreeMap::new(),
+        original_response: Some(
+            json!({"usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}),
+        ),
+    }))
+}
+
+fn rejected() -> ProxyHookError {
+    ProxyHookError::RejectedRequest {
+        message: String::from("rejected text"),
+        model: String::from("routed"),
+    }
+}
+
+// the completion handler's guardrail branches answer the block as a completion, not an error
+#[rstest]
+#[case::modified_answer(modified(), false, 200, Some("guarded-model"), 5)]
+#[case::rejected_answer(rejected(), false, 200, None, 0)]
+#[case::modified_stream(modified(), true, 200, Some("guarded-model"), 5)]
+#[case::rejected_stream(rejected(), true, 400, None, 0)]
+#[tokio::test]
+async fn a_guardrail_block_answers_as_a_completion(
+    #[case] block: ProxyHookError,
+    #[case] stream: bool,
+    #[case] status: u16,
+    #[case] model: Option<&str>,
+    #[case] total_tokens: u64,
+) {
+    let answer = if stream {
+        reply("200 OK", &[("content-type", "text/event-stream")], STREAM)
+    } else {
+        reply("200 OK", &[("content-type", "application/json")], ANSWER)
+    };
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    test.hooks.set_during(Err(block));
+    let body = format!(r#"{{"model":"routed","prompt":"hi","stream":{stream}}}"#);
+    let exchange = exchanged(app, posted("/v1/completions", &body), upstream).await;
+    assert_eq!(exchange.status.as_u16(), status, "{}", exchange.body);
+    let answered = match exchange.body.strip_prefix("data: ") {
+        Some(framed) => {
+            assert!(framed.ends_with("data: [DONE]\n\n"), "{framed}");
+            framed.lines().next().unwrap().to_owned()
+        }
+        None => exchange.body.clone(),
+    };
+    let completion: JsonValue = serde_json::from_str(&answered).unwrap();
+    assert_eq!(completion["object"], "text_completion");
+    assert!(completion["id"].as_str().unwrap().starts_with("chatcmpl-"));
+    let text = completion["choices"][0]["text"].as_str();
+    assert!(
+        text.is_some_and(|said| said.ends_with("text")),
+        "{completion}"
+    );
+    assert_eq!(completion["model"].as_str(), model);
+    assert_eq!(completion["usage"]["total_tokens"], total_tokens);
+    assert_eq!(test.hooks.calls().successes, 0);
+}
+
+#[tokio::test]
+async fn a_post_call_block_answers_as_a_completion() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    test.hooks.set_success(Err(modified()));
+    let request = posted("/v1/completions", r#"{"model":"routed","prompt":"hi"}"#);
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let completion: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(completion["choices"][0]["text"], "blocked text");
+    assert_eq!(completion["usage"]["total_tokens"], 5);
+    assert_eq!(test.hooks.calls().headers, 0);
 }
 
 #[tokio::test]
