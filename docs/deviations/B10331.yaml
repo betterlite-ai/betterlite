@@ -1,0 +1,18 @@
+task: B10331
+deviations:
+  - what: A custom code http_request whose user URL validation fails for a reason other than an SSRFError (an unparsable port or host that is_valid_url let through) answers "Request failed: ..." in the result's error field, where LiteLLM's catch-all answers "Unexpected error: ...".
+    why: The transport contract B10330 wrote has only the refused, timed out and failed outcomes, and both texts sit in the same error field with success false and status_code 0.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L540-L542
+  - what: A response whose body or a header value is not UTF-8 fails the call with "Request failed: ..." where httpx decodes the body with replacement characters and the headers as latin-1.
+    why: The workspace refuses bytes that are not UTF-8 instead of mangling them (clippy bans String::from_utf8_lossy), so custom code never sees altered text it cannot tell from the real answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L423-L438
+  - what: A POST, PUT, DELETE or PATCH sent with user_url_validation off follows at most 10 redirects on the shared proxy client and drops credential headers on each hop, where LiteLLM's httpx client follows up to 20.
+    why: The shared ProxiedClient follows redirects only through its own hop checker, which stops at 10; a chain past 10 hops fails with "Request failed: ..." instead of reaching the 21st hop.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L515-L521
+  - what: A text or list body sent without a caller Content-Type header goes out with Content-Type text/plain; charset=utf-8, where httpx sends raw content with no Content-Type.
+    why: The proxy client's raw body type always names its content type; a caller header still wins.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L440-L452
+  - what: The connect timeout of a custom code HTTP call is the shared client's 10 seconds rather than LiteLLM's 5; the request's own timeout still bounds the whole call.
+    why: reqwest sets the connect timeout per client, and the transport sends on the one shared client so its proxy, TLS and pool settings apply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L515-L521
+kept_bugs: []
