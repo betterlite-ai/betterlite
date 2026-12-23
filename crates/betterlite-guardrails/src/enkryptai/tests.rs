@@ -20,11 +20,13 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use super::EnkryptAiGuardrail;
+use super::hooks;
 use super::process::process;
 use super::wire::{DetectPayload, DetectionResponse};
 
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
+use crate::guardrail_message_scope::StreamItem;
 use crate::guardrail_records::error::GuardrailSpanError;
 use crate::guardrail_records::record::{GuardrailInvocationRecord, GuardrailSpanSink};
 
@@ -181,6 +183,73 @@ fn raised_message(error: GuardrailFailure) -> String {
 
 fn parsed_response(body: &str) -> DetectionResponse {
     serde_json::from_str(body).expect("response")
+}
+
+fn ok_reply(body: &str) -> Reply {
+    Reply {
+        status: StatusCode::OK,
+        body: body.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn enkryptai_hooks_pre_call_and_moderation_inspect_message_texts() {
+    let bodies = [
+        r#"{"summary":{},"details":{}}"#,
+        r#"{"summary":{"prompt_injection":1},"details":{"prompt_injection":{"score":0.8}}}"#,
+    ];
+    let (base, state, _server) = serve(Vec::from(bodies.map(ok_reply))).await;
+    let guardrail = guardrail(&base);
+    let mut data: BTreeMap<String, GuardrailValue> = serde_json::from_str(
+        r#"{"messages":[{"role":"user","content":"hello"},{"role":"user","content":7}]}"#,
+    )
+    .unwrap();
+    hooks::async_pre_call_hook(&guardrail, &mut data)
+        .await
+        .unwrap();
+    let error = hooks::async_moderation_hook(&guardrail, &mut data)
+        .await
+        .unwrap_err();
+    assert!(raised_message(error).contains("PROMPT_INJECTION"));
+    let captured = state.captured.lock().unwrap().clone();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(payload(&captured[0]).text, "hello");
+    assert_eq!(payload(&captured[1]).text, "hello");
+}
+
+#[tokio::test]
+async fn enkryptai_hooks_post_call_and_stream_inspect_assistant_text() {
+    let bodies = [
+        r#"{"summary":{},"details":{}}"#,
+        r#"{"summary":{"jailbreak":1},"details":{"jailbreak":{"score":0.9}}}"#,
+        r#"{"summary":{},"details":{}}"#,
+        r#"{"summary":{"bias":1},"details":{"bias":{"bias_detected":true}}}"#,
+    ];
+    let (base, state, _server) = serve(Vec::from(bodies.map(ok_reply))).await;
+    let guardrail = guardrail(&base);
+    let response =
+        parse_value(r#"{"object":"chat.completion","choices":[{"message":{"content":"there"}}]}"#);
+    hooks::async_post_call_success_hook(&guardrail, &mut BTreeMap::new(), &response)
+        .await
+        .unwrap();
+    let error = hooks::async_post_call_success_hook(&guardrail, &mut BTreeMap::new(), &response)
+        .await
+        .unwrap_err();
+    assert!(raised_message(error).contains("JAILBREAK"));
+    let chunks = [
+        StreamItem::Json(parse_value(r#"{"choices":[{"delta":{"content":"he"}}]}"#)),
+        StreamItem::Json(parse_value(r#"{"choices":[{"delta":{"content":"llo"}}]}"#)),
+    ];
+    hooks::async_streaming_iterator(&guardrail, &mut BTreeMap::new(), &chunks)
+        .await
+        .unwrap();
+    let error = hooks::async_streaming_iterator(&guardrail, &mut BTreeMap::new(), &chunks)
+        .await
+        .unwrap_err();
+    assert!(raised_message(error).contains("BIAS"));
+    let captured = state.captured.lock().unwrap().clone();
+    let texts: Vec<String> = captured.iter().map(|item| payload(item).text).collect();
+    assert_eq!(texts.join(","), "there,there,hello,hello");
 }
 
 #[tokio::test]
