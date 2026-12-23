@@ -48,23 +48,48 @@ impl OperationFailure for Failure {
         let Ok(payload) = serde_json::from_str::<ErrorPayload>(&text) else {
             return plain_error(&self.to_string());
         };
-        let message = scrub_message(payload.message, scope.credential);
-        let context = ErrorContext {
-            message: scope.redactor.redact_string(&message),
-            model: Some(payload.model.unwrap_or_else(|| scope.model.to_owned())),
-            provider: Some(
-                payload
-                    .llm_provider
-                    .unwrap_or_else(|| scope.provider.to_owned()),
-            ),
-            max_retries: None,
-            num_retries: None,
-            body_type: None,
-            body_param: None,
-            body_code: None,
-        };
-        mapped(&payload.kind, context, payload.status_code, payload.headers)
+        classify(payload, scope)
     }
+}
+
+fn classify(payload: ErrorPayload, scope: &ClassScope<'_>) -> ErrorClass {
+    let scrubbed = scrub_message(payload.message, scope.credential);
+    let message = scope.redactor.redact_string(&scrubbed);
+    let status = payload.status_code;
+    if payload.kind == "GuardrailRaisedException" {
+        return ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+            guardrail_name: None,
+            message,
+            status_code: status.unwrap_or(400),
+            blocked_content: false,
+        }));
+    }
+    let provider = payload
+        .llm_provider
+        .unwrap_or_else(|| scope.provider.to_owned());
+    if payload.kind == "BudgetExceededError" {
+        // The Responses exception payload carries the message but omits the budget and current spend.
+        return ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+            current_cost: Decimal::ZERO,
+            max_budget: Decimal::ZERO,
+            message: Some(message),
+            provider,
+            entity_type: None,
+            entity_id: None,
+            status_code: status.unwrap_or(BUDGET_EXCEEDED_STATUS),
+        }));
+    }
+    let context = ErrorContext {
+        message,
+        model: Some(payload.model.unwrap_or_else(|| scope.model.to_owned())),
+        provider: Some(provider),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    mapped(&payload.kind, context, status, payload.headers)
 }
 
 // Responses already classified the event. Its status alone cannot recover the exception name.
@@ -108,8 +133,6 @@ fn mapped(
             headers,
         })),
         "MidStreamFallbackError" => stream_fallback(context, status),
-        "GuardrailRaisedException" => guardrail(context.message, status),
-        "BudgetExceededError" => budget_exceeded(context.message, context.provider, status),
         "JSONSchemaValidationError" => schema_validation(context),
         _ => ErrorClass::Unclassified(Box::new(context)),
     }
@@ -122,27 +145,6 @@ fn stream_fallback(context: ErrorContext, status: Option<u16>) -> ErrorClass {
         generated_content: String::new(),
         is_pre_first_chunk: false,
     }))
-}
-fn guardrail(message: String, status: Option<u16>) -> ErrorClass {
-    ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
-        guardrail_name: None,
-        message,
-        status_code: status.unwrap_or(400),
-        blocked_content: false,
-    }))
-}
-fn budget_exceeded(message: String, provider: Option<String>, status: Option<u16>) -> ErrorClass {
-    // The Responses exception payload carries the message but omits the budget and current spend.
-    let details = BudgetExceededDetails {
-        current_cost: Decimal::ZERO,
-        max_budget: Decimal::ZERO,
-        message: Some(message),
-        provider: provider.unwrap_or_default(),
-        entity_type: None,
-        entity_id: None,
-        status_code: status.unwrap_or(BUDGET_EXCEEDED_STATUS),
-    };
-    ErrorClass::BudgetExceeded(Box::new(details))
 }
 fn schema_validation(context: ErrorContext) -> ErrorClass {
     ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {

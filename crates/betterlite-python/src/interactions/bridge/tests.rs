@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::{Failure, budget_exceeded, payload_text};
+use super::{Failure, classify, payload_text};
 use crate::completion::setup::redactor;
 use betterlite_core::api::interactions::create::error::operation::{
     ClassScope, OperationFailure as _,
@@ -172,16 +172,48 @@ fn rate_limit_keeps_headers() {
     assert_eq!(details.headers["retry-after"], "5");
 }
 
+fn classify_payload(text: &str) -> ErrorClass {
+    let payload = serde_json::from_str(text).unwrap();
+    let scope = ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        credential: None,
+        redactor: &redactor().unwrap(),
+    };
+    classify(payload, &scope)
+}
+
 #[rstest]
-#[case::default_status(None, 422)]
-#[case::custom_status(Some(429), 429)]
-fn budget_status(#[case] status: Option<u16>, #[case] expected: u16) {
-    let class = budget_exceeded(
-        "limit reached".to_owned(),
-        Some("openai".to_owned()),
-        status,
-    );
+#[case::default_status(
+    r#"{"type":"BudgetExceededError","message":"limit reached"}"#,
+    422,
+    "openai"
+)]
+#[case::custom_status(
+    r#"{"type":"BudgetExceededError","message":"limit reached","llm_provider":"azure","status_code":429}"#,
+    429,
+    "azure"
+)]
+fn budget_status(#[case] payload: &str, #[case] expected: u16, #[case] provider: &str) {
+    let class = classify_payload(payload);
+    assert_eq!(class_name(&class), "BudgetExceededError");
     assert_eq!(class.metadata().status_code, expected);
-    assert_eq!(class.metadata().provider.as_deref(), Some("openai"));
+    assert_eq!(class.metadata().provider.as_deref(), Some(provider));
     assert_eq!(class_message(&class), "limit reached");
+}
+
+#[rstest]
+#[case::default_status(r#"{"type":"GuardrailRaisedException","message":"refused"}"#, 400)]
+#[case::custom_status(
+    r#"{"type":"GuardrailRaisedException","message":"refused","status_code":403}"#,
+    403
+)]
+fn guardrail_status(#[case] payload: &str, #[case] expected: u16) {
+    let ErrorClass::GuardrailRaised(details) = classify_payload(payload) else {
+        panic!("expected guardrail error");
+    };
+    assert_eq!(details.message, "refused");
+    assert_eq!(details.status_code, expected);
+    assert_eq!(details.guardrail_name, None);
+    assert!(!details.blocked_content);
 }
