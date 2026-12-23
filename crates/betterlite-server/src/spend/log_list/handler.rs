@@ -4,8 +4,8 @@ use axum::response::{IntoResponse as _, Response};
 use super::LogListState;
 use super::execute::execute;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::spend::log_query::prepare::SpendLogRoute;
-use crate::tracing_routes::router::unauthenticated;
 
 // ui_view_spend_logs: one handler behind both decorated routes, which the layer tells apart
 pub(super) async fn ui_view_spend_logs(

@@ -4,6 +4,7 @@ pub mod callback;
 pub mod classes;
 pub(crate) mod collected;
 pub mod decisions;
+mod detect_vendors;
 pub mod error;
 pub mod hook_errors;
 mod inspect_vendors;

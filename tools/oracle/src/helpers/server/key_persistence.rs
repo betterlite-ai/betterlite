@@ -6,7 +6,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, NonceSource, StoredCipher};
-use betterlite_server::key_persistence::metadata::{MetadataLimits, metadata_json_with_limits};
+use betterlite_server_ops::key_persistence::metadata::{MetadataLimits, metadata_json_with_limits};
 use secrecy::SecretString;
 use serde::Deserialize;
 
