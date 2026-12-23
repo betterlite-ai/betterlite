@@ -127,8 +127,17 @@ impl LoggedTurn {
         let Some(turn) = self.transaction()? else {
             return Ok(Admission::Excluded);
         };
+        let observation = async {
+            let Some(evidence) = self.evidence(capture)? else {
+                return Ok::<_, RollupError>(false);
+            };
+            let record = self.record(&turn, evidence, daily)?;
+            timeout(FLUSH_DEADLINE, queues.baseline.push(record)).await??;
+            queues.logs.request_flush();
+            Ok(true)
+        };
         // Baseline accounting writes its own turn, so a successful capture must bypass the ordinary drain.
-        let outcome = match self.observe(queues, &turn, capture, daily).await {
+        let outcome = match observation.await {
             Ok(true) => return Ok(Admission::Observed),
             Ok(false) => Admission::Queued,
             Err(error) => {
@@ -140,15 +149,14 @@ impl LoggedTurn {
         Ok(outcome)
     }
 
-    async fn observe(
+    fn evidence(
         &self,
-        queues: &AutorouterQueues<'_>,
-        turn: &AutoRouterTurnTransaction,
         capture: Option<CapturedObservation>,
-        daily: Option<DailyBaselineAttribution>,
-    ) -> Result<bool, RollupError> {
-        let evidence = if let Some(native) = capture {
-            CapturedBaselineObservation {
+    ) -> Result<Option<CapturedBaselineObservation>, RollupError> {
+        match (capture, self.metadata.baseline_observation.as_deref()) {
+            (None, None) => Ok(None),
+            (None, Some(text)) => Ok(Some(decode_captured_baseline(text.as_bytes())?)),
+            (Some(native), _) => Ok(Some(CapturedBaselineObservation {
                 scope: native.scope,
                 api_key: native.api_key_hash,
                 session_id: native.session_id,
@@ -157,16 +165,8 @@ impl LoggedTurn {
                 model: native.model,
                 prices: serde_json::from_slice(&serde_json::to_vec(&native.prices)?)?,
                 observation: native.observation,
-            }
-        } else if let Some(text) = &self.metadata.baseline_observation {
-            decode_captured_baseline(text.as_bytes())?
-        } else {
-            return Ok(false);
-        };
-        let record = self.record(turn, evidence, daily)?;
-        timeout(FLUSH_DEADLINE, queues.baseline.push(record)).await??;
-        queues.logs.request_flush();
-        Ok(true)
+            })),
+        }
     }
 
     fn record(

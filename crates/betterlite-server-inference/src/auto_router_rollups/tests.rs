@@ -43,10 +43,8 @@ async fn database() -> (PostgresFixture, PostgresTurns) {
         .await
         .unwrap();
     let config = fixture.options.url.expose_secret().parse().unwrap();
-    let pool = Pool::builder(Manager::new(config, NoTls))
-        .max_size(4)
-        .build()
-        .unwrap();
+    let manager = Manager::new(config, NoTls);
+    let pool = Pool::builder(manager).max_size(4).build().unwrap();
     let store = PostgresStore { pool: Some(pool) };
     (fixture, PostgresTurns { store })
 }
@@ -103,16 +101,12 @@ async fn observations(queues: &AutorouterQueues<'_>) {
     assert_eq!(rejected, Admission::Retained);
     assert_eq!(queues.turns.drain(1)[0].api_key, "hash");
     log.metadata.baseline_observation = Some("unreadable".to_owned());
-    assert_eq!(
-        log.enqueue(queues, None, None).await.unwrap(),
-        Admission::Retained
-    );
+    let retained = log.enqueue(queues, None, None).await.unwrap();
+    assert_eq!(retained, Admission::Retained);
     assert_eq!(queues.turns.drain(1)[0].model, "a");
     log.metadata.internal_call_origin = Some("shadow_eval".to_owned());
-    assert_eq!(
-        log.enqueue(queues, None, None).await.unwrap(),
-        Admission::Excluded
-    );
+    let excluded = log.enqueue(queues, None, None).await.unwrap();
+    assert_eq!(excluded, Admission::Excluded);
     assert!(queues.turns.is_empty());
 }
 
@@ -128,10 +122,8 @@ async fn batch(drain: &AutoRouterDrain<'_, PostgresTurns>, logs: Vec<LoggedTurn>
     };
     for mut log in logs {
         log.session_id = Some("z".repeat(257));
-        assert_eq!(
-            log.enqueue(&queues, None, None).await.unwrap(),
-            Admission::Queued
-        );
+        let admission = log.enqueue(&queues, None, None).await.unwrap();
+        assert_eq!(admission, Admission::Queued);
     }
     flush(queues.turns, drain, &CancellationToken::new())
         .await
