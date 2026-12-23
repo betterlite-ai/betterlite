@@ -12,7 +12,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_oracle::case::decode_case;
-use betterlite_oracle_runner::case::{UpstreamAnswer, read_case_files};
+use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::mock::{MockProvider, ProviderRequest};
 use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 use betterlite_server::api::interaction_routes::routes;
@@ -23,6 +23,7 @@ use betterlite_server::server::shared_state::shared_from_process;
 use betterlite_server::state::ServerState;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::{SeedableRng as _, rngs::StdRng};
+use rstest::rstest;
 use serde::Deserialize;
 use tokio::process::Command;
 use tokio_util::task::TaskTracker;
@@ -37,29 +38,33 @@ struct Seed {
     upstream: Vec<UpstreamAnswer>,
 }
 
+#[rstest]
+#[case::create("create")]
+#[case::get("get")]
+#[case::cancel("cancel")]
+#[case::delete("delete")]
 #[tokio::test]
-async fn replays_the_http_case_corpus() {
+async fn replays_the_http_case_corpus(#[case] operation: &str) {
     let seeds =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/http_case/interaction-routes");
+    assert_eq!(fs::read_dir(&seeds).unwrap().count(), 4);
+    let path = seeds.join(format!("interaction-{operation}.yaml"));
+    let text = fs::read_to_string(&path).unwrap();
+    decode_case(&path, text.as_bytes()).unwrap();
+    let seed: Seed = serde_saphyr::from_str(&text).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     // B10527 mounts the router later, so only take the LiteLLM captures from the CLI.
     let output = Command::new(env!("CARGO_BIN_EXE_betterlite-oracle"))
         .current_dir(scratch.path())
         .arg("--self-check")
-        .arg(&seeds)
+        .arg(path)
         .output()
         .await
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    let cases = read_case_files(&[seeds]).unwrap();
-    assert_eq!(cases.len(), 4);
-    for (path, text) in cases {
-        decode_case(&path, text.as_bytes()).unwrap();
-        let seed: Seed = serde_saphyr::from_str(&text).unwrap();
-        let root = scratch.path().join("target/oracle").join(&seed.name);
-        let capture = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
-        Box::pin(replay(seed, &capture)).await;
-    }
+    let root = scratch.path().join("target/oracle").join(&seed.name);
+    let capture = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    Box::pin(replay(seed, &capture)).await;
 }
 
 async fn replay(mut seed: Seed, capture: &Path) {
@@ -115,8 +120,6 @@ fn check_provider(sent: &ProviderRequest, capture: &Path) {
     assert_eq!(sent.method, expected.method);
     assert_eq!(sent.path, expected.path);
     assert_eq!(sent.body, expected.body);
-    assert_eq!(
-        sent.headers["x-goog-api-key"],
-        expected.headers["x-goog-api-key"]
-    );
+    let key = "x-goog-api-key";
+    assert_eq!(sent.headers[key], expected.headers[key]);
 }
