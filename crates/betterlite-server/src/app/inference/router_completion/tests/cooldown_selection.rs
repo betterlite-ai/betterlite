@@ -9,7 +9,7 @@ use betterlite_router::cooldown_decisions::failure::{
     ErrorStatus, FailureClass, FailureFacts, Seconds,
 };
 use betterlite_router::cooldown_policy::service::{CooldownCall, CooldownSource};
-use betterlite_router::router_core::services::{DEFAULT_MIN_COOLDOWN, RouteServices as _};
+use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
 
@@ -160,7 +160,7 @@ async fn cooldown_sends_the_request_to_the_deployment_that_is_not_cooling() {
     let completion = router_completion(&state).unwrap();
     let body = response_body(completion.acompletion(chat_request()).await.unwrap());
     assert!(matches!(body, Json::Object(_)));
-    assert!(live.finish().is_ok());
+    live.finish().unwrap();
     assert!(matches!(cooled.finish(), Err(FixtureError::NoRequest)));
 }
 

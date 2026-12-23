@@ -15,7 +15,7 @@ use betterlite_sdk::router_completion::types::{
 use rstest::rstest;
 
 use super::routes::{pick, plain_config};
-use super::support::{Cooling, Services, chat_request, cooled_walk, two_deployments};
+use super::support::{Cooling, Services, chat_request, cooled_walk, two_deployments, with_backup};
 use crate::completion_ports::error_classes::selection_error;
 
 // RouterRateLimitError is a plain exception: the class carries no status, the facts carry the type and the cooldown time
