@@ -106,44 +106,48 @@ fn mapped(
             dimension: None,
             headers,
         })),
-        _ => specialized(kind, context, status),
-    }
-}
-fn specialized(kind: &str, context: ErrorContext, status: Option<u16>) -> ErrorClass {
-    match kind {
-        "MidStreamFallbackError" => {
-            ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
-                context,
-                original_status: status.map(MidStreamStatus).unwrap_or_default(),
-                generated_content: String::new(),
-                is_pre_first_chunk: false,
-            }))
-        }
-        "GuardrailRaisedException" => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
-            guardrail_name: None,
-            message: context.message,
-            status_code: status.unwrap_or(400),
-            blocked_content: false,
-        })),
-        "BudgetExceededError" => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
-            current_cost: Decimal::ZERO,
-            max_budget: Decimal::ZERO,
-            message: Some(context.message),
-            provider: context.provider.unwrap_or_default(),
-            entity_type: None,
-            entity_id: None,
-            status_code: status.unwrap_or(422),
-        })),
-        "JSONSchemaValidationError" => {
-            ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
-                model: context.model.unwrap_or_default(),
-                provider: context.provider.unwrap_or_default(),
-                raw_response: context.message,
-                schema: String::new(),
-            }))
-        }
+        "MidStreamFallbackError" => stream_fallback(context, status),
+        "GuardrailRaisedException" => guardrail(context.message, status),
+        "BudgetExceededError" => budget_exceeded(context, status),
+        "JSONSchemaValidationError" => schema_validation(context),
         _ => ErrorClass::Unclassified(Box::new(context)),
     }
+}
+
+fn stream_fallback(context: ErrorContext, status: Option<u16>) -> ErrorClass {
+    ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+        context,
+        original_status: status.map(MidStreamStatus).unwrap_or_default(),
+        generated_content: String::new(),
+        is_pre_first_chunk: false,
+    }))
+}
+fn guardrail(message: String, status: Option<u16>) -> ErrorClass {
+    ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+        guardrail_name: None,
+        message,
+        status_code: status.unwrap_or(400),
+        blocked_content: false,
+    }))
+}
+fn budget_exceeded(context: ErrorContext, status: Option<u16>) -> ErrorClass {
+    ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+        current_cost: Decimal::ZERO,
+        max_budget: Decimal::ZERO,
+        message: Some(context.message),
+        provider: context.provider.unwrap_or_default(),
+        entity_type: None,
+        entity_id: None,
+        status_code: status.unwrap_or(422),
+    }))
+}
+fn schema_validation(context: ErrorContext) -> ErrorClass {
+    ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
+        model: context.model.unwrap_or_default(),
+        provider: context.provider.unwrap_or_default(),
+        raw_response: context.message,
+        schema: String::new(),
+    }))
 }
 // Remove exact echoes before pattern redaction or dispatch can split an unfamiliar key.
 pub(super) fn scrub_message(message: String, credential: Option<&SecretString>) -> String {
