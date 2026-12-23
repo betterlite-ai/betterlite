@@ -49,8 +49,8 @@ pub(super) fn custom_client(
         | HooksError::StartupSpec { .. }
         | HooksError::Startup { .. }) => step_error("loading the custom secret manager", other),
     })?;
-    let manager = Arc::new(manager);
-    let client: Arc<dyn CustomSecretManager> = Arc::<PythonSecretManager>::clone(&manager);
-    let writer: Arc<dyn StoredKeyWriter> = manager;
+    let shared = Arc::new(manager);
+    let client: Arc<dyn CustomSecretManager> = Arc::<PythonSecretManager>::clone(&shared);
+    let writer: Arc<dyn StoredKeyWriter> = shared;
     Ok((SecretManagerClient::Custom(client), Some(writer)))
 }

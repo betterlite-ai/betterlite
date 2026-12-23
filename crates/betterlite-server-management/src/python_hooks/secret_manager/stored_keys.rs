@@ -1,4 +1,3 @@
-use betterlite_pyhost::call_error::CallError;
 use betterlite_pyhost::callable_handle::CallableHandle;
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
 use betterlite_secret_managers::custom_interface::{
@@ -45,19 +44,6 @@ fn invalid_answer(
     })
 }
 
-fn answer_error(operation: CustomSecretOperation, error: CallError) -> CustomSecretError {
-    match error {
-        CallError::Value(source) => CustomSecretError::Operation(CustomOperationFailure {
-            operation,
-            exception_type: String::from("TypeError"),
-            message: source.to_string(),
-        }),
-        other @ (CallError::TimedOut { .. } | CallError::Python(_) | CallError::Work(_)) => {
-            call_error(operation, other)
-        }
-    }
-}
-
 async fn call_custom_method(
     manager: &PythonSecretManager,
     operation: CustomSecretOperation,
@@ -73,7 +59,7 @@ async fn call_custom_method(
             .map_err(|error| operation_failure(py, operation, &error))
     })?;
     let handle = CallableHandle::new(&manager.host, function)
-        .map_err(|error| answer_error(operation, error))?;
+        .map_err(|error| call_error(operation, error))?;
     handle
         .call(
             &manager.host,
@@ -83,7 +69,7 @@ async fn call_custom_method(
             keywords,
         )
         .await
-        .map_err(|error| answer_error(operation, error))
+        .map_err(|error| call_error(operation, error))
 }
 
 fn read_answer(
@@ -132,7 +118,7 @@ async fn run<T>(
         Call::Write(write) => (
             CustomSecretOperation::AsyncWrite,
             "async_write_secret",
-            write_keywords(&write),
+            write_keywords(&write)?,
         ),
         // LiteLLM omits recovery_window_in_days so the class's own default applies
         Call::Delete(name, options) => (

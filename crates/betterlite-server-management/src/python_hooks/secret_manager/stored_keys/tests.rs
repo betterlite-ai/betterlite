@@ -5,6 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use betterlite_pyhost::call_error::CallError;
+use betterlite_pyhost::json_values::ValueError;
 use betterlite_secret_managers::custom_interface::{
     CustomOperationFailure, CustomSecretError, CustomSecretOperation,
 };
@@ -601,14 +603,30 @@ async fn stored_write_non_dict_answers_name_their_types() {
 }
 
 #[tokio::test]
-async fn stored_write_non_json_answer_is_an_operation_failure() {
+async fn stored_write_non_json_answer_is_a_host_failure() {
     let fixture = Fixture::new();
     let manager = fixture.manager(NON_JSON_WRITE);
-    let failure = write_failure(&manager, "litellm/alias-one").await;
-    assert_eq!(failure.operation, CustomSecretOperation::AsyncWrite);
-    assert_eq!(failure.exception_type, "TypeError");
-    assert!(failure.message.contains("set"));
-    assert!(failure.message.contains("no JSON form"));
+    let value = SecretString::from("sk-value");
+    let outcome = manager
+        .async_write_secret(SecretWrite {
+            secret_name: "litellm/alias-one",
+            secret_value: &value,
+            description: None,
+            options: SecretOptions::default(),
+            tags: None,
+        })
+        .await;
+    let Err(StoredKeyError::Custom(CustomSecretError::Host { operation, source })) = outcome else {
+        panic!("expected a host failure");
+    };
+    assert_eq!(operation, CustomSecretOperation::AsyncWrite);
+    let inner = source
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<CallError>());
+    let Some(CallError::Value(ValueError::Unsupported { type_name })) = inner else {
+        panic!("expected the ValueError source");
+    };
+    assert_eq!(type_name.as_str(), "set");
     fixture.service.shutdown().await;
 }
 

@@ -1,37 +1,13 @@
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
-use betterlite_secret_managers::secret_contracts::options::{
-    SecretRotation, SecretTags, SecretWrite,
-};
+use betterlite_secret_managers::secret_contracts::options::{SecretRotation, SecretWrite};
 use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyMap;
+use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
 use secrecy::ExposeSecret as _;
 
 fn stored_params(optional_params: Option<&StoredKeyMap>) -> JsonValue {
     match optional_params {
         Some(map) => JsonValue::Object(map.clone()),
         None => JsonValue::Null,
-    }
-}
-
-fn tags_json(tags: Option<&SecretTags>) -> JsonValue {
-    match tags {
-        None => JsonValue::Null,
-        Some(SecretTags::Mapping(entries)) => JsonValue::Object(
-            entries
-                .iter()
-                .map(|(name, value)| (name.clone(), JsonValue::String(value.clone())))
-                .collect(),
-        ),
-        Some(SecretTags::List(items)) => JsonValue::Array(
-            items
-                .iter()
-                .map(|tag| {
-                    let mut entry = JsonObject::new();
-                    entry.insert(String::from("Key"), JsonValue::String(tag.key.clone()));
-                    entry.insert(String::from("Value"), JsonValue::String(tag.value.clone()));
-                    JsonValue::Object(entry)
-                })
-                .collect(),
-        ),
     }
 }
 
@@ -51,7 +27,10 @@ pub(super) fn named_keywords(
     keywords
 }
 
-pub(super) fn write_keywords(write: &SecretWrite<'_, StoredKeyMap>) -> JsonObject {
+pub(super) fn write_keywords(
+    write: &SecretWrite<'_, StoredKeyMap>,
+) -> Result<JsonObject, StoredKeyError> {
+    let tags = serde_json::to_value(write.tags).map_err(StoredKeyError::Params)?;
     let mut keywords = named_keywords(write.secret_name, write.options.optional_params);
     keywords.insert(
         String::from("secret_value"),
@@ -63,8 +42,8 @@ pub(super) fn write_keywords(write: &SecretWrite<'_, StoredKeyMap>) -> JsonObjec
             .description
             .map_or(JsonValue::Null, |text| JsonValue::String(text.to_owned())),
     );
-    keywords.insert(String::from("tags"), tags_json(write.tags));
-    keywords
+    keywords.insert(String::from("tags"), tags);
+    Ok(keywords)
 }
 
 pub(super) fn rotate_keywords(rotation: &SecretRotation<'_, StoredKeyMap>) -> JsonObject {
