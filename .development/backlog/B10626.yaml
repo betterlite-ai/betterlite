@@ -1,13 +1,13 @@
 id: B10626
 milestone: R2 bug fixes
 title: The pre-call step and the video routes read the installed router and build the config stand-in only when a request finds none
-status: todo
+status: done
 depends_on: [B3345, B10366]
 file: tasks/B10626-route-builders-serving-router.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4401
