@@ -18,7 +18,7 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
 
-use super::call_hooks::failure::pre_call_response;
+use super::call_hooks::failure::{pre_call_exception, pre_call_response};
 use super::call_hooks::{RouteHooks, provider_body};
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};
@@ -55,7 +55,9 @@ pub(super) async fn stepped_chat(
     };
     let output = match step.await.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => return pre_call_response(error, call.id, call.include_in_body),
+        Err(error) => {
+            return pre_call_response(error, call.id, call.include_in_body, pre_call_exception);
+        }
     };
     let call_id = output.logging.litellm_call_id.clone();
     let mut stepped_call = CallContext {

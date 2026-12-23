@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::failure::{hook_exception, pre_call_response};
+use super::failure::{clause_exception, hook_exception, pre_call_exception, pre_call_response};
 use super::{CallFailure, RouteHooks, provider_body, request_data};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -270,7 +270,7 @@ async fn pre_call_failure_keeps_the_exception_fields(
         failure,
         data: object(data),
     };
-    let response = pre_call_response(error, "header-id", include);
+    let response = pre_call_response(error, "header-id", include, pre_call_exception);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(response.headers()["x-litellm-call-id"], header);
     assert_eq!(response.headers()["retry-after"], "2");
@@ -304,7 +304,7 @@ async fn pre_call_failure_status(
         failure,
         data: JsonMap::new(),
     };
-    let response = pre_call_response(error, "header-id", false);
+    let response = pre_call_response(error, "header-id", false, pre_call_exception);
     assert_eq!(response.status().as_u16(), status);
     assert_eq!(body_of(response).await["error"]["message"], message);
 }
@@ -324,7 +324,7 @@ async fn a_rate_limited_step_answers_429() {
         failure: PreCallFailure::RateLimited(Box::new(limited)),
         data: JsonMap::new(),
     };
-    let response = pre_call_response(error, "header-id", false);
+    let response = pre_call_response(error, "header-id", false, pre_call_exception);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(body_of(response).await["error"]["code"], "429");
 }
@@ -355,6 +355,20 @@ fn hook_errors_answer_as_proxy_exceptions(
     let raised = hook_exception(error);
     assert_eq!(raised.code, code);
     assert_eq!(raised.message, message);
+}
+
+#[rstest]
+#[case::text(json!("denied"), "403: denied")]
+#[case::structured(json!({"error": "denied"}), r#"403: {"error":"denied"}"#)]
+fn clause_exception_answers_str_of_the_http_exception(
+    #[case] detail: JsonValue,
+    #[case] message: &str,
+) {
+    let raised = clause_exception(403, &detail);
+    assert_eq!(raised.message, message);
+    assert_eq!(raised.error_type, "None");
+    assert_eq!(raised.param.as_deref(), Some("None"));
+    assert_eq!(raised.code, "403");
 }
 
 #[rstest]

@@ -1,0 +1,15 @@
+task: B8803
+deviations:
+  - what: A ProxyException raised in the pre-call step or a call hook of /v1/completions answers with its own status code. LiteLLM's completion except clause reads getattr(e, "status_code", 500), a ProxyException has no status_code, so LiteLLM answers 500 with a body that still says the original code.
+    why: A 400 the step meant (for example "'model' must be a string.") turning into a 500 is the 4xx-as-500 bug the rules say to fix; the chat and embeddings routes already keep the code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12258-L12272
+  - what: When during_call_hook fails while the model call is still running, betterlite waits for the model call to finish and then answers the hook's error. LiteLLM's asyncio.gather raises the hook error at once and leaves the model call running unawaited.
+    why: An unawaited call keeps running after the request is answered, a leaked task; waiting changes only when the same error arrives.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2601-L2629
+  - what: A ModifyResponseException or RejectedRequestError from a call hook answers as an error (status 500) on chat and completions. LiteLLM answers 200 with the guardrail's text as the assistant message or completion text.
+    why: The hook types betterlite has carry no response text to build that answer from; the ports belong to the guardrail tasks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12025-L12100
+kept_bugs:
+  - what: An HTTPException from the pre-call step or a call hook on /v1/completions and /v1/embeddings answers message "<status>: <detail>" with type and param set to the string "None".
+    why: The except clauses read getattr(e, "type", "None") and getattr(e, "param", "None") over str(e); clients that match on those fields see exactly this today, so the strings stay.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12491-L12498

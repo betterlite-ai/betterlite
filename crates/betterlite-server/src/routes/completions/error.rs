@@ -10,7 +10,7 @@ use betterlite_openai::text_completion_request::CompletionRequestError;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::proxy_logging::adapters::rate_limited_exception;
-use crate::routes::chat::call_hooks::failure::hook_exception;
+use crate::routes::chat::call_hooks::failure::{clause_exception, hook_exception};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 
@@ -107,7 +107,7 @@ pub(super) fn pre_call_failure(
     let call_id = written.unwrap_or(resolved);
     match error.failure {
         PreCallFailure::Http { status, detail } => {
-            http_failure(status, &detail, call_id, include_call_id)
+            exception_failure(&clause_exception(status, &detail), call_id, include_call_id)
         }
         PreCallFailure::Proxy(exception) => exception_failure(&exception, call_id, include_call_id),
         PreCallFailure::RateLimited(limited) => {
@@ -123,9 +123,11 @@ pub(super) fn hook_failure(
     include_call_id: bool,
 ) -> Response {
     match error {
-        ProxyHookError::Http { status, detail } => {
-            http_failure(status, &JsonValue::String(detail), call_id, include_call_id)
-        }
+        ProxyHookError::Http { status, detail } => exception_failure(
+            &clause_exception(status, &JsonValue::String(detail)),
+            call_id,
+            include_call_id,
+        ),
         raised @ (ProxyHookError::Proxy(_)
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
@@ -144,20 +146,6 @@ fn exception_failure(exception: &ProxyException, call_id: &str, include_call_id:
         error_type: Some(exception.error_type.clone()),
         param: exception.param.clone(),
         message: exception.message.clone(),
-    };
-    render(&answer, call_id, include_call_id)
-}
-
-// an HTTPException has no message, type or param, so the except clause answers str(e) and getattr's "None"
-fn http_failure(status: u16, detail: &JsonValue, call_id: &str, include_call_id: bool) -> Response {
-    let text = detail
-        .as_str()
-        .map_or_else(|| detail.to_string(), str::to_owned);
-    let answer = FailureAnswer {
-        status,
-        error_type: Some(String::from("None")),
-        param: Some(String::from("None")),
-        message: format!("{status}: {text}"),
     };
     render(&answer, call_id, include_call_id)
 }

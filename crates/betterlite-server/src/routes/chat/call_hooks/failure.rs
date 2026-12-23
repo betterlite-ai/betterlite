@@ -60,22 +60,30 @@ pub(crate) fn hook_exception(error: ProxyHookError) -> ProxyException {
     }
 }
 
+// the completion and embeddings except clauses: an HTTPException has no message, type or param, so they answer str(e) and getattr's "None"
+pub(crate) fn clause_exception(status: u16, detail: &JsonValue) -> ProxyException {
+    let text = detail
+        .as_str()
+        .map_or_else(|| detail.to_string(), str::to_owned);
+    let mut raised = exception(format!("{status}: {text}"), status);
+    raised.error_type = String::from("None");
+    raised.param = Some(String::from("None"));
+    raised
+}
+
 // a failed step answers under the call id it wrote into its data, else the one the route resolved from the header
 pub(crate) fn pre_call_response(
     error: PreCallError,
     resolved: &str,
     include_call_id: bool,
+    raised: fn(PreCallFailure) -> ProxyException,
 ) -> Response {
     let written = error
         .data
         .get("litellm_call_id")
         .and_then(JsonValue::as_str);
     let call_id = written.unwrap_or(resolved).to_owned();
-    exception_response(
-        &pre_call_exception(error.failure),
-        &call_id,
-        include_call_id,
-    )
+    exception_response(&raised(error.failure), &call_id, include_call_id)
 }
 
 // openai_exception_handler: the status is int(code), the body is to_dict() and the exception's headers go out with the call id

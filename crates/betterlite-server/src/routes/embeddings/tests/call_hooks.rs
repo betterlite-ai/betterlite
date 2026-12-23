@@ -5,12 +5,79 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use rstest::rstest;
 use serde_json::json;
 
 use super::EMBEDDING_ANSWER;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::pre_call::failure::PreCallFailure;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::embeddings::stepped::{embedding_hook_exception, embedding_step_exception};
+
+fn raised_conflict() -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: String::from("taken"),
+        error_type: String::from("conflict"),
+        param: Some(String::from("model")),
+        code: ExceptionCode::Status(409),
+        headers: BTreeMap::from([(String::from("x-kept"), String::from("1"))]),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+#[test]
+fn an_embedding_step_http_failure_answers_str_of_the_exception() {
+    let failure = PreCallFailure::Http {
+        status: 403,
+        detail: json!("denied"),
+    };
+    let raised = embedding_step_exception(failure);
+    assert_eq!(raised.message, "403: denied");
+    assert_eq!(raised.error_type, "None");
+    assert_eq!(raised.param.as_deref(), Some("None"));
+    assert_eq!(raised.code, "403");
+}
+
+#[test]
+fn an_embedding_step_proxy_exception_goes_out_as_raised() {
+    let failure = PreCallFailure::Proxy(Box::new(raised_conflict()));
+    let raised = embedding_step_exception(failure);
+    assert_eq!(raised, raised_conflict());
+}
+
+#[test]
+fn an_embedding_step_rate_limit_answers_429_under_the_call_id_header_alone() {
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: json!("slow down"),
+        headers: Some(BTreeMap::from([(String::from("retry-after"), json!("2"))])),
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .unwrap();
+    let raised = embedding_step_exception(PreCallFailure::RateLimited(Box::new(limited)));
+    assert_eq!(raised.code, "429");
+    assert!(raised.headers.is_empty(), "{:?}", raised.headers);
+}
+
+#[rstest]
+#[case::http(ProxyHookError::Http { status: 422, detail: String::from("bad") }, "422", "422: bad")]
+#[case::other(ProxyHookError::Other(String::from("broken")), "500", "broken")]
+fn embedding_hook_errors_answer_the_except_clause(
+    #[case] error: ProxyHookError,
+    #[case] code: &str,
+    #[case] message: &str,
+) {
+    let raised = embedding_hook_exception(error);
+    assert_eq!(raised.code, code);
+    assert_eq!(raised.message, message);
+}
 
 #[tokio::test]
 async fn embedding_answer_is_the_post_call_body_with_the_hook_headers() {
