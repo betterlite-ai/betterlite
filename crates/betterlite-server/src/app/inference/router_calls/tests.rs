@@ -586,7 +586,7 @@ async fn hook_answer_that_is_no_embedding_request_fails(
 }
 
 #[tokio::test]
-async fn router_http_error_keeps_status_and_detail() {
+async fn router_status_is_an_embedding_failure() {
     let class = ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
         guardrail_name: None,
         message: String::from("blocked by policy"),
@@ -595,14 +595,9 @@ async fn router_http_error_keeps_status_and_detail() {
     }));
     let run = embed_with(Script::Keep, Some(class)).await;
     assert_eq!(run.executor.seen.lock().unwrap().len(), 1);
-    let EmbedError::Http {
-        status_code,
-        detail,
-    } = embedding_failure(run)
-    else {
-        panic!("the router error lost its HTTP status");
+    let EmbedError::Other(detail) = embedding_failure(run) else {
+        panic!("the router exception became an HTTP error");
     };
-    assert_eq!(status_code, 403);
     assert_eq!(detail, "blocked by policy");
 }
 

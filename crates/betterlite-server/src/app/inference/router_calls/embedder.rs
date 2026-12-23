@@ -11,8 +11,6 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::class_status;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use betterlite_semantic::{EmbedError, Embedder, Vector};
@@ -138,21 +136,8 @@ impl Embedder for RouterModelEmbedder {
             .single
             .async_call(&request.model, AsyncCall::Embedding(input), arguments)
             .await
-            .map_err(|error| {
-                let detail = error.to_string();
-                // RouterSingleCalls returns the final exception class after its fallback walk.
-                if let GenericError::Failed(failure) = &error
-                    && let FailureCause::Class(class) = &failure.cause
-                    && let Some(status_code) = class_status(class)
-                {
-                    EmbedError::Http {
-                        status_code,
-                        detail,
-                    }
-                } else {
-                    EmbedError::Other(detail)
-                }
-            })?;
+            // _embed_all catches provider exceptions even when they carry an HTTP status.
+            .map_err(|error| EmbedError::Other(error.to_string()))?;
         let AsyncAnswer::Response(body) = answer else {
             return Err(EmbedError::Other(String::from(
                 "the router answered an embedding with a stream",
