@@ -5,9 +5,11 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use serde_json::json;
 
 use super::ANSWER;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::stepped::intake_view;
 
 #[tokio::test]
 async fn a_model_that_is_no_string_is_refused_before_the_provider() {
@@ -63,6 +65,20 @@ async fn the_step_call_id_names_the_answer() {
         statuses.iter().all(|(id, _status)| id == "client-call"),
         "{statuses:?}"
     );
+}
+
+#[test]
+fn the_intake_view_reads_the_edge_overrides_from_the_step_data() {
+    let data = serde_json::from_value(json!({
+        "model": "routed",
+        "organization": "org-step",
+        "timeout": 8.5,
+    }))
+    .unwrap();
+    let view = intake_view(&data).unwrap();
+    assert_eq!(view.backend.organization.as_deref(), Some("org-step"));
+    assert_eq!(view.backend.timeout, Some(8.5_f64));
+    assert!(view.data.contains_key("model"));
 }
 
 #[tokio::test]

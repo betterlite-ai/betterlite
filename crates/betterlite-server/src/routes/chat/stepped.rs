@@ -120,7 +120,7 @@ fn stepped_prepared(
 }
 
 // replay and the edge overrides read an intake result; the step's data carries what they read
-fn intake_view(data: &JsonMap) -> Result<RequestIntakeResult, serde_json::Error> {
+pub(super) fn intake_view(data: &JsonMap) -> Result<RequestIntakeResult, serde_json::Error> {
     let organization = data.get("organization").and_then(JsonValue::as_str);
     let backend = BackendCallArguments {
         headers: None,
