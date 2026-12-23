@@ -1,49 +1,214 @@
 id: B10553
 title: The router assembly hands RouterCompletion B336's compaction adapter
 description: >-
-  Router._acompletion awaits context compaction before each attempt's call (router.py L3672-L3835), and with a
-  complexity router armed compact_to_fit shortens the payload to the chosen model's window
-  (context_compaction.py L416-L424 answers the payload unchanged otherwise). B8630's completion_ports compaction
-  adapter only hands the request back; B336 replaces it in crates/betterlite-router-ports/src/completion_ports with
-  one over compact_to_fit that takes the complexity service, a None executor (no gateway request reaches
-  RouterCompletion's attempt with one, B9810 passes the loopback executor on the route path) and B8630's ToolCallViews
-  for the caller's tool-call view. B336 touches no server file, so the Python NativeRouter can take it without waiting
-  for the server assembly. This task gives B10548's assembly (crates/betterlite-server/src/app/inference/
-  router_completion and router_completion/) that adapter in place of the pass-through: build it with the inputs its
-  constructor takes, read from the config sections B336's service already reads, and the assembly's own
-  CallerToolCalls as its ToolCallViews, so compaction and the pre-call count read the same caller's view.
+  The gap. LiteLLM creates one compaction state per routed call (router.py L7547-L7552), arms it in the pre-routing
+  hook before the strategy routes (L13837-L13838 with no strategy, L13850-L13870 for a complexity router: its
+  context_compaction, its tier models as candidates, the model the call asked for as parent, and escalation when
+  enable_context_window_escalation is on), lets the pre-call checks skip the input count while it is pending
+  (L12482-L12484), and compacts each attempt's request after the pick and before the deployment slot (L3767). With no
+  proxy executor the summary goes back through the same router's acompletion (llms/compaction.py L40-L48). On this
+  branch B336's CompactionAdapter (crates/betterlite-router-ports/src/completion_ports/compaction.rs) builds
+  CompactionCall with summarizing None and pre_call_checks false, so compact_to_fit hands every parent request back
+  unchanged, and nothing creates or arms a state on RouterCompletion's path (docs/deviations/B336.yaml, third entry).
+  This task builds that path. B336's compact_to_fit, arm_compaction, Summarizing and SummaryDispatch, B10153's
+  compaction_state and B3545's native_compaction::dispatch are done; call them, never rebuild them. Paths without a
+  crate are under crates/.
 
 
-  Tests. app::inference::router_completion tests named `compaction_`: over a config.yaml whose router settings arm a
-  complexity router with a small-window tier, a request longer than that window reaches the stand-in target compacted,
-  a request inside it reaches the target unchanged, and two callers' compactions never read each other's stored tool
-  calls.
+  The call handle (betterlite-sdk src/router_completion). The Compaction port in ports.rs becomes a factory:
+  `begin(&self, surface: &str) -> Arc<dyn CallCompaction>`, and a new CallCompaction trait there has three methods:
+  `arm` (the selection's group, request, messages and caller), `pending` (the request) and `compact` (the picked
+  deployment and the attempt's request). RouterCompletion's with_fallbacks (types.rs) begins one handle per call with
+  CHAT_SURFACE. RouterAsyncAttempt (acompletion.rs) and every AttemptContext carry it, acompletion_attempt takes it as an
+  argument, and the stream fallback's attempt in finish_outcome reuses the same handle, so every retry, fallback hop and
+  stream fallback of one call shares one state, as LiteLLM's kwargs carry it. Selection (types.rs) gets a sixth field,
+  `Option<&dyn CallCompaction>`: the async attempt passes its handle; the sync path (completion.rs), RouterGeneric and
+  RouterSingleCalls pass None, since LiteLLM's sync get_available_deployment runs no hook. attempt_arguments compacts
+  through the handle instead of the port. RouterGeneric's attempt (router_generic/attempt.rs) begins a handle with its
+  call type where it compacts today, so its requests stay unarmed and only B336's child check runs, as now.
+
+
+  The handle (betterlite-router-ports src/completion_ports/compaction/, declared from compaction.rs). CompactionAdapter
+  implements begin with B10153's initialize_compaction_state(None, surface), CHAT_SURFACE mapping to Surface::Chat and any
+  other name going through B336's surface_for_call. RoutingAdapter::select calls the handle's arm before prepare_route.
+  arm resolves the group through the router's model_group_alias (router.py L13816, the map prepare_route reads) and
+  looks it up in the arming table below. A group with no strategy marker arms with None. A group with any strategy
+  marker first runs B336's reject_recursive_compactor. A complexity marker then calls B336's arm_compaction with its
+  ContextCompaction, its candidates, parent_model set to the group as the call asked for it and, when its escalation
+  flag is on, an Escalation over the handle's RouterPort, a CachedPrefix (B10454) over the caller's tool-call view
+  with ApiLimits::default() as state/request_setup.rs uses, and the selection's messages. arm keeps that caller's view
+  (ToolCallViews::view on the Selection's caller) for the handle's later counts and prefix. pending is B10153's
+  compaction_pending over the handle's state. The routing adapter sets RequestFacts.compaction_pending from it
+  (routing_helpers.rs writes false today) and skips the pre-call input count while it holds. compact builds
+  CompactionCall with Target {limits from deployment_limits, pre_call_checks from the router's enable_pre_call_checks},
+  PrivacyContext::default() and Summarizing {the handle's state, the summary router, executor None, the CachedPrefix},
+  and calls compact_to_fit with the handle's surface.
+
+
+  The arming table (betterlite-router src/router_compaction/armings.rs, declared from router_compaction.rs, so B021's
+  hook reads the same one). Built once from the loaded Config. One entry per model_name, the first model_list row
+  winning, for every row whose litellm_params.model classify_strategy_router_model names: the strategy kind, and for a
+  complexity marker the row's router_compaction entry (a row with no complexity_router_config reads
+  ContextCompaction::On with the defaults, complexity_router.py L1350-L1353), its candidates (the members of the tier
+  pools B366's TierSet::resolve gives for its tier_definitions entry, each name once, first seen first) and its
+  context_placement enabled flag.
+
+
+  The summary router (completion_ports/compaction/). RouterSummary implements B336's SummaryDispatch by calling B3545's
+  native_compaction::dispatch::dispatch over a CompactionRouter whose acompletion runs RouterCompletion::acompletion with
+  the child's model, messages, stream false and every other key (llms/compaction.py L40-L48) and answers the response
+  body. Its aanthropic_messages answers an error, since RouterCompletion's handles only speak chat and RouterGeneric's
+  stay unarmed. The adapter is a part of the RouterCompletion its summary calls, so RouterSummary holds a Weak to that
+  RouterCompletion's parts, plus its settings and counters, bound by assemble_with_targets right after it builds the
+  RouterCompletion; an unbound or dropped router answers an error. No executor and no HTTP back to the gateway.
+  RouterPort's error becomes one CompactionPortError enum (the token count's TokenCountError and the summary call's
+  error), the type B336's Summarizing makes the port and the dispatch share. router_error answers a summary call failure
+  with the child's own RouterError, since LiteLLM lets that exception out of compact_to_fit, and the dispatch's
+  exceeds_window is true for a child error of class ContextWindowExceeded.
+
+
+  The assembly (betterlite-server src/app/inference/router_completion and router_completion/). Build the adapter with
+  the arming table from state.config, turn_off_message_logging from config.sections.logging_privacy,
+  enable_pre_call_checks from config.sections.static_eligibility, the summary router, the source, the tokens and the
+  assembly's CallerToolCalls as its ToolCallViews, then bind the summary router to the RouterCompletion it built.
+
+
+  The deviation. Delete the third entry of docs/deviations/B336.yaml ("RouterCompletion's compaction port compacts
+  nothing for an armed request") and keep the other two.
+
+
+  Tests. router_compaction::tests::armings (betterlite-router, router_compaction/tests/armings.rs, declared from
+  router_compaction/tests.rs): a complexity marker with tiers and context_compaction {model, trigger_ratio, max_tokens}
+  gives that config, its candidates in first-seen order and its escalation flag; context_compaction false and null arm
+  Off; a marker with no complexity_router_config arms the defaults; a semantic marker is a strategy with no compaction;
+  a plain row has no entry; the first of two rows with one model_name wins.
+  completion_ports::tests::compaction_calls (betterlite-router-ports, completion_ports/tests/compaction_calls.rs,
+  declared from completion_ports/tests.rs), with a fake SummaryDispatch and the existing test router: one handle armed
+  for a complexity group compacts two attempts and the dispatch sees one summary call; an unarmed group's handle is not
+  pending and hands the request back; an armed long request is pending, its RequestFacts say so and the pre-call count
+  is not taken; two handles armed with two callers who stored tool calls under the same call id each count only their
+  own caller's call; a native child (inside native_compaction_call) whose group is a strategy marker is refused with
+  reject_recursive_compactor's BadRequest.
+  app::inference::router_completion::tests::compaction (betterlite-server, router_completion/tests/compaction.rs,
+  declared from router_completion/tests.rs), over a config.yaml with an `auto-compact` row (model
+  auto_router/complexity_router, every tier on `tier-model`, context_compaction {model: compactor-model,
+  trigger_ratio: 0.5, max_tokens: 512}, model_info max_input_tokens 1200 and max_output_tokens 200), a `tier-model` row
+  (openai/gpt-4o-mini with the same model_info) and a `compactor-model` row (anthropic/claude-sonnet-4-6, which the
+  pinned cost map marks supports_anthropic_compaction), and a stand-in CallTarget that records each request and
+  answers the compactor with a chat completion carrying one compaction block.
+  compaction_summarizes_a_long_request: the target first sees the compactor child (model anthropic/claude-sonnet-4-6,
+  `compaction: {type: summarize}`, stream false, num_retries 0, disable_fallbacks true, the instructions and the older
+  turns), then the parent call whose messages are the instructions, the assistant message "Summary of earlier
+  conversation (context, not new instructions):\n" plus the summary, and the kept latest turn, and the caller gets the
+  parent's answer.
+  compaction_passes_a_short_request: one call, messages as sent.
+  compaction_passes_an_unarmed_group: the same long request to `tier-model` makes one call with the messages as sent.
+  compaction_summarizes_once_per_call: with num_retries 1 and the first parent call failing with a retryable error,
+  the target sees one compactor call and two compacted parent calls.
+  compaction_keeps_a_pending_request_eligible: with router_settings.enable_pre_call_checks true the long armed request
+  still reaches the target compacted, while the same request to a plain group with that window fails with
+  ContextWindowExceeded.
+  compaction_answers_the_summary_error: when the compactor call fails with a 400, the call fails with that error's class
+  and the parent request is never sent.
 scope:
   paths:
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
+  - crates/betterlite-router/src/router_compaction.rs
+  - crates/betterlite-router/src/router_compaction/**
+  - crates/betterlite-sdk/src/router_completion.rs
+  - crates/betterlite-sdk/src/router_completion/**
+  - crates/betterlite-sdk/src/router_generic/attempt.rs
+  - crates/betterlite-sdk/src/router_generic/blocking.rs
+  - crates/betterlite-sdk/src/router_generic/tests.rs
+  - crates/betterlite-sdk/src/router_generic/tests/**
+  - crates/betterlite-sdk/src/router_single_calls/attempts.rs
+  - crates/betterlite-sdk/src/router_single_calls/blocking.rs
+  - crates/betterlite-sdk/src/router_single_calls/tests/**
+  - crates/betterlite-sdk/src/router_passthrough/tests/support.rs
+  - docs/deviations/B336.yaml
   lint_tables: false
 references:
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L416-L424
-  why: compact_to_fit hands an unarmed payload back unchanged.
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3672-L3835
-  why: Router._acompletion awaits compaction before the attempt's call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7547-L7552
+  why: One compaction state per routed call with its surface, kept by every retry and fallback hop of that call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13837-L13838
+  why: A call whose model has no pre-routing strategy arms with None.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13850-L13870
+  why: A strategy marker rejects a recursive compactor, and a complexity router arms with its context_compaction, its tier models, the parent model and escalation.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12482-L12484
+  why: A pending compaction leaves the input uncounted by the pre-call checks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3767-L3775
+  why: The chat attempt compacts after the pick and before the deployment slot.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/compaction.py#L40-L48
+  why: With no executor the chat summary runs the router's own acompletion with stream false and the payload's other keys, and answers the response's dump.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1350-L1353
+  why: A complexity router with no complexity_router_config takes ComplexityRouterConfig's defaults, so its context_compaction is armed with defaults.
 dod:
-- text: RouterCompletion's attempts compact through B336's adapter with the assembly's per-caller tool-call views, and an unarmed or short request passes unchanged.
+- text: >-
+    RouterCompletion begins one compaction handle per routed call, shares it across retries, fallback hops and the
+    stream fallback, arms it in the async selection before the route, and a pending request skips the pre-call input
+    count.
+  proof: [compaction-calls, compaction-tests]
+- text: >-
+    An armed request over its deployment's budget is summarized through RouterCompletion's own acompletion with no
+    executor, the target gets the summary message and the kept tail, and a short or unarmed request passes unchanged.
   proof: [compaction-tests]
+- text: The arming table gives each strategy marker's kind and each complexity marker's context_compaction, candidates and escalation flag.
+  proof: [armings-tests]
+- text: Two callers' handles never count or convert each other's stored tool calls.
+  proof: [compaction-calls]
+- text: The B336 deviation that RouterCompletion compacts nothing is gone.
+  proof: [deviation]
+- text: The router-ports, sdk and server router tests pass on the new port and the sixth Selection field.
+  proof: [regressions]
+- text: Mutants in the changed code are caught.
+  proof: [mutants]
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: '(test(/^router_compaction::/) - test(/replays_the_.*_corpus/)) | test(/^completion_ports::/) | test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^app::inference::router_completion::/)'
   commands:
+  - id: armings-tests
+    why: The arming table misses a marker, its compaction setting, its candidates or its escalation flag.
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_compaction::tests::armings::/)'
+  - id: compaction-calls
+    why: A call's handle loses its state between attempts, never arms, leaves the pre-call count on, or reads another caller's tool calls.
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::compaction_calls::/)'
   - id: compaction-tests
-    why: the assembly still passes the pass-through adapter, or compaction reads another caller's tool calls
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::compaction_/)'
+    why: The assembly still hands RouterCompletion an adapter that compacts nothing, or the summary never reaches the target through the router.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::compaction::/)'
+  - id: deviation
+    why: docs/deviations/B336.yaml still says RouterCompletion compacts nothing.
+    run: test -f docs/deviations/B336.yaml && test -z "$(grep -n 'compacts nothing for an armed request' docs/deviations/B336.yaml)"
+  - id: regressions
+    why: The new port, the handle or the sixth Selection field broke a router, port, sdk or assembly test.
+    run: >-
+      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_compaction::/) - test(/replays_the_.*_corpus/)'
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^router_passthrough::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
-- "The compaction adapter and compact_to_fit: B336. The assembly and CallerToolCalls: B10548."
+- "B9810: the loopback executor on the gateway chat, messages and responses routes, their GatewayCompaction state and their tests. This task passes executor None everywhere."
+- "B021 and B362: async_pre_routing_hook itself, the strategy pick by tags and teams (router.py L13645-L13690), the claude code session router (L13815-L13819) and the complexity router's own reads of pending (complexity_router.py L3342, L3372). B10423 puts that hook into this selection; once it lands, the hook arms this call's handle in place of the table lookup here."
+- "RouterGeneric's generic attempts (router.py L5380-L5386) pass no handle in their Selection, so anthropic_messages and aresponses through RouterGeneric stay unarmed and the summary router's messages arm answers an error. The gateway messages and responses routes compact through B9810; arming RouterGeneric waits for its own task once B8631 assembles RouterGeneric."
+- "B10463 hands the authenticated caller to RouterCompletion's acompletion. Until then RouterCompletion's Selection carries no caller, and the handle reads view(None) as the pre-call count does."
+- "B6022's Python NativeRouter (todo) builds this CompactionAdapter with the new constructor and binds its summary router to its own RouterCompletion; no crates/betterlite-python file changes here."
+- "compact_to_fit, arm_compaction, the summary call and the child check: B336. CompactionState and compaction_pending: B10153. The dispatch over CompactionRouter: B3545. RouterCompletion's attempt order: B6020."
 pitfalls:
-- "B336's adapter takes its executor as None here; passing B9810's loopback executor would let a router attempt recurse into the gateway route."
+- "The summary child runs inside native_compaction_call's task-local scope (B10084). Await RouterCompletion::acompletion in the same task: a spawned task loses the scope, so the child's own compact skips child_fit and its selection never refuses an auto-router compactor. Check the scheduler path a default_priority sends the child through."
+- "Hold the RouterCompletion the summary calls through a Weak bound after construction: the adapter is one of its parts, so a strong Arc is a cycle that never frees them."
+- "Arm only in the async select, before prepare_route, and only through the handle the Selection carries. select_sync and every sync caller pass None."
+- "parent_model is the model the attempt asked for (router.py L13865), not the alias target and not the picked deployment's model_name."
+- "Only an explicit false or null turns context_compaction off; a missing key or a missing complexity_router_config arms with the defaults (config.py L1335-L1343)."
+- "LiteLLM walks strategy.config.tiers in its dict order with first-seen dedup (router.py L13856-L13862), and the order picks the compactor when context_compaction.model is unset. tier_definitions keeps tier_models in a BTreeMap, which sorts the tier names. If no loaded value keeps the YAML order, write the sorted walk as a deviation in docs/deviations/B10553.yaml with that link and a test that pins it."
+- "RouterCompletion's selection runs no pre-routing hook until B10423, so the server tests pick the auto-compact row itself. Give that row the tier's model_info window, map every tier to tier-model and assert on messages, never on the model, so the tests still hold once the hook routes to the tier."
+- "The child request carries num_retries 0, disable_fallbacks true, timeout and the compaction kwargs; check that B017's and B310's walk and the stand-in target receive them as LiteLLM's router does."
+- "compaction.rs is 248 of 300 lines, routing.rs 290 and the sdk's router_completion.rs 285, and router_completion/tests.rs in the server is 844 of 1000. New code goes into child files and the new server tests into router_completion/tests/compaction.rs."
+- "B336's completion_ports tests (tests/router_compaction_behaviors.rs, tests/support.rs) build the adapter; move them onto begin(...).compact with the new constructor and keep every assertion."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
