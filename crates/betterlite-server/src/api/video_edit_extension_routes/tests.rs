@@ -12,6 +12,7 @@ use crate::pre_call_step::PreCallInput;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_router::router::ProxyRouter;
+use crate::proxy_router::standby::{ServingRouter, standby_router};
 use crate::state::ServerState;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_edit_call::VideoEditConfigLookup;
@@ -254,10 +255,14 @@ fn unchanged_model(#[case] model: &str) {
 // Supply the authenticated context so B052 cannot reject malformed JSON before the route reads it.
 fn authenticated_routes(base: &str) -> Router {
     let server = state_for(&config_for(base));
+    let serving = ServingRouter {
+        installed: Arc::clone(&server.shared.router),
+        standby: standby_router(&server.shared.client.tracker, || None::<Arc<ProxyRouter>>),
+    };
     mount(Routes {
         step: pre_call_step(&server),
         server,
-        standby: None,
+        serving,
         router: None,
     })
     .layer(Extension(master_caller()))

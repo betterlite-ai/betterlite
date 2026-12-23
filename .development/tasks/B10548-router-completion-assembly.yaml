@@ -98,6 +98,7 @@ description: >-
   cases; B10418 and B10419 prove it over HTTP.
 scope:
   paths:
+  - "crates/betterlite-server/src/routing/routing_timeouts/tests.rs"
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   - crates/betterlite-server/src/state/shared.rs
@@ -106,6 +107,20 @@ scope:
   - crates/betterlite-config/src/sections/fallback_plans/**
   - crates/betterlite-config/src/sections/routing_timeouts.rs
   - crates/betterlite-config/src/sections/routing_timeouts/**
+  - crates/betterlite-router-ports/src/completion_ports/fallbacks.rs
+  - crates/betterlite-router/src/fallback_plans/tests.rs
+  - crates/betterlite-router/src/catalog_queries/tests.rs
+  - crates/betterlite-router/src/fallback_attempts/tests.rs
+  - crates/betterlite-router/src/search_tool_routing/tests.rs
+  - crates/betterlite-auth/src/auth_model_lists/tests.rs
+  - crates/betterlite-server-management/src/model_listing/tests/info.rs
+  - tools/oracle/src/helpers/server/auth_model_lists.rs
+  - tools/oracle/src/router_probes/fallback_attempts.rs
+  - tools/oracle/src/router_probes/fallback_plans.rs
+  - crates/betterlite-router/src/search_tool_routing/tests/**
+  - crates/betterlite-router-ports/src/call_ports/tests.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/pure_cases.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/messages_cases.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7004

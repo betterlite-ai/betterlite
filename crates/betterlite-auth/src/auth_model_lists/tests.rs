@@ -54,6 +54,7 @@ fn settings_with_groups() -> Settings {
         context_window_fallbacks: vec![group("context-key", "context-target")],
         content_policy_fallbacks: vec![group("policy-key", "policy-target")],
         max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
     }
 }
 
