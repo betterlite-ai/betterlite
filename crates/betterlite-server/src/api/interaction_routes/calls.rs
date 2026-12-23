@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use super::create::CreateFailure;
+use super::create::{CreateFailure, create};
 use super::reply::Answer;
 use super::{Operation, Routes};
 use crate::pre_call_step::PreCallOutput;
@@ -54,7 +54,10 @@ pub(super) enum Failure {
     Response(#[from] serde_json::Error),
 }
 
-pub(super) fn decode<T: DeserializeOwned>(data: Object) -> Result<T, Failure> {
+pub(super) fn decode<T>(data: Object) -> Result<T, Failure>
+where
+    T: DeserializeOwned,
+{
     serde_path_to_error::deserialize(JsonValue::Object(data))
         .map_err(|error| Failure::Argument(Box::new(error)))
 }
@@ -74,8 +77,12 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
         &self,
         operation: Operation,
         prepared: PreCallOutput,
-        handles: StreamHandles,
     ) -> Result<Answer, Failure> {
+        let handles = StreamHandles {
+            state: Arc::default(),
+            callbacks: Arc::clone(&self.callbacks),
+            tasks: self.tasks.clone(),
+        };
         let configs = interaction_configs(&self.google, &handles);
         let PreCallOutput { data, mut logging } = prepared;
         match operation {
@@ -85,7 +92,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
                         logging,
                         correlation: CorrelationContext::default(),
                     });
-                self.create(data, handles, &configs).await
+                create(self, data, handles, &configs).await
             }
             Operation::Get | Operation::Delete | Operation::Cancel => {
                 let deps = InteractionLifecycleDeps {
@@ -119,7 +126,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
         let extra_headers = item.extra_headers.unwrap_or_default();
         let timeout = item.timeout.map(Duration::try_from_secs_f64).transpose()?;
         let kwargs = &item.kwargs;
-        if let Operation::Get = operation {
+        if matches!(operation, Operation::Get) {
             let request = InteractionGetRequest {
                 interaction_id,
                 custom_llm_provider,
@@ -144,7 +151,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
             kwargs,
             request_timeout: self.server.config.sections.routing_timeouts.global,
         };
-        if let Operation::Delete = operation {
+        if matches!(operation, Operation::Delete) {
             return self.delete(configs, deps, &request).await;
         }
         let result = acancel(configs, deps, &request).await.map_err(Box::new)?;

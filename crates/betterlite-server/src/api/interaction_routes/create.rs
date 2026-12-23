@@ -90,51 +90,52 @@ impl Creation {
     }
 }
 
-impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
-    pub(super) async fn create(
-        &self,
-        data: Object,
-        handles: StreamHandles,
-        configs: &Configs,
-    ) -> Result<Answer, Failure> {
-        let mut fields: Creation = decode(data)?;
-        let endpoint = InteractionEndpoint {
-            api_base: fields.api_base.take(),
-            api_key: fields.api_key.take(),
-        };
-        let request = fields.request(self.server.config.sections.routing_timeouts.global)?;
-        let mut registry = Registry::default();
-        let polling = PollingDeps {
-            registry: &mut registry,
-            fetch: self.fetch(configs),
-            settings: self.polling,
-        };
-        let deps = AsyncInteractionCreateDeps {
-            clients: &mut self.clients(),
-            http: &mut Logging::default(),
-            logging: &handles.state,
-            callbacks: &handles.callbacks,
-            release: self.release.clone(),
-            redactor: &self.server.executor.redactor,
-            resolution: &self.google.tables.context(),
-            endpoint: &endpoint,
-            now: &SystemTime::now,
-            ids: &UuidV4,
-            zone: &TimeZone::UTC,
-            limits: ApiLimits::default(),
-            polling,
-        };
-        let result = Box::pin(acreate(deps, configs, &NativeOnly, (), &request)).await?;
-        match result {
-            CreateAnswer::Complete(response) => {
-                if let Some(id) = &response.id {
-                    self.track(id, registry);
-                }
-                Answer::json(response.as_ref(), &response.hidden_params)
+pub(super) async fn create<Release>(
+    routes: &Routes<Release>,
+    data: Object,
+    handles: StreamHandles,
+    configs: &Configs,
+) -> Result<Answer, Failure>
+where
+    Release: ReservationRelease + Clone + 'static,
+{
+    let mut fields: Creation = decode(data)?;
+    let endpoint = InteractionEndpoint {
+        api_base: fields.api_base.take(),
+        api_key: fields.api_key.take(),
+    };
+    let request = fields.request(routes.server.config.sections.routing_timeouts.global)?;
+    let mut registry = Registry::default();
+    let polling = PollingDeps {
+        registry: &mut registry,
+        fetch: routes.fetch(configs),
+        settings: routes.polling,
+    };
+    let deps = AsyncInteractionCreateDeps {
+        clients: &mut routes.clients(),
+        http: &mut Logging::default(),
+        logging: &handles.state,
+        callbacks: &handles.callbacks,
+        release: routes.release.clone(),
+        redactor: &routes.server.executor.redactor,
+        resolution: &routes.google.tables.context(),
+        endpoint: &endpoint,
+        now: &SystemTime::now,
+        ids: &UuidV4,
+        zone: &TimeZone::UTC,
+        limits: ApiLimits::default(),
+        polling,
+    };
+    let result = Box::pin(acreate(deps, configs, &NativeOnly, (), &request)).await?;
+    match result {
+        CreateAnswer::Complete(response) => {
+            if let Some(id) = &response.id {
+                routes.track(id, registry);
             }
-            CreateAnswer::Native(stream) => Answer::stream(stream),
-            CreateAnswer::Bridge(_) => Err(Failure::Bridge),
+            Answer::json(response.as_ref(), &response.hidden_params)
         }
+        CreateAnswer::Native(stream) => Answer::stream(stream),
+        CreateAnswer::Bridge(_) => Err(Failure::Bridge),
     }
 }
 

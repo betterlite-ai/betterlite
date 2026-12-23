@@ -39,10 +39,10 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    pub(super) fn json<T: Serialize>(
-        value: &T,
-        hidden: &InteractionObject,
-    ) -> Result<Self, Failure> {
+    pub(super) fn json<T>(value: &T, hidden: &InteractionObject) -> Result<Self, Failure>
+    where
+        T: Serialize,
+    {
         let mut body: Object = serde_json::from_value(serde_json::to_value(value)?)?;
         body.remove("_hidden_params");
         Ok(Self {
@@ -168,14 +168,14 @@ pub(super) fn denied(
     .exception(raised)
 }
 
-pub(super) fn reserved(field: &str) -> Box<Response> {
+pub(super) fn reserved(field: &str) -> Response {
     let message = format!("{field} is reserved for interaction server configuration");
-    Box::new(json_error(
+    json_error(
         StatusCode::BAD_REQUEST,
         &message,
         "invalid_request_error",
         "400",
-    ))
+    )
 }
 
 impl Failure {

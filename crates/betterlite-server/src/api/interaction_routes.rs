@@ -8,7 +8,6 @@ use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_core::api::interactions::streaming::call_logging::StreamHandles;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_interactions::poll_settings::{PollSettings, PollSettingsError};
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
@@ -167,7 +166,7 @@ where
     };
     default_provider(&mut data);
     let (parts, _) = request.into_parts();
-    Box::pin(state.process(operation, &key, &parts, data)).await
+    Box::pin(process(&state, operation, &key, &parts, data)).await
 }
 
 async fn create_data(request: &mut Request) -> Result<Object, Box<Response>> {
@@ -186,7 +185,7 @@ async fn create_data(request: &mut Request) -> Result<Object, Box<Response>> {
         "vertex_ai_credentials",
     ] {
         if fields.get(field).is_some_and(|value| !value.is_null()) {
-            return Err(reply::reserved(field));
+            return Err(Box::new(reply::reserved(field)));
         }
     }
     if fields
@@ -194,7 +193,7 @@ async fn create_data(request: &mut Request) -> Result<Object, Box<Response>> {
         .and_then(JsonValue::as_object)
         .is_some_and(|headers| headers.keys().any(|name| name.eq_ignore_ascii_case("host")))
     {
-        return Err(reply::reserved("extra_headers.Host"));
+        return Err(Box::new(reply::reserved("extra_headers.Host")));
     }
     if fields.get(PROVIDER_FIELD).is_some_and(JsonValue::is_null) {
         fields.remove(PROVIDER_FIELD);
@@ -202,53 +201,49 @@ async fn create_data(request: &mut Request) -> Result<Object, Box<Response>> {
     Ok(fields.into_iter().collect())
 }
 
-impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
-    async fn process(
-        &self,
-        operation: Operation,
-        key: &UserAPIKeyAuth,
-        parts: &Parts,
-        data: Object,
-    ) -> Response {
-        let model = data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let input = PreCallInput {
-            data,
-            request: parts,
-            key,
-            route_type: operation.route(),
-            version: Some(VERSION),
-            model: model.as_deref(),
-            skip_guardrails: false,
-        };
-        let Ok(view) = KeyHeaderView::from_key(key) else {
-            return internal_error();
-        };
-        let prepared = match self.step.pre_call(input).await {
-            Ok(output) => output,
-            Err(error) => return reply::denied(&self.server, view, parts, error),
-        };
-        let Ok((log, data_view)) = logging_view(&prepared) else {
-            return internal_error();
-        };
-        let reply = Reply {
-            server: &self.server,
-            parts,
-            key: view,
-            id: prepared.logging.litellm_call_id.clone(),
-            data: data_view,
-            log: Some(log),
-        };
-        let handles = StreamHandles {
-            state: Arc::default(),
-            callbacks: Arc::clone(&self.callbacks),
-            tasks: self.tasks.clone(),
-        };
-        match Box::pin(self.dispatch(operation, prepared, handles)).await {
-            Ok(answer) => reply.success(answer),
-            Err(error) => reply.exception(error.raised()),
-        }
+async fn process<Release>(
+    state: &Routes<Release>,
+    operation: Operation,
+    key: &UserAPIKeyAuth,
+    parts: &Parts,
+    data: Object,
+) -> Response
+where
+    Release: ReservationRelease + Clone + 'static,
+{
+    let model = data
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let input = PreCallInput {
+        data,
+        request: parts,
+        key,
+        route_type: operation.route(),
+        version: Some(VERSION),
+        model: model.as_deref(),
+        skip_guardrails: false,
+    };
+    let Ok(view) = KeyHeaderView::from_key(key) else {
+        return internal_error();
+    };
+    let prepared = match state.step.pre_call(input).await {
+        Ok(output) => output,
+        Err(error) => return reply::denied(&state.server, view, parts, error),
+    };
+    let Ok((log, data_view)) = logging_view(&prepared) else {
+        return internal_error();
+    };
+    let reply = Reply {
+        server: &state.server,
+        parts,
+        key: view,
+        id: prepared.logging.litellm_call_id.clone(),
+        data: data_view,
+        log: Some(log),
+    };
+    match Box::pin(state.dispatch(operation, prepared)).await {
+        Ok(answer) => reply.success(answer),
+        Err(error) => reply.exception(error.raised()),
     }
 }
