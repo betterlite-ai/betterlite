@@ -35,14 +35,14 @@ pub async fn async_moderation_hook(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
 ) -> Result<(), GuardrailFailure> {
-    if !guardrail
-        .base
-        .should_run_guardrail(&*data, DuringCall, &BTreeSet::new())?
-    {
+    let should_inspect =
+        guardrail
+            .base
+            .should_run_guardrail(&*data, DuringCall, &BTreeSet::new())?;
+    if !should_inspect {
         return Ok(());
     }
-    let texts = message_texts(data);
-    inspect_texts(guardrail, data, texts).await
+    inspect_texts(guardrail, data, message_texts(data)).await
 }
 
 // LiteLLM's async_post_call_success_hook: inspect string choice contents, skipping empty output
@@ -106,19 +106,28 @@ async fn inspect_texts(
     Ok(())
 }
 
+fn texts_along(items: &[GuardrailValue], path: &[&str]) -> Vec<String> {
+    let mut texts = Vec::new();
+    for item in items {
+        let mut current = Some(item);
+        for field in path {
+            current = match current {
+                Some(GuardrailValue::Object(fields)) => fields.get(*field),
+                Some(_) | None => None,
+            };
+        }
+        if let Some(GuardrailValue::Text(text)) = current {
+            texts.push(text.clone());
+        }
+    }
+    texts
+}
+
 fn message_texts(data: &Data) -> Vec<String> {
     let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
         return Vec::new();
     };
-    let mut texts = Vec::new();
-    for message in messages {
-        if let GuardrailValue::Object(fields) = message
-            && let Some(GuardrailValue::Text(content)) = fields.get("content")
-        {
-            texts.push(content.clone());
-        }
-    }
-    texts
+    texts_along(messages, &["content"])
 }
 
 fn choice_texts(response: &GuardrailValue) -> Vec<String> {
@@ -128,17 +137,10 @@ fn choice_texts(response: &GuardrailValue) -> Vec<String> {
     let Some(GuardrailValue::Array(choices)) = fields.get("choices") else {
         return Vec::new();
     };
-    let mut texts = Vec::new();
-    for choice in choices {
-        if let GuardrailValue::Object(choice_fields) = choice
-            && let Some(GuardrailValue::Object(message)) = choice_fields.get("message")
-            && let Some(GuardrailValue::Text(content)) = message.get("content")
-            && !content.is_empty()
-        {
-            texts.push(content.clone());
-        }
-    }
-    texts
+    texts_along(choices, &["message", "content"])
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect()
 }
 
 fn stream_texts(chunks: &[StreamItem]) -> Vec<String> {

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_config::loader::EnvironmentLookup as _;
 use betterlite_config::sections::dynamoai_moderation::{
     API_BASE_VARIABLE, API_KEY_VARIABLE, Configured, DEFAULT_API_BASE, MODEL_ID_VARIABLE,
@@ -15,10 +17,10 @@ use betterlite_streaming::stream_content_assembly::{ContentField, get_combined_c
 use super::{
     ClassBuildError, ClassPorts, DEFAULT_TIMEOUT, DuringCall, GuardrailBase, GuardrailFailure,
     GuardrailValue, HookFuture, LiveGuardrail, MOD, Object, POST, PRE, PostCall, PreCall,
-    PreCallOutcome, PromptVendorError, STREAM, StreamItem, UserAPIKeyAuth, VendorHook,
-    VendorStream, api_base_or_default, convert, forward_items, forward_raw, hook_identity,
-    hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator, optional_duration,
-    qualified_api_key, record_applied_guardrail, response_object, shared_environment, should_run,
+    PreCallOutcome, PromptVendorError, STREAM, SharedEnvironment, StreamItem, UserAPIKeyAuth,
+    VendorHook, VendorStream, api_base_or_default, convert, forward_items, forward_raw,
+    hook_identity, hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator,
+    optional_duration, qualified_api_key, record_applied_guardrail, response_object, should_run,
 };
 
 struct DynamoAiVendorHook {
@@ -185,7 +187,7 @@ pub(crate) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let timeout = optional_duration(args.base.timeout, "timeout")?.unwrap_or(DEFAULT_TIMEOUT);
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let explicit_key = args.base.api_key.as_ref();
     let api_key = qualified_api_key(&environment, explicit_key, "DynamoAI", API_KEY_VARIABLE)?;
     let api_base = api_base_or_default(

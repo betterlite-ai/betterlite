@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use betterlite_auth::key_context::view::token_view;
+use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_guardrails::cato::error::{CatoError, ModelStreamError};
 use betterlite_guardrails::cato::inspection::CallerArgs;
 use betterlite_guardrails::cato::inspection::hooks::{
@@ -12,10 +15,9 @@ use tokio::sync::mpsc;
 use super::{
     ClassBuildError, ClassPorts, DuringCall, GuardrailBase, GuardrailFailure, GuardrailValue,
     HookFuture, LiveGuardrail, MOD, Object, POST, PRE, PostCall, PreCall, PreCallOutcome,
-    PromptVendorError, STREAM, STREAM_CAPACITY, StreamItem, UserAPIKeyAuth, VendorHook,
+    PromptVendorError, STREAM, STREAM_CAPACITY, SharedEnvironment, StreamItem, UserAPIKeyAuth,
     VendorStream, forward_raw, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
-    hook_streaming_iterator, key_alias_of, key_text, response_object, shared_environment,
-    should_run, stream_value,
+    hook_streaming_iterator, key_text, response_object, should_run, stream_value,
 };
 
 struct CatoVendorHook {
@@ -25,7 +27,10 @@ struct CatoVendorHook {
 
 fn caller_identity(key: Option<&UserAPIKeyAuth>) -> (Option<String>, Option<String>) {
     match key {
-        Some(credential) => (key_alias_of(credential), token_view(credential).user_email),
+        Some(credential) => (
+            SessionRecord::from_auth(credential).key_alias,
+            token_view(credential).user_email,
+        ),
         None => (None, None),
     }
 }
@@ -130,7 +135,7 @@ pub(crate) fn build(
     args: &CatoNetworksArgs,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let params = CatoParams {
         guardrail_name: Some(args.base.guardrail_name.clone()),
         api_key: args.base.api_key.clone(),

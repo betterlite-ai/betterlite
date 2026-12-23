@@ -29,23 +29,21 @@ impl SecretLookup for MapSecrets {
     }
 }
 
+fn own_vars(vars: &[(&str, &str)]) -> BTreeMap<String, String> {
+    vars.iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
 pub(super) fn env_ports(vars: &[(&str, &str)]) -> ClassPorts {
     let mut settings = ports();
-    settings.environment = Arc::new(
-        vars.iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect::<BTreeMap<String, String>>(),
-    );
+    settings.environment = Arc::new(own_vars(vars));
     settings
 }
 
 pub(super) fn secret_ports(vars: &[(&str, &str)]) -> ClassPorts {
-    let mut settings = ports();
-    settings.secrets = Arc::new(MapSecrets(
-        vars.iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect(),
-    ));
+    let mut settings = env_ports(&[]);
+    settings.secrets = Arc::new(MapSecrets(own_vars(vars)));
     settings
 }
 

@@ -235,16 +235,7 @@ async fn start_socket(frames: Vec<String>) -> SocketFixture {
     }
 }
 
-pub(super) async fn serve_aim_socket(frames: &[&str]) -> SocketFixture {
-    let owned = frames
-        .iter()
-        .copied()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    start_socket(owned).await
-}
-
-pub(super) async fn serve_cato_socket(frames: &[&str]) -> SocketFixture {
+pub(super) async fn serve_socket_frames(frames: &[&str]) -> SocketFixture {
     let owned = frames
         .iter()
         .copied()

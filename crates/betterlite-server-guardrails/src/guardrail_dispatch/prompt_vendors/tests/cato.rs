@@ -251,7 +251,7 @@ fn assert_cato_stream_handshake(fixture: &fixtures::SocketFixture) {
 
 #[tokio::test]
 async fn prompt_cato_stream_inspects_chunks_and_returns_verified_frames() {
-    let fixture = fixtures::serve_cato_socket(&[
+    let fixture = fixtures::serve_socket_frames(&[
         r#"{"verified_chunk":{"choices":[{"delta":{"content":"he"}}]}}"#,
         r#"{"done":true}"#,
     ])
@@ -277,7 +277,8 @@ async fn prompt_cato_stream_inspects_chunks_and_returns_verified_frames() {
 
 #[tokio::test]
 async fn prompt_cato_stream_blocks_flagged_stream() {
-    let fixture = fixtures::serve_cato_socket(&[r#"{"blocking_message":"blocked by cato"}"#]).await;
+    let fixture =
+        fixtures::serve_socket_frames(&[r#"{"blocking_message":"blocked by cato"}"#]).await;
     let (live, _) = live_vendor("cato-stream-block", &cato_params(&fixture.base)).await;
     let mut data = object(STREAM_DATA);
     let key = key_map("{}");
@@ -290,7 +291,7 @@ async fn prompt_cato_stream_blocks_flagged_stream() {
 
 #[tokio::test]
 async fn prompt_cato_stream_gate_off_forwards_without_connecting() {
-    let fixture = fixtures::serve_cato_socket(&[]).await;
+    let fixture = fixtures::serve_socket_frames(&[]).await;
     let config = format!(
         r#"{{"guardrail":"cato_networks","mode":["post_call"],"default_on":false,"api_key":"cato-key","api_base":"{}"}}"#,
         fixture.base

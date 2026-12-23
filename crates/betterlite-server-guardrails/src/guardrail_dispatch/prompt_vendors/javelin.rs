@@ -9,6 +9,7 @@ use betterlite_guardrails::javelin::{
 };
 use betterlite_prompts::message_content::Message;
 use indexmap::IndexMap;
+use serde::de::DeserializeOwned;
 
 use super::super::collected::Collected;
 use super::{
@@ -90,26 +91,16 @@ fn javelin_failure(error: JavelinError) -> GuardrailFailure {
     }
 }
 
-fn extra_text(
+fn extra_field<T: DeserializeOwned>(
     extra: &BTreeMap<String, GuardrailValue>,
     field: &'static str,
-) -> Result<Option<String>, PromptVendorError> {
+    expected: &'static str,
+) -> Result<Option<T>, PromptVendorError> {
     let Some(value) = extra.get(field) else {
         return Ok(None);
     };
-    convert::<GuardrailValue, Option<String>>(value)
-        .map_err(|_| PromptVendorError::InvalidParam(field, "expected a string".to_owned()))
-}
-
-fn extra_object(
-    extra: &BTreeMap<String, GuardrailValue>,
-    field: &'static str,
-) -> Result<Option<BTreeMap<String, GuardrailValue>>, PromptVendorError> {
-    let Some(value) = extra.get(field) else {
-        return Ok(None);
-    };
-    convert::<GuardrailValue, Option<BTreeMap<String, GuardrailValue>>>(value)
-        .map_err(|_| PromptVendorError::InvalidParam(field, "expected an object".to_owned()))
+    convert::<GuardrailValue, Option<T>>(value)
+        .map_err(|_| PromptVendorError::InvalidParam(field, expected.to_owned()))
 }
 
 pub(crate) fn build(
@@ -123,13 +114,21 @@ pub(crate) fn build(
     let params = JavelinGuardrailParams {
         api_key: fields.api_key.clone(),
         api_base: fields.api_base.clone(),
-        api_version: extra_text(extra, "api_version")?,
+        api_version: extra_field::<String>(extra, "api_version", "expected a string")?,
         default_on: fields.default_on,
         guardrail_name: Some(base.settings.guardrail_name.clone().unwrap_or_default()),
         javelin_guard_name: fields.guard_name.clone(),
-        metadata: extra_object(extra, "metadata")?,
-        config: extra_object(extra, "config")?,
-        application: extra_text(extra, "application")?,
+        metadata: extra_field::<BTreeMap<String, GuardrailValue>>(
+            extra,
+            "metadata",
+            "expected an object",
+        )?,
+        config: extra_field::<BTreeMap<String, GuardrailValue>>(
+            extra,
+            "config",
+            "expected an object",
+        )?,
+        application: extra_field::<String>(extra, "application", "expected a string")?,
     };
     let secrets: &dyn SecretLookup = ports.secrets.as_ref();
     let mut collected = Collected::<JavelinGuardrail>(None);

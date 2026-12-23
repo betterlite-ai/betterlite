@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_guardrails::aim::settings::{AimGuardrail, AimParams};
 use betterlite_guardrails::aim::stream::{
     AimSocketConnector, AimStreamChunk, inspect_output_stream,
@@ -18,10 +19,10 @@ use indexmap::IndexMap;
 use super::{
     ClassBuildError, ClassPorts, DEFAULT_TIMEOUT, DuringCall, GuardrailBase, GuardrailFailure,
     GuardrailValue, HookFuture, LiveGuardrail, MOD, Object, POST, PRE, PostCall, PreCall,
-    PreCallOutcome, PromptVendorError, STREAM, StreamItem, UserAPIKeyAuth, VendorHook,
-    VendorStream, convert, forward_raw, hook_identity, hook_moderation, hook_post_success,
-    hook_pre_call, hook_streaming_iterator, key_alias_of, key_text, optional_duration,
-    response_object, shared_environment, should_run,
+    PreCallOutcome, PromptVendorError, STREAM, SharedEnvironment, StreamItem, UserAPIKeyAuth,
+    VendorHook, VendorStream, convert, forward_raw, hook_identity, hook_moderation,
+    hook_post_success, hook_pre_call, hook_streaming_iterator, key_text, optional_duration,
+    response_object, should_run,
 };
 
 struct AimVendorHook {
@@ -33,7 +34,7 @@ impl VendorHook for AimVendorHook {
     hook_identity!("AimGuardrail", PRE | MOD | POST | STREAM);
     hook_pre_call!(this, key, data, call_type, {
         if should_run(&this.base, &*data, PreCall)? {
-            let alias = key_alias_of(key);
+            let alias = SessionRecord::from_auth(key).key_alias;
             aim_hook(
                 &this.guard,
                 &mut *data,
@@ -48,7 +49,7 @@ impl VendorHook for AimVendorHook {
     });
     hook_moderation!(this, key, data, call_type, {
         if should_run(&this.base, &*data, DuringCall)? {
-            let alias = key.and_then(key_alias_of);
+            let alias = key.and_then(|value| SessionRecord::from_auth(value).key_alias);
             aim_hook(
                 &this.guard,
                 &mut *data,
@@ -67,7 +68,7 @@ impl VendorHook for AimVendorHook {
         {
             return Ok(Some(response.clone()));
         }
-        let alias = key.and_then(key_alias_of);
+        let alias = key.and_then(|value| SessionRecord::from_auth(value).key_alias);
         let mut shape: ModelResponseShape = convert(response)?;
         post_call_success(&this.guard, &*data, &mut shape, alias.as_deref())
             .await
@@ -154,7 +155,7 @@ pub(crate) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let timeout = optional_duration(args.timeout, "timeout")?.unwrap_or(DEFAULT_TIMEOUT);
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let poster: Arc<dyn AimPoster> = Arc::new(HttpPoster {
         client: ports.client.client.clone(),
     });

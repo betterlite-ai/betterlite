@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
     PostCall, PreCall,
 };
@@ -18,8 +20,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::mpsc;
 
 use super::super::{
-    api_base_or_default, forward_items, forward_raw, key_alias_of, key_text, optional_duration,
-    qualified_api_key, shared_environment, should_run,
+    SharedEnvironment, api_base_or_default, forward_items, forward_raw, key_text,
+    optional_duration, qualified_api_key, should_run,
 };
 use super::test_ports::{base_for, env_ports, key, key_map, one_mode};
 use super::vendor_support::{object, value};
@@ -112,7 +114,8 @@ fn prompt_startup_optional_duration_parses_and_rejects() {
 
 #[test]
 fn prompt_startup_qualified_api_key_prefers_explicit_and_falls_back() {
-    let environment = shared_environment(&env_ports(&[("VENDOR_API_KEY", "env-key")]));
+    let ports = env_ports(&[("VENDOR_API_KEY", "env-key")]);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let explicit = SecretString::from("explicit-key".to_owned());
     let chosen =
         qualified_api_key(&environment, Some(&explicit), "Vendor", "VENDOR_API_KEY").unwrap();
@@ -123,7 +126,8 @@ fn prompt_startup_qualified_api_key_prefers_explicit_and_falls_back() {
     assert_eq!(fallback.expose_secret(), "env-key");
     let missing = qualified_api_key(&environment, None, "Vendor", "VENDOR_API_KEY").unwrap();
     assert_eq!(missing.expose_secret(), "env-key");
-    let empty_env = shared_environment(&env_ports(&[("VENDOR_API_KEY", "")]));
+    let empty_ports = env_ports(&[("VENDOR_API_KEY", "")]);
+    let empty_env = SharedEnvironment(Arc::clone(&empty_ports.environment));
     let error = qualified_api_key(&empty_env, None, "Vendor", "VENDOR_API_KEY").unwrap_err();
     assert!(matches!(
         error,
@@ -136,7 +140,8 @@ fn prompt_startup_qualified_api_key_prefers_explicit_and_falls_back() {
 
 #[test]
 fn prompt_startup_api_base_prefers_explicit_then_env_then_default() {
-    let environment = shared_environment(&env_ports(&[("VENDOR_API_BASE", "http://env")]));
+    let ports = env_ports(&[("VENDOR_API_BASE", "http://env")]);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     assert_eq!(
         api_base_or_default(
             &environment,
@@ -154,7 +159,8 @@ fn prompt_startup_api_base_prefers_explicit_then_env_then_default() {
         api_base_or_default(&environment, None, "VENDOR_API_BASE", "http://default"),
         "http://env"
     );
-    let empty_env = shared_environment(&env_ports(&[("VENDOR_API_BASE", "")]));
+    let empty_ports = env_ports(&[("VENDOR_API_BASE", "")]);
+    let empty_env = SharedEnvironment(Arc::clone(&empty_ports.environment));
     assert_eq!(
         api_base_or_default(&empty_env, None, "VENDOR_API_BASE", "http://default"),
         "http://default"
@@ -164,9 +170,12 @@ fn prompt_startup_api_base_prefers_explicit_then_env_then_default() {
 #[test]
 fn prompt_startup_key_alias_and_key_text_extract_caller_fields() {
     let with_alias = key(r#"{"key_alias":"alias-1"}"#);
-    assert_eq!(key_alias_of(&with_alias), Some("alias-1".to_owned()));
+    assert_eq!(
+        SessionRecord::from_auth(&with_alias).key_alias,
+        Some("alias-1".to_owned())
+    );
     let without = key("{}");
-    assert_eq!(key_alias_of(&without), None);
+    assert_eq!(SessionRecord::from_auth(&without).key_alias, None);
     let populated =
         key_map(r#"{"key_alias":"alias-2","user_email":"user@example.com","empty":""}"#);
     assert_eq!(

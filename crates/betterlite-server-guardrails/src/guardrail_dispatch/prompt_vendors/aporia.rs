@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_guardrails::aporia_guardrail::error::AporiaGuardrailError;
 use betterlite_guardrails::aporia_guardrail::{AporiaGuardrail, ModerationGate, Settings};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
@@ -10,8 +12,8 @@ use secrecy::ExposeSecret as _;
 use super::{
     ClassBuildError, ClassPorts, DEFAULT_TIMEOUT, DuringCall, GuardrailBase, GuardrailFailure,
     GuardrailValue, HookFuture, LiveGuardrail, MOD, Object, POST, PostCall, PromptVendorError,
-    UserAPIKeyAuth, VendorHook, convert, hook_identity, hook_moderation, hook_post_success,
-    optional_duration, record_applied_guardrail, response_object, shared_environment, should_run,
+    SharedEnvironment, UserAPIKeyAuth, VendorHook, convert, hook_identity, hook_moderation,
+    hook_post_success, optional_duration, record_applied_guardrail, response_object, should_run,
 };
 
 struct AporiaVendorHook {
@@ -168,7 +170,7 @@ pub(crate) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let timeout = optional_duration(args.timeout, "timeout")?.unwrap_or(DEFAULT_TIMEOUT);
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let api_key = args
         .api_key
         .as_ref()

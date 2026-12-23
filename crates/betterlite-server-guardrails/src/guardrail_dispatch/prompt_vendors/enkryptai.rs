@@ -11,9 +11,9 @@ use betterlite_guardrails::hook_registry::kinds::EnkryptaiArgs;
 use super::{
     ClassBuildError, ClassPorts, DEFAULT_TIMEOUT, GuardrailBase, GuardrailValue, HookFuture,
     HookOverrides, LiveGuardrail, MOD, Object, POST, PRE, PreCallOutcome, PromptVendorError,
-    STREAM, UserAPIKeyAuth, VendorHook, VendorStream, api_base_or_default, forward_items,
-    hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator, optional_duration,
-    overrides, qualified_api_key, shared_environment,
+    STREAM, SharedEnvironment, UserAPIKeyAuth, VendorHook, VendorStream, api_base_or_default,
+    forward_items, hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator,
+    optional_duration, overrides, qualified_api_key,
 };
 
 const API_KEY_VARIABLE: &str = "ENKRYPTAI_API_KEY";
@@ -77,7 +77,7 @@ pub(crate) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let timeout = optional_duration(args.base.timeout, "timeout")?.unwrap_or(DEFAULT_TIMEOUT);
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let explicit_key = args.base.api_key.as_ref();
     let api_key = qualified_api_key(&environment, explicit_key, "EnkryptAI", API_KEY_VARIABLE)?;
     let api_base = api_base_or_default(

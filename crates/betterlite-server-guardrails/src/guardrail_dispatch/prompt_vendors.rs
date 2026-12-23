@@ -4,19 +4,16 @@ pub(super) mod cato;
 pub(super) mod dynamoai;
 pub(super) mod enkryptai;
 pub(super) mod javelin;
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_config::loader::EnvironmentLookup as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::mpsc::{Receiver, Sender};
 
-use super::vendor_hook::SharedEnvironment;
+pub(super) use super::vendor_hook::SharedEnvironment;
 
 pub(super) use super::detect_vendors::{
     MOD, POST, PRE, STREAM, STREAM_CAPACITY, hook_identity, hook_moderation, hook_post_success,
@@ -66,10 +63,6 @@ pub(super) fn should_run(
         .map_err(GuardrailFailure::from)
 }
 
-pub(super) fn shared_environment(ports: &ClassPorts) -> SharedEnvironment {
-    SharedEnvironment(Arc::clone(&ports.environment))
-}
-
 pub(super) fn qualified_api_key(
     environment: &SharedEnvironment,
     explicit: Option<&SecretString>,
@@ -101,10 +94,6 @@ pub(super) fn api_base_or_default(
                 .filter(|value| !value.is_empty())
         })
         .unwrap_or_else(|| default.to_owned())
-}
-
-pub(super) fn key_alias_of(key: &UserAPIKeyAuth) -> Option<String> {
-    SessionRecord::from_auth(key).key_alias
 }
 
 pub(super) async fn forward_raw(mut input: Receiver<StreamItem>, output: Sender<StreamItem>) {

@@ -246,7 +246,7 @@ fn assert_aim_stream_handshake(fixture: &fixtures::SocketFixture) {
 
 #[tokio::test]
 async fn prompt_aim_stream_inspects_chunks_and_returns_verified_frames() {
-    let fixture = fixtures::serve_aim_socket(&[
+    let fixture = fixtures::serve_socket_frames(&[
         r#"{"verified_chunk":{"choices":[{"delta":{"content":"he"}}]}}"#,
         r#"{"done":true}"#,
     ])
@@ -275,7 +275,8 @@ async fn prompt_aim_stream_inspects_chunks_and_returns_verified_frames() {
 
 #[tokio::test]
 async fn prompt_aim_stream_blocks_flagged_stream() {
-    let fixture = fixtures::serve_aim_socket(&[r#"{"blocking_message":"blocked by aim"}"#]).await;
+    let fixture =
+        fixtures::serve_socket_frames(&[r#"{"blocking_message":"blocked by aim"}"#]).await;
     let (live, _) = live_vendor("aim-stream-block", &aim_params(&fixture.base)).await;
     let mut data = object(STREAM_DATA);
     let key = key_map("{}");
@@ -288,7 +289,7 @@ async fn prompt_aim_stream_blocks_flagged_stream() {
 
 #[tokio::test]
 async fn prompt_aim_stream_gate_off_forwards_without_connecting() {
-    let fixture = fixtures::serve_aim_socket(&[]).await;
+    let fixture = fixtures::serve_socket_frames(&[]).await;
     let config = format!(
         r#"{{"guardrail":"aim","mode":["post_call"],"default_on":false,"api_key":"aim-key","api_base":"{}"}}"#,
         fixture.base
@@ -306,7 +307,7 @@ async fn prompt_aim_stream_gate_off_forwards_without_connecting() {
 
 #[tokio::test]
 async fn prompt_aim_stream_sends_byte_chunks_raw() {
-    let fixture = fixtures::serve_aim_socket(&[
+    let fixture = fixtures::serve_socket_frames(&[
         r#"{"verified_chunk":{"choices":[{"delta":{"content":"he"}}]}}"#,
         r#"{"done":true}"#,
     ])
