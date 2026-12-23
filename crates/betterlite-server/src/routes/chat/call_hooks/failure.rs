@@ -43,20 +43,47 @@ pub(crate) fn pre_call_exception(failure: PreCallFailure) -> ProxyException {
     }
 }
 
-// what a during-call or post-call hook raised, as _handle_llm_api_exception answers it
-pub(crate) fn hook_exception(error: ProxyHookError) -> ProxyException {
-    match error {
-        ProxyHookError::Proxy(exception) => *exception,
-        ProxyHookError::Http { status, detail }
-        | ProxyHookError::GuardrailRaised {
-            status,
-            message: detail,
-            ..
-        } => http_exception(status, &JsonValue::String(detail)),
+// the completion and embeddings except clauses: a ProxyException goes out as raised, an HTTPException as ProxyException(str(e), "None", "None", status) under the call id header alone
+pub(crate) fn clause_step_exception(failure: PreCallFailure) -> ProxyException {
+    match failure {
+        PreCallFailure::Proxy(exception) => *exception,
+        PreCallFailure::RateLimited(limited) => {
+            let mut raised = rate_limited_exception(&limited);
+            raised.headers.clear();
+            raised
+        }
+        PreCallFailure::Http { status, detail } => clause_exception(status, &detail),
+    }
+}
+
+// which except answers what a call hook raised
+#[derive(Clone, Copy)]
+pub(crate) enum RaisedAt {
+    // chat's _handle_llm_api_exception: the type follows the status
+    Handler,
+    // the completion and embeddings except clauses: str(e) of an HTTPException, with getattr's "None" for type and param
+    Clause,
+}
+
+// a ProxyException as raised, anything else by its message and status_code
+pub(crate) fn hook_exception(error: ProxyHookError, at: RaisedAt) -> ProxyException {
+    let (message, status) = match error {
+        ProxyHookError::Proxy(exception) => return *exception,
+        ProxyHookError::Http { status, detail } => match at {
+            RaisedAt::Handler => (detail, status),
+            RaisedAt::Clause => (format!("{status}: {detail}"), status),
+        },
+        ProxyHookError::GuardrailRaised {
+            message, status, ..
+        } => (message, status),
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => exception(raised.to_string(), RAISED_STATUS),
+        | ProxyHookError::Other(_)) => (raised.to_string(), RAISED_STATUS),
+    };
+    match at {
+        RaisedAt::Handler => exception(message, status),
+        RaisedAt::Clause => clause_raised(message, status),
     }
 }
 
@@ -66,23 +93,6 @@ pub(crate) fn clause_exception(status: u16, detail: &JsonValue) -> ProxyExceptio
         .as_str()
         .map_or_else(|| detail.to_string(), str::to_owned);
     clause_raised(format!("{status}: {text}"), status)
-}
-
-// what a hook raised, as the completion and embeddings except clauses answer it: a ProxyException as raised, anything else by its message and status_code
-pub(crate) fn clause_hook_exception(error: ProxyHookError) -> ProxyException {
-    match error {
-        ProxyHookError::Proxy(exception) => *exception,
-        ProxyHookError::Http { status, detail } => {
-            clause_exception(status, &JsonValue::String(detail))
-        }
-        ProxyHookError::GuardrailRaised {
-            message, status, ..
-        } => clause_raised(message, status),
-        raised @ (ProxyHookError::SensitiveDataRoute(_)
-        | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => clause_raised(raised.to_string(), RAISED_STATUS),
-    }
 }
 
 fn clause_raised(message: String, status: u16) -> ProxyException {
@@ -137,7 +147,7 @@ fn http_exception(status: u16, detail: &JsonValue) -> ProxyException {
     raised
 }
 
-fn exception(message: String, status: u16) -> ProxyException {
+pub(crate) fn exception(message: String, status: u16) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message,
         error_type: openai_error_type_for(status).to_owned(),

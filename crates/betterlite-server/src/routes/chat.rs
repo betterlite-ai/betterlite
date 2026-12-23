@@ -37,7 +37,7 @@ use crate::server::failure;
 use crate::state::ServerState;
 
 use self::answer::completion_response;
-use self::call_hooks::failure::{exception_response, hook_exception};
+use self::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
 use self::call_hooks::{CallFailure, RouteHooks, StepSlot, request_data};
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -244,7 +244,8 @@ async fn execute_chat(
             Some(deployment),
         ),
         Err(CallFailure::Hook(error)) => {
-            exception_response(&hook_exception(error), call.id, call.include_in_body)
+            let raised = hook_exception(error, RaisedAt::Handler);
+            exception_response(&raised, call.id, call.include_in_body)
         }
         Err(CallFailure::Call(error)) => dispatch_failure(error, call, Some(deployment)),
     }

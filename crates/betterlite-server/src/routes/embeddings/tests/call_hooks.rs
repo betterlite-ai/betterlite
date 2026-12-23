@@ -15,9 +15,8 @@ use serde_json::json;
 use super::EMBEDDING_ANSWER;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallFailure;
-use crate::routes::chat::call_hooks::failure::clause_hook_exception;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
-use crate::routes::embeddings::stepped::embedding_step_exception;
 
 fn raised_conflict() -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
@@ -37,7 +36,7 @@ fn an_embedding_step_http_failure_answers_str_of_the_exception() {
         status: 403,
         detail: json!("denied"),
     };
-    let raised = embedding_step_exception(failure);
+    let raised = clause_step_exception(failure);
     assert_eq!(raised.message, "403: denied");
     assert_eq!(raised.error_type, "None");
     assert_eq!(raised.param.as_deref(), Some("None"));
@@ -47,7 +46,7 @@ fn an_embedding_step_http_failure_answers_str_of_the_exception() {
 #[test]
 fn an_embedding_step_proxy_exception_goes_out_as_raised() {
     let failure = PreCallFailure::Proxy(Box::new(raised_conflict()));
-    let raised = embedding_step_exception(failure);
+    let raised = clause_step_exception(failure);
     assert_eq!(raised, raised_conflict());
 }
 
@@ -62,7 +61,7 @@ fn an_embedding_step_rate_limit_answers_429_under_the_call_id_header_alone() {
         llm_provider: None,
     })
     .unwrap();
-    let raised = embedding_step_exception(PreCallFailure::RateLimited(Box::new(limited)));
+    let raised = clause_step_exception(PreCallFailure::RateLimited(Box::new(limited)));
     assert_eq!(raised.code, "429");
     assert!(raised.headers.is_empty(), "{:?}", raised.headers);
 }
@@ -85,7 +84,7 @@ fn embedding_hook_errors_answer_the_except_clause(
     #[case] code: &str,
     #[case] message: &str,
 ) {
-    let raised = clause_hook_exception(error);
+    let raised = hook_exception(error, RaisedAt::Clause);
     assert_eq!(raised.code, code);
     assert_eq!(raised.message, message);
     assert_eq!(raised.error_type, "None");
@@ -94,7 +93,10 @@ fn embedding_hook_errors_answer_the_except_clause(
 
 #[test]
 fn a_raised_proxy_exception_keeps_its_fields_through_the_except_clause() {
-    let raised = clause_hook_exception(ProxyHookError::Proxy(Box::new(raised_conflict())));
+    let raised = hook_exception(
+        ProxyHookError::Proxy(Box::new(raised_conflict())),
+        RaisedAt::Clause,
+    );
     assert_eq!(raised, raised_conflict());
 }
 

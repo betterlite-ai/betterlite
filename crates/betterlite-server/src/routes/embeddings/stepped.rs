@@ -7,7 +7,6 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::{EmbeddingResult, route_error};
 use betterlite_core::routes::CallType;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -15,12 +14,10 @@ use betterlite_redact::secret::Redactor;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
-use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::routes::chat::call_hooks::failure::{
-    clause_exception, clause_hook_exception, exception_response, pre_call_response,
+    RaisedAt, clause_step_exception, exception_response, hook_exception, pre_call_response,
 };
 use crate::routes::chat::call_hooks::{Hooked, RouteCall, RouteHooks, provider_body};
 use crate::routes::chat::headers::success_headers;
@@ -68,7 +65,7 @@ pub(super) async fn stepped_embedding(
     let outcome = step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
-        Err(error) => pre_call_response(error, call_id, include, embedding_step_exception),
+        Err(error) => pre_call_response(error, call_id, include, clause_step_exception),
     }
 }
 
@@ -134,20 +131,8 @@ pub(super) async fn answered(
     match step.hooks.answer(&mut step.data, body, &mut headers).await {
         Ok(hooked) => (headers, Json(hooked)).into_response(),
         Err(error) => {
-            exception_response(&clause_hook_exception(error), call.id, call.include_call_id)
+            let raised = hook_exception(error, RaisedAt::Clause);
+            exception_response(&raised, call.id, call.include_call_id)
         }
-    }
-}
-
-// the embeddings except clause: a ProxyException goes out as raised, an HTTPException as ProxyException(str(e), "None", "None", status) under the call id header alone
-pub(super) fn embedding_step_exception(failure: PreCallFailure) -> ProxyException {
-    match failure {
-        PreCallFailure::Proxy(exception) => *exception,
-        PreCallFailure::RateLimited(limited) => {
-            let mut raised = rate_limited_exception(&limited);
-            raised.headers.clear();
-            raised
-        }
-        PreCallFailure::Http { status, detail } => clause_exception(status, &detail),
     }
 }

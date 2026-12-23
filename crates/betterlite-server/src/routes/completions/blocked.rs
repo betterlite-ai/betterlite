@@ -12,11 +12,11 @@ use futures_util::stream;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::error::{exception_failure, internal_failure};
+use super::error::{FailureAnswer, internal_failure, render};
 use super::streaming;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::RouteCall;
-use crate::routes::chat::call_hooks::failure::clause_hook_exception;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
 
 // TextCompletionResponse() as the completion handler's guardrail branches fill it
 #[derive(Serialize)]
@@ -60,8 +60,8 @@ pub(super) async fn hook_answer(
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::Other(_)) => {
-            let raised = clause_hook_exception(other);
-            return exception_failure(&raised, call.id, call.include_call_id);
+            let raised = FailureAnswer::from(&hook_exception(other, RaisedAt::Clause));
+            return render(&raised, call.id, call.include_call_id);
         }
     };
     if !stream {

@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
-use crate::routes::chat::call_hooks::failure::{clause_hook_exception, exception_response};
+use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, StepSlot, request_data};
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
@@ -164,7 +164,8 @@ async fn execute(
             dispatch_failure(error, call.id, Some(deployment), redactor)
         }
         Err(CallFailure::Hook(error)) => {
-            exception_response(&clause_hook_exception(error), call.id, call.include_call_id)
+            let raised = hook_exception(error, RaisedAt::Clause);
+            exception_response(&raised, call.id, call.include_call_id)
         }
     }
 }

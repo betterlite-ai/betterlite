@@ -25,7 +25,9 @@ use serde_json::json;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::failure::{clause_exception, hook_exception, pre_call_exception, pre_call_response};
+use super::failure::{
+    RaisedAt, clause_exception, hook_exception, pre_call_exception, pre_call_response,
+};
 use super::{CallFailure, RouteHooks, provider_body, request_data};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -352,7 +354,7 @@ fn hook_errors_answer_as_proxy_exceptions(
     #[case] code: &str,
     #[case] message: &str,
 ) {
-    let raised = hook_exception(error);
+    let raised = hook_exception(error, RaisedAt::Handler);
     assert_eq!(raised.code, code);
     assert_eq!(raised.message, message);
 }

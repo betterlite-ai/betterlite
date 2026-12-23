@@ -7,9 +7,8 @@ use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::text_completion_request::CompletionRequestError;
 
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
-use crate::proxy_logging::adapters::rate_limited_exception;
-use crate::routes::chat::call_hooks::failure::clause_exception;
+use crate::pre_call::failure::PreCallError;
+use crate::routes::chat::call_hooks::failure::{clause_step_exception, exception};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 
@@ -73,24 +72,22 @@ pub(super) fn request_failure(
     if let CompletionRequestError::Body { source } = error {
         include &= body.is_empty() || !(source.is_syntax() || source.is_eof());
     }
-    let answer = FailureAnswer {
-        status: 400,
-        error_type: Some(String::from("invalid_request_error")),
-        param: None,
-        message: error.to_string(),
-    };
-    render(&answer, call_id, include)
+    let raised = exception(error.to_string(), 400);
+    render(&FailureAnswer::from(&raised), call_id, include)
 }
 
 // a step the route could not set up, or an answer it could not encode or read back
 pub(super) fn internal_failure(message: &str, call_id: &str, include_call_id: bool) -> Response {
-    let answer = FailureAnswer {
-        status: 500,
-        error_type: Some(String::from("internal_server_error")),
-        param: None,
-        message: message.to_owned(),
-    };
-    render(&answer, call_id, include_call_id)
+    render(
+        &FailureAnswer {
+            status: 500,
+            error_type: Some(String::from("internal_server_error")),
+            param: None,
+            message: message.to_owned(),
+        },
+        call_id,
+        include_call_id,
+    )
 }
 
 // a failed step answers under the call id it wrote into its data, else the one the route resolved from the header
@@ -103,31 +100,20 @@ pub(super) fn pre_call_failure(
         .data
         .get("litellm_call_id")
         .and_then(JsonValue::as_str);
-    let call_id = written.unwrap_or(resolved);
-    match error.failure {
-        PreCallFailure::Http { status, detail } => {
-            exception_failure(&clause_exception(status, &detail), call_id, include_call_id)
-        }
-        PreCallFailure::Proxy(exception) => exception_failure(&exception, call_id, include_call_id),
-        PreCallFailure::RateLimited(limited) => {
-            exception_failure(&rate_limited_exception(&limited), call_id, include_call_id)
-        }
-    }
+    let raised = FailureAnswer::from(&clause_step_exception(error.failure));
+    render(&raised, written.unwrap_or(resolved), include_call_id)
 }
 
 // the except clause's ProxyException(message, type, param, code): a raised ProxyException keeps all four
-pub(super) fn exception_failure(
-    exception: &ProxyException,
-    call_id: &str,
-    include_call_id: bool,
-) -> Response {
-    let answer = FailureAnswer {
-        status: exception.code.parse().unwrap_or(500),
-        error_type: Some(exception.error_type.clone()),
-        param: exception.param.clone(),
-        message: exception.message.clone(),
-    };
-    render(&answer, call_id, include_call_id)
+impl From<&ProxyException> for FailureAnswer {
+    fn from(exception: &ProxyException) -> Self {
+        Self {
+            status: exception.code.parse().unwrap_or(500),
+            error_type: Some(exception.error_type.clone()),
+            param: exception.param.clone(),
+            message: exception.message.clone(),
+        }
+    }
 }
 
 // proxy_server.py's completion except answers a failure with litellm_call_id_headers alone, so no provider or deployment header comes back
