@@ -7,7 +7,6 @@ use betterlite_config::types::RouterSettings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_core::cost::completion::lookup::{CatalogLookup as ModelCostLookup, NoHfConfig};
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
@@ -33,9 +32,8 @@ use super::build::{
 };
 use super::construction::build_catalog;
 use super::error::ProxyRouterError;
-use super::model_info::{
-    LiveCostEntries, RouterMetadata, RouterModelInfo, SelfHostedLookups, model_info_caches,
-};
+use super::model_info::live_snapshot::LiveCostSnapshot;
+use super::model_info::{RouterMetadata, RouterModelInfo, SelfHostedLookups};
 use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
@@ -61,14 +59,10 @@ pub struct ProxyRouter {
     pub inferred: InferredProvider,
     pub lookup: Arc<ModelCostLookup>,
     pub hf: HfConfigClient<NoHfConfig>,
-    // the resolved model info behind cached_deployment_model_info and the group info read
-    pub model_info_cache: ModelInfoCache,
-    // _cached_get_model_info and _cached_get_model_info_helper, cleared by every registration
-    pub metadata_caches: MetadataCaches,
     // self-hosted reads for the live router, or the cost map only for config copies
     pub metadata: RouterMetadata,
-    // the live cost entries after an in-place registration, replacing the built map's entries for reads
-    pub live_cost: LiveCostEntries,
+    // the live cost entries and the read caches built from them, swapped together after an in-place registration
+    pub live_cost: RwLock<Arc<LiveCostSnapshot>>,
     // every reader shares the list the router was built with
     pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
@@ -98,14 +92,12 @@ impl ProxyRouter {
     fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
         let mut bundled = BundledTables::load(&parts.entries)?;
         let hf = hf_client();
-        let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
-        let metadata_caches = model_info_caches(MODEL_INFO_CAPACITY);
+        let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let model_info = RouterModelInfo {
             cost_map: &bundled.cost_map,
             resolution: &bundled.lookup.resolution(),
             hf: &hf,
-            cache: &model_info_cache,
-            metadata_caches: &metadata_caches,
+            snapshot: &snapshot,
             metadata: &metadata,
         };
         let (catalog, cost_map) = build_catalog(&parts, &model_info, &mut bundled.registry)?;
@@ -123,10 +115,8 @@ impl ProxyRouter {
             inferred: inferred_names(Arc::clone(&bundled.lookup)),
             lookup: bundled.lookup,
             hf,
-            model_info_cache,
-            metadata_caches,
             metadata,
-            live_cost: RwLock::new(None),
+            live_cost: RwLock::new(Arc::new(snapshot)),
             search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
             settings: parts.settings,
             cache_responses: AtomicBool::new(parts.cache_responses),
@@ -203,7 +193,19 @@ impl ProxyRouter {
             .collect()
     }
 
-    // Replaces the static entries reads use after an in-place registration changes the registry's cost map.
+    // The live cost entries and read caches of one consistent moment; store_live_cost swaps in the next snapshot.
+    #[must_use]
+    pub fn live_snapshot(&self) -> Arc<LiveCostSnapshot> {
+        let held = self
+            .live_cost
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let snapshot = Arc::clone(&held);
+        drop(held);
+        snapshot
+    }
+
+    // Replaces the static entries and read caches reads use after an in-place registration changes the registry's cost map.
     pub fn store_live_cost(&self, model_cost: &JsonObject) {
         let Ok(bytes) = serde_json::to_vec(model_cost) else {
             tracing::warn!("the live model cost could not be encoded");
@@ -213,16 +215,12 @@ impl ProxyRouter {
             tracing::warn!("the live model cost could not be decoded");
             return;
         };
+        let snapshot = LiveCostSnapshot::new(Some(Arc::new(entries)), MODEL_INFO_CAPACITY);
         let mut live = self
             .live_cost
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        *live = Some(Arc::new(entries));
-        drop(live);
-        // a read between the registration's cache clear and this snapshot built its record from the old map
-        self.model_info_cache.cache_clear();
-        self.metadata_caches.full.cache_clear();
-        self.metadata_caches.helper.cache_clear();
+        *live = Arc::new(snapshot);
     }
 }
 

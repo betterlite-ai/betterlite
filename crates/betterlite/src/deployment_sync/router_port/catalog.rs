@@ -56,9 +56,7 @@ impl ModelInfoLookup for LiveLookup<'_> {
 
     // every registration clears the read caches LiteLLM invalidates, so a record looked up before it is asked again
     fn clear_caches(&self) {
-        self.router.model_info_cache.cache_clear();
-        self.router.metadata_caches.full.cache_clear();
-        self.router.metadata_caches.helper.cache_clear();
+        self.router.live_snapshot().clear_caches();
     }
 }
 

@@ -1,6 +1,7 @@
 use std::convert::Infallible;
-use std::sync::{Arc, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
@@ -29,14 +30,13 @@ use serde_json::value::RawValue;
 
 use super::parameters::OpenAiParameters;
 use super::router::ProxyRouter;
+use live_snapshot::LiveCostSnapshot;
 use tables::{fireworks_catalog, static_cost_entries};
 
+pub mod live_snapshot;
 pub mod tables;
 
 mod tests;
-
-// The live cost entries after an in-place registration, replacing the built map's entries for reads.
-pub type LiveCostEntries = RwLock<Option<Arc<IndexMap<String, Box<RawValue>>>>>;
 
 // The self-hosted servers a live router asks for dynamic model info, and the credentials they read.
 #[derive(Clone, Debug)]
@@ -74,8 +74,7 @@ pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
-    pub(super) cache: &'call ModelInfoCache,
-    pub(super) metadata_caches: &'call MetadataCaches,
+    pub(super) snapshot: &'call LiveCostSnapshot,
     pub(super) metadata: &'call RouterMetadata,
 }
 
@@ -112,9 +111,7 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
 
     // registration calls this after every deployment so no record looked up before it is served after
     fn clear_caches(&self) {
-        self.cache.cache_clear();
-        self.metadata_caches.full.cache_clear();
-        self.metadata_caches.helper.cache_clear();
+        self.snapshot.clear_caches();
     }
 }
 
@@ -206,12 +203,11 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let snapshot = router
-        .live_cost
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let static_cost = snapshot.as_deref().unwrap_or(&router.cost_map.entries);
+    let snapshot = router.live_snapshot();
+    let static_cost = snapshot
+        .entries
+        .as_deref()
+        .unwrap_or(&router.cost_map.entries);
     let tables = ModelInfoTables {
         cost_map: &router.cost_map,
         model_cost: static_cost,
@@ -220,7 +216,7 @@ async fn router_model_info(
         metadata: &router.metadata,
         known: static_cost,
     };
-    model_info_from_tables(&tables, &request, keys, &router.metadata_caches).await
+    model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await
 }
 
 // The full record from one table set, over the router's self-hosted source or no dynamic source at all.

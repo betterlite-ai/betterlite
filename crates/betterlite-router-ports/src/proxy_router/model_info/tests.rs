@@ -225,35 +225,37 @@ fn json_reply(status: &str, body: &str) -> Vec<u8> {
 
 fn seed_probe(router: &ProxyRouter) {
     let probe = RawValue::from_string(r#"{"key":"probe"}"#.to_owned()).expect("probe parses");
-    router
+    let snapshot = router.live_snapshot();
+    snapshot
         .model_info_cache
         .remember("probe-model", None, &probe);
-    router
+    snapshot
         .metadata_caches
         .full
         .remember("probe-model", None, &probe);
-    router
+    snapshot
         .metadata_caches
         .helper
         .remember("probe-model", None, &probe);
 }
 
 fn cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
+    let snapshot = router.live_snapshot();
     (
-        router.model_info_cache.cache_info().currsize,
-        router.metadata_caches.full.cache_info().currsize,
-        router.metadata_caches.helper.cache_info().currsize,
+        snapshot.model_info_cache.cache_info().currsize,
+        snapshot.metadata_caches.full.cache_info().currsize,
+        snapshot.metadata_caches.helper.cache_info().currsize,
     )
 }
 
 fn clear_as_registration(router: &ProxyRouter) {
     let resolution = router.lookup.resolution();
+    let snapshot = router.live_snapshot();
     let lookup = RouterModelInfo {
         cost_map: &router.cost_map,
         resolution: &resolution,
         hf: &router.hf,
-        cache: &router.model_info_cache,
-        metadata_caches: &router.metadata_caches,
+        snapshot: &snapshot,
         metadata: &router.metadata,
     };
     lookup.clear_caches();

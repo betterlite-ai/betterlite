@@ -44,7 +44,7 @@ use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use serde_json::value::RawValue;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinSet;
 
 use super::catalog::{LiveLookup, LiveRuntime};
@@ -128,6 +128,50 @@ async fn ollama_server() -> (String, Arc<AtomicU64>, JoinSet<()>) {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{address}"), calls, tasks)
+}
+
+#[derive(Clone)]
+struct HeldShow {
+    calls: Arc<AtomicU64>,
+    received: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+async fn held_ollama_show(State(state): State<HeldShow>) -> impl IntoResponse {
+    if state.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+        return ([(header::CONTENT_TYPE, "application/json")], OLLAMA_REPLY);
+    }
+    state.received.notify_one();
+    state.release.notified().await;
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        r#"{"model_info":{"llama.context_length":2048},"template":"{{ if .Tools }}Use the supplied functions.{{ end }}"}"#,
+    )
+}
+
+async fn held_ollama_server() -> (
+    String,
+    Arc<AtomicU64>,
+    Arc<Notify>,
+    Arc<Notify>,
+    JoinSet<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicU64::new(0));
+    let received = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let state = HeldShow {
+        calls: Arc::clone(&calls),
+        received: Arc::clone(&received),
+        release: Arc::clone(&release),
+    };
+    let app = Router::new()
+        .route("/api/show", post(held_ollama_show))
+        .with_state(state);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), calls, received, release, tasks)
 }
 
 fn ollama_lookups(base: String) -> SelfHostedLookups {
@@ -855,19 +899,24 @@ async fn routing_group_updates_invalidate_the_model_group_info_cache() {
 fn seed_read_caches(router: &ProxyRouter) {
     let record =
         RawValue::from_string(r#"{"key":"probe"}"#.to_owned()).expect("the probe record parses");
-    router.model_info_cache.remember("probe", None, &record);
-    router.metadata_caches.full.remember("probe", None, &record);
-    router
+    let snapshot = router.live_snapshot();
+    snapshot.model_info_cache.remember("probe", None, &record);
+    snapshot
+        .metadata_caches
+        .full
+        .remember("probe", None, &record);
+    snapshot
         .metadata_caches
         .helper
         .remember("probe", None, &record);
 }
 
 fn read_cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
+    let snapshot = router.live_snapshot();
     (
-        router.model_info_cache.cache_info().currsize,
-        router.metadata_caches.full.cache_info().currsize,
-        router.metadata_caches.helper.cache_info().currsize,
+        snapshot.model_info_cache.cache_info().currsize,
+        snapshot.metadata_caches.full.cache_info().currsize,
+        snapshot.metadata_caches.helper.cache_info().currsize,
     )
 }
 
@@ -909,21 +958,27 @@ async fn live_upserted_ollama_metadata_stays_static_across_reads() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_cost_store_clears_records_read_from_the_old_snapshot() {
-    let (base, calls, _tasks) = ollama_server().await;
+async fn in_flight_read_does_not_seed_caches_after_the_snapshot_swap() {
+    let (base, calls, received, release, _tasks) = held_ollama_server().await;
     let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
     port.build(build(Vec::new()));
-    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
     let installed = handle.get().expect("the live router is installed");
-    let registry = installed.registry.lock().unwrap();
-    *installed.live_cost.write().unwrap() = None;
-    let stale = installed
-        .model_info("ollama/test-runtime", None)
+    let mut reads = JoinSet::new();
+    let reading = Arc::clone(&installed);
+    reads.spawn(async move { reading.model_info("ollama/test-runtime", None) });
+    received.notified().await;
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    release.notify_one();
+    let stale = reads
+        .join_next()
+        .await
+        .expect("the in-flight read finishes")
+        .expect("the in-flight task succeeds")
         .expect("the old-snapshot read resolves");
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(stale.get("supports_vision"), None);
-    installed.store_live_cost(&registry.model_cost);
+    assert_eq!(
+        stale.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2048_i64)))
+    );
     let fresh = installed
         .model_info("ollama/test-runtime", None)
         .expect("the stored snapshot read resolves");
@@ -937,5 +992,4 @@ async fn live_cost_store_clears_records_read_from_the_old_snapshot() {
     );
     assert_eq!(fresh.get("supports_vision"), Some(&Json::Null));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    drop(registry);
 }

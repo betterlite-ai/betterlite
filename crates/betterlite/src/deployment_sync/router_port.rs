@@ -155,7 +155,5 @@ fn reject_object(field: &str, value: Option<&Json>) {
 pub(super) fn invalidate_router_caches(router: &ProxyRouter) {
     router.group_info.clear();
     router.access_groups.clear();
-    router.model_info_cache.cache_clear();
-    router.metadata_caches.full.cache_clear();
-    router.metadata_caches.helper.cache_clear();
+    router.live_snapshot().clear_caches();
 }

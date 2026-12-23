@@ -62,12 +62,12 @@ pub async fn live_registration_info(
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
     let resolution = router.lookup.resolution();
+    let snapshot = router.live_snapshot();
     let lookup = RouterModelInfo {
         cost_map: &router.cost_map,
         resolution: &resolution,
         hf: &router.hf,
-        cache: &router.model_info_cache,
-        metadata_caches: &router.metadata_caches,
+        snapshot: &snapshot,
         metadata: &router.metadata,
     };
     lookup.get_model_info(model, model_cost, keys).await
