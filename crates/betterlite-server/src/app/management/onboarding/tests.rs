@@ -13,13 +13,21 @@ use axum::response::Response;
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::sso_types::identity::ReturnedUiTokenObject;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::key_user_writes::KeyUserWriteError;
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::key_user_writes::retry::{CallType, FailureEvent, FailureSink as _};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use betterlite_server_management::access_group_sync::cache::AccessGroupCache as _;
+use betterlite_server_management::onboarding_routes;
 use betterlite_server_management::onboarding_routes::Backend as _;
 use betterlite_server_management::onboarding_routes::error::OnboardingError;
 use betterlite_server_management::password_login::error::LoginError;
+use betterlite_server_management::password_login::ports::SessionRequest;
+use betterlite_server_management::router_weight_references::error::RouterWeightError;
+use betterlite_server_management::ui_sessions::ports::SessionEviction as _;
+use betterlite_server_management::user_bulk_create::key::KeyOperation;
 use betterlite_server_management::user_update::error::{UpdateDetail, UserUpdateError};
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
@@ -27,19 +35,26 @@ use jsonwebtoken::{DecodingKey, Validation, decode};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use tempfile::{NamedTempFile, tempdir};
+use tokio::fs;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use tracing::subscriber::set_default;
 
+use super::database::{mint_error, session_input};
 use super::{assets, breach_checker, onboarding};
 use crate::app::management::mount_public;
 use crate::key_persistence::error::KeyPersistenceError;
+use crate::key_persistence::input::RequestType;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
 
 const MASTER: &str = "general_settings: {master_key: sk-master}";
 const GET: &str = "/onboarding/get_token?invite_link=invite";
@@ -71,6 +86,8 @@ fn server(
     )
     .unwrap();
     values.db = database;
+    // The usual fixture clones one tracker into both clients, hiding a mix-up at the mount.
+    values.http.tracker = TaskTracker::new();
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
@@ -210,24 +227,42 @@ async fn public_redirects(#[case] path: &str, #[case] location: &str) {
 }
 
 #[rstest]
-#[case::packaged(&[], "/bin", false)]
-#[case::non_root(&[("LITELLM_NON_ROOT", "true")], "/var/lib/litellm/assets", true)]
-#[case::custom(&[("LITELLM_NON_ROOT", "true"), ("LITELLM_ASSETS_PATH", "/images"), ("LITELLM_UI_PATH", "/dashboard")], "/images", true)]
+#[case::packaged(&[], None, false)]
+#[case::non_root(&[("LITELLM_NON_ROOT", "true")], Some("/var/lib/litellm/assets"), true)]
+#[case::custom(&[("LITELLM_NON_ROOT", "true"), ("LITELLM_ASSETS_PATH", "/images"), ("LITELLM_UI_PATH", "/dashboard")], Some("/images"), true)]
 #[tokio::test]
 async fn packaged_paths(
     #[case] inputs: &[(&str, &str)],
-    #[case] directory: &str,
+    #[case] directory: Option<&str>,
     #[case] non_root: bool,
 ) {
     let mut env = inputs.to_vec();
     env.push(("HOME", "/home/alice"));
     let state = server(MASTER, &env, None);
-    let files = assets(&state, Path::new("/bin/betterlite"));
+    let package = tempdir().unwrap();
+    let root = package.path();
+    let ui = root.join("ui");
+    fs::create_dir(&ui).await.unwrap();
+    fs::write(ui.join("favicon.ico"), b"icon").await.unwrap();
+    let files = assets(&state, &root.join("betterlite"));
     assert_eq!(files.home.as_deref(), Some(Path::new("/home/alice")));
-    assert_eq!(files.bundled, Path::new("/bin"));
-    assert_eq!(files.dashboard, Path::new("/bin/ui"));
-    assert_eq!(files.directory.as_deref(), Some(Path::new(directory)));
+    assert_eq!(files.bundled, root);
+    assert_eq!(files.dashboard, ui);
+    assert_eq!(
+        files.directory.as_deref(),
+        Some(directory.map_or(root, Path::new))
+    );
     assert_eq!(files.non_root, non_root);
+    let response = onboarding_routes::routes(onboarding(&state), files)
+        .oneshot(get("/get_favicon"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(CONTENT_TYPE).unwrap(),
+        "image/x-icon"
+    );
+    assert_eq!(text(response).await, "icon");
 }
 
 #[tokio::test]
@@ -242,8 +277,65 @@ async fn broken_store_is_not_absent() {
 }
 
 #[test]
+fn session_key_fields() {
+    let request = SessionRequest {
+        request_type: KeyOperation::Key,
+        llm_router: None,
+        models: vec!["model".to_owned()],
+        aliases: BTreeMap::new(),
+        config: BTreeMap::new(),
+        user_id: "alice".to_owned(),
+        user_role: Some("internal_user".to_owned()),
+        duration: "12h".to_owned(),
+        key_max_budget: Some(Decimal::from(7_i32)),
+        team_id: "litellm-dashboard",
+        spend: Decimal::ONE,
+        metadata: None,
+        allowed_routes: None,
+    };
+    let input = session_input(&request);
+    assert_eq!(input.request_type, RequestType::Key);
+    assert_eq!(input.user_id.as_deref(), Some("alice"));
+    assert_eq!(input.user_role, request.user_role);
+    assert_eq!(input.team_id.as_deref(), Some(request.team_id));
+    assert_eq!(input.duration.as_deref(), Some("12h"));
+    assert_eq!(input.key_max_budget, request.key_max_budget);
+    assert_eq!(input.spend, request.spend);
+    assert_eq!(input.models, request.models);
+    assert!(input.aliases.0.unwrap().is_empty());
+    assert!(input.config.0.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn evicts_late_key_cache() {
+    let state = server(
+        "general_settings: {database_url: 'postgresql://localhost/test'}",
+        &[],
+        Some(Arc::new(PostgresStore { pool: None })),
+    );
+    let database = onboarding(&state).database.unwrap();
+    let _installed = Slot::install(&state).await.unwrap();
+    let composed = Slot::composed(&state.auth_key_lookup).unwrap();
+    composed
+        .cache
+        .set(Some("previous"), &"old", WriteOptions::default())
+        .unwrap();
+    assert!(composed.cache.get("previous", true).is_some());
+    database.evict(&["previous".to_owned()]).await.unwrap();
+    assert!(composed.cache.get("previous", true).is_none());
+    let shared = &state.shared.auth_cache;
+    let group = "access_group_id:group";
+    shared
+        .set(Some(group), &"model", WriteOptions::default())
+        .unwrap();
+    assert!(shared.get(group, true).is_some());
+    database.delete_access_group("group").await.unwrap();
+    assert!(shared.get(group, true).is_none());
+}
+
+#[test]
 fn mint_errors_keep_http_detail() {
-    let error = super::database::mint_error(KeyPersistenceError::Http {
+    let error = mint_error(KeyPersistenceError::Http {
         status: 409,
         message: "already exists".to_owned(),
     });
@@ -251,10 +343,43 @@ fn mint_errors_keep_http_detail() {
         status: 409,
         detail: UpdateDetail::Error(message),
     }) if message == "already exists"));
+    let weights = KeyPersistenceError::RouterWeights(RouterWeightError::DatabaseUnavailable);
     assert!(matches!(
-        super::database::mint_error(KeyPersistenceError::NoDatabase),
+        mint_error(weights),
+        LoginError::User(UserUpdateError::Http {
+            status: 503,
+            detail: UpdateDetail::Text(_),
+        })
+    ));
+    assert!(matches!(
+        mint_error(KeyPersistenceError::NoDatabase),
         LoginError::Store(_)
     ));
+}
+
+#[tokio::test]
+async fn logs_write_without_secrets() {
+    let state = server(MASTER, &[], Some(Arc::new(PostgresStore { pool: None })));
+    let database = onboarding(&state).database.unwrap();
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let _guard = set_default(subscriber);
+    database
+        .record(FailureEvent {
+            call_type: CallType::InsertData,
+            error: &KeyUserWriteError::MissingField { field: "user_id" },
+            traceback: "private details".to_owned(),
+            duration: Duration::ZERO,
+        })
+        .await;
+    let message = fs::read_to_string(log.path()).await.unwrap();
+    assert!(message.contains("onboarding session write failed"));
+    assert!(message.contains("insert_data"));
+    assert!(!message.contains("private details"));
 }
 
 #[derive(clap::Parser)]
