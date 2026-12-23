@@ -13,6 +13,7 @@ use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use http::request::Parts;
 use rstest::rstest;
 
 use self::support::{
@@ -27,7 +28,7 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
@@ -54,6 +55,23 @@ async fn run(
             skip_guardrails: false,
         })
         .await
+}
+
+async fn alias_call(
+    step: &Arc<dyn PreCall<UserAPIKeyAuth>>,
+    request: &Parts,
+    caller: &UserAPIKeyAuth,
+) -> Result<PreCallOutput, PreCallError> {
+    step.pre_call(PreCallInput {
+        data: data(ALIAS_BODY),
+        request,
+        key: caller,
+        route_type: RouteType::Completion,
+        version: None,
+        model: None,
+        skip_guardrails: false,
+    })
+    .await
 }
 
 // PreCallOutput has no Debug, so a refusal is read with a pattern instead of expect_err
@@ -136,18 +154,7 @@ async fn step_reads_a_router_installed_after_it_was_built() {
         r#"{"api_key":"key-1","models":["beta"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
     );
     let request = parts();
-    let first = step
-        .pre_call(PreCallInput {
-            data: data(ALIAS_BODY),
-            request: &request,
-            key: &caller,
-            route_type: RouteType::Completion,
-            version: None,
-            model: None,
-            skip_guardrails: false,
-        })
-        .await;
-    let Err(denied) = first else {
+    let Err(denied) = alias_call(&step, &request, &caller).await else {
         panic!("the alias target is outside the key's models");
     };
     let PreCallFailure::Proxy(exception) = &denied.failure else {
@@ -165,16 +172,7 @@ async fn step_reads_a_router_installed_after_it_was_built() {
         )
         .expect("the live router installs");
     assert!(installed, "the grouped router replaces the empty handle");
-    let second = step
-        .pre_call(PreCallInput {
-            data: data(ALIAS_BODY),
-            request: &request,
-            key: &caller,
-            route_type: RouteType::Completion,
-            version: None,
-            model: None,
-            skip_guardrails: false,
-        })
+    let second = alias_call(&step, &request, &caller)
         .await
         .expect("the key's access group holds the alias target");
     assert_eq!(model(&second.data), Some("second"));
