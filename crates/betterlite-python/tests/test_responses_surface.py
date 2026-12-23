@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import subprocess
 import sys
@@ -6,8 +7,11 @@ from typing import Final
 
 import litellm
 import pytest
+from test_responses_retries import AsyncFailingCall, FailingCall
 
 import betterlite
+from betterlite._endpoints.payload import CallValue
+from betterlite.responses.main import aresponses_with_retries, responses_with_retries
 
 PUBLIC_CALLS: Final = (
     "responses",
@@ -68,25 +72,70 @@ def test_signatures(path: str) -> None:
     assert parameters(betterlite, path) == reference
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("num_retries", "three"), ("retry_strategy", 1), ("original_function", "responses")],
+)
+def test_signatures_retry_options(name: str, value: str | int) -> None:
+    with pytest.raises(TypeError, match=name):
+        responses_with_retries(**{name: value})
+    with pytest.raises(TypeError, match=name):
+        asyncio.run(aresponses_with_retries(**{name: value}))
+
+
+def test_signatures_retry_calls() -> None:
+    limit = 2
+    error = RuntimeError("retry limit reached")
+    sync_call = FailingCall(limit, error)
+    async_call = AsyncFailingCall(limit, error)
+    with pytest.raises(RuntimeError, match="retry limit reached"):
+        responses_with_retries(
+            original_function=sync_call, num_retries=limit, retry_strategy="constant_retry",
+            model="gpt-4o",
+        )
+    with pytest.raises(RuntimeError, match="retry limit reached"):
+        asyncio.run(aresponses_with_retries(
+            original_function=async_call, num_retries=limit, retry_strategy="constant_retry",
+            model="gpt-4o",
+        ))
+    expected: dict[str, CallValue] = {"num_retries": 0, "max_retries": 0, "model": "gpt-4o"}
+    assert sync_call.kwargs == [expected] * limit
+    assert async_call.kwargs == [expected] * limit
+
+
 IMPORT_PROBE: Final = """
 import sys
 import betterlite
 
-unexpected = {"openai", "httpx"}.intersection(sys.modules)
+unexpected = {
+    "openai", "httpx", "betterlite.responses", "betterlite._responses",
+    "betterlite._response_lifecycle", "betterlite.messages", "betterlite.anthropic_interface",
+    "betterlite.google_genai", "betterlite.interactions",
+    "betterlite._genai", "betterlite._messages",
+}.intersection(sys.modules)
 if unexpected:
     raise SystemExit(f"import betterlite loaded {sorted(unexpected)}")
 
-original = betterlite.responses
+if sys.argv[1] == "package":
+    from betterlite import responses as original
+else:
+    from betterlite.responses.main import responses as original
+
 from betterlite.responses.main import responses
 
 if not callable(responses) or betterlite.responses is not responses or original is not responses:
     raise SystemExit("betterlite.responses must remain the function from betterlite.responses.main")
+
+betterlite.responses = betterlite.aresponses
+if betterlite.responses is not betterlite.aresponses:
+    raise SystemExit("explicit assignment of a function must still work")
 """
 
 
-def test_imports() -> None:
+@pytest.mark.parametrize("first", ["package", "submodule"])
+def test_imports(first: str) -> None:
     # Use the interpreter selected by uv run so the child sees the same wheel without pytest.
-    command = [sys.executable, "-c", IMPORT_PROBE]
+    command = [sys.executable, "-c", IMPORT_PROBE, first]
     if sys.platform == "linux":
         command = ["setpriv", "--pdeathsig", "KILL", "--", *command]
     subprocess.run(command, check=True, timeout=30)
