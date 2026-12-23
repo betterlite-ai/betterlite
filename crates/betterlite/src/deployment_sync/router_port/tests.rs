@@ -37,7 +37,7 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use serde_json::value::RawValue;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
