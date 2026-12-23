@@ -6,24 +6,16 @@ use betterlite_core::cost::completion::lookup::CatalogLookup;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
-use betterlite_models::off_peak::schema::{OffPeakBlock, OffPeakBlockEntry};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext};
-use betterlite_models::tiered_pricing::{Scalar, Tier};
+use betterlite_models::tiered_pricing::Scalar;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::deployment_info::get_deployment_model_info;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
-
-const CACHE_READ_KEY: &str = "cache_read_input_token_cost";
-
-#[derive(Debug, thiserror::Error)]
-enum DeploymentPriceError {
-    #[error("a deployment price record could not be decoded: {0}")]
-    Decode(#[from] serde_json::Error),
-}
+use betterlite_router::routing_baselines::pricing::priced_model;
 
 // The per-deployment price overrides B845 reads, beside the public lookup its fallback goes through.
 pub struct DeploymentPricing {
@@ -81,18 +73,15 @@ impl DeploymentPricing {
             return None;
         };
         let public = lookup.effective_priced_model(model_name, None);
-        match priced_from_info(&info, public.as_ref()) {
-            Ok(priced) => Some(priced),
-            Err(error) => {
-                tracing::debug!(
-                    model_id,
-                    model = model_name,
-                    %error,
-                    "savings: the deployment pricing is unreadable"
-                );
-                None
-            }
-        }
+        let Some(priced) = priced_model(&info, public.as_ref()) else {
+            tracing::debug!(
+                model_id,
+                model = model_name,
+                "savings: the deployment pricing is unreadable"
+            );
+            return None;
+        };
+        Some(priced)
     }
 }
 
@@ -172,67 +161,6 @@ fn scalar_to_json(value: &Scalar) -> Option<Json> {
         Scalar::Text(text) => Some(Json::Text(text.clone())),
         Scalar::Array(_) | Scalar::Object(_) => None,
     }
-}
-
-fn priced_from_info(
-    info: &JsonObject,
-    public: Option<&PricedModel>,
-) -> Result<PricedModel, DeploymentPriceError> {
-    let serialized = serde_json::to_string(info)?;
-    let mut record: PriceRecord = serde_json::from_str(&serialized)?;
-    if let Some(public_pricing) = public {
-        for (key, value) in &public_pricing.record {
-            record.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-    }
-    let (tiered_pricing, off_peak_pricing, off_peak_cache_read_present) = tables(info, public);
-    Ok(PricedModel {
-        record,
-        tiered_pricing,
-        off_peak_pricing,
-        off_peak_cache_read_present,
-    })
-}
-
-// B845 merges custom fields over the built-in entry, so a table the custom entry carries wins.
-fn tables(
-    info: &JsonObject,
-    public: Option<&PricedModel>,
-) -> (Vec<Tier>, Option<OffPeakBlock>, bool) {
-    let tiered = tiered_table(info, public);
-    let (off_peak, cache_read_present) = off_peak_table(info, public);
-    (tiered, off_peak, cache_read_present)
-}
-
-fn tiered_table(info: &JsonObject, public: Option<&PricedModel>) -> Vec<Tier> {
-    let Some(value) = info.get("tiered_pricing") else {
-        return public.map_or_else(Vec::new, |priced| priced.tiered_pricing.clone());
-    };
-    let serialized = serde_json::to_string(value);
-    serialized
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-fn off_peak_table(info: &JsonObject, public: Option<&PricedModel>) -> (Option<OffPeakBlock>, bool) {
-    let Some(value) = info.get("off_peak_pricing") else {
-        return public.map_or((None, false), |priced| {
-            (
-                priced.off_peak_pricing.clone(),
-                priced.off_peak_cache_read_present,
-            )
-        });
-    };
-    let serialized = serde_json::to_string(value);
-    let block = serialized
-        .ok()
-        .and_then(|text| serde_json::from_str::<OffPeakBlockEntry>(&text).ok())
-        .and_then(|entry| entry.as_block().cloned());
-    (
-        block,
-        matches!(value, Json::Object(fields) if fields.contains_key(CACHE_READ_KEY)),
-    )
 }
 
 mod tests;
