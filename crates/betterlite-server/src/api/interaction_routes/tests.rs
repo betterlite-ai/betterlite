@@ -29,6 +29,7 @@ use tower::ServiceExt as _;
 use super::routes;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::processing::Admission;
+use crate::api::vector_file_routes::tests::support::context;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
 use crate::routes::tests::state_for;
@@ -55,6 +56,7 @@ impl ReservationRelease for Release {
 }
 
 struct Seen {
+    path: String,
     route: &'static str,
     model: Option<String>,
     data: Object,
@@ -73,6 +75,7 @@ impl PreCall<UserAPIKeyAuth> for Probe {
         assert!(!input.skip_guardrails);
         assert_eq!(input.version, Some(env!("CARGO_PKG_VERSION")));
         self.0.lock().unwrap().push(Seen {
+            path: input.request.uri.path().to_owned(),
             route: <&str>::from(input.route_type),
             model: input.model.map(str::to_owned),
             data: input.data.clone(),
@@ -92,6 +95,12 @@ impl PreCall<UserAPIKeyAuth> for Probe {
             let metadata =
                 serde_json::from_str(r#"{"user_api_key_budget_reservation":{"id":"held"}}"#)
                     .unwrap();
+            prepared
+                .data
+                .insert("litellm_metadata".to_owned(), metadata);
+        }
+        if prepared.data.contains_key("extra_body") {
+            let metadata = serde_json::from_str(r#"{"model_info":{"id":"deployment-1"}}"#).unwrap();
             prepared
                 .data
                 .insert("litellm_metadata".to_owned(), metadata);
@@ -134,14 +143,15 @@ impl App {
     }
 
     fn upstream(status: &str, body: &str) -> (Self, Serving) {
-        let bytes = reply(status, &[("content-type", "application/json")], body);
+        let fields = [("content-type", "application/json"), ("x-reply", "seen")];
+        let bytes = reply(status, &fields, body);
         let mock = serve(bytes, Duration::ZERO).unwrap();
         (Self::new(format!("http://{}", mock.address)), mock)
     }
 
     async fn send(&self, method: Method, path: &str, body: &'static str) -> Response {
-        let request = request(method, path, body);
-        self.router.clone().oneshot(request).await.unwrap()
+        let call = request(method, path, body);
+        self.router.clone().oneshot(call).await.unwrap()
     }
 
     fn only_call(&self) -> Seen {
@@ -205,10 +215,15 @@ async fn create_forwards_body(#[case] path: &str) {
     let (app, mock) = App::upstream("200 OK", RESULT);
     let response = app.send(Method::POST, path, CREATE).await;
     headers(&response);
+    assert_eq!(
+        response.headers().get("llm_provider-x-reply").unwrap(),
+        "seen"
+    );
     let answer = json(response, StatusCode::OK).await;
     assert_eq!(answer.pointer("/steps/0/text").unwrap(), "answer");
     assert!(answer.get("_hidden_params").is_none());
     let seen = app.only_call();
+    assert_eq!(seen.path, path);
     assert_eq!(seen.route, "acreate_interaction");
     assert_eq!(seen.model.as_deref(), Some("gemini-2.5-flash"));
     let mut expected: Object = serde_json::from_str(CREATE).unwrap();
@@ -219,7 +234,7 @@ async fn create_forwards_body(#[case] path: &str) {
     let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(data.get("input").unwrap(), "hello");
     assert_eq!(data.get("previous_interaction_id").unwrap(), "last");
-    assert_eq!(data.get("store").unwrap(), false);
+    assert_eq!(data.get("store"), Some(&JsonValue::Bool(false)));
     assert_eq!(
         data.pointer("/generation_config/temperature").unwrap(),
         0_i64
@@ -277,11 +292,12 @@ async fn item_uses_only_path(
     let answer = json(response, StatusCode::OK).await;
     assert_eq!(answer.get("id").unwrap(), "job-1");
     if route == "adelete_interaction" {
-        assert_eq!(answer.get("success").unwrap(), true);
+        assert_eq!(answer.get("success"), Some(&JsonValue::Bool(true)));
     } else {
         assert_eq!(answer.get("status").unwrap(), "completed");
     }
     let seen = app.only_call();
+    assert_eq!(seen.path, path);
     assert_eq!(seen.route, route);
     assert_eq!(seen.model, None);
     let expected: Object =
@@ -294,10 +310,17 @@ async fn item_uses_only_path(
 #[tokio::test]
 async fn agent_and_caller_key() {
     let (app, mock) = App::upstream("200 OK", RESULT);
-    let body =
-        r#"{"agent":"research","input":"news","api_key":"caller-key","extra_body":{"custom":1}}"#;
-    let response = app.send(Method::POST, "/interactions", body).await;
+    let body = r#"{"agent":"research","input":"news","api_key":"caller-key","extra_body":{"custom":1},"extra_headers":{"x-test":"ok"}}"#;
+    let mut call = request(Method::POST, "/interactions", body);
+    call.extensions_mut().remove::<UserAPIKeyAuth>();
+    call.extensions_mut()
+        .insert(context(r#"{"team_id":"lab"}"#));
+    let response = app.router.oneshot(call).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("x-litellm-model-id").unwrap(),
+        "deployment-1"
+    );
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || mock.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
@@ -307,6 +330,7 @@ async fn agent_and_caller_key() {
             .contains("x-goog-api-key: caller-key")
     );
     let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert!(sent.head.to_ascii_lowercase().contains("x-test: ok"));
     assert_eq!(data.get("agent").unwrap(), "research");
     assert_eq!(data.get("custom").unwrap(), 1_i64);
     assert!(!sent.body.contains("caller-key"));
@@ -354,7 +378,7 @@ async fn key_required(#[case] method: Method, #[case] path: &str) {
 
 #[rstest]
 #[case::array("[]")]
-#[case::invalid("{")]
+#[case::invalid("no")]
 #[case::base(r#"{"api_base":"http://example.org"}"#)]
 #[case::tls(r#"{"ssl_verify":false}"#)]
 #[case::host(r#"{"extra_headers":{"hOst":"example.org"}}"#)]
@@ -370,6 +394,7 @@ async fn invalid_before_admission(#[case] body: &'static str) {
 }
 
 #[rstest]
+#[case::model(r#"{"model":false}"#, "model")]
 #[case::bad_type(r#"{"stream":"yes"}"#, "stream")]
 #[case::negative(r#"{"timeout":-1}"#, "timeout")]
 #[case::bad_provider(r#"{"custom_llm_provider":false}"#, "custom_llm_provider")]
@@ -384,6 +409,7 @@ async fn invalid_argument(#[case] body: &'static str, #[case] field: &str) {
 #[rstest]
 #[case::create(Method::POST, "/interactions", CREATE)]
 #[case::stream(Method::POST, "/v1beta/interactions", STREAM)]
+#[case::get(Method::GET, "/interactions/id", "")]
 #[case::delete(Method::DELETE, "/interactions/id", "")]
 #[case::cancel(Method::POST, "/interactions/id/cancel", "")]
 #[tokio::test]
@@ -404,11 +430,24 @@ async fn quota_before_first_byte(
 }
 
 #[tokio::test]
+async fn rejects_non_native_provider() {
+    let app = App::new("http://127.0.0.1:1".to_owned());
+    let body = r#"{"model":"gpt-4o","input":"hello","custom_llm_provider":"openai"}"#;
+    let response = app.send(Method::POST, "/interactions", body).await;
+    let answer = json(response, StatusCode::BAD_REQUEST).await;
+    assert_eq!(answer.pointer("/error/code").unwrap(), "400");
+}
+
+#[tokio::test]
 async fn native_events() {
     let events = "data: {\"id\":\"one\"}\n\ndata: {\"event_type\":\"interaction.completed\",\"id\":\"two\"}\n\n";
     let (app, mock) = App::upstream("200 OK", events);
     let response = app.send(Method::POST, "/interactions", STREAM).await;
     headers(&response);
+    assert_eq!(
+        response.headers().get("llm_provider-x-reply").unwrap(),
+        "seen"
+    );
     assert!(
         response
             .headers()
@@ -423,6 +462,8 @@ async fn native_events() {
     assert!(text.starts_with("data: "));
     assert!(text.find("one").unwrap() < text.find("two").unwrap());
     assert!(text.contains("interaction.completed"));
+    assert!(!text.contains("_hidden_params"));
+    assert!(!text.contains(":null"));
     assert!(text.ends_with("data: [DONE]\n\n"));
     assert_eq!(
         captured(mock).await.line,
