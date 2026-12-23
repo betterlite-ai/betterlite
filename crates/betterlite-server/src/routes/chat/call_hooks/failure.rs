@@ -20,9 +20,9 @@ use crate::sse_error_frames::exception_detail_parts;
 use super::overlay;
 
 const RAISED_STATUS: u16 = 500;
-// RejectedRequestError sets status_code 400 and prefixes its message
+// RejectedRequestError sets status_code 400, prefixes its message and BadRequestError prefixes it again
 const REJECTED_STATUS: u16 = 400;
-pub(crate) const REJECTED_PREFIX: &str = "litellm.RejectedRequestError: ";
+pub(crate) const REJECTED_PREFIX: &str = "litellm.BadRequestError: litellm.RejectedRequestError: ";
 
 #[derive(Serialize)]
 struct ExceptionReply<'reply> {

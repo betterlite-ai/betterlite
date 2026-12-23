@@ -134,6 +134,8 @@ fn modified() -> ProxyHookError {
     }))
 }
 
+const REJECTED_TEXT: &str = "litellm.BadRequestError: litellm.RejectedRequestError: rejected text";
+
 fn rejected() -> ProxyHookError {
     ProxyHookError::RejectedRequest {
         message: String::from("rejected text"),
@@ -159,7 +161,7 @@ async fn a_guardrail_block_answers_as_a_completion(
     let said = if model.is_some() {
         "blocked text"
     } else {
-        "litellm.RejectedRequestError: rejected text"
+        REJECTED_TEXT
     };
     let answer = if stream {
         reply("200 OK", &[("content-type", "text/event-stream")], STREAM)
@@ -199,7 +201,7 @@ async fn a_post_call_block_answers_as_a_completion() {
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     let completion: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(completion["choices"][0]["text"], "blocked text");
-    assert_eq!(completion["usage"]["total_tokens"], 5);
+    assert_eq!(completion["usage"]["total_tokens"], 5_u64);
     assert_eq!(test.hooks.calls().headers, 0);
 }
 
@@ -261,7 +263,7 @@ fn a_completion_step_rate_limit_answers_429() {
     "403",
     "blocked"
 )]
-#[case::rejected(rejected(), "400", "litellm.RejectedRequestError: rejected text")]
+#[case::rejected(rejected(), "400", REJECTED_TEXT)]
 #[case::other(ProxyHookError::Other(String::from("broken")), "500", "broken")]
 fn completion_hook_errors_answer_the_except_clause(
     #[case] error: ProxyHookError,

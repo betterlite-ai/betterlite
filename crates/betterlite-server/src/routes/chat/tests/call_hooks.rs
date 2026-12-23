@@ -132,7 +132,7 @@ fn rejected() -> ProxyHookError {
     }
 }
 
-const REJECTED_TEXT: &str = "litellm.RejectedRequestError: no";
+const REJECTED_TEXT: &str = "litellm.BadRequestError: litellm.RejectedRequestError: no";
 
 // chat_completion's guardrail branches answer a block as a chat completion, not an error
 #[rstest]
@@ -162,10 +162,16 @@ async fn a_chat_guardrail_block_answers_as_a_chat_completion(
     assert_eq!(body["system_fingerprint"], JsonValue::Null);
     let choice = &body["choices"][0];
     assert_eq!(choice["finish_reason"], finish_reason);
-    assert_eq!(choice["index"], 0);
+    assert_eq!(choice["index"], 0_u64);
     assert_eq!(choice["message"]["content"], text);
     assert_eq!(choice["message"]["role"], "assistant");
     assert_eq!(body["usage"]["total_tokens"], total_tokens);
+    // a zero usage is litellm.Usage(), which dumps its token details as null
+    let usage = body["usage"].as_object().unwrap();
+    assert_eq!(
+        usage.contains_key("prompt_tokens_details"),
+        total_tokens == 0_u64
+    );
     assert_eq!(test.hooks.calls().successes, 0);
 }
 
@@ -222,7 +228,7 @@ async fn a_chat_post_call_block_answers_as_a_chat_completion() {
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(body["choices"][0]["message"]["content"], "blocked text");
     assert_eq!(body["choices"][0]["finish_reason"], "content_filter");
-    assert_eq!(body["usage"]["total_tokens"], 5);
+    assert_eq!(body["usage"]["total_tokens"], 5_u64);
 }
 
 #[tokio::test]

@@ -220,6 +220,9 @@ pub(crate) fn blocked_usage(original: Option<&JsonValue>) -> JsonValue {
                     (String::from("prompt_tokens"), zero.clone()),
                     (String::from("completion_tokens"), zero.clone()),
                     (String::from("total_tokens"), zero),
+                    // litellm.Usage dumps its two token detail fields as null
+                    (String::from("completion_tokens_details"), JsonValue::Null),
+                    (String::from("prompt_tokens_details"), JsonValue::Null),
                 ]
                 .into_iter()
                 .collect(),

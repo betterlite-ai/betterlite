@@ -88,7 +88,10 @@ async fn an_embedding_post_call_refusal_answers_through_the_handler() {
         exchange.body
     );
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
-    assert_eq!(body["error"]["message"], "litellm.RejectedRequestError: no");
+    assert_eq!(
+        body["error"]["message"],
+        "litellm.BadRequestError: litellm.RejectedRequestError: no"
+    );
     assert_eq!(body["error"]["type"], "invalid_request_error");
     assert_eq!(body["error"]["param"], JsonValue::Null);
 }
