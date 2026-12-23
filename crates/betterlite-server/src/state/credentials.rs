@@ -6,7 +6,6 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_router::deployment_credentials::resolve::deployment_credentials;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::credential_store::CredentialStore;
 use tokio::sync::OnceCell;
 
@@ -15,6 +14,7 @@ use crate::credentials::lookup::{DeploymentCredentials, DeploymentLookup};
 use crate::credentials::registry::CredentialRegistry;
 use crate::credentials::state::CredentialState;
 use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::view::RouterView;
 use crate::spend::log_payload::metadata::row_json;
 use crate::state::shared::Shared;
 
@@ -73,7 +73,7 @@ impl Slot {
         let lookup = self
             .router
             .get()
-            .map(|router| -> Arc<dyn DeploymentLookup> { router });
+            .map(|router| -> Arc<dyn DeploymentLookup> { Arc::new(RouterView { router }) });
         CredentialState {
             registry: Arc::clone(&self.registry),
             cipher: Arc::clone(&self.cipher),
@@ -102,10 +102,11 @@ impl Slot {
     }
 }
 
-impl DeploymentLookup for ProxyRouter {
+// ProxyRouter and this port both live outside the server, so the server's own router view implements it
+impl DeploymentLookup for RouterView {
     fn deployment_credentials(&self, model_id: &str) -> Option<DeploymentCredentials> {
-        let snapshot = self.catalog_snapshot();
-        let queries = self.catalog_queries(&snapshot);
+        let snapshot = self.router.catalog_snapshot();
+        let queries = self.router.catalog_queries(&snapshot);
         let deployment = queries.lookup.get_deployment(model_id).ok()??;
         let params = deployment_credentials(&snapshot, model_id).ok()??;
         let values = params

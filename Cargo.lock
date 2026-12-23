@@ -4961,7 +4961,6 @@ dependencies = [
  "betterlite-http",
  "betterlite-http-fixture",
  "betterlite-interactions",
- "betterlite-lens",
  "betterlite-logging",
  "betterlite-mcp",
  "betterlite-models",
@@ -4998,11 +4997,9 @@ dependencies = [
  "betterlite-streaming",
  "betterlite-test-ports",
  "betterlite-tokenizer",
- "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
  "bytes",
- "caseless",
  "chrono",
  "clap",
  "cookie",
@@ -5010,7 +5007,6 @@ dependencies = [
  "fancy-regex 0.19.2",
  "form_urlencoded",
  "futures-util",
- "garde",
  "hex",
  "http 1.5.0",
  "http-body 1.1.0",
@@ -5130,7 +5126,6 @@ dependencies = [
 name = "betterlite-server-fuzz"
 version = "0.0.0"
 dependencies = [
- "axum",
  "betterlite-auth",
  "betterlite-core",
  "betterlite-db",
@@ -5438,6 +5433,7 @@ dependencies = [
  "form_urlencoded",
  "futures-channel",
  "futures-util",
+ "garde",
  "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
@@ -5479,6 +5475,7 @@ dependencies = [
 name = "betterlite-server-mcp-fuzz"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "betterlite-db",
  "betterlite-models",
  "betterlite-server-base",
@@ -5503,6 +5500,7 @@ dependencies = [
  "aws-types",
  "axum",
  "base64 0.23.1",
+ "betterlite-analytics",
  "betterlite-anthropic",
  "betterlite-auth",
  "betterlite-azure",
@@ -5530,6 +5528,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-reporting",
+ "betterlite-roi",
  "betterlite-router",
  "betterlite-routes",
  "betterlite-sdk",
@@ -5539,9 +5538,13 @@ dependencies = [
  "betterlite-server-guardrails",
  "betterlite-server-management",
  "betterlite-server-mcp",
+ "betterlite-server-passthrough",
  "betterlite-server-spend",
  "betterlite-test-ports",
+ "betterlite-tracing",
  "betterlite-vertex",
+ "bytes",
+ "caseless",
  "cbc 0.2.1",
  "chrono",
  "clap",
@@ -5565,6 +5568,7 @@ dependencies = [
  "rustix",
  "secrecy",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "serde_path_to_error",
  "serde_with",
@@ -5591,6 +5595,7 @@ dependencies = [
 name = "betterlite-server-ops-fuzz"
 version = "0.0.0"
 dependencies = [
+ "betterlite-db",
  "betterlite-server-ops",
  "libfuzzer-sys",
  "serde_json",

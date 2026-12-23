@@ -7,8 +7,8 @@ use chrono::Days;
 use secrecy::ExposeSecret;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::spend::totals::responses::detail_error;
-use crate::tracing_routes::router::unauthenticated;
 
 use super::error::{NO_DB_CONNECTED, caught_failure};
 use super::query::{EndUserSpendBody, decode_end_users_body};

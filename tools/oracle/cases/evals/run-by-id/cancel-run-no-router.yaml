@@ -1,0 +1,15 @@
+name: cancel-run-no-router
+config: |-
+  general_settings: {master_key: oracle-master}
+env: {OPENAI_API_KEY: ""}
+request:
+  method: POST
+  path: /v1/evals/ev_42/runs/run_7
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {model: missing}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

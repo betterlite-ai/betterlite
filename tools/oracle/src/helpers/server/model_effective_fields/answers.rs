@@ -9,7 +9,6 @@ use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::model_effective_fields::credential::{
     CredentialSources, check_credential_name,
 };
@@ -25,6 +24,7 @@ use betterlite_server_management::model_effective_fields::ptu::{
     check_ptu_fields_allowed, check_ptu_model_info, explicitly_cleared_ptu_fields,
     merged_ptu_model_info,
 };
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};

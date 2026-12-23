@@ -16,6 +16,7 @@ use super::error::{CaptureRouteError, MAX_RANGE_DAYS};
 use super::query::{CaptureQuery, decode_capture_query};
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::spend::capture_rate::credentials::BillingCredentials;
 use crate::spend::capture_rate::report::{ProviderCheck, capture_rate_report};
 use crate::spend::capture_rate::store::CapturedSpendSource;
@@ -24,7 +25,6 @@ use crate::spend::capture_rate::{
 };
 use crate::spend::visibility::roles::is_admin_view_safe;
 use crate::team_access::caller::TeamCaller;
-use crate::tracing_routes::router::unauthenticated;
 
 #[derive(Clone)]
 pub struct CaptureRateHandle {

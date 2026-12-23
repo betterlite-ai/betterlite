@@ -19,9 +19,9 @@ use betterlite_server_management::tag_writes::records::TagInfoRequest;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::management_guards::caller::caller_has_admin_view;
 use crate::routes::customer_validation::{contract_message, decode_json, validation_error};
-use crate::tracing_routes::router::unauthenticated;
 
 use super::TagReadState;
 
