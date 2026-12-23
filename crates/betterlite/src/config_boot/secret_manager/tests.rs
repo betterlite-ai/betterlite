@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::ptr::addr_eq;
+use std::sync::Arc;
 
 use betterlite_config::sections::key_management_settings::Settings as KeySettings;
 use betterlite_config::tls::VerifySetting;
@@ -492,6 +494,20 @@ fn python_custom_installs_the_loaded_manager() {
     assert_eq!(state.client.class_name(), "CustomSecretManager");
     assert_eq!(state.system, Some(KeyManagementSystem::Custom));
     assert_eq!(state.access_mode, SecretAccessMode::ReadOnly);
+}
+
+#[test]
+fn python_custom_installs_a_writer() {
+    let fixture = CustomFixture::new(CUSTOM_MANAGER_MODULE);
+    let mut configured = settings();
+    configured.custom_secret_manager = Some("custom_manager.Manager".to_owned());
+    let state = fixture.select(&configured).unwrap();
+    let SecretManagerClient::Custom(client) = &state.client else {
+        panic!("custom did not install the Python manager as the client");
+    };
+    let writer = state.writer.as_ref().expect("custom installs a writer");
+    assert!(addr_eq(Arc::as_ptr(client), Arc::as_ptr(writer)));
+    assert_eq!(state.system, Some(KeyManagementSystem::Custom));
 }
 
 #[test]

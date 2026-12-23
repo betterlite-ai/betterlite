@@ -130,12 +130,7 @@ fn build_client(
             GoogleSecretSettings::resolve(env, GoogleOptions::default()),
             "initializing the Google Secret Manager client",
         ),
-        KeyManagementSystem::Custom => {
-            let Some(client) = custom_client(settings, config_file)? else {
-                return Ok(None);
-            };
-            Ok(Some((client, None)))
-        }
+        KeyManagementSystem::Custom => custom_client(settings, config_file).map(Some),
         KeyManagementSystem::Local => Err(ConfigBootError::InvalidKeyManagementSystem),
     }
 }
