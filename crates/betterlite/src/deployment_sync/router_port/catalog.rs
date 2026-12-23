@@ -19,12 +19,10 @@ use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater
 use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::deployment_model_info::metadata::ModelMetadataSource as _;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
-use betterlite_router_ports::proxy_router::construction::NoFetchError;
-use betterlite_router_ports::proxy_router::model_info::RouterModelMetadata;
+use betterlite_router_ports::proxy_router::construction::{NoFetchError, live_registration_info};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
@@ -51,8 +49,8 @@ pub(super) struct LiveLookup<'router> {
 
 #[rustfmt::skip]
 impl ModelInfoLookup for LiveLookup<'_> {
-    async fn get_model_info(&self, model: &str, _model_cost: &JsonObject, keys: &mut ModelCostKeys) -> Option<JsonObject> {
-        RouterModelMetadata { router: self.router }.get_model_info(model, keys).await.ok().flatten()
+    async fn get_model_info(&self, model: &str, model_cost: &JsonObject, keys: &mut ModelCostKeys) -> Option<JsonObject> {
+        live_registration_info(self.router, model, model_cost, keys).await
     }
 
     // every registration clears the read caches LiteLLM invalidates, so a record looked up before it is asked again
@@ -199,6 +197,7 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
+    router.store_live_cost(&registry.model_cost);
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
@@ -232,6 +231,7 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
+    router.store_live_cost(&registry.model_cost);
     drop(registry);
     let removed = edit.into_deleted();
     if removed.is_some() {

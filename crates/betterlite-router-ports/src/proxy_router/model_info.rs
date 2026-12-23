@@ -5,10 +5,6 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
-use betterlite_models::entry::ModelFields;
-use betterlite_models::fireworks_catalog_metadata::{
-    Catalog as FireworksCatalog, MODEL_COST_KEY_PREFIX,
-};
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::full_model_metadata::record::ModelInfoHandle;
 use betterlite_models::full_model_metadata::{FullMetadataSources, HelperSources, get_model_info};
@@ -20,6 +16,7 @@ use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_metadata_resolution::{MetadataEnvironment, MetadataRequest};
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
+use betterlite_models::ollama_model_metadata::KnownModelNames;
 use betterlite_models::provider_metadata_factory::selection::MetadataQuery;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -29,7 +26,10 @@ use betterlite_router::deployment_model_info::metadata::{
     ModelMetadataSource, RouterMetadata as InstalledRouterMetadata,
 };
 use futures_util::FutureExt as _;
+use indexmap::IndexMap;
+use serde_json::value::RawValue;
 
+use super::construction::{fireworks_catalog, static_cost_entries};
 use super::parameters::OpenAiParameters;
 use super::router::ProxyRouter;
 
@@ -48,11 +48,14 @@ pub enum RouterMetadata {
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
 }
-// The tables one model info read borrows: the cost map, the resolver and the Hugging Face port.
+// The tables one model info read borrows: the cost map, the live entries the static lookup reads, the resolver, the Hugging Face port and the metadata source.
 struct ModelInfoTables<'call, 'resolution> {
     cost_map: &'call ModelCostMap,
+    model_cost: &'call IndexMap<String, Box<RawValue>>,
     resolution: &'call ResolutionContext<'resolution>,
     hf: &'call HfConfigClient<NoHfConfig>,
+    metadata: &'call RouterMetadata,
+    known: &'call dyn KnownModelNames,
 }
 // litellm.get_model_info for the deployments being built, over the bundled cost map a request would read.
 pub(super) struct RouterModelInfo<'call, 'resolution> {
@@ -71,35 +74,31 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
+        keys.lowercase_index = None;
         let request = MetadataRequest {
             model,
             custom_llm_provider: None,
             api_base: None,
             api_key: None,
         };
+        let static_cost =
+            static_cost_entries(model, None, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             cost_map: self.cost_map,
+            model_cost: &static_cost,
             resolution: self.resolution,
             hf: self.hf,
+            metadata: self.metadata,
+            known: model_cost,
         };
         // registration reads keep their own empty caches; each registration clears the router's read caches
         let caches = MetadataCaches {
             full: ModelInfoCache::new(0),
             helper: ModelInfoCache::new(0),
         };
-        match self.metadata {
-            RouterMetadata::SelfHosted(lookups) => {
-                let dynamic = SelfHostedMetadata {
-                    client: &lookups.client,
-                    credentials: &lookups.credentials,
-                    known: model_cost,
-                };
-                full_model_info(&tables, &dynamic, &request, keys, &caches).await
-            }
-            RouterMetadata::CostMapOnly => {
-                full_model_info(&tables, &NoDynamicMetadata, &request, keys, &caches).await
-            }
-        }
+        let result = model_info_from_tables(&tables, &request, keys, &caches).await;
+        keys.lowercase_index = None;
+        result
     }
 
     // registration calls this after every deployment so no record looked up before it is served after
@@ -198,23 +197,44 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
+    let snapshot = router
+        .live_cost
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let static_cost: &IndexMap<String, Box<RawValue>> = match snapshot.as_deref() {
+        Some(entries) => entries,
+        None => &router.cost_map.entries,
+    };
     let tables = ModelInfoTables {
         cost_map: &router.cost_map,
+        model_cost: static_cost,
         resolution: &resolution,
         hf: &router.hf,
+        metadata: &router.metadata,
+        known: static_cost,
     };
-    let caches = &router.metadata_caches;
-    match &router.metadata {
+    model_info_from_tables(&tables, &request, keys, &router.metadata_caches).await
+}
+
+// The full record from one table set, over the router's self-hosted source or no dynamic source at all.
+async fn model_info_from_tables(
+    tables: &ModelInfoTables<'_, '_>,
+    request: &MetadataRequest<'_>,
+    keys: &mut ModelCostKeys,
+    caches: &MetadataCaches,
+) -> Option<JsonObject> {
+    match tables.metadata {
         RouterMetadata::SelfHosted(lookups) => {
             let dynamic = SelfHostedMetadata {
                 client: &lookups.client,
                 credentials: &lookups.credentials,
-                known: &router.cost_map.entries,
+                known: tables.known,
             };
-            full_model_info(&tables, &dynamic, &request, keys, caches).await
+            full_model_info(tables, &dynamic, request, keys, caches).await
         }
         RouterMetadata::CostMapOnly => {
-            full_model_info(&tables, &NoDynamicMetadata, &request, keys, caches).await
+            full_model_info(tables, &NoDynamicMetadata, request, keys, caches).await
         }
     }
 }
@@ -227,7 +247,8 @@ async fn full_model_info<Source: DynamicMetadataSource>(
     keys: &mut ModelCostKeys,
     caches: &MetadataCaches,
 ) -> Option<JsonObject> {
-    let environment = model_metadata_environment(tables.cost_map, tables.resolution);
+    let environment =
+        model_metadata_environment(tables.cost_map, tables.model_cost, tables.resolution);
     let helper = HelperSources {
         environment: &environment,
         dynamic,
@@ -254,13 +275,14 @@ async fn full_model_info<Source: DynamicMetadataSource>(
         .map(record_fields)
 }
 
-// The B205 tables litellm.get_model_info reads: the cost map, the catalog's generalizations and the resolver.
+// The B205 tables litellm.get_model_info reads: the live cost entries, the bundled vertex sets, the catalog's generalizations and the resolver.
 fn model_metadata_environment<'environment>(
     cost_map: &'environment ModelCostMap,
+    model_cost: &'environment IndexMap<String, Box<RawValue>>,
     resolution: &'environment ResolutionContext<'environment>,
 ) -> MetadataEnvironment<'environment> {
     MetadataEnvironment {
-        model_cost: &cost_map.entries,
+        model_cost,
         vertex: &cost_map.vertex,
         generalizations: &resolution.catalog.generalizations,
         resolution,
@@ -275,26 +297,4 @@ fn record_fields(handle: &ModelInfoHandle) -> JsonObject {
         .unwrap_or_else(PoisonError::into_inner)
         .fields
         .clone()
-}
-
-// B175's provider overlays read a catalog only for fireworks_ai, and only its prefixed keys and this model
-fn fireworks_catalog(
-    cost_map: &ModelCostMap,
-    custom_llm_provider: Option<&str>,
-    model: &str,
-) -> FireworksCatalog {
-    let mut catalog = FireworksCatalog::new();
-    if custom_llm_provider != Some("fireworks_ai") {
-        return catalog;
-    }
-    for (key, raw) in &cost_map.entries {
-        if !key.starts_with(MODEL_COST_KEY_PREFIX) && key.as_str() != model {
-            continue;
-        }
-        let Ok(fields) = serde_json::from_str::<ModelFields>(raw.get()) else {
-            continue;
-        };
-        catalog.insert(key.clone(), fields);
-    }
-    catalog
 }

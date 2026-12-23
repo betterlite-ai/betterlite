@@ -18,7 +18,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use super::{RouterModelInfo, RouterModelInfoLookup as _, SelfHostedLookups, fireworks_catalog};
+use super::{RouterModelInfo, RouterModelInfoLookup as _, SelfHostedLookups};
+use crate::proxy_router::construction::fireworks_catalog;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -305,6 +306,12 @@ async fn live_registration_knows_an_earlier_registered_key() {
     let fields = registered_entry(&router, "test-runtime");
     assert_eq!(fields.get("key"), Some(&text("test-runtime")));
     assert_eq!(fields.get("max_input_tokens"), Some(&number(8192)));
+    assert!(!router.cost_map.entries.contains_key("ollama/test-runtime"));
+    let info = router
+        .model_info("ollama/test-runtime", None)
+        .expect("registered model info");
+    assert_eq!(info.get("max_input_tokens"), Some(&number(8192)));
+    assert_eq!(info.get("key"), Some(&text("test-runtime")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

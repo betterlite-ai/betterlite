@@ -8,6 +8,11 @@ use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use axum::Router;
+use axum::extract::State;
+use axum::http::header;
+use axum::response::IntoResponse;
+use axum::routing::post;
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
@@ -15,6 +20,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
+use betterlite_models::ollama_model_metadata::OllamaSettings;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -27,7 +33,9 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{
+    RouterModelInfoLookup as _, SelfHostedLookups,
+};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -35,7 +43,9 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use serde_json::value::RawValue;
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
 use super::catalog::{LiveLookup, LiveRuntime};
 use super::{HandleRouter, split_deployment};
@@ -71,6 +81,8 @@ fn build(deployments: Vec<JsonObject>) -> RouterBuild {
     }
 }
 
+const OLLAMA_REPLY: &str = r#"{"model_info":{"llama.context_length":8192},"template":"{{ if .Tools }}Use the supplied functions.{{ end }}"}"#;
+
 fn router() -> (Arc<RouterHandle>, HandleRouter) {
     router_with_environment(BTreeMap::new())
 }
@@ -78,12 +90,19 @@ fn router() -> (Arc<RouterHandle>, HandleRouter) {
 fn router_with_environment(
     variables: BTreeMap<String, String>,
 ) -> (Arc<RouterHandle>, HandleRouter) {
-    let handle = Arc::new(RouterHandle::new(None));
-    let environment = Arc::new(Mutex::new(variables));
     let lookups = SelfHostedLookups {
         client: test_client(),
         credentials: SelfHostedCredentials::default(),
     };
+    port_with_lookups(variables, lookups)
+}
+
+fn port_with_lookups(
+    variables: BTreeMap<String, String>,
+    lookups: SelfHostedLookups,
+) -> (Arc<RouterHandle>, HandleRouter) {
+    let handle = Arc::new(RouterHandle::new(None));
+    let environment = Arc::new(Mutex::new(variables));
     let port = HandleRouter::new(
         Arc::clone(&handle),
         environment,
@@ -92,6 +111,67 @@ fn router_with_environment(
         lookups,
     );
     (handle, port)
+}
+
+async fn ollama_show(State(calls): State<Arc<AtomicU64>>) -> impl IntoResponse {
+    calls.fetch_add(1, Ordering::SeqCst);
+    ([(header::CONTENT_TYPE, "application/json")], OLLAMA_REPLY)
+}
+
+async fn ollama_server() -> (String, Arc<AtomicU64>, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicU64::new(0));
+    let app = Router::new()
+        .route("/api/show", post(ollama_show))
+        .with_state(Arc::clone(&calls));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), calls, tasks)
+}
+
+fn ollama_lookups(base: String) -> SelfHostedLookups {
+    SelfHostedLookups {
+        client: test_client(),
+        credentials: SelfHostedCredentials {
+            ollama: OllamaSettings {
+                api_key: None,
+                api_base: Some(base),
+            },
+            ..SelfHostedCredentials::default()
+        },
+    }
+}
+
+fn ollama_deployment(id: &str) -> JsonObject {
+    let mut entry = deployment("runtime", id);
+    let Some(Json::Object(params)) = entry.get_mut("litellm_params") else {
+        panic!("missing deployment parameters");
+    };
+    params.insert(
+        "model".to_owned(),
+        Json::Text("ollama/test-runtime".to_owned()),
+    );
+    entry
+}
+
+fn read_ollama_metadata(router: &ProxyRouter) {
+    let first = router
+        .model_info("ollama/test-runtime", None)
+        .expect("the registered model info");
+    assert_eq!(
+        first.get("key"),
+        Some(&Json::Text("test-runtime".to_owned()))
+    );
+    assert_eq!(
+        first.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(8192_i64)))
+    );
+    LiveLookup { router }.clear_caches();
+    let second = router
+        .model_info("ollama/test-runtime", None)
+        .expect("the registered model info after a cache clear");
+    assert_eq!(second, first);
 }
 
 fn search_tool(name: &str) -> ConfigSearchTool {
@@ -805,4 +885,16 @@ fn settings_update_clears_the_router_read_caches() {
     assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
     apply_ok(&port, &[("routing_groups", "[]")]);
     assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_upserted_ollama_metadata_stays_static_across_reads() {
+    let (base, calls, _tasks) = ollama_server().await;
+    let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
+    port.build(build(Vec::new()));
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let installed = handle.get().expect("the live router is installed");
+    read_ollama_metadata(&installed);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

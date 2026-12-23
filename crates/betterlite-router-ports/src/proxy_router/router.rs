@@ -10,7 +10,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::model_registration::ModelRegistry;
+use betterlite_models::model_registration::{JsonObject, ModelRegistry};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -24,6 +24,8 @@ use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
+use indexmap::IndexMap;
+use serde_json::value::RawValue;
 
 use super::build::{
     hf_client, inferred_names, log_initialized_models, model_cost_lookup, routing_group_index,
@@ -63,6 +65,8 @@ pub struct ProxyRouter {
     pub metadata_caches: MetadataCaches,
     // self-hosted reads for the live router, or the cost map only for config copies
     pub metadata: RouterMetadata,
+    // the live cost entries after an in-place registration, replacing the built map's entries for reads
+    pub(super) live_cost: RwLock<Option<Arc<IndexMap<String, Box<RawValue>>>>>,
     // every reader shares the list the router was built with
     pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
@@ -92,13 +96,17 @@ impl ProxyRouter {
     fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
         let mut bundled = BundledTables::load(&parts.entries)?;
         let hf = hf_client();
-        let caches = RouterReadCaches::with_capacity(MODEL_INFO_CAPACITY);
+        let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
+        let metadata_caches = MetadataCaches {
+            full: ModelInfoCache::new(MODEL_INFO_CAPACITY),
+            helper: ModelInfoCache::new(MODEL_INFO_CAPACITY),
+        };
         let model_info = RouterModelInfo {
             cost_map: &bundled.cost_map,
             resolution: &bundled.lookup.resolution(),
             hf: &hf,
-            cache: &caches.model_info,
-            metadata_caches: &caches.metadata,
+            cache: &model_info_cache,
+            metadata_caches: &metadata_caches,
             metadata: &metadata,
         };
         let (catalog, cost_map) = build_catalog(&parts, &model_info, &mut bundled.registry)?;
@@ -116,9 +124,10 @@ impl ProxyRouter {
             inferred: inferred_names(Arc::clone(&bundled.lookup)),
             lookup: bundled.lookup,
             hf,
-            model_info_cache: caches.model_info,
-            metadata_caches: caches.metadata,
+            model_info_cache,
+            metadata_caches,
             metadata,
+            live_cost: RwLock::new(None),
             search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
             settings: parts.settings,
             cache_responses: AtomicBool::new(parts.cache_responses),
@@ -194,6 +203,23 @@ impl ProxyRouter {
             })
             .collect()
     }
+
+    // Replaces the static entries reads use after an in-place registration changes the registry's cost map.
+    pub fn store_live_cost(&self, model_cost: &JsonObject) {
+        let Ok(bytes) = serde_json::to_vec(model_cost) else {
+            tracing::warn!("the live model cost could not be encoded");
+            return;
+        };
+        let Ok(entries) = serde_json::from_slice::<IndexMap<String, Box<RawValue>>>(&bytes) else {
+            tracing::warn!("the live model cost could not be decoded");
+            return;
+        };
+        let mut live = self
+            .live_cost
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *live = Some(Arc::new(entries));
+    }
 }
 
 // The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
@@ -234,24 +260,6 @@ impl CatalogIndexes {
             routing_groups: routing_group_index(parts, &known)?,
             discovery: DiscoveryCache::for_deployments(catalog.models.len()),
         })
-    }
-}
-
-// The router-owned reads and their caches, sized like LiteLLM's lru caches.
-struct RouterReadCaches {
-    model_info: ModelInfoCache,
-    metadata: MetadataCaches,
-}
-
-impl RouterReadCaches {
-    fn with_capacity(capacity: i64) -> Self {
-        Self {
-            model_info: ModelInfoCache::new(capacity),
-            metadata: MetadataCaches {
-                full: ModelInfoCache::new(capacity),
-                helper: ModelInfoCache::new(capacity),
-            },
-        }
     }
 }
 
