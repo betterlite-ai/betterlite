@@ -1,5 +1,6 @@
 from collections.abc import Awaitable
-from typing import TypeAlias
+from dataclasses import dataclass
+from typing import Literal, TypeAlias
 
 from betterlite._completion.arguments import TimeoutValues
 from betterlite._completion.errors import raise_native_error
@@ -76,25 +77,45 @@ async def acreate(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litel
             return await result
 
 
+Action: TypeAlias = Literal["get", "delete", "cancel"]
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    interaction_id: str
+    headers: Headers
+    timeout: Timeout
+    provider: str | None
+
+    def send(
+        self, action: Action, kwargs: dict[str, CallValue],
+    ) -> ResponseObject | Awaitable[ResponseObject]:
+        asynchronous = kwargs.pop(f"a{action}_interaction", None) is True
+        settings, payload = prepare({
+            "interaction_id": self.interaction_id, "timeout": self.timeout,
+            "custom_llm_provider": self.provider,
+        }, self.headers, kwargs)
+        if asynchronous:
+            return _async_item(action, settings, payload)
+        native = session(settings)
+        methods = {"get": native.get, "delete": native.delete, "cancel": native.cancel}
+        answer = call_native(methods[action], payload, NativeInteractionsError)
+        return ResponseObject.model_validate(answer)
+
+
+async def _async_item(action: Action, settings: str, payload: CallPayload) -> ResponseObject:
+    native = await open_session(settings)
+    methods = {"get": native.aget, "delete": native.adelete, "cancel": native.acancel}
+    answer = await acall_native(methods[action], payload, NativeInteractionsError)
+    return ResponseObject.model_validate(answer)
+
+
 def get(
     interaction_id: str, extra_headers: Headers = None, timeout: Timeout = None,
     custom_llm_provider: str | None = None, **kwargs: CallValue,
 ) -> ResponseObject | Awaitable[ResponseObject]:
-    asynchronous = kwargs.pop("aget_interaction", None) is True
-    settings, payload = prepare({
-        "interaction_id": interaction_id, "timeout": timeout,
-        "custom_llm_provider": custom_llm_provider,
-    }, extra_headers, kwargs)
-    if asynchronous:
-        return _aget(settings, payload)
-    answer = call_native(session(settings).get, payload, NativeInteractionsError)
-    return ResponseObject.model_validate(answer)
-
-
-async def _aget(settings: str, payload: CallPayload) -> ResponseObject:
-    native = await open_session(settings)
-    answer = await acall_native(native.aget, payload, NativeInteractionsError)
-    return ResponseObject.model_validate(answer)
+    item = Item(interaction_id, extra_headers, timeout, custom_llm_provider)
+    return item.send("get", kwargs)
 
 
 async def aget(
@@ -110,21 +131,8 @@ def delete(
     interaction_id: str, extra_headers: Headers = None, timeout: Timeout = None,
     custom_llm_provider: str | None = None, **kwargs: CallValue,
 ) -> ResponseObject | Awaitable[ResponseObject]:
-    asynchronous = kwargs.pop("adelete_interaction", None) is True
-    settings, payload = prepare({
-        "interaction_id": interaction_id, "timeout": timeout,
-        "custom_llm_provider": custom_llm_provider,
-    }, extra_headers, kwargs)
-    if asynchronous:
-        return _adelete(settings, payload)
-    answer = call_native(session(settings).delete, payload, NativeInteractionsError)
-    return ResponseObject.model_validate(answer)
-
-
-async def _adelete(settings: str, payload: CallPayload) -> ResponseObject:
-    native = await open_session(settings)
-    answer = await acall_native(native.adelete, payload, NativeInteractionsError)
-    return ResponseObject.model_validate(answer)
+    item = Item(interaction_id, extra_headers, timeout, custom_llm_provider)
+    return item.send("delete", kwargs)
 
 
 async def adelete(
@@ -140,21 +148,8 @@ def cancel(
     interaction_id: str, extra_headers: Headers = None, timeout: Timeout = None,
     custom_llm_provider: str | None = None, **kwargs: CallValue,
 ) -> ResponseObject | Awaitable[ResponseObject]:
-    asynchronous = kwargs.pop("acancel_interaction", None) is True
-    settings, payload = prepare({
-        "interaction_id": interaction_id, "timeout": timeout,
-        "custom_llm_provider": custom_llm_provider,
-    }, extra_headers, kwargs)
-    if asynchronous:
-        return _acancel(settings, payload)
-    answer = call_native(session(settings).cancel, payload, NativeInteractionsError)
-    return ResponseObject.model_validate(answer)
-
-
-async def _acancel(settings: str, payload: CallPayload) -> ResponseObject:
-    native = await open_session(settings)
-    answer = await acall_native(native.acancel, payload, NativeInteractionsError)
-    return ResponseObject.model_validate(answer)
+    item = Item(interaction_id, extra_headers, timeout, custom_llm_provider)
+    return item.send("cancel", kwargs)
 
 
 async def acancel(

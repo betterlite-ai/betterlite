@@ -1,8 +1,8 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Mapping
-from functools import lru_cache
-from typing import Protocol, TypeAlias, runtime_checkable
+from threading import Lock
+from typing import Final, Protocol, TypeAlias, runtime_checkable
 
 from pydantic import JsonValue
 
@@ -28,13 +28,23 @@ Created: TypeAlias = ResponseObject | InteractionsStream
 Headers: TypeAlias = Mapping[str, str] | None
 
 
-# Keep the poll registry alive between create and delete for the current settings.
-@lru_cache(maxsize=1)
+# Keep a single poll registry even when concurrent callers first use the same settings.
+_SESSIONS: Final[dict[str, NativeInteractionsSession]] = {}
+_SESSION_LOCK: Final = Lock()
+
+
 def session(settings: str) -> NativeInteractionsSession:
-    try:
-        return NativeInteractionsSession(settings)
-    except NativeInteractionsError as failure:
-        raise_native_error(failure)
+    with _SESSION_LOCK:
+        existing = _SESSIONS.get(settings)
+        if existing is not None:
+            return existing
+        try:
+            native = NativeInteractionsSession(settings)
+        except NativeInteractionsError as failure:
+            raise_native_error(failure)
+        _SESSIONS.clear()
+        _SESSIONS[settings] = native
+        return native
 
 
 @runtime_checkable

@@ -1,9 +1,10 @@
 import asyncio
 import importlib
 import inspect
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from http import HTTPStatus
-from typing import Final, Protocol, TypeAlias, TypedDict
+from inspect import signature
+from typing import Final, Protocol, TypeAlias, TypedDict, TypeVar
 
 import pytest
 from interactions_server import PATH, Server
@@ -14,7 +15,9 @@ from typing_extensions import override
 import betterlite
 from betterlite import interactions as api
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite._endpoints import CallValue
 from betterlite._endpoints.proxy import ProxyAuthProvider
+from betterlite._interactions.runner import session
 from betterlite._interactions.stream import InteractionsStream
 from betterlite._native import NativeInteractionsError
 from betterlite.exceptions import BadRequestError
@@ -35,12 +38,19 @@ class Reply(Protocol):
     def __aiter__(self) -> AsyncIterator["Reply"]: ...
 
 
+ResultT_co = TypeVar("ResultT_co", covariant=True)
+
+
+class ReferenceCall(Protocol[ResultT_co]):
+    def __call__(self, *args: CallValue, **kwargs: CallValue) -> ResultT_co: ...
+
+
 class Reference(Protocol):
-    def __getattr__(self, name: str) -> Callable[..., Reply]: ...
+    def __getattr__(self, name: str) -> ReferenceCall[Reply]: ...
 
 
 class AsyncReference(Protocol):
-    def __getattr__(self, name: str) -> Callable[..., Awaitable[Reply]]: ...
+    def __getattr__(self, name: str) -> ReferenceCall[Awaitable[Reply]]: ...
 
 
 REF: Reference = importlib.import_module("litellm.interactions")
@@ -48,23 +58,23 @@ ASYNC: AsyncReference = importlib.import_module("litellm.interactions")
 Answer: TypeAlias = ResponseObject | InteractionsStream
 
 
-def parameters(call: Callable[..., Awaitable[Answer] | Answer | Reply]) -> list[inspect.Parameter]:
-    signature = inspect.signature(call)
-    return [param.replace(annotation=None) for param in signature.parameters.values()]
+def parameters(spec: inspect.Signature) -> list[inspect.Parameter]:
+    params = spec.parameters.values()
+    return [param.replace(annotation=None) for param in params]
 
 
 def test_signature() -> None:
     assert set(api.__all__) == {
         "create", "get", "delete", "cancel", "acreate", "aget", "adelete", "acancel",
     }
-    assert parameters(api.create) == parameters(REF.create)
-    assert parameters(api.acreate) == parameters(REF.acreate)
-    assert parameters(api.get) == parameters(REF.get)
-    assert parameters(api.aget) == parameters(REF.aget)
-    assert parameters(api.delete) == parameters(REF.delete)
-    assert parameters(api.adelete) == parameters(REF.adelete)
-    assert parameters(api.cancel) == parameters(REF.cancel)
-    assert parameters(api.acancel) == parameters(REF.acancel)
+    assert parameters(signature(api.create)) == parameters(signature(REF.create))
+    assert parameters(signature(api.acreate)) == parameters(signature(REF.acreate))
+    assert parameters(signature(api.get)) == parameters(signature(REF.get))
+    assert parameters(signature(api.aget)) == parameters(signature(REF.aget))
+    assert parameters(signature(api.delete)) == parameters(signature(REF.delete))
+    assert parameters(signature(api.adelete)) == parameters(signature(REF.adelete))
+    assert parameters(signature(api.cancel)) == parameters(signature(REF.cancel))
+    assert parameters(signature(api.acancel)) == parameters(signature(REF.acancel))
 
 
 def dumped(answer: Answer | Awaitable[Answer]) -> dict[str, JsonValue]:
@@ -88,7 +98,7 @@ def test_create_get_delete_cancel() -> None:
         assert dumped(api.cancel("i1", **args)) == REF.cancel("i1", **args).model_dump()
         assert dumped(api.delete("i1", **args)) == REF.delete("i1", **args).model_dump()
         assert server.calls[::2] == server.calls[1::2]
-        assert [call[:2] for call in server.calls[::2]] == [
+        assert [(method, path) for method, path, _body, _header in server.calls[::2]] == [
             ("POST", PATH), ("GET", f"{PATH}/i1"), ("POST", f"{PATH}/i1:cancel"),
             ("DELETE", f"{PATH}/i1"),
         ]
@@ -178,6 +188,14 @@ class Proxy(ProxyAuthProvider):
     @override
     def get_auth_headers(self) -> dict[str, str]:
         return {"x-test": "proxy"}
+
+
+def test_get_session_reuse() -> None:
+    first = session('{"vertex_project":"first"}')
+    assert session('{"vertex_project":"first"}') is first
+    second = session('{"vertex_project":"second"}')
+    assert second is not first
+    assert session('{"vertex_project":"first"}') is not first
 
 
 def test_create_settings() -> None:

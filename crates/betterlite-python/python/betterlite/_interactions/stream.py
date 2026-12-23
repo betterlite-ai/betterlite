@@ -14,25 +14,27 @@ class InteractionsStream(Iterator[ResponseObject], AsyncIterator[ResponseObject]
     @override
     def __next__(self) -> ResponseObject:
         try:
-            event = self._native.next_chunk()
+            return decode(self._native.next_chunk(), StopIteration)
         except NativeInteractionsError as failure:
             raise_native_error(failure)
-        if event is None:
-            raise StopIteration
-        return ResponseObject.model_validate_json(event)
 
     @override
     async def __anext__(self) -> ResponseObject:
         try:
-            event = await self._native.anext_chunk()
+            return decode(await self._native.anext_chunk(), StopAsyncIteration)
         except NativeInteractionsError as failure:
             raise_native_error(failure)
-        if event is None:
-            raise StopAsyncIteration
-        return ResponseObject.model_validate_json(event)
 
     def close(self) -> None:
         self._native.close()
 
     async def aclose(self) -> None:
         await self._native.aclose()
+
+
+def decode(
+    event: str | None, end: type[StopIteration] | type[StopAsyncIteration],
+) -> ResponseObject:
+    if event is None:
+        raise end
+    return ResponseObject.model_validate_json(event)

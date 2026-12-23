@@ -49,13 +49,13 @@ class Handler(BaseHTTPRequestHandler):
         match self.server:
             case Server() as owner:
                 owner.calls.append((self.command, self.path, body, self.headers.get("x-test")))
+                if self.headers.get("x-test") == "wait":
+                    owner.waiting.set()
+                    if not owner.release.wait(10):
+                        self.send_error(504)
+                        return
             case object():
                 raise TypeError("expected an interactions server")
-        if self.headers.get("x-test") == "wait":
-            owner.waiting.set()
-            if not owner.release.wait(10):
-                self.send_error(504)
-                return
         if self.headers.get("x-goog-api-key") == "bad-key":
             self.reply(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
                                       "message": "Invalid JSON payload received."}})
