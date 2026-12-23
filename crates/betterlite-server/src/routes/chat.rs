@@ -1,3 +1,4 @@
+pub(crate) mod call_hooks;
 pub(crate) mod headers;
 pub(crate) mod prompt_execution;
 pub(crate) mod streaming;
@@ -8,37 +9,40 @@ use streaming::render::render_stream;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::header::{CONTENT_TYPE, HeaderValue};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse as _, Response};
+use axum::http::request::Parts;
+use axum::response::Response;
 use axum::routing::post;
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::chat::{
-    ChatCall, ChatCompletionAnswer, ChatRequest as DispatchChatRequest, ChatResult,
-};
+use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequest, ChatResult};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::api::request_intake::{IntakeCaller, apply_edge_overrides};
-use crate::app::inference::chat_stream::{StreamCaller, guardrail_headers};
+use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::chat_stream::StreamCaller;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
-use crate::server::render::{FailureShape, plain_failure};
+use crate::state::ServerState;
 
-use self::failure::{chat_failure, internal_failure, not_found_failure};
-use headers::success_headers;
-use intake::{intake_failure, intake_for, routed_deployment};
+use self::answer::completion_response;
+use self::call_hooks::failure::{exception_response, hook_exception};
+use self::call_hooks::{CallFailure, RouteHooks, StepSlot, request_data};
+use self::failure::{dispatch_failure, not_found_failure};
+use self::intake::{bare_prepared, routed_deployment};
+use self::stepped::{StepRequest, stepped_chat};
 
 pub(crate) fn chat_routes_with_call_id(
     calls: Arc<ChatCalls>,
@@ -60,6 +64,7 @@ pub(crate) fn chat_routes_with_call_id(
         calls: call_port,
         include_call_id,
         errors,
+        step: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -113,6 +118,7 @@ struct ChatRouteState {
     calls: Arc<dyn ChatCall>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
+    step: StepSlot,
 }
 
 #[derive(Clone)]
@@ -123,62 +129,60 @@ pub(crate) struct CallContext<'id> {
     pub(crate) errors: &'id ErrorLayer,
 }
 
-fn parse_chat_request(body: &Bytes, call: &mut CallContext<'_>) -> Result<ChatRequest, ChatError> {
-    let request = match ChatRequest::parse(body) {
-        Ok(request) => request,
-        Err(source) => {
-            if let RequestError::Body { source: json } = &source {
-                // LiteLLM's _read_request_body treats an empty body as {} instead of raising.
-                call.include_in_body &= body.is_empty() || !(json.is_syntax() || json.is_eof());
-            }
-            return Err(ChatError::from(source));
-        }
+fn parsed_request(body: &[u8], call: &mut CallContext<'_>) -> Result<ChatRequest, Box<Response>> {
+    let source = match ChatRequest::parse(body) {
+        Ok(request) => return Ok(request),
+        Err(source) => source,
     };
-    Ok(request)
+    if let RequestError::Body { source: json } = &source {
+        // LiteLLM's _read_request_body treats an empty body as {} instead of raising.
+        call.include_in_body &= body.is_empty() || !(json.is_syntax() || json.is_eof());
+    }
+    let error = ChatError::from(source);
+    // only the dispatch's own terminal record covers a routed call; this covers one that never got there
+    let message = call
+        .errors
+        .redactor
+        .redact_internal_details(&error.to_string());
+    tracing::warn!(error = %message, "chat request failed before dispatch");
+    Err(Box::new(failure(&error, call, None)))
 }
 
 async fn chat_completion(
     State(state): State<ChatRouteState>,
     path_model: Option<Path<String>>,
     caller: IntakeCaller,
-    request_headers: HeaderMap,
+    parts: Parts,
     body: Bytes,
 ) -> Response {
-    let started = Instant::now();
-    let header = request_headers.get("x-litellm-call-id");
+    let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let mut call = CallContext {
         id: &call_id,
         include_in_body: state.include_call_id,
-        started,
+        started: Instant::now(),
         errors: &state.errors,
     };
-    let request = match parse_chat_request(&body, &mut call) {
+    let path_model = path_model.map(|Path(model)| model);
+    if let (Some(server), Some(data)) = (caller.server.clone(), request_data(&body)) {
+        let request = StepRequest {
+            server,
+            parts,
+            path_model,
+            data,
+        };
+        return Box::pin(stepped_chat(&state, request, &caller, &call)).await;
+    }
+    let request = match parsed_request(&body, &mut call) {
         Ok(request) => request,
-        Err(error) => {
-            // only the dispatch's own terminal record covers a routed call; this covers one that never got there
-            let message = call
-                .errors
-                .redactor
-                .redact_internal_details(&error.to_string());
-            tracing::warn!(error = %message, "chat request failed before dispatch");
-            return failure(&error, &call, None);
-        }
+        Err(response) => return *response,
     };
-    let (prepared, intake) = match intake_for(&caller, request, &body) {
-        Ok(applied) => applied,
-        Err(error) => return intake_failure(&error, &call),
-    };
-    let model = path_model
-        .map(|Path(model)| model)
-        .or_else(|| prepared.request.model.clone());
-    let mut deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
+    let prepared = bare_prepared(&caller, request, &body);
+    let model = path_model.or_else(|| prepared.request.model.clone());
+    let deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
     };
-    if let Some(result) = &intake {
-        deployment = apply_edge_overrides(deployment, result);
-    }
     Box::pin(execute_chat(&state, prepared, &deployment, &call)).await
 }
 
@@ -187,11 +191,22 @@ pub(crate) struct PreparedChat {
     pub(crate) request: ChatRequest,
     pub(crate) has_content: bool,
     pub(crate) stream: Option<StreamCaller>,
+    pub(crate) stepped: Option<Stepped>,
+}
+
+// what the pre-call step returned, kept for the hooks and the stream for the rest of the request
+pub(crate) struct Stepped {
+    pub(crate) hooks: RouteHooks,
+    pub(crate) data: JsonMap,
+    pub(crate) logging: Arc<Mutex<LoggingState>>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) parts: Parts,
+    pub(crate) client_model: Option<String>,
 }
 
 async fn execute_chat(
     state: &ChatRouteState,
-    prepared: PreparedChat,
+    mut prepared: PreparedChat,
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
 ) -> Response {
@@ -211,9 +226,14 @@ async fn execute_chat(
         deadline: None,
         privacy: false,
     });
-    match dispatch.execute(operation, &context).await {
+    let dispatched = dispatch.execute(operation, &context);
+    let result = match prepared.stepped.as_mut() {
+        Some(step) => step.hooks.during(&mut step.data, call.id, dispatched).await,
+        None => dispatched.await.map_err(CallFailure::Call),
+    };
+    match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
-            completion_response(answer, deployment, call, prepared.stream.as_ref())
+            Box::pin(completion_response(answer, deployment, call, prepared)).await
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
             let rendered = render_stream(answer, deployment, call, &state.executor, prepared);
@@ -224,69 +244,15 @@ async fn execute_chat(
             call,
             Some(deployment),
         ),
-        Err(error) => dispatch_failure(error, call, Some(deployment)),
-    }
-}
-
-// the JSON answer with the deployment's success headers and the guardrail headers from the request data
-fn completion_response(
-    answer: ChatCompletionAnswer,
-    deployment: &ChatDeployment,
-    call: &CallContext<'_>,
-    stream: Option<&StreamCaller>,
-) -> Response {
-    let mut response_headers = success_headers(
-        &answer.upstream_headers,
-        deployment,
-        call.id,
-        answer.upstream_time,
-        call.started.elapsed(),
-    );
-    guardrail_headers(&mut response_headers, stream);
-    let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
-    (response_headers, json, answer.body).into_response()
-}
-
-fn dispatch_failure(
-    error: DispatchError,
-    call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
-) -> Response {
-    match error {
-        DispatchError::Chat { source } => chat_failure(&source, call, deployment),
-        DispatchError::Rules { source } => internal_failure(&source.to_string(), call, deployment),
-        DispatchError::DeadlineExpired { .. } => failure(&ChatError::Timeout, call, deployment),
-        DispatchError::MissingDeployment { model_id } => failure(
-            &ChatError::UnknownModel { model: model_id },
-            call,
-            deployment,
-        ),
-        DispatchError::Rejected {
-            status,
-            error_type,
-            param,
-            message,
-            ..
-        } => plain_failure(
-            call,
-            deployment,
-            FailureShape {
-                status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                error_type: &error_type,
-                param,
-                message,
-                repeat_message: false,
-            },
-        ),
-        DispatchError::Embedding { .. }
-        | DispatchError::NotBuilt { .. }
-        | DispatchError::UnknownOperation { .. }
-        | DispatchError::MismatchedOperation { .. } => {
-            internal_failure("the chat call could not be dispatched", call, deployment)
+        Err(CallFailure::Hook(error)) => {
+            exception_response(&hook_exception(error), call.id, call.include_in_body)
         }
+        Err(CallFailure::Call(error)) => dispatch_failure(error, call, Some(deployment)),
     }
 }
 
+mod answer;
 mod failure;
 mod intake;
+mod stepped;
 mod tests;

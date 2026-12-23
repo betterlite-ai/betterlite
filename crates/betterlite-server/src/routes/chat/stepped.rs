@@ -1,0 +1,169 @@
+use std::sync::{Arc, Mutex};
+
+use axum::http::request::Parts;
+use axum::response::Response;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_headers::backend_call::BackendCallArguments;
+use betterlite_core::api::request_headers::provider_headers::ProviderHeaders;
+use betterlite_core::api::request_intake::input::{RequestIntakeResult, SecretFields};
+use betterlite_core::api::request_intake::settings::IntakeEvent;
+use betterlite_core::api::request_metadata_safety::metadata::MetadataField;
+use betterlite_core::operation::chat::first_message::first_message_has_content;
+use betterlite_core::routes::CallType;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+
+use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::state::ServerState;
+
+use super::call_hooks::failure::pre_call_response;
+use super::call_hooks::{RouteHooks, provider_body};
+use super::failure::{internal_failure, not_found_failure};
+use super::intake::{intake_failure, routed_deployment};
+use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
+
+pub(super) struct StepRequest {
+    pub(super) server: Arc<ServerState>,
+    pub(super) parts: Parts,
+    pub(super) path_model: Option<String>,
+    pub(super) data: JsonMap,
+}
+
+// chat_completion's base_process_llm_request: B8801's pre-call step, then routing on the model it hands back
+pub(super) async fn stepped_chat(
+    state: &ChatRouteState,
+    request: StepRequest,
+    caller: &IntakeCaller,
+    call: &CallContext<'_>,
+) -> Response {
+    let hooks = match RouteHooks::new(&request.server, caller, CallType::Acompletion) {
+        Ok(hooks) => hooks,
+        Err(error) => return internal_failure(&error.to_string(), call, None),
+    };
+    let server = &request.server;
+    let step = state.step.get_or_init(|| async { pre_call_step(server) });
+    let input = PreCallInput {
+        data: request.data.clone(),
+        request: &request.parts,
+        key: &hooks.key,
+        route_type: RouteType::Completion,
+        version: None,
+        model: request.path_model.as_deref(),
+        skip_guardrails: false,
+    };
+    let output = match step.await.pre_call(input).await {
+        Ok(output) => output,
+        Err(error) => return pre_call_response(error, call.id, call.include_in_body),
+    };
+    let call_id = output.logging.litellm_call_id.clone();
+    let mut stepped_call = CallContext {
+        id: &call_id,
+        include_in_body: call.include_in_body,
+        started: call.started,
+        errors: call.errors,
+    };
+    match stepped_prepared(request, hooks, output, &mut stepped_call) {
+        Ok((prepared, view)) => {
+            Box::pin(routed_chat(state, prepared, &view, caller, &stepped_call)).await
+        }
+        Err(response) => *response,
+    }
+}
+
+// the typed request the provider gets, read from the step's data so hook edits reach it
+fn stepped_prepared(
+    request: StepRequest,
+    hooks: RouteHooks,
+    output: PreCallOutput,
+    call: &mut CallContext<'_>,
+) -> Result<(PreparedChat, RequestIntakeResult), Box<Response>> {
+    let StepRequest {
+        server,
+        parts,
+        data: client,
+        ..
+    } = request;
+    let internal = |error: &serde_json::Error, failed: &CallContext<'_>| {
+        Box::new(internal_failure(&error.to_string(), failed, None))
+    };
+    let client_model = client
+        .get("model")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let encoded = serde_json::to_vec(&provider_body(&client, &output.data))
+        .map_err(|error| internal(&error, call))?;
+    let parsed = parsed_request(&encoded, call)?;
+    let view = intake_view(&output.data).map_err(|error| internal(&error, call))?;
+    let mut replayed =
+        replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
+    // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
+    replayed.model.clone_from(&client_model);
+    let stepped = Stepped {
+        hooks,
+        data: output.data,
+        logging: Arc::new(Mutex::new(output.logging)),
+        server,
+        parts,
+        client_model,
+    };
+    let prepared = PreparedChat {
+        request: replayed,
+        has_content: first_message_has_content(&encoded),
+        stream: None,
+        stepped: Some(stepped),
+    };
+    Ok((prepared, view))
+}
+
+// replay and the edge overrides read an intake result; the step's data carries what they read
+fn intake_view(data: &JsonMap) -> Result<RequestIntakeResult, serde_json::Error> {
+    let organization = data.get("organization").and_then(JsonValue::as_str);
+    let backend = BackendCallArguments {
+        headers: None,
+        organization: organization.map(str::to_owned),
+        timeout: data.get("timeout").and_then(JsonValue::as_f64),
+        stream_timeout: None,
+        client_side_timeout: false,
+        num_retries: None,
+        keepalive_seconds: None,
+    };
+    Ok(RequestIntakeResult {
+        data: serde_json::from_value(JsonValue::Object(data.clone()))?,
+        metadata_variable_name: MetadataField::Metadata,
+        backend,
+        provider: ProviderHeaders::default(),
+        user: None,
+        internal_user_id: None,
+        diagnostics: Vec::new(),
+        excluded_policies: Vec::new(),
+        event: IntakeEvent {
+            service: "pre_call",
+            call_type: "acompletion",
+            duration_seconds: 0.0_f64,
+            start_time: 0.0_f64,
+            end_time: 0.0_f64,
+            parent_otel_span: None,
+        },
+        secret_fields: SecretFields::default(),
+    })
+}
+
+async fn routed_chat(
+    state: &ChatRouteState,
+    prepared: PreparedChat,
+    view: &RequestIntakeResult,
+    caller: &IntakeCaller,
+    call: &CallContext<'_>,
+) -> Response {
+    let stepped = prepared.stepped.as_ref();
+    let model = stepped
+        .and_then(|step| step.data.get("model"))
+        .and_then(JsonValue::as_str);
+    let deployment = match routed_deployment(state, model, caller).await {
+        Ok(deployment) => apply_edge_overrides(deployment, view),
+        Err(error) => return not_found_failure(call, &error),
+    };
+    Box::pin(execute_chat(state, prepared, &deployment, call)).await
+}

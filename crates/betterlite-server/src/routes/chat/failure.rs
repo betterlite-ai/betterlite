@@ -1,8 +1,10 @@
 use axum::http::StatusCode;
 use axum::response::Response;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatError;
 
 use crate::server::failure;
 use crate::server::render::{FailureShape, plain_failure};
@@ -54,6 +56,46 @@ pub(super) fn chat_failure(
         );
     }
     internal_failure(&chat_error.to_string(), call, deployment)
+}
+
+pub(super) fn dispatch_failure(
+    error: DispatchError,
+    call: &CallContext<'_>,
+    deployment: Option<&ChatDeployment>,
+) -> Response {
+    match error {
+        DispatchError::Chat { source } => chat_failure(&source, call, deployment),
+        DispatchError::Rules { source } => internal_failure(&source.to_string(), call, deployment),
+        DispatchError::DeadlineExpired { .. } => failure(&ChatError::Timeout, call, deployment),
+        DispatchError::MissingDeployment { model_id } => failure(
+            &ChatError::UnknownModel { model: model_id },
+            call,
+            deployment,
+        ),
+        DispatchError::Rejected {
+            status,
+            error_type,
+            param,
+            message,
+            ..
+        } => plain_failure(
+            call,
+            deployment,
+            FailureShape {
+                status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                error_type: &error_type,
+                param,
+                message,
+                repeat_message: false,
+            },
+        ),
+        DispatchError::Embedding { .. }
+        | DispatchError::NotBuilt { .. }
+        | DispatchError::UnknownOperation { .. }
+        | DispatchError::MismatchedOperation { .. } => {
+            internal_failure("the chat call could not be dispatched", call, deployment)
+        }
+    }
 }
 
 pub(super) fn internal_failure(

@@ -1,0 +1,81 @@
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+
+use super::ANSWER;
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+
+#[tokio::test]
+async fn a_model_that_is_no_string_is_refused_before_the_provider() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let request = posted("/v1/chat/completions", r#"{"model":5,"messages":[]}"#);
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(
+        exchange.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        exchange.body
+    );
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(body["error"]["message"], "'model' must be a string.");
+    assert_eq!(body["error"]["param"], "model");
+    assert_eq!(body["error"]["code"], "400");
+    assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
+    assert!(exchange.sent.is_empty(), "{}", exchange.sent);
+    assert!(test.hooks.calls().during.is_empty());
+}
+
+#[tokio::test]
+async fn the_alias_map_routes_and_the_answer_keeps_the_client_model() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let extra = "litellm_settings:\n  model_alias_map:\n    asked: routed\n";
+    let (app, _state, _test) = hooked_app("openai/gpt-4o-mini", upstream.address, extra).await;
+    let body = r#"{"model":"asked","messages":[{"role":"user","content":"hi"}]}"#;
+    let exchange = exchanged(app, posted("/v1/chat/completions", body), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let answered: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(answered["model"], "asked");
+    assert!(
+        exchange.sent.contains(r#""model":"gpt-4o-mini""#),
+        "{}",
+        exchange.sent
+    );
+}
+
+#[tokio::test]
+async fn the_step_call_id_names_the_answer() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let body = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}]}"#;
+    let exchange = exchanged(app, posted("/v1/chat/completions", body), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
+    let statuses = test.statuses.statuses();
+    assert!(
+        statuses.iter().all(|(id, _status)| id == "client-call"),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_is_no_object_keeps_the_route_parse_error() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from("[1]"))
+        .unwrap();
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(exchange.status.is_client_error(), "{}", exchange.body);
+    assert!(exchange.sent.is_empty(), "{}", exchange.sent);
+    assert!(test.hooks.calls().during.is_empty());
+}

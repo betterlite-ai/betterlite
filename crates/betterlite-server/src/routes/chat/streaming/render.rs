@@ -1,17 +1,22 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;
-use crate::app::inference::chat_stream::{ChatStreamInput, chat_stream, guardrail_headers};
+use crate::app::inference::chat_stream::{
+    CLIENT_MODEL_KEY, ChatStreamError, ChatStreamInput, StreamCaller, chat_stream,
+    guardrail_headers,
+};
 use crate::routes::chat::failure::internal_failure;
 use crate::routes::chat::headers::stream_headers;
-use crate::routes::chat::{CallContext, PreparedChat};
+use crate::routes::chat::{CallContext, PreparedChat, Stepped};
 use crate::routes::completions::streaming::chunks::{Origin, first_answer};
 
 pub(crate) async fn render_stream(
@@ -21,7 +26,12 @@ pub(crate) async fn render_stream(
     executor: &Arc<ChatExecutor>,
     prepared: PreparedChat,
 ) -> Response {
-    let request = &prepared.request;
+    let PreparedChat {
+        request,
+        stream,
+        stepped,
+        ..
+    } = prepared;
     let mut resolved = stream_headers(
         &answer.upstream_headers,
         deployment,
@@ -32,16 +42,27 @@ pub(crate) async fn render_stream(
     // first_chunk_answer's streaming branch adds the buffering headers back; a JSON error keeps the deployment set.
     resolved.remove("cache-control");
     resolved.remove("x-accel-buffering");
-    guardrail_headers(&mut resolved, prepared.stream.as_ref());
+    let caller = match stepped {
+        Some(step) => match Box::pin(stepped_caller(step, &mut resolved)).await {
+            Ok(built) => Some(built),
+            Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
+        },
+        None => {
+            if let Some(bare) = &stream {
+                guardrail_headers(&mut resolved, &bare.data);
+            }
+            stream
+        }
+    };
     // the bare route has no server to build the generator from, so it keeps the plain relay
-    let frames = match prepared.stream {
+    let frames = match caller {
         Some(caller) => {
             let input = ChatStreamInput {
                 upstream: answer.body,
                 upstream_headers: &answer.upstream_headers,
                 caller,
                 deployment,
-                request,
+                request: &request,
                 executor: Arc::clone(executor),
                 call_id: call.id,
                 now: SystemTime::now,
@@ -53,11 +74,40 @@ pub(crate) async fn render_stream(
         }
         None => relay_bytes(
             answer.body,
-            request,
+            &request,
             Origin::from(deployment),
             Arc::clone(executor),
         )
         .boxed(),
     };
     first_answer(frames, &resolved, call.include_in_body).await
+}
+
+// a stepped request's caller: the headers hook answers before the body starts, and the stream hands on the hooked data
+async fn stepped_caller(
+    step: Stepped,
+    headers: &mut HeaderMap,
+) -> Result<StreamCaller, ChatStreamError> {
+    let Stepped {
+        hooks,
+        mut data,
+        logging,
+        server,
+        parts,
+        client_model,
+    } = step;
+    hooks.stream_headers(&data, headers).await;
+    // _process_llm_request hands the stream generators the model the client asked for
+    if let Some(model) = client_model {
+        data.insert(CLIENT_MODEL_KEY.to_owned(), JsonValue::String(model));
+    }
+    let converted = serde_json::from_value(JsonValue::Object(data))
+        .map_err(|source| ChatStreamError::RequestData { source })?;
+    Ok(StreamCaller {
+        server,
+        source_key: Some(hooks.key),
+        data: converted,
+        parts,
+        logging: Some(logging),
+    })
 }

@@ -1,0 +1,75 @@
+use axum::Json;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::operation::text_completion::TextCompletionResult;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
+
+use crate::routes::chat::call_hooks::RouteCall;
+use crate::routes::chat::headers::success_headers;
+
+use super::error::{FailureAnswer, hook_failure, internal_failure, render};
+
+// the completion's JSON answer; a stepped request's body is what post_call_success_hook hands back, with the headers hook's headers over the route's
+pub(super) async fn completion_answer(
+    result: TextCompletionResult,
+    endpoint: CompletionEndpoint,
+    deployment: &ChatDeployment,
+    call: RouteCall<'_>,
+) -> Response {
+    let include = call.include_call_id;
+    let (upstream, body) = match encoded(&result, &endpoint, &call) {
+        Ok(encoded) => encoded,
+        Err(response) => return *response,
+    };
+    let elapsed = call.started.elapsed();
+    let upstream_time = result.upstream_time;
+    let mut headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
+    let Some(mut step) = call.stepped else {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        return (headers, body).into_response();
+    };
+    let value = match serde_json::from_slice::<JsonValue>(&body) {
+        Ok(value) => value,
+        Err(error) => return internal_failure(&error.to_string(), call.id, include),
+    };
+    match step.hooks.answer(&mut step.data, value, &mut headers).await {
+        Ok(answered) => (headers, Json(answered)).into_response(),
+        Err(error) => hook_failure(error, call.id, include),
+    }
+}
+
+// the body as its endpoint writes it; the handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*
+fn encoded(
+    result: &TextCompletionResult,
+    endpoint: &CompletionEndpoint,
+    call: &RouteCall<'_>,
+) -> Result<(HeaderMap, Vec<u8>), Box<Response>> {
+    let include = call.include_call_id;
+    match endpoint {
+        CompletionEndpoint::Text => match serde_json::to_vec(&result.response) {
+            Ok(body) => Ok((HeaderMap::new(), body)),
+            Err(error) => Err(Box::new(internal_failure(
+                &error.to_string(),
+                call.id,
+                include,
+            ))),
+        },
+        // a chat answer keeps its provider headers, which the route repeats with llm_provider-
+        CompletionEndpoint::Chat => match text_answer_body(&result.response) {
+            Ok(body) => Ok((result.upstream_headers.clone(), body)),
+            Err(failure) => {
+                let answer = FailureAnswer {
+                    status: failure.status,
+                    error_type: failure.error_type,
+                    param: failure.param,
+                    message: failure.message,
+                };
+                Err(Box::new(render(&answer, call.id, include)))
+            }
+        },
+    }
+}

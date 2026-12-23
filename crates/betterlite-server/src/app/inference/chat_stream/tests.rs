@@ -37,9 +37,7 @@ use tower::ServiceExt as _;
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
-use super::{
-    ProxySlotRelease, StreamCaller, chunk_log, guardrail_headers, hidden_params, stream_caller,
-};
+use super::{ProxySlotRelease, chunk_log, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -469,24 +467,17 @@ fn intake_caller(server: Option<Arc<ServerState>>) -> IntakeCaller {
 
 const FLAGGED: &[u8] = br#"{"model":"chat","messages":[],"include_fallback_errors":true}"#;
 
-#[rstest]
-#[case::hidden_by_default("", false)]
-#[case::exposed("general_settings:\n  expose_fallback_errors_to_caller: true\n", true)]
 #[tokio::test]
-async fn stream_caller_drops_flag(#[case] extra: &str, #[case] kept: bool) {
-    let (_app, state) = booted(&config("127.0.0.1:1", extra)).await;
+async fn stream_caller_drops_flag_from_the_provider_request_only() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let mut request = ChatRequest::parse(FLAGGED).unwrap();
     let caller = intake_caller(Some(state));
-    let captured = stream_caller(
-        &caller,
-        None,
-        FLAGGED,
-        Some("asked".to_owned()),
-        &mut request,
-    )
-    .expect("a caller with a server");
-    assert_eq!(captured.data.contains_key("include_fallback_errors"), kept);
+    let captured = stream_caller(&caller, FLAGGED, Some("asked".to_owned()), &mut request)
+        .expect("a caller with a server");
+    // the pre-call step owns the data's copy of the flag, so the body's data reaches the stream as sent
+    assert!(captured.data.contains_key("include_fallback_errors"));
     assert!(!request.passthrough.contains_key("include_fallback_errors"));
+    assert!(captured.logging.is_none());
     assert_eq!(
         captured.data.get("_litellm_client_requested_model"),
         Some(&Json::Text("asked".to_owned()))
@@ -500,7 +491,7 @@ async fn stream_caller_drops_flag(#[case] extra: &str, #[case] kept: bool) {
 #[test]
 fn bare_route_has_no_caller() {
     let mut request = ChatRequest::parse(FLAGGED).unwrap();
-    let captured = stream_caller(&intake_caller(None), None, FLAGGED, None, &mut request);
+    let captured = stream_caller(&intake_caller(None), FLAGGED, None, &mut request);
     assert!(captured.is_none());
     assert!(!request.passthrough.contains_key("include_fallback_errors"));
 }
@@ -508,21 +499,11 @@ fn bare_route_has_no_caller() {
 #[rstest]
 #[case::listed(r#"{"metadata":{"applied_guardrails":["g1","g2"]}}"#, Some("g1,g2"))]
 #[case::none_applied(r#"{"metadata":{}}"#, None)]
-#[tokio::test]
-async fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str>) {
-    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
-    let (parts, ()) = Request::new(()).into_parts();
-    let caller = StreamCaller {
-        server,
-        source_key: None,
-        data: serde_json::from_str(data).unwrap(),
-        parts,
-    };
+#[test]
+fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str>) {
+    let read: JsonObject = serde_json::from_str(data).unwrap();
     let mut headers = HeaderMap::new();
-    guardrail_headers(&mut headers, Some(&caller));
+    guardrail_headers(&mut headers, &read);
     let applied = headers.get("x-litellm-applied-guardrails");
     assert_eq!(applied.map(|value| value.to_str().unwrap()), expected);
-    let mut untouched = HeaderMap::new();
-    guardrail_headers(&mut untouched, None);
-    assert!(untouched.is_empty());
 }
