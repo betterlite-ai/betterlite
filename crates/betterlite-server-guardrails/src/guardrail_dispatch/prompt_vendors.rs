@@ -71,14 +71,18 @@ pub(super) fn qualified_api_key(
     vendor: &'static str,
     variable: &'static str,
 ) -> Result<SecretString, PromptVendorError> {
-    match explicit.filter(|key| !key.expose_secret().is_empty()) {
-        Some(key) => Ok(key.clone()),
-        None => environment
-            .lookup(variable)
-            .filter(|key| !key.is_empty())
-            .map(SecretString::from)
-            .ok_or(PromptVendorError::MissingApiKey { vendor, variable }),
-    }
+    explicit
+        .filter(|key| !key.expose_secret().is_empty())
+        .map_or_else(
+            || {
+                environment
+                    .lookup(variable)
+                    .filter(|key| !key.is_empty())
+                    .map(SecretString::from)
+                    .ok_or(PromptVendorError::MissingApiKey { vendor, variable })
+            },
+            |key| Ok(key.clone()),
+        )
 }
 
 pub(super) fn api_base_or_default(

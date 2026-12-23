@@ -21,6 +21,7 @@ use betterlite_guardrails::third_party_hooks_a::conduct;
 use betterlite_guardrails::third_party_init_a::conduct::ConductArgs;
 use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
 use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
+use betterlite_guardrails::third_party_init_b::xecguard::XecGuardArgs;
 use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
 use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
@@ -28,7 +29,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 // Fail at startup for a registered spec without a runtime, before accepting requests.
 macro_rules! vendor_dispatch {
-    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?) => {
+    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?) => {
         pub(super) fn vendor(
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
@@ -36,7 +37,7 @@ macro_rules! vendor_dispatch {
                 HookKind::SemanticGuard(args) => semantic_guard(self, args, base),
                 HookKind::VigilGuard(args) => self.vigil((**args).clone()),
                 HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
-                HookKind::Xecguard(_) => xecguard(self, kind, base),
+                HookKind::Xecguard(args) => xecguard(self, args, base),
                 HookKind::Conduct(args) => conduct_not_built(args),
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
@@ -54,10 +55,6 @@ macro_rules! vendor_dispatch {
                 HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
                 HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
-                HookKind::Aim(_) | HookKind::Aporia(_) | HookKind::CatoNetworks(_)
-                | HookKind::Dynamoai(_) | HookKind::Enkryptai(_) | HookKind::Javelin(_) => {
-                    prompt_vendor(self, kind, base)
-                }
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
                 HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
@@ -72,46 +69,18 @@ macro_rules! vendor_dispatch {
                 HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
                 HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
                 $(HookKind::$detect(args) => detect_vendors::$module::build(self, args, base),)+
+                $(HookKind::$prompt(args) => prompt_vendors::$prompt_module::build(self, args, base),)+
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
     };
 }
 
-fn prompt_vendor(
-    ports: &ClassPorts,
-    kind: &HookKind,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    if let HookKind::Aim(args) = kind {
-        return prompt_vendors::aim::build(ports, args, base);
-    }
-    if let HookKind::Aporia(args) = kind {
-        return prompt_vendors::aporia::build(ports, args, base);
-    }
-    if let HookKind::CatoNetworks(args) = kind {
-        return prompt_vendors::cato::build(ports, args, base);
-    }
-    if let HookKind::Dynamoai(args) = kind {
-        return prompt_vendors::dynamoai::build(ports, args, base);
-    }
-    if let HookKind::Enkryptai(args) = kind {
-        return prompt_vendors::enkryptai::build(ports, args, base);
-    }
-    let HookKind::Javelin(args) = kind else {
-        unreachable!("prompt_vendor only handles prompt vendor kinds");
-    };
-    prompt_vendors::javelin::build(ports, args, base)
-}
-
 fn xecguard(
     ports: &ClassPorts,
-    kind: &HookKind,
+    args: &XecGuardArgs,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    let HookKind::Xecguard(args) = kind else {
-        unreachable!("xecguard only handles the Xecguard kind");
-    };
     Ok(LiveGuardrail::Xecguard(Box::new(XecGuardGuard::new(
         args,
         &ports.xecguard,
@@ -130,7 +99,13 @@ impl ClassPorts {
         Noma => noma,
         Pangea => pangea,
         GuardrailsAi => guardrails_ai,
-        Repelloai => repello,
+        Repelloai => repello;
+        Aim => aim,
+        Aporia => aporia,
+        CatoNetworks => cato,
+        Dynamoai => dynamoai,
+        Enkryptai => enkryptai,
+        Javelin => javelin,
     }
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {

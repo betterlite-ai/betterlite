@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -154,10 +154,7 @@ impl Callback for Handshake {
         request: &Request,
         response: HandshakeResponse,
     ) -> Result<HandshakeResponse, ErrorResponse> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.path = request.uri().path().to_owned();
         for (name, raw) in request.headers() {
             if let Ok(value) = raw.to_str() {
@@ -182,9 +179,9 @@ where
     while let Some(message) = socket.next().await {
         match message {
             Ok(Message::Text(frame)) => {
-                let frame = frame.as_str().to_owned();
-                let finished = done_frame(&frame);
-                received.push(frame);
+                let text = frame.as_str().to_owned();
+                let finished = done_frame(&text);
+                received.push(text);
                 if finished {
                     break;
                 }

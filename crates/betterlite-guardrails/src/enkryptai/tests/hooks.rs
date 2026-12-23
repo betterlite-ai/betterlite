@@ -4,9 +4,9 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
     DuringCall, PostCall, PreCall,
 };
-use betterlite_guardrails::guardrail_message_scope::StreamItem;
 
 use crate::enkryptai::hooks as guardrail_hooks;
+use crate::guardrail_message_scope::StreamItem;
 
 use super::{guardrail, ok_reply, parse_value, payload, raised_message, serve};
 
