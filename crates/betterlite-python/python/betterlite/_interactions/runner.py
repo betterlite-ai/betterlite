@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Mapping
 from threading import Lock
+from types import ModuleType
 from typing import Final, Protocol, TypeAlias, runtime_checkable
 
 from pydantic import JsonValue
@@ -27,7 +28,6 @@ from betterlite.types.utils.base import ResponseObject
 Created: TypeAlias = ResponseObject | InteractionsStream
 Headers: TypeAlias = Mapping[str, str] | None
 
-
 # Keep a single poll registry even when concurrent callers first use the same settings.
 _SESSIONS: Final[dict[str, NativeInteractionsSession]] = {}
 _SESSION_LOCK: Final = Lock()
@@ -52,9 +52,9 @@ class VertexSettings(Protocol):
     vertex_credentials: JsonValue
 
 
-def current_settings() -> dict[str, JsonValue]:
+def current_settings(source: ModuleType | VertexSettings = betterlite) -> dict[str, JsonValue]:
     names = ("api_key", "api_base", "vertex_project", "vertex_location")
-    match betterlite:
+    match source:
         case VertexSettings() as module:
             try:
                 return read_settings((*names, "vertex_credentials"))
@@ -63,7 +63,7 @@ def current_settings() -> dict[str, JsonValue]:
                 settings = read_settings(names)
                 settings["vertex_credentials"] = module.vertex_credentials
                 return settings
-        case object():
+        case ModuleType():
             return read_settings(names)
 
 

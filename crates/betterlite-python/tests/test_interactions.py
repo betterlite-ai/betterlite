@@ -246,6 +246,13 @@ def test_create_vertex_settings() -> None:
         module.vertex_credentials = "other.json"
         updated, _payload = prepare({}, None, {})
         assert session(updated) is not first
+        module.vertex_credentials = None
+        assert current_settings()["vertex_credentials"] is None
+        del module.vertex_credentials
+        remaining = current_settings()
+        assert "vertex_credentials" not in remaining
+        assert remaining["vertex_project"] == "project"
+        assert remaining["vertex_location"] == "global"
 
 
 def test_create_settings() -> None:
