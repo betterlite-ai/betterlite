@@ -16,6 +16,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
@@ -85,6 +86,7 @@ pub struct StartupOutputs {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub tool_calls: Arc<ToolCallStore>,
 }
 
 pub struct ServerInputs {

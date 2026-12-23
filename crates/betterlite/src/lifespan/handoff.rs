@@ -51,6 +51,7 @@ impl Started {
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
+            tool_calls: Arc::clone(&self.tool_calls),
         }
     }
 }

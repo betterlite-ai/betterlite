@@ -13,12 +13,10 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::guardrail_identity::item::CallbackArgs;
-use betterlite_config::sections::{
-    legacy_guardrails, local_ttl_cache, presidio_runtime, xecguard_runtime,
-};
+use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_runtime};
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
@@ -29,8 +27,8 @@ use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as Gua
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
+use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPortInputs, VertexCredentials};
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
@@ -57,18 +55,11 @@ impl GuardrailSecrets for TestSecrets {
     }
 }
 
-fn tool_cache() -> Arc<DualLocalCache> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
-    Arc::new(DualLocalCache::new(
-        None,
-        None,
-        &local_ttl_cache::Settings::default(),
-        Arc::new(|| 0.0_f64),
-        Diagnostics {
-            redactor: Arc::new(redactor),
-            emit: Arc::new(|_event| {}),
-        },
-    ))
+fn tool_calls() -> Arc<CallerToolCallStore> {
+    Arc::new(CallerToolCallStore {
+        store: Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).expect("the store builds")),
+        master_key: false,
+    })
 }
 
 fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
@@ -111,7 +102,7 @@ fn ports() -> ClassPortInputs {
         clock: Arc::new(TestClock),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_cache: tool_cache(),
+        tool_calls: tool_calls(),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
         global_keys: GlobalApiKeys::default(),

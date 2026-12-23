@@ -7,19 +7,19 @@ use std::time::SystemTime;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::Config;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::proxy_logging::state::ProxyLogging;
-use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPortInputs, StreamParts, StreamPartsError, VertexCredentials, load_stream_parts,
+    CallerToolCalls, ClassPortInputs, StreamParts, StreamPartsError, VertexCredentials,
+    load_stream_parts,
 };
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -68,6 +68,7 @@ pub(super) struct ClassInputs<'boot> {
     pub(super) secrets: &'boot Arc<SecretLookup>,
     pub(super) live_environment: &'boot Arc<AsyncMutex<Env>>,
     pub(super) worker_prompt: bool,
+    pub(super) tool_calls: &'boot Arc<ToolCallStore>,
 }
 
 // boot_guardrails attaches the stream services when it creates the class store.
@@ -75,14 +76,14 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     let sections = &inputs.config.sections;
     let chat = inputs.chat;
     let (clock, executor) = credential_parts(inputs.config, &chat.client, inputs.aws);
-    let services = shared_services(inputs)?;
+    let services = shared_services(inputs);
     Ok(ClassPortInputs {
         client: chat.client.clone(),
         tls: TlsPolicy::resolve(inputs.config, inputs.environment, None)?,
         token: PreCallToken(Uuid::new_v4().simple().to_string()),
         secrets: services.secrets,
         embedder: Arc::default(),
-        tool_cache: services.tool_cache,
+        tool_calls: services.tool_calls,
         presidio: sections.presidio_runtime,
         xecguard: sections.xecguard_runtime.clone(),
         clock: Arc::new(SystemClock),
@@ -107,29 +108,22 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
 struct SharedServices {
     secrets: Arc<StartedSecrets>,
     environment: Arc<Env>,
-    tool_cache: Arc<DualLocalCache>,
+    tool_calls: Arc<dyn CallerToolCalls>,
 }
 
-fn shared_services(inputs: ClassInputs<'_>) -> Result<SharedServices, ClassPortsError> {
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
-        emit: Arc::new(|event| tracing::debug!("{}", event.message)),
+fn shared_services(inputs: ClassInputs<'_>) -> SharedServices {
+    let tool_calls = CallerToolCallStore {
+        store: Arc::clone(inputs.tool_calls),
+        master_key: inputs.config.general_settings.master_key.is_some(),
     };
-    let cache = DualLocalCache::new(
-        None,
-        None,
-        &inputs.config.sections.local_ttl_cache,
-        wall_clock(),
-        diagnostics,
-    );
-    Ok(SharedServices {
+    SharedServices {
         secrets: Arc::new(StartedSecrets {
             lookup: Arc::clone(inputs.secrets),
             environment: Arc::clone(inputs.live_environment),
         }),
         environment: Arc::new(inputs.environment.clone()),
-        tool_cache: Arc::new(cache),
-    })
+        tool_calls: Arc::new(tool_calls),
+    }
 }
 
 // Startup builds the shared services once; a missing tokenizer or redactor stops startup with the error returned.

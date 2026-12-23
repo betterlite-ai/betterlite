@@ -8,6 +8,7 @@ mod pipeline;
 mod registry;
 mod semantic;
 pub(super) mod test_ports;
+mod tool_calls;
 mod transport;
 
 use std::collections::BTreeMap;

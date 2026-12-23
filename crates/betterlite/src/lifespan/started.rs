@@ -13,6 +13,7 @@ use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -109,6 +110,7 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    pub tool_calls: Arc<ToolCallStore>,
     pub stop: StopParts,
 }
 

@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::{
     backend::memory::local::LocalMemoryOps,
@@ -8,13 +9,14 @@ use betterlite_cache::{
 use betterlite_config::{
     proxy::ProxyPolicy,
     sections::{
-        legacy_guardrails, local_ttl_cache, presidio_runtime,
+        legacy_guardrails, presidio_runtime,
         vertex_credential_sources::credential_source::ConfiguredCredentials, xecguard_runtime,
     },
     tls::{TlsPolicy, Verification},
     types::ProxyTrust,
 };
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::{ToolCallCaller, ToolCallStore};
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::{
     guardrail_deployment::markers::PreCallToken,
@@ -30,13 +32,12 @@ use betterlite_guardrails::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
         decisions::DecisionsSlot,
-        ports::{ClassPorts, VertexCredentials, load_stream_parts},
+        ports::{CallerToolCalls, ClassPorts, VertexCredentials, load_stream_parts},
         router_kinds::completion::CompletionSlot,
     },
     guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies},
@@ -104,17 +105,13 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain) {
     (client, aws)
 }
 
-fn tool_cache() -> Arc<DualLocalCache> {
-    Arc::new(DualLocalCache::new(
-        None,
-        None,
-        &local_ttl_cache::Settings::default(),
-        Arc::new(|| 0.0_f64),
-        Diagnostics {
-            redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
-            emit: Arc::new(drop),
-        },
-    ))
+// the preview's tests read no tool call, so every key gets the open view
+struct OpenToolCalls(ToolCallStore);
+
+impl CallerToolCalls for OpenToolCalls {
+    fn for_key(&self, _auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
+        self.0.for_caller(&ToolCallCaller::Unauthenticated)
+    }
 }
 
 fn ports() -> ClassPorts {
@@ -133,7 +130,9 @@ fn ports() -> ClassPorts {
         token: PreCallToken("preview".to_owned()),
         secrets: Arc::new(Offline),
         embedder: Arc::default(),
-        tool_cache: tool_cache(),
+        tool_calls: Arc::new(OpenToolCalls(
+            ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
+        )),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
         clock: Arc::new(Offline),

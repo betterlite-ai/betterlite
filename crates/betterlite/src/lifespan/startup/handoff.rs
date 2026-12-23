@@ -130,6 +130,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         model_sync: booted.model_sync,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,
+        tool_calls: shared.tool_calls,
         prometheus_registry: shared.prometheus_registry,
         shutdown: shared.shutdown,
         in_flight: shared.in_flight,

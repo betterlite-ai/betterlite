@@ -2,24 +2,26 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use betterlite_auth::auth_limit_inputs::account::account_limits;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_config::sections::{
-    legacy_guardrails, local_ttl_cache, presidio_runtime, xecguard_runtime,
-};
+use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_runtime};
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::{
+    ToolCallCaller, ToolCallIdentity, ToolCallStore,
+};
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -30,7 +32,7 @@ use secrecy::SecretString;
 use uuid::Uuid;
 
 use super::super::ports::{
-    ClassPortInputs, ClassPorts, StreamParts, VertexCredentials, load_stream_parts,
+    CallerToolCalls, ClassPortInputs, ClassPorts, StreamParts, VertexCredentials, load_stream_parts,
 };
 use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
@@ -88,18 +90,23 @@ impl SecretLookup for TestSecrets {
     }
 }
 
-fn tool_cache() -> Arc<DualLocalCache> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    Arc::new(DualLocalCache::new(
-        None,
-        None,
-        &local_ttl_cache::Settings::default(),
-        Arc::new(|| 0.0_f64),
-        Diagnostics {
-            redactor: Arc::new(redactor),
-            emit: Arc::new(|_event| {}),
-        },
-    ))
+// each key's api_key is its own tenant, and a caller without one reads the open view
+pub(in crate::guardrail_dispatch) struct KeyedToolCalls {
+    pub(in crate::guardrail_dispatch) store: ToolCallStore,
+}
+
+impl CallerToolCalls for KeyedToolCalls {
+    fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
+        let tenant = auth.and_then(|auth| account_limits(auth).hashed_api_key);
+        let caller = tenant.map_or(ToolCallCaller::Unauthenticated, |hashed| {
+            ToolCallCaller::Authenticated(ToolCallIdentity {
+                tenant: Some(hashed),
+                user_id: None,
+                team_id: None,
+            })
+        });
+        self.store.for_caller(&caller)
+    }
 }
 
 fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
@@ -153,7 +160,9 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         clock: clock(),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_cache: tool_cache(),
+        tool_calls: Arc::new(KeyedToolCalls {
+            store: ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
+        }),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
         global_keys: GlobalApiKeys::default(),

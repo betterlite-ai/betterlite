@@ -16,6 +16,7 @@ use betterlite_guardrails::guardrail_base::session::session_id_from_request;
 use betterlite_logging::spend_metadata::redaction::is_non_secret_key_value;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::sensitive_data_routing::identity::PrincipalIdentity;
+use betterlite_server_guardrails::guardrail_dispatch::ports::CallerToolCalls;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
@@ -101,6 +102,17 @@ pub(crate) fn caller_tool_calls(
         ToolCallCaller::Unauthenticated
     };
     store.for_caller(&caller)
+}
+
+pub struct CallerToolCallStore {
+    pub store: Arc<ToolCallStore>,
+    pub master_key: bool,
+}
+
+impl CallerToolCalls for CallerToolCallStore {
+    fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
+        caller_tool_calls(&self.store, self.master_key, auth)
+    }
 }
 
 // Only authenticated virtual keys can vouch for a digest. A presented credential can itself be 64 hex digits.
