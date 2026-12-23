@@ -136,7 +136,7 @@ async fn shared_breach_checker(#[case] yaml: &str, #[case] enabled: bool) {
 }
 
 async fn text(response: Response) -> String {
-    let bytes = to_bytes(response.into_body(), 32_768).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x8000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 

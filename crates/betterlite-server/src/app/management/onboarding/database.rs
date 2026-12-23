@@ -200,8 +200,8 @@ impl SessionEviction for Database {
 }
 
 impl AccessGroupCache for Database {
-    async fn delete_access_group(&self, id: &str) -> Result<(), InvalidationError> {
-        let key = InvalidationKey::AccessGroupId(id).render();
+    async fn delete_access_group(&self, access_group_id: &str) -> Result<(), InvalidationError> {
+        let key = InvalidationKey::AccessGroupId(access_group_id).render();
         self.server.shared.auth_cache.delete_async(&key).await
     }
 }
