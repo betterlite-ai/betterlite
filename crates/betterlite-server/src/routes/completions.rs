@@ -44,6 +44,7 @@ mod answer;
 mod blocked;
 mod bridge;
 mod error;
+mod options;
 mod read_through;
 mod stepped;
 pub(crate) mod streaming;

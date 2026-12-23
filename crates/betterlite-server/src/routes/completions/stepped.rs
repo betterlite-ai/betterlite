@@ -5,7 +5,7 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_openai::text_completion_request::{CUSTOM_PROMPT_PARAMS, CompletionRequest};
+use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::pre_call::route_type::RouteType;
@@ -15,6 +15,7 @@ use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::provider_fields::provider_body;
 
 use super::error::{internal_failure, pre_call_failure, render, request_failure};
+use super::options::parse_input;
 use super::{CompletionState, execute, read_through};
 
 pub(super) struct StepRequest<'req> {
@@ -65,12 +66,13 @@ async fn routed_completion(
         .chain(["timeout", "max_retries"]);
     let mut fields = provider_body(&request.data, &hooked.data, controls);
     // Intake controls travel with the request but are outside the text endpoint's parameter list.
+    let drop_params = fields.get("drop_params") == Some(&JsonValue::Bool(true));
     let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
     let encoded = match serde_json::to_vec(&fields) {
         Ok(encoded) => encoded,
         Err(error) => return internal_failure(&error.to_string(), &call_id, include),
     };
-    let mut parsed = match CompletionRequest::parse(&encoded) {
+    let mut parsed = match parse_input(&encoded, drop_params) {
         Ok(parsed) => parsed,
         Err(error) => return request_failure(&error, &encoded, &call_id, include),
     };

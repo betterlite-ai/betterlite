@@ -10,15 +10,17 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_openai::text_completion_request::CompletionRequest;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{ANSWER, STREAM};
+use super::{ANSWER, CHAT_ANSWER, CHAT_STREAM, STREAM};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 use crate::routes::completions::error::{internal_failure, pre_call_failure};
+use crate::routes::completions::options::chat_input;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 
@@ -344,7 +346,7 @@ async fn text_accepts_intake_options() {
     let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
     let mut request = posted(
         "/v1/completions?api-version=2024-10-21",
-        r#"{"model":"routed","prompt":"hi","drop_params":true,"extra_headers":{"x-demo":"kept"}}"#,
+        r#"{"model":"routed","prompt":"hi","drop_params":true,"reasoning_effort":"low","extra_headers":{"x-demo":"kept"}}"#,
     );
     request
         .headers_mut()
@@ -356,4 +358,108 @@ async fn text_accepts_intake_options() {
     let fields: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert!(fields.get("ttl").is_none());
     assert!(fields.get("drop_params").is_none());
+    assert!(fields.get("api_version").is_none());
+    assert!(fields.get("reasoning_effort").is_none());
+    assert_eq!(fields["prompt"], "hi");
+}
+
+#[rstest]
+#[case::buffered(false, "application/json", CHAT_ANSWER)]
+#[case::streamed(true, "text/event-stream", CHAT_STREAM)]
+#[tokio::test]
+async fn azure_text_uses_query_version(
+    #[case] stream: bool,
+    #[case] content_type: &str,
+    #[case] body: &str,
+) {
+    let answer = reply("200 OK", &[("content-type", content_type)], body);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app(
+        "azure/chat-up",
+        upstream.address,
+        "litellm_settings:\n  api_version: '2024-06-01'\n",
+    )
+    .await;
+    let input = format!(
+        r#"{{"model":"routed","prompt":"hi","stream":{stream},"extra_headers":{{"x-bridge":"forwarded"}}}}"#
+    );
+    let request = posted("/v1/completions?api-version=2024-10-21", &input);
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line
+            .contains("/chat/completions?api-version=2024-10-21 "),
+        "{}",
+        sent.line
+    );
+    assert!(sent.head.to_lowercase().contains("x-bridge: forwarded"));
+    let fields: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert!(fields.get("api_version").is_none());
+    assert!(fields.get("extra_headers").is_none());
+    assert_eq!(fields["stream"], stream);
+}
+
+#[rstest]
+#[case::drop(true, StatusCode::OK)]
+#[case::reject(false, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn bridge_honors_drop_params(#[case] drop_params: bool, #[case] expected: StatusCode) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        CHAT_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app("openai/gpt-4", upstream.address, "").await;
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hi","drop_params":{drop_params},"response_format":{{"type":"json_object"}}}}"#
+    );
+    let exchange = exchanged(app, posted("/v1/completions", &body), upstream).await;
+    assert_eq!(exchange.status, expected, "{}", exchange.body);
+    if drop_params {
+        let sent: JsonValue = serde_json::from_str(&exchange.sent).unwrap();
+        assert_eq!(sent["messages"][0]["content"], "hi");
+        assert!(sent.get("response_format").is_none());
+        assert!(sent.get("drop_params").is_none());
+    } else {
+        assert!(exchange.sent.is_empty(), "{}", exchange.sent);
+    }
+}
+
+#[rstest]
+#[case::explicit_false(
+    r#"{"model":"routed","prompt":"hi","drop_params":false,"reasoning_effort":"low"}"#
+)]
+#[case::unset(r#"{"model":"routed","prompt":"hi","reasoning_effort":"low"}"#)]
+#[case::invalid_type(r#"{"model":"routed","prompt":"hi","drop_params":true,"max_tokens":"wrong"}"#)]
+#[tokio::test]
+async fn text_validates_before_send(#[case] body: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let exchange = exchanged(app, posted("/v1/completions", body), upstream).await;
+    assert_eq!(
+        exchange.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        exchange.body
+    );
+    assert!(exchange.sent.is_empty(), "{}", exchange.sent);
+}
+
+#[test]
+fn bridge_keeps_intake_fields() {
+    let request: CompletionRequest = serde_json::from_str(
+        r#"{"model":"routed","prompt":"hi","ttl":"45","drop_params":false,"api_version":"v1","extra_headers":{"x-client":"yes"},"private":"ignored"}"#,
+    )
+    .unwrap();
+    let chat = chat_input(&request).unwrap();
+    assert_eq!(chat.passthrough["ttl"], "45");
+    assert_eq!(chat.passthrough["drop_params"], JsonValue::Bool(false));
+    assert_eq!(chat.passthrough["api_version"], "v1");
+    assert_eq!(chat.passthrough["extra_headers"]["x-client"], "yes");
+    assert!(!chat.passthrough.contains_key("private"));
 }
