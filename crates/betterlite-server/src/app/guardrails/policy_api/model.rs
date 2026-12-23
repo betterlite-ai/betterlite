@@ -101,22 +101,9 @@ impl CompetitorModelClient for RouterCompetitorClient {
         temperature: f64,
     ) -> Result<String, ModelClientError> {
         let answer = self.request(model, prompt, temperature, false).await?;
-        let body = match answer {
-            AsyncAnswer::Response(body) => body,
-            AsyncAnswer::Stream(mut source) => {
-                source.close().await;
-                return Err(ModelClientError::from(PolicyApiError::Unexpected));
-            }
-        };
-        let response: ChatResponse = serde_json::to_value(body)
-            .and_then(serde_json::from_value)
-            .map_err(PolicyApiError::Data)?;
-        Ok(response
-            .choices
-            .into_iter()
-            .next()
-            .and_then(|choice| choice.message.content)
-            .unwrap_or_default())
+        completion_text(answer)
+            .await
+            .map_err(ModelClientError::from)
     }
 
     async fn stream_text(
@@ -149,6 +136,23 @@ impl CompetitorModelClient for RouterCompetitorClient {
             }
         }))
     }
+}
+
+async fn completion_text(answer: AsyncAnswer) -> Result<String, PolicyApiError> {
+    let body = match answer {
+        AsyncAnswer::Response(body) => body,
+        AsyncAnswer::Stream(mut source) => {
+            source.close().await;
+            return Err(PolicyApiError::Unexpected);
+        }
+    };
+    let response: ChatResponse = serde_json::from_value(serde_json::to_value(body)?)?;
+    Ok(response
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|choice| choice.message.content)
+        .unwrap_or_default())
 }
 
 mod tests;
