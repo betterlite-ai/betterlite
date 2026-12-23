@@ -81,12 +81,15 @@ fn xecguard(
     args: &XecGuardArgs,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    Ok(LiveGuardrail::Xecguard(Box::new(XecGuardGuard::new(
+    XecGuardGuard::new(
         args,
         &ports.xecguard,
         base.clone(),
         ports.client.client.clone(),
-    )?)))
+    )
+    .map(Box::new)
+    .map(LiveGuardrail::Xecguard)
+    .map_err(ClassBuildError::from)
 }
 impl ClassPorts {
     vendor_dispatch! {
