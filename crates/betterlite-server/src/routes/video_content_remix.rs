@@ -37,8 +37,9 @@ fn services(state: &Arc<ServerState>) -> Routes {
     let sdk = caller(state);
     let handle = Arc::clone(&state.shared.router);
     // As in the production pre-call, prefer the live router once startup installs it.
-    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
     let standby = if handle.get().is_none() {
+        let construction =
+            RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
         ProxyRouter::build(RouterParts::from_config(&state.config, false, construction))
             .inspect_err(|error| tracing::warn!(%error, "video router could not load"))
             .ok()
