@@ -184,6 +184,7 @@ fn lookup_answering_flag(answer: &'static str) -> SecretLookup {
         system: Some(KeyManagementSystem::Custom),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }))));
     lookup
 }

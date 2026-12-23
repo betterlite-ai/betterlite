@@ -280,6 +280,7 @@ async fn environment_attribution_reads_the_flag_through_the_lookup() {
         system: Some(KeyManagementSystem::Custom),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }))));
     let attribution = EnvironmentAttribution {
         configured: BTreeMap::new(),

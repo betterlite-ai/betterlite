@@ -693,6 +693,7 @@ fn model_info_and_tool_policy_read_the_installed_manager() {
         system: Some(KeyManagementSystem::Custom),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }));
     let world = World::new(&state);
     assert!(!world.rows().is_empty());

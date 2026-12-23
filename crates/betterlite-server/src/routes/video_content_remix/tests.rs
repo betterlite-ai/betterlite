@@ -120,6 +120,7 @@ fn installed_router_reads_only_the_pre_call_flag() {
         system: Some(KeyManagementSystem::Custom),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }));
     let _routes = services(&state);
     let reads = recorder.0.lock().unwrap();
