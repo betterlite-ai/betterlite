@@ -15,4 +15,7 @@ deviations:
   - what: Both synchronous and asynchronous calls use the async Rust pipeline. A session retains the process environment and background polls while the current module settings stay unchanged.
     why: Create and delete need the same poll registry and streaming calls need the same logging state. A single cached session bounds retention of credentials. Changing module settings replaces the cached session.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L171-L185
+  - what: Stream errors replace exact echoes of the call's nonempty API key with REDACTED before building the Python exception and its native cause.
+    why: A provider can echo a key whose prefix the pattern redactor does not recognize. Removing that key also prevents its text from affecting exception classification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L258-L278
 kept_bugs: []

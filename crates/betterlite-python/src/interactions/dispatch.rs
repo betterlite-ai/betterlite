@@ -134,7 +134,8 @@ impl Session {
             .await
             .map_err(|failure| provider(&failure.class))?;
         drop(polls);
-        answer(result, handles.tasks, Arc::clone(&resources.redactor))
+        let redactor = Arc::clone(&resources.redactor);
+        answer(result, handles.tasks, redactor, call.api_key)
     }
     #[cfg_attr(test, mutants::skip)]
     pub(super) async fn item(&self, call: Call, action: Action) -> PyResult<String> {

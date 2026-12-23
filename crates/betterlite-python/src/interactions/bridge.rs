@@ -14,10 +14,11 @@ use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_redact::structured::REDACTED;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::Number;
 use std::collections::BTreeMap;
@@ -57,16 +58,17 @@ pub(super) struct FailureBody {
 }
 impl FailureBody {
     pub(super) fn class(self, scope: &ClassScope<'_>) -> ErrorClass {
+        let message = scrub_message(self.message, scope.credential);
         let model = self.model.unwrap_or_else(|| scope.model.to_owned());
-        let provider = self
+        let provider_name = self
             .llm_provider
             .unwrap_or_else(|| scope.provider.to_owned());
         let mapped = ["BadRequestError", "MidStreamFallbackError"];
         if mapped.contains(&self.kind.as_str()) {
             let context = ErrorContext {
-                message: scope.redactor.redact_string(&self.message),
+                message: scope.redactor.redact_string(&message),
                 model: Some(model),
-                provider: Some(provider),
+                provider: Some(provider_name),
                 max_retries: None,
                 num_retries: None,
                 body_type: None,
@@ -86,15 +88,22 @@ impl FailureBody {
         }
         let raw = RawException {
             model,
-            custom_llm_provider: provider,
-            error_str: self.message.clone(),
+            custom_llm_provider: provider_name,
+            error_str: message.clone(),
             status_code: self.status_code,
             status_code_is_synthesized: false,
-            message: Some(self.message),
+            message: Some(message),
             body: None,
             exception_type: self.kind,
         };
         dispatch(&DispatchInput::Raw(Box::new(raw)), scope.redactor)
+    }
+}
+// Remove exact echoes before pattern redaction or dispatch can split an unfamiliar key.
+fn scrub_message(message: String, credential: Option<&SecretString>) -> String {
+    match credential.map(ExposeSecret::expose_secret) {
+        Some(secret) if !secret.is_empty() => message.replace(secret, REDACTED),
+        Some(_) | None => message,
     }
 }
 #[derive(Deserialize)]

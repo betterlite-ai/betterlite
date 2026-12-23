@@ -19,11 +19,16 @@ use betterlite_vertex::studio_interactions::config::GoogleInteractionsConfig;
 use betterlite_vertex::studio_interactions::config::error::GoogleInteractionError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use secrecy::SecretString;
 use std::sync::Arc;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::task::TaskTracker;
 
 type Outcome = AsyncAnswer<InteractionConfigs<GoogleInteractionsConfig>, Responses>;
+struct Active {
+    outcome: Outcome,
+    credential: Option<SecretString>,
+}
 #[pyclass(module = "betterlite._native")]
 pub(super) struct NativeInteractionsStream {
     stream: Shared,
@@ -35,13 +40,18 @@ pub(super) fn answer(
     outcome: Outcome,
     tasks: TaskTracker,
     redactor: Arc<Redactor>,
+    credential: Option<SecretString>,
 ) -> PyResult<Py<PyAny>> {
     Python::attach(|py| {
         if let CreateAnswer::Complete(response) = outcome {
             let text = serde_json::to_string(&response).map_err(invalid)?;
             return Ok(("response", text).into_pyobject(py)?.into_any().unbind());
         }
-        let stream = Arc::new(Mutex::new(Some(Box::new(outcome))));
+        let active = Active {
+            outcome,
+            credential,
+        };
+        let stream = Arc::new(Mutex::new(Some(Box::new(active))));
         let handle = Py::new(
             py,
             NativeInteractionsStream {
@@ -74,7 +84,7 @@ impl NativeInteractionsStream {
         py.detach(move || {
             get_runtime().block_on(async move {
                 finish(shared.lock().await, tasks).await;
-            })
+            });
         });
     }
     #[cfg_attr(test, mutants::skip)]
@@ -87,8 +97,8 @@ impl NativeInteractionsStream {
         })
     }
 }
-type Shared = Arc<Mutex<Option<Box<Outcome>>>>;
-async fn finish(mut guard: MutexGuard<'_, Option<Box<Outcome>>>, tasks: TaskTracker) {
+type Shared = Arc<Mutex<Option<Box<Active>>>>;
+async fn finish(mut guard: MutexGuard<'_, Option<Box<Active>>>, tasks: TaskTracker) {
     *guard = None;
     drop(guard);
     tasks.close();
@@ -100,8 +110,9 @@ fn native_class(
     backend: InteractionsProvider,
     model: &str,
     redactor: &Redactor,
+    credential: Option<&SecretString>,
 ) -> ErrorClass {
-    let provider = match backend {
+    let provider_name = match backend {
         InteractionsProvider::GoogleAiStudio => "gemini",
         InteractionsProvider::VertexAi => "vertex_ai",
     };
@@ -121,9 +132,9 @@ fn native_class(
     };
     failure.class(&ClassScope {
         model,
-        provider,
+        provider: provider_name,
         redactor,
-        credential: None,
+        credential,
     })
 }
 
@@ -141,30 +152,33 @@ async fn pull(
     redactor: Arc<Redactor>,
 ) -> PyResult<Option<String>> {
     let mut guard = stream.lock().await;
-    let item = match guard.as_deref_mut() {
-        Some(CreateAnswer::Native(source)) => {
-            source.next_chunk().await.transpose().map_err(|error| {
-                let class = native_class(
-                    &error,
-                    source.base.config.provider,
-                    source.base.model.as_deref().unwrap_or_default(),
-                    &redactor,
-                );
-                provider(&class)
-            })
-        }
-        Some(CreateAnswer::Bridge(source)) => {
+    let Some(active) = guard.as_deref_mut() else {
+        return Ok(None);
+    };
+    let credential = active.credential.as_ref();
+    let item = match &mut active.outcome {
+        CreateAnswer::Native(source) => source.next_chunk().await.transpose().map_err(|error| {
+            let class = native_class(
+                &error,
+                source.base.config.provider,
+                source.base.model.as_deref().unwrap_or_default(),
+                &redactor,
+                credential,
+            );
+            provider(&class)
+        }),
+        CreateAnswer::Bridge(source) => {
             let result = source.next_event().await.transpose();
             let state = &source.state;
             let scope = ClassScope {
                 model: &state.model,
                 provider: state.custom_llm_provider.as_deref().unwrap_or_default(),
                 redactor: &redactor,
-                credential: None,
+                credential,
             };
             result.map_err(|error| bridge_error(&error, &scope))
         }
-        Some(CreateAnswer::Complete(_)) | None => return Ok(None),
+        CreateAnswer::Complete(_) => return Ok(None),
     };
     if let Ok(Some(event)) = item {
         return serde_json::to_string(&event).map(Some).map_err(invalid);
