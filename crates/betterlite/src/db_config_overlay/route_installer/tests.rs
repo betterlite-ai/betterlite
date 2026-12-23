@@ -18,10 +18,10 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::endpoints::passthrough_config_writes::initialize::InitializeError;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
 };

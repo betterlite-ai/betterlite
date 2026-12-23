@@ -9,11 +9,11 @@ use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::search_tools::convert::tool::SearchTool;
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
-use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_ops::cache_settings_update::manager::{CacheReinit, CacheSettingsManager};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::server_registries::PassThroughState;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::values::SyncValues;

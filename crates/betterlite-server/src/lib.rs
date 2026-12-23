@@ -17,19 +17,19 @@ pub(crate) use betterlite_server_management::{
 pub(crate) use betterlite_server_management::{
     access_group_sync, audit, config_override_support, db_row_decrypt, env_credential_login,
     env_value_codec, health_check_entry, health_cycle, health_probe_modes, health_probe_settings,
-    jobs, key_access, key_archive, key_delegation, key_events, key_info, key_patch_fields,
-    key_policy_fields, list_api, login_form, management_envelopes, mcp_rotation,
-    messages_first_chunk, model_deprecation, model_group_data, model_info_scope, model_listing,
-    model_write_fields, object_permissions, pre_call, proxy_request_contracts, python_hooks,
-    resource_delegation, router_weight_references, saml_entrypoints, shared_stream,
-    sse_data_generator, sso_login_entry, stream_keepalive, team_fields, team_parent_limits,
-    user_invitation,
+    jobs, key_access, key_archive, key_info, key_patch_fields, list_api, login_form,
+    management_envelopes, mcp_rotation, messages_first_chunk, model_deprecation, model_group_data,
+    model_info_scope, model_listing, model_write_fields, object_permissions, pre_call,
+    proxy_request_contracts, python_hooks, saml_entrypoints, shared_stream, sse_data_generator,
+    sso_login_entry, stream_keepalive, team_fields,
 };
-pub(crate) use betterlite_server_management::{
-    key_create_caller, key_limit_policy, key_reassignment, model_alerts,
-};
+pub(crate) use betterlite_server_management::{key_create_caller, key_limit_policy, model_alerts};
 pub(crate) use betterlite_server_mcp::{agent_rows, proxy_config_state};
 pub(crate) use betterlite_server_mcp::{lens_access, mcp, mcp_toolsets_and_sessions};
+pub(crate) use betterlite_server_ops::{
+    cache_routes, debug_routes, endpoints, invitation_routes, key_create, model_effective_fields,
+    pass_through_lifecycle, pre_call_step, roi_connections, roi_sync, workflow_runs,
+};
 pub(crate) use betterlite_server_ops::{
     cache_settings, config_audit, config_overlay_port, coord_redis_boot, custom_headers,
     health_persistence, redis_cache_wiring, redis_cloud_auth, request_error_span,
@@ -39,16 +39,14 @@ pub(crate) use betterlite_server_ops::{
     cache_settings_read, cache_settings_update, config_fields, public_endpoints,
 };
 pub(crate) use betterlite_server_ops::{
-    credentials, key_persistence, roi_cache, roi_settings, roi_spend, tracing_routes,
-    usage_ai_chat_route,
+    credentials, key_persistence, roi_settings, roi_spend, tracing_routes, usage_ai_chat_route,
 };
-pub(crate) use betterlite_server_ops::{endpoints, pass_through_lifecycle};
 pub(crate) use betterlite_server_passthrough::passthrough;
 pub(crate) use betterlite_server_passthrough::{
     pass_through_credentials, pass_through_logging, passthrough_processor, vertex_passthrough_auth,
 };
 pub(crate) use betterlite_server_spend::{
-    roi_estimator, roi_evidence, roi_github, spend_cache_update, stream_usage_cost, usage_ai_chat,
+    roi_estimator, roi_github, spend_cache_update, stream_usage_cost, usage_ai_chat,
 };
 pub mod admin_settings_views;
 pub mod admission_control;
@@ -63,26 +61,21 @@ pub mod bedrock_llm_route;
 pub mod benchmark_aggregates;
 pub mod budget_services;
 pub mod cache_activity_routes;
-pub mod cache_routes;
 pub mod cache_settings_test;
 pub mod compliance_checks;
 pub mod cost_estimate_route;
 pub mod cost_service;
-pub mod debug_routes;
 pub mod error_handlers;
 pub mod health_access_and_connections;
 pub mod health_readiness;
 pub mod health_services;
 pub mod health_shared;
 pub mod health_status_routes;
-pub mod invitation_routes;
-pub mod key_create;
 pub mod key_list_filters;
 pub mod management;
 pub mod mcp_live_gates;
 pub mod mcp_proxy_hooks;
 pub mod messages_call;
-pub mod model_effective_fields;
 pub mod model_info_search;
 mod model_list;
 pub mod model_team_scope;
@@ -92,15 +85,11 @@ pub mod passthrough_route_helpers;
 pub mod passthrough_runtime;
 pub mod passthrough_saas_routes;
 pub mod passthrough_vgw_routes;
-pub mod pre_call_step;
 pub mod proxy_logging;
 pub mod proxy_router;
-pub mod rag_credential_lookup;
 pub mod rag_ingest_store;
 pub mod release_info;
-pub mod roi_connections;
 pub mod roi_routes;
-pub mod roi_sync;
 pub mod router_settings;
 pub mod router_views;
 mod routes;
@@ -114,7 +103,6 @@ pub mod scim_placeholder_repair;
 pub mod scim_user_lifecycle;
 pub mod scim_user_patch;
 pub mod server;
-pub mod server_registries;
 pub mod shadow_eval_lifecycle;
 pub mod shadow_eval_results;
 pub mod shared_ports;
@@ -127,4 +115,3 @@ pub mod utility_routes;
 pub mod vertex_passthrough_routes;
 pub mod virtual_key_auth;
 pub mod workflow_events;
-pub mod workflow_runs;
