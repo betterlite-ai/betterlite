@@ -235,8 +235,9 @@ async fn create_response_model(#[case] body: &'static str, #[case] expected: &st
     let (app, mock) = App::upstream("200 OK", RESULT);
     let mut call = request(Method::POST, "/interactions", body);
     let markers = Markers {
+        normalized: false,
+        resolved: false,
         client_model: Some("alias".to_owned()),
-        ..Markers::default()
     };
     call.extensions_mut().insert(markers);
     let response = app.router.oneshot(call).await.unwrap();
