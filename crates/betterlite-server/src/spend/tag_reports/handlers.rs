@@ -7,10 +7,10 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_activity_routes::error::DATABASE_MISSING_ERROR;
+use crate::error_body::unauthenticated;
 use crate::spend::totals::responses::{detail_error, wrapped_error};
 use crate::spend::visibility::roles::is_admin_view_safe;
 use crate::team_access::caller::TeamCaller;
-use crate::tracing_routes::router::unauthenticated;
 
 use super::aggregation::tag_spend_body;
 use super::caller::team_caller;

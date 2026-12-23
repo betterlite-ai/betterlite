@@ -13,8 +13,8 @@ use super::directory;
 use super::error::{ScimDirectoryError, directory_failure, query_failure};
 use super::query::decode_scim_list_query;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_management::scim_projections::content_type::set_scim_content_type;
 use betterlite_server_management::scim_projections::error::ProjectionError;
 

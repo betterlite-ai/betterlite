@@ -235,6 +235,7 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }));
     let mut disabled = lifecycle_inputs();
     disabled.health_check_disabled =

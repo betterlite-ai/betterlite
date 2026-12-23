@@ -9,12 +9,12 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
 use crate::error_body::denial_response;
+use crate::error_body::unauthenticated;
 use crate::health_access_and_connections::connection_state::ConnectionProbeError;
 use crate::health_access_and_connections::credential_scope::EnvironmentReference;
 use crate::health_access_and_connections::visibility::CallerError;
 use crate::health_probe_settings::model_settings::HealthSettingsError;
 use crate::model_write_fields::error::ModelWriteError;
-use crate::tracing_routes::router::unauthenticated;
 use crate::workflow_runs::error::ValidationFailure;
 
 const VIEW_ONLY_DETAIL: &str = "View-only users cannot manage models.";
