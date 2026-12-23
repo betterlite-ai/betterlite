@@ -74,6 +74,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ui_asset_range"
+path = "fuzz_targets/ui_asset_range.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ui_asset_path"
 path = "fuzz_targets/ui_asset_path.rs"
 test = false
