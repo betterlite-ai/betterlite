@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_guardrails::javelin::{CallbackRegistry as JavelinRegistry, JavelinGuardrail};
 use betterlite_guardrails::judge::apply::LLMAsAJudgeGuardrail;
 use betterlite_guardrails::judge::initialize::CallbackRegistry;
 use betterlite_guardrails::noma_lifecycle::{NomaCallback, initializer::NomaRegistry};
@@ -44,6 +45,12 @@ impl<C: Clock> OvalixRegistry<C> for Collected<OvalixGuardrail<C>> {
 
 impl RepelloRegistry for Collected<RepelloAILifecycle> {
     fn add_litellm_callback(&mut self, guardrail: Arc<RepelloAILifecycle>) {
+        self.0 = Some(guardrail);
+    }
+}
+
+impl JavelinRegistry for Collected<JavelinGuardrail> {
+    fn add_litellm_callback(&mut self, guardrail: Arc<JavelinGuardrail>) {
         self.0 = Some(guardrail);
     }
 }

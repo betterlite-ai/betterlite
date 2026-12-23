@@ -5209,6 +5209,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tower",
  "tracing",

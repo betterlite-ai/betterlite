@@ -10,6 +10,7 @@ use self::detect_vendor_error::DetectVendorError;
 use self::inspect_vendor_error::InspectVendorError;
 use self::model_armor_error::ModelArmorBuildError;
 use self::pillar_error::PillarBuildError;
+use self::prompt_vendor_error::PromptVendorError;
 use self::router_kind_error::RouterKindError;
 use self::scan_vendor_error::ScanVendorError;
 use super::callback::GuardrailCallback;
@@ -31,6 +32,7 @@ pub mod detect_vendor_error;
 pub mod inspect_vendor_error;
 pub mod model_armor_error;
 pub mod pillar_error;
+pub mod prompt_vendor_error;
 pub mod router_kind_error;
 pub mod scan_vendor_error;
 
@@ -90,6 +92,8 @@ pub enum ClassBuildError {
     InspectVendor(#[from] InspectVendorError),
     #[error(transparent)]
     DetectVendor(#[from] DetectVendorError),
+    #[error(transparent)]
+    PromptVendor(#[from] PromptVendorError),
 }
 
 impl ClassBuildError {
@@ -129,6 +133,7 @@ impl ClassBuildError {
             Self::ScanVendor(error) => error.skips_startup(),
             Self::InspectVendor(error) => error.skips_startup(),
             Self::DetectVendor(error) => error.skips_startup(),
+            Self::PromptVendor(error) => error.skips_startup(),
         }
     }
 }
