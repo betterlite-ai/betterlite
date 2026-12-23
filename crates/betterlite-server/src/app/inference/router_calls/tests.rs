@@ -68,6 +68,7 @@ fn environment() -> BTreeMap<String, String> {
         (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
         (String::from("MAX_RETRY_DELAY"), String::from("0")),
         (String::from("JITTER"), String::from("0")),
+        (String::from("DEFAULT_MAX_TOKENS"), String::from("77")),
     ])
 }
 
@@ -289,7 +290,7 @@ fn input_texts(value: Option<&Json>) -> Vec<String> {
         .collect()
 }
 
-fn object<'value>(value: Option<&'value Json>) -> &'value RequestMap {
+fn object(value: Option<&Json>) -> &RequestMap {
     let Some(Json::Object(fields)) = value else {
         panic!("the value is not an object");
     };
@@ -303,8 +304,8 @@ fn embedding_failure(run: EmbedRun) -> EmbedError {
     error
 }
 
-#[test]
-fn router_calls_builds_from_the_startup_router() {
+#[tokio::test]
+async fn router_calls_builds_from_the_startup_router() {
     let state = installed(EMBED_CONFIG);
     let calls: RouterCalls = router_calls(&state).unwrap();
     let held = state
@@ -340,7 +341,8 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
 #[rstest]
 #[case::passthrough_twice(&[ALLM_PASSTHROUGH_ROUTE, ALLM_PASSTHROUGH_ROUTE], ALLM_PASSTHROUGH_ROUTE)]
 #[case::messages_registered_by_the_router(&[ANTHROPIC_MESSAGES], ANTHROPIC_MESSAGES)]
-fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] duplicate: &str) {
+#[tokio::test]
+async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] duplicate: &str) {
     let state = installed(EMBED_CONFIG);
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(FakeEmbeddings {
         seen: Mutex::new(Vec::new()),
@@ -694,11 +696,8 @@ async fn router_messages_read_the_proxy_call_settings() {
         "anthropic/claude-3-haiku-20240307",
         "anthropic/claude-3-5-haiku-20241022",
     ];
-    let source = format!(
-        "{}litellm_settings:\n  default_max_tokens: 77\n",
-        fallback_config(models, upstream.address, upstream.address)
-    );
-    let state = installed(&source);
+    let state = installed(&fallback_config(models, upstream.address, upstream.address));
+    assert_eq!(state.config.litellm_settings.default_max_tokens, 77);
     let calls = router_calls(&state).unwrap();
     let outcome = calls
         .generic
