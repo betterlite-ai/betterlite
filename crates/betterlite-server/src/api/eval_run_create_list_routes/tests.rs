@@ -31,6 +31,7 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::eval_call_route::{EvalCallRoute, EvalDeployments};
 use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::tests::support::rate_limited_failure;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::guardrails::callback_caps::errors::HttpException;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
@@ -453,12 +454,25 @@ async fn exchange(
     (response, sent)
 }
 
+#[tokio::test]
+async fn create_restores_client_model() {
+    let mut incoming = request(Method::POST, "?model=alias", CREATE, None);
+    incoming.extensions_mut().insert(Markers {
+        normalized: false,
+        resolved: false,
+        client_model: Some("public-model".to_owned()),
+    });
+    let (response, _sent) = exchange(incoming, "200 OK", RUN).await;
+    let body = payload(response, StatusCode::OK).await;
+    assert_eq!(body.get("model").unwrap(), "public-model");
+}
+
 #[rstest]
 #[case::create(Method::POST)]
 #[case::list(Method::GET)]
 #[tokio::test]
 async fn response_contracts(#[case] method: Method) {
-    let run: Run = serde_json::from_str(RUN).unwrap();
+    let mut run: Run = serde_json::from_str(RUN).unwrap();
     if method == Method::POST {
         let body = r#"{"data_source":{"type":"logs"},"eval_id":"wrong","name":"trial","completion":{"model":"alias"},"custom_llm_provider":null}"#;
         let incoming = request(method, "?custom_llm_provider=unused", body, None);
@@ -468,6 +482,7 @@ async fn response_contracts(#[case] method: Method) {
             serde_json::from_str::<Object>(&sent.body).unwrap(),
             serde_json::from_str::<Object>(CREATE).unwrap()
         );
+        run.model = Some("alias".to_owned());
         assert_eq!(
             payload(response, StatusCode::OK).await,
             serde_json::to_value(run).unwrap()

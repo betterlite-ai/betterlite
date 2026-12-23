@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_config::types::Config;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 
 use super::error::ConfigLoadError;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
@@ -13,8 +14,13 @@ pub fn bootstrap_secrets(
     config: &Config,
     config_file_path: Option<&Path>,
     environment: &BTreeMap<String, String>,
+    python_hooks: &Arc<PythonHooks>,
 ) -> Result<Arc<SecretLookup>, ConfigLoadError> {
-    let mut manager = RawSecretManager::new(SecretLookup::clone(secrets.as_ref()));
+    let mut manager = RawSecretManager {
+        lookup: SecretLookup::clone(secrets.as_ref()),
+        settings: None,
+        python_hooks: Arc::clone(python_hooks),
+    };
     manager
         .initialize(
             &config.sections.secret_manager_bootstrap,

@@ -1,6 +1,7 @@
 use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
+use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
@@ -10,10 +11,10 @@ use crate::virtual_key_auth::authorize;
 use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
+pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
-use percent_encoding::percent_decode_str;
 use std::sync::Arc;
 
 mod agents;
@@ -25,8 +26,6 @@ mod models;
 mod operations;
 mod spend;
 mod tests;
-
-const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
@@ -84,6 +83,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
+    if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
+        return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
+    }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
@@ -127,14 +129,6 @@ struct RouteMatchAdmitted;
 fn mark_admitted(mut request: Request) -> Request {
     request.extensions_mut().insert(RouteMatchAdmitted);
     request
-}
-
-#[must_use]
-pub fn decoded_route_path(path: &str) -> Option<String> {
-    if path.len() > MAX_ROUTE_PATH_BYTES {
-        return None;
-    }
-    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
 }
 
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.

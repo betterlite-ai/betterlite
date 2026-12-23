@@ -490,6 +490,7 @@ use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::scim_role_settings::gateway as scim_role_settings;
 use crate::search_settings;
+use crate::spend_storage;
 use crate::sso_status_debug;
 
 pub trait Section: DeserializeOwned + Default {
@@ -667,7 +668,7 @@ sections! {
     routing_budgets, routing_groups, routing_plugins, routing_state, routing_state_store,
     routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, scim_role_settings, secret_manager_bootstrap,
     security_headers, self_hosted_dispatch, semantic_embedding_inputs, semantic_router, sensitive_data_routing, service_callback,
-    session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed,
+    session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed, spend_storage,
     sso_callback_input, sso_presence, sso_status_debug, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
     team_admin_fields, team_create, team_fields, team_limits, team_state, tier_artifact_predictor,
     tier_definitions, tinyfish_route, token_counting, tokenizer_engines, transcription_call, trusted_network,

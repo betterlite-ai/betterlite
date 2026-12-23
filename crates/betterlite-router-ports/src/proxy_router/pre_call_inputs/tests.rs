@@ -236,6 +236,7 @@ fn a_groq_api_base_deployment_resolves_as_openai() {
         system: None,
         tools: Vec::new(),
         response_format: true,
+        allowed_model_region: None,
         target_order: None,
         input_token_count: None,
         compaction_pending: false,

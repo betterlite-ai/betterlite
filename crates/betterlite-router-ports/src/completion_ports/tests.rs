@@ -4,6 +4,7 @@ mod cache;
 mod errors;
 mod flows;
 mod observations;
+mod router_compaction_behaviors;
 mod routes;
 pub(crate) mod support;
 mod walks;
@@ -27,14 +28,13 @@ use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RoutePolicy, RouteRequest,
 };
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
+use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::{
-    Compaction as _, ErrorStamps as _, FallbackRuns as _, Routing as _,
-};
+use betterlite_sdk::router_completion::ports::{ErrorStamps as _, FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, FallbackRun, RouterError, Selection,
 };
@@ -44,10 +44,9 @@ use rstest::rstest;
 use serde_json::Number;
 
 use self::support::{
-    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request,
-    fallbacks_adapter, lock, routing_config, server_error, text, two_deployments,
+    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
+    fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
 };
-use super::compaction::CompactionAdapter;
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
 use super::routing_helpers::{RoutingView, facts_for};
@@ -175,6 +174,56 @@ async fn selection_without_router() {
     assert!(!routing.model_names_contains("chat"));
     assert!(!routing.has_model_id("dep-a"));
     assert!(!routing.blocks("chat", &text("answer"), &request));
+}
+
+fn facts_of(request: &RequestMap) -> RequestFacts {
+    let messages = request.get("messages").cloned().unwrap();
+    facts_for(&Selection("chat", &messages, None, request, None), request)
+}
+
+#[rstest]
+#[case::string(Some(text("eu")), Some("eu"))]
+#[case::null(Some(Json::Null), None)]
+#[case::boolean(Some(Json::Bool(true)), None)]
+#[case::number(Some(Json::Number(Number::from(1_u8))), None)]
+#[case::list(Some(Json::List(Vec::new())), None)]
+#[case::object(Some(Json::Object(JsonObject::new())), None)]
+#[case::absent(None, None)]
+fn allowed_model_region_carries_from_the_request_string(
+    #[case] value: Option<Json>,
+    #[case] expected: Option<&str>,
+) {
+    let mut request = chat_request("chat");
+    if let Some(field) = value {
+        request.insert(String::from("allowed_model_region"), field);
+    }
+    assert_eq!(facts_of(&request).allowed_model_region.as_deref(), expected);
+}
+
+#[tokio::test]
+async fn allowed_model_region_without_a_match_answers_no_deployment() {
+    let mut entries = vec![
+        entry("chat", "dep-eu", "openai/gpt-4o"),
+        entry("chat", "dep-us", "openai/gpt-4o-mini"),
+        entry("chat", "dep-none", "openai/gpt-4.1"),
+    ];
+    entries[0]
+        .litellm_params
+        .insert(String::from("region_name"), text("eu"));
+    entries[1]
+        .litellm_params
+        .insert(String::from("region_name"), text("us"));
+    let routing = adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
+    let mut request = chat_request("chat");
+    request.insert(String::from("allowed_model_region"), text("apac"));
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("chat", &messages, None, &request, None);
+    let error = routing.select(&selection).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "No deployments available for selected model, Try again in 5.0 seconds. Passed model=chat. pre-call-checks=true, cooldown_list=[]"
+    );
+    assert_eq!(error.class.metadata().status_code, 429);
 }
 
 fn stamped_deployment(retries: Option<Json>) -> Deployment {
@@ -342,28 +391,4 @@ async fn pre_call_limit_cools_once(
     assert_eq!(*lock(&cooldowns.0), expected);
     let passing = adapter(two_deployments());
     passing.check(&deployment, &request).await.unwrap();
-}
-
-#[tokio::test]
-async fn compaction_keeps_request() {
-    let router = two_deployments();
-    let deployment = first_deployment(&router);
-    let mut request = chat_request("chat");
-    request.insert(String::from("max_tokens"), Json::Number(Number::from(5_u8)));
-    let compaction = CompactionAdapter {
-        source: Arc::new(router),
-    };
-    let compacted = compaction
-        .compact(&deployment, request.clone(), "chat")
-        .await
-        .unwrap();
-    assert_eq!(compacted, request);
-    let absent = CompactionAdapter {
-        source: Arc::new(Absent),
-    };
-    let error = absent
-        .compact(&deployment, request, "chat")
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), NO_ROUTER);
 }

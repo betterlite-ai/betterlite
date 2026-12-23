@@ -7,10 +7,11 @@ use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
 use betterlite_models::decisions::Json;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
+use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::{RuntimeApiBase, VertexHooks};
+use super::RuntimeApiBase;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -112,11 +113,11 @@ fn bad_location_has_no_base() {
 #[case::with_stream(true, "streamRawPredict")]
 fn shared_hooks_build_vertex_urls(#[case] stream: bool, #[case] action: &str) {
     assert_eq!(
-        VertexHooks.login_free_api_base(LoginFreeProvider::GithubCopilot),
+        VertexApiBaseHooks.login_free_api_base(LoginFreeProvider::GithubCopilot),
         None
     );
     assert_eq!(
-        VertexHooks
+        VertexApiBaseHooks
             .vertex_claude_url("us-east5", "project-1", "claude-3", stream)
             .unwrap(),
         format!(

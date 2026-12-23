@@ -2,16 +2,19 @@ use std::collections::BTreeMap;
 use std::env::home_dir;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
 use betterlite_config::sections::chatgpt_token_store::home::HomeEnvironment;
 use betterlite_config::sections::includes::{
-    IncludeError, LoadError, read_config, resolve_includes,
+    ConfigMap, IncludeError, LoadError, read_config, resolve_includes,
 };
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_redact::setting_redaction::dump_redacted_config;
 use betterlite_redact::structured::Payload;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
@@ -23,6 +26,8 @@ mod tests;
 const CONFIG_FILE_PATH_VARIABLE: &str = "CONFIG_FILE_PATH";
 pub(crate) const WORKER_CONFIG_VARIABLE: &str = "WORKER_CONFIG";
 const CONFIG_BUCKET_VARIABLE: &str = "LITELLM_CONFIG_BUCKET_NAME";
+const GENERAL_SETTINGS: &str = "general_settings";
+const PLUGINS: &str = "plugins";
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -114,17 +119,19 @@ pub async fn load(
     path: &str,
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
+    python_hooks: &Arc<PythonHooks>,
 ) -> Result<Config, LifespanError> {
     let location = Path::new(path);
     let resolved = read_config(location)
         .and_then(|config| resolve_includes(config, location))
         .map_err(|source| LoadError::Includes { source })
         .map_err(|source| config_file_error(path, location, source))?;
-    let prepared = manager::prepare(resolved, location, environment, secrets).await?;
+    let prepared = manager::prepare(resolved, location, environment, secrets, python_hooks).await?;
     let manager::PreparedLoad {
-        config: resolved_config,
+        config: mut resolved_config,
         environment: loader_environment,
     } = prepared;
+    strip_plugins(&mut resolved_config);
     let source_text = serde_json::to_string(&resolved_config)
         .map_err(|source| LoadError::Serialize { source })
         .map_err(|source| config_file_error(path, location, source))?;
@@ -137,6 +144,17 @@ pub async fn load(
     loader
         .load(&source_text)
         .map_err(|source| config_file_error(path, location, LoadError::Config { source }))
+}
+
+// general_settings.plugins belongs to startup's file state, which load_config reads after resolving its references
+fn strip_plugins(config: &mut ConfigMap) {
+    let Some(general) = config
+        .get_mut(GENERAL_SETTINGS)
+        .and_then(JsonValue::as_object_mut)
+    else {
+        return;
+    };
+    drop(general.remove(PLUGINS));
 }
 
 fn config_file_error(path: &str, location: &Path, source: LoadError) -> LifespanError {

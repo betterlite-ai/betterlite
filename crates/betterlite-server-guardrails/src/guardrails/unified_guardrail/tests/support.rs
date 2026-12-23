@@ -436,7 +436,7 @@ pub(crate) fn to_run(
 pub(crate) fn hooks(spans: &Arc<SpanLog>, skip_defaults: GuardrailSkipDefaults) -> Hooks {
     let sink: Arc<dyn GuardrailSpanSink + Send + Sync> = Arc::<SpanLog>::clone(spans);
     UnifiedGuardrailHooks {
-        registry: registry(),
+        registry: Arc::new(registry()),
         recorder: NameLog::default(),
         routes: Arc::new(RouteCatalog::parse(CATALOG).unwrap()),
         sink,

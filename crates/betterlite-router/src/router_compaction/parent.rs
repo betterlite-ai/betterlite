@@ -1,0 +1,166 @@
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::{ChatMessage, Tool};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::compaction_history::blocks::field_text;
+use crate::compaction_history::compactor::{
+    ParentInput, ResponsesInput, ResponsesPrefix, compactor_input,
+};
+use crate::compaction_history::contracts::{
+    Conversation, ParentPayload, ParentTools, ResponsesPayload, SummaryRequest, Surface,
+};
+use crate::compaction_history::error::{CompactionError, CompactionSource, ErrorKind};
+use crate::compaction_history::history::portable_history;
+use crate::router_compaction::error::refusal;
+use crate::router_predicates::JsonMap;
+
+pub struct Older<'payload> {
+    pub request: SummaryRequest,
+    pub instructions: &'payload [Json],
+    pub tail: &'payload [Json],
+}
+
+// LiteLLM's str(payload["model"]) raises a plain KeyError, never a compaction error
+pub const NO_MODEL: &str = "the compaction payload has no text model";
+
+#[must_use]
+pub const fn conversation_key(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Responses => "input",
+        Surface::Chat | Surface::Messages => "messages",
+    }
+}
+
+// pydantic's validate_python: a value of the wrong shape is a plain exception
+pub fn read<Source, Value>(source: &Source, field: &str) -> Result<Value, CompactionError>
+where
+    Source: Serialize + ?Sized,
+    Value: DeserializeOwned,
+{
+    serde_json::to_value(source)
+        .and_then(serde_json::from_value)
+        .map_err(|error| CompactionError {
+            kind: ErrorKind::Conversion,
+            model: String::new(),
+            reason: format!("the compaction payload field {field} is not readable"),
+            source: Some(CompactionSource::Json(error)),
+        })
+}
+
+fn items<'payload>(
+    payload: &'payload JsonMap,
+    key: &str,
+    model: &str,
+) -> Result<&'payload [Json], CompactionError> {
+    if let Some(Json::List(items)) = payload.get(key) {
+        return Ok(items);
+    }
+    if let Some(Json::Text(text)) = payload.get(key) {
+        portable_history(&Conversation::Text(text), model)?;
+    }
+    let reason = format!("the compaction payload field {key} must be a list");
+    Err(refusal(ErrorKind::Conversion, model, &reason))
+}
+
+fn chat_request(
+    payload: &JsonMap,
+    surface: Surface,
+    conversation: &[Json],
+    model: &str,
+    max_tokens: i64,
+) -> Result<(usize, usize, SummaryRequest), CompactionError> {
+    let messages: Vec<ChatMessage> = read(conversation, "messages")?;
+    let history = portable_history(&Conversation::Messages(&messages), model)?;
+    let raw_tools = payload
+        .get("tools")
+        .filter(|tools| !matches!(tools, Json::Null));
+    // the Messages surface sends Anthropic tool params, which have no chat tool type
+    let (chat_tools, anthropic_tools): (Option<Vec<Tool>>, Option<Vec<Json>>) = match raw_tools {
+        Some(tools) if surface == Surface::Messages => (None, Some(read(tools, "tools")?)),
+        Some(tools) => (Some(read(tools, "tools")?), None),
+        None => (None, None),
+    };
+    let tools = chat_tools
+        .as_deref()
+        .map(ParentTools::Chat)
+        .or_else(|| anthropic_tools.as_deref().map(ParentTools::Anthropic));
+    let parent = ParentPayload {
+        model,
+        messages: &messages,
+        tools,
+        system: payload.get("system"),
+        user: payload.get("user"),
+    };
+    let request = compactor_input(&ParentInput::Chat(&parent), &history, max_tokens)?;
+    Ok((history.instruction_count, history.prefix_count, request))
+}
+
+fn responses_tools<'payload>(
+    payload: &'payload JsonMap,
+    model: &str,
+) -> Result<&'payload [Json], CompactionError> {
+    match payload.get("tools") {
+        Some(Json::List(tools)) => Ok(tools),
+        Some(Json::Null) | None => Ok(&[]),
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+            let reason = "the compaction payload field tools must be a list";
+            Err(refusal(ErrorKind::Conversion, model, reason))
+        }
+    }
+}
+
+fn responses_request(
+    payload: &JsonMap,
+    items: &[Json],
+    prefix: &dyn ResponsesPrefix,
+    model: &str,
+    max_tokens: i64,
+) -> Result<(usize, usize, SummaryRequest), CompactionError> {
+    let tools = responses_tools(payload, model)?;
+    let history = portable_history(&Conversation::Responses { items, tools }, model)?;
+    let input = ResponsesInput {
+        payload: &ResponsesPayload {
+            model,
+            items,
+            tools,
+            request: &Json::Object(payload.clone()),
+            system: payload.get("system"),
+            user: payload.get("user"),
+        },
+        converter: prefix,
+    };
+    compactor_input(&ParentInput::Responses(&input), &history, max_tokens)
+        .map(|older| (history.instruction_count, history.prefix_count, older))
+}
+
+pub fn older<'payload>(
+    payload: &'payload JsonMap,
+    surface: Surface,
+    prefix: &dyn ResponsesPrefix,
+    max_tokens: i64,
+) -> Result<Older<'payload>, CompactionError> {
+    let model =
+        field_text(payload, "model").ok_or_else(|| refusal(ErrorKind::Conversion, "", NO_MODEL))?;
+    let conversation = items(payload, conversation_key(surface), model)?;
+    let (instruction_count, prefix_count, request) = match surface {
+        Surface::Responses => responses_request(payload, conversation, prefix, model, max_tokens)?,
+        Surface::Chat | Surface::Messages => {
+            chat_request(payload, surface, conversation, model, max_tokens)?
+        }
+    };
+    let tail_start = instruction_count.saturating_add(prefix_count);
+    Ok(Older {
+        request,
+        instructions: conversation.get(..instruction_count).unwrap_or_default(),
+        tail: conversation.get(tail_start..).unwrap_or_default(),
+    })
+}
+
+#[must_use]
+pub fn with_conversation(payload: &JsonMap, surface: Surface, parts: &[&[Json]]) -> JsonMap {
+    let mut replaced = payload.clone();
+    let joined: Vec<Json> = parts.iter().flat_map(|part| part.iter().cloned()).collect();
+    replaced.insert(conversation_key(surface).to_owned(), Json::List(joined));
+    replaced
+}

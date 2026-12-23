@@ -20,6 +20,7 @@ use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
+use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::ExposeSecret as _;
 use tokio::sync::oneshot;
 use tracing::Span;
@@ -50,10 +51,12 @@ pub(super) async fn prepare(
     config_path: &Path,
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
+    python_hooks: &Arc<PythonHooks>,
 ) -> Result<PreparedLoad, ConfigLoadError> {
     let path = config_path.to_path_buf();
     let process = environment.clone();
     let lookup = SecretLookup::clone(secrets);
+    let hooks = Arc::clone(python_hooks);
     let dispatch = get_default(Clone::clone);
     let span = Span::current();
     let (sender, receiver) = oneshot::channel();
@@ -62,7 +65,7 @@ pub(super) async fn prepare(
         .spawn(move || {
             let (outcome, cache) = {
                 let _dispatch = set_default(&dispatch);
-                span.in_scope(|| resolve_references(config, &path, &process, lookup))
+                span.in_scope(|| resolve_references(config, &path, &process, lookup, hooks))
             };
             let _sent = sender.send((outcome, cache));
         })
@@ -82,8 +85,13 @@ fn resolve_references(
     path: &Path,
     environment: &BTreeMap<String, String>,
     lookup: SecretLookup,
+    python_hooks: Arc<PythonHooks>,
 ) -> (Result<PreparedLoad, ConfigLoadError>, OidcTokenCache) {
-    let mut manager = RawSecretManager::new(lookup);
+    let mut manager = RawSecretManager {
+        lookup,
+        settings: None,
+        python_hooks,
+    };
     let outcome = initialize_and_resolve(&mut manager, config, path, environment);
     let RawSecretManager { lookup: loaded, .. } = manager;
     (outcome, loaded.oidc_cache)

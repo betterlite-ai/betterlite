@@ -1,0 +1,21 @@
+task: B3345
+deviations:
+  - what: GET on either collection returns 405 instead of video status. GET on either lookup ending in /content retrieves character "content" instead of video content.
+    why: Axum matches the static characters segment before the video ID parameter and checks the method afterward.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L516-L635
+  - what: POST /openai/v1/videos/characters returns 404 while the OpenAI relay is unmounted. LiteLLM returns 500 without OPENAI_API_KEY.
+    why: Neither character router declares this alias. LiteLLM sends it to the generic OpenAI relay, whose mounting belongs to B8606.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2923-L2964
+  - what: Creation rejects form overrides of api_base, base_url, extra_headers or mock_response.
+    why: Only configured destinations and headers may receive deployment credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L563
+  - what: Character creation rejects a client ssl_verify field with a named 400.
+    why: A caller cannot turn off certificate verification or choose a server file for a deployment carrying credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L7833
+  - what: Eden AI character requests return the unsupported provider error.
+    why: The shared video selector reports Eden AI unavailable pending B5838.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9723-L9724
+  - what: Character routes do not provide Azure OIDC assertion exchange or automatic token refresh.
+    why: The server exposes explicit Entra token acquisition but keeps the exchange and refresh grant sources private.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L362-L394
+kept_bugs: []
