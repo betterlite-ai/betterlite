@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
@@ -223,6 +224,10 @@ pub trait GuardrailCallback: Send + Sync {
     // B8666's held class, which answers the pipeline step's facts and runs its hooks
     fn as_live(&self) -> Option<&LiveCallback> {
         None
+    }
+    // the CustomGuardrail streaming_* attributes the unified hook reads
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
     }
 }
 

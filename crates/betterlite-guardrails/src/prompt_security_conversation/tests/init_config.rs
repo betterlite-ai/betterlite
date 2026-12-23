@@ -3,9 +3,13 @@
 use super::support::{SLOTS, args, environment, guard};
 use super::{Options, PromptSecurity, SetupError};
 use crate::generic_guardrail_contracts::StreamingTransformMode;
+use crate::guardrail_base::contract::GuardrailContract as _;
 use crate::guardrail_registry::classes::ClassBuildError;
+use crate::unified_dispatch::flags::STREAMING_TRANSFORM_MODE;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use reqwest::Client;
 use rstest::rstest;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[test]
@@ -24,6 +28,39 @@ fn defaults_and_polling() {
     assert!(settings.block_on_file_modify);
     assert_eq!(built.user, None);
     assert_eq!(built.system_prompt, None);
+}
+
+#[test]
+fn streaming_attributes_defaults() {
+    let built = guard();
+    assert_eq!(
+        built.streaming_attributes(),
+        BTreeMap::from([(
+            STREAMING_TRANSFORM_MODE.to_owned(),
+            GuardrailValue::Text("block_only".to_owned()),
+        )])
+    );
+}
+
+#[test]
+fn streaming_attributes_configured() {
+    let mut config = args();
+    config.streaming_transform_mode = Some(StreamingTransformMode::IncrementalDiff);
+    let built = PromptSecurity::new(
+        &config,
+        Options::default(),
+        &environment(),
+        Client::default(),
+        SLOTS,
+    )
+    .unwrap();
+    assert_eq!(
+        built.streaming_attributes(),
+        BTreeMap::from([(
+            STREAMING_TRANSFORM_MODE.to_owned(),
+            GuardrailValue::Text("incremental_diff".to_owned()),
+        )])
+    );
 }
 
 #[test]

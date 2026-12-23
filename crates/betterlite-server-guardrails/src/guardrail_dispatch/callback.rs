@@ -1,4 +1,5 @@
 mod stream_bridge;
+mod streaming;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -129,6 +130,9 @@ impl GuardrailCallback for LiveCallback {
     }
     fn as_live(&self) -> Option<&Self> {
         Some(self)
+    }
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        streaming::streaming_attributes(self.live.as_ref())
     }
 }
 

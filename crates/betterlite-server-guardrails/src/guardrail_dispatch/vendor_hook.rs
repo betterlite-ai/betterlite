@@ -1,7 +1,7 @@
 pub mod contract_hook;
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -42,6 +42,10 @@ pub trait VendorHook: Send + Sync {
 
     fn messages_cover_full_request(&self) -> bool {
         false
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
     }
 
     fn pre_call<'call>(
