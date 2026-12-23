@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::{Failure, payload_text};
+use super::{Failure, budget_exceeded, payload_text};
 use crate::completion::setup::redactor;
 use betterlite_core::api::interactions::create::error::operation::{
     ClassScope, OperationFailure as _,
@@ -170,4 +170,18 @@ fn rate_limit_keeps_headers() {
         panic!("expected rate limit");
     };
     assert_eq!(details.headers["retry-after"], "5");
+}
+
+#[rstest]
+#[case::default_status(None, 422)]
+#[case::custom_status(Some(429), 429)]
+fn budget_status(#[case] status: Option<u16>, #[case] expected: u16) {
+    let class = budget_exceeded(
+        "limit reached".to_owned(),
+        Some("openai".to_owned()),
+        status,
+    );
+    assert_eq!(class.metadata().status_code, expected);
+    assert_eq!(class.metadata().provider.as_deref(), Some("openai"));
+    assert_eq!(class_message(&class), "limit reached");
 }

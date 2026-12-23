@@ -17,6 +17,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_redact::structured::REDACTED;
+use betterlite_sdk::call_wrapper::budget::BUDGET_EXCEEDED_STATUS;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
@@ -108,7 +109,7 @@ fn mapped(
         })),
         "MidStreamFallbackError" => stream_fallback(context, status),
         "GuardrailRaisedException" => guardrail(context.message, status),
-        "BudgetExceededError" => budget_exceeded(context, status),
+        "BudgetExceededError" => budget_exceeded(context.message, context.provider, status),
         "JSONSchemaValidationError" => schema_validation(context),
         _ => ErrorClass::Unclassified(Box::new(context)),
     }
@@ -130,16 +131,18 @@ fn guardrail(message: String, status: Option<u16>) -> ErrorClass {
         blocked_content: false,
     }))
 }
-fn budget_exceeded(context: ErrorContext, status: Option<u16>) -> ErrorClass {
-    ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+fn budget_exceeded(message: String, provider: Option<String>, status: Option<u16>) -> ErrorClass {
+    // The Responses exception payload carries the message but omits the budget and current spend.
+    let details = BudgetExceededDetails {
         current_cost: Decimal::ZERO,
         max_budget: Decimal::ZERO,
-        message: Some(context.message),
-        provider: context.provider.unwrap_or_default(),
+        message: Some(message),
+        provider: provider.unwrap_or_default(),
         entity_type: None,
         entity_id: None,
-        status_code: status.unwrap_or(422),
-    }))
+        status_code: status.unwrap_or(BUDGET_EXCEEDED_STATUS),
+    };
+    ErrorClass::BudgetExceeded(Box::new(details))
 }
 fn schema_validation(context: ErrorContext) -> ErrorClass {
     ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
