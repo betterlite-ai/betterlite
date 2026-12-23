@@ -907,3 +907,35 @@ async fn live_upserted_ollama_metadata_stays_static_across_reads() {
     read_ollama_metadata(&installed);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_cost_store_clears_records_read_from_the_old_snapshot() {
+    let (base, calls, _tasks) = ollama_server().await;
+    let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
+    port.build(build(Vec::new()));
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let installed = handle.get().expect("the live router is installed");
+    let registry = installed.registry.lock().unwrap();
+    *installed.live_cost.write().unwrap() = None;
+    let stale = installed
+        .model_info("ollama/test-runtime", None)
+        .expect("the old-snapshot read resolves");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(stale.get("supports_vision"), None);
+    installed.store_live_cost(&registry.model_cost);
+    let fresh = installed
+        .model_info("ollama/test-runtime", None)
+        .expect("the stored snapshot read resolves");
+    assert_eq!(
+        fresh.get("key"),
+        Some(&Json::Text("test-runtime".to_owned()))
+    );
+    assert_eq!(
+        fresh.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(8192_i64)))
+    );
+    assert_eq!(fresh.get("supports_vision"), Some(&Json::Null));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    drop(registry);
+}

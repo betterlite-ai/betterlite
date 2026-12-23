@@ -218,6 +218,11 @@ impl ProxyRouter {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         *live = Some(Arc::new(entries));
+        drop(live);
+        // a read between the registration's cache clear and this snapshot built its record from the old map
+        self.model_info_cache.cache_clear();
+        self.metadata_caches.full.cache_clear();
+        self.metadata_caches.helper.cache_clear();
     }
 }
 
