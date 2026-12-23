@@ -120,13 +120,13 @@ class Manager(CustomSecretManager):
         raise RuntimeError("read boom")
 "#;
 
-const NON_TEXT_READ: &str = r#"
+const NON_TEXT_READ: &str = "
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
 class Manager(CustomSecretManager):
     async def async_read_secret(self, **kwargs):
         return 7
-"#;
+";
 
 const ANSWER_TYPES: &str = r#"
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
@@ -148,7 +148,7 @@ class Manager(CustomSecretManager):
         return answers[kwargs["secret_name"]]
 "#;
 
-const NON_JSON_WRITE: &str = r#"
+const NON_JSON_WRITE: &str = "
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
 class Manager(CustomSecretManager):
@@ -157,15 +157,15 @@ class Manager(CustomSecretManager):
 
     async def async_write_secret(self, **kwargs):
         return {1, 2}
-"#;
+";
 
-const MISSING_WRITE: &str = r#"
+const MISSING_WRITE: &str = "
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
 class Manager(CustomSecretManager):
     async def async_read_secret(self, **kwargs):
         return None
-"#;
+";
 
 const ROTATE_OVERRIDE: &str = r#"
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
@@ -261,7 +261,7 @@ class Manager(CustomSecretManager):
         raise ValueError("rotate boom")
 "#;
 
-const ROTATE_NON_DICT: &str = r#"
+const ROTATE_NON_DICT: &str = "
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
 class Manager(CustomSecretManager):
@@ -270,9 +270,9 @@ class Manager(CustomSecretManager):
 
     async def async_rotate_secret(self, **kwargs):
         return [1]
-"#;
+";
 
-const SLEEPING_WRITE: &str = r#"
+const SLEEPING_WRITE: &str = "
 import asyncio
 from betterlite.integrations.custom_secret_manager import CustomSecretManager
 
@@ -283,7 +283,7 @@ class Manager(CustomSecretManager):
     async def async_write_secret(self, **kwargs):
         await asyncio.sleep(5)
         return {}
-"#;
+";
 
 const WRITE_MAPPING_ANSWER: &str = r#"{
     "description": "a description",

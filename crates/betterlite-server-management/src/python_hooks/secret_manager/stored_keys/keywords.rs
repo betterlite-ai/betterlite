@@ -5,10 +5,9 @@ use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyE
 use secrecy::ExposeSecret as _;
 
 fn stored_params(optional_params: Option<&StoredKeyMap>) -> JsonValue {
-    match optional_params {
-        Some(map) => JsonValue::Object(map.clone()),
-        None => JsonValue::Null,
-    }
+    optional_params
+        .cloned()
+        .map_or(JsonValue::Null, JsonValue::Object)
 }
 
 pub(super) fn named_keywords(

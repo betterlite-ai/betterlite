@@ -75,7 +75,7 @@ async fn call_custom_method(
 fn read_answer(
     operation: CustomSecretOperation,
     method: &str,
-    answer: JsonValue,
+    answer: &JsonValue,
 ) -> Result<Option<SecretString>, CustomSecretError> {
     if answer.is_null() {
         return Ok(None);
@@ -83,18 +83,18 @@ fn read_answer(
     if let Some(text) = answer.as_str() {
         return Ok(Some(SecretString::from(text)));
     }
-    Err(invalid_answer(operation, method, &answer, "str or None"))
+    Err(invalid_answer(operation, method, answer, "str or None"))
 }
 
 fn map_answer(
     operation: CustomSecretOperation,
     method: &str,
-    answer: JsonValue,
+    answer: &JsonValue,
 ) -> Result<StoredKeyMap, CustomSecretError> {
-    match answer {
-        JsonValue::Object(map) => Ok(map),
-        other => Err(invalid_answer(operation, method, &other, "dict")),
-    }
+    let Some(map) = answer.as_object() else {
+        return Err(invalid_answer(operation, method, answer, "dict"));
+    };
+    Ok(map.clone())
 }
 
 enum Call<'borrowed> {
@@ -107,7 +107,7 @@ enum Call<'borrowed> {
 async fn run<T>(
     manager: &PythonSecretManager,
     request: Call<'_>,
-    decode: fn(CustomSecretOperation, &str, JsonValue) -> Result<T, CustomSecretError>,
+    decode: fn(CustomSecretOperation, &str, &JsonValue) -> Result<T, CustomSecretError>,
 ) -> Result<T, StoredKeyError> {
     let (operation, method, keywords) = match request {
         Call::Read(name, options) => (
@@ -135,7 +135,7 @@ async fn run<T>(
     let answer = call_custom_method(manager, operation, method, keywords)
         .await
         .map_err(StoredKeyError::Custom)?;
-    decode(operation, method, answer).map_err(StoredKeyError::Custom)
+    decode(operation, method, &answer).map_err(StoredKeyError::Custom)
 }
 
 async fn rotate_request(
