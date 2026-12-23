@@ -3,6 +3,8 @@ use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_core::api::interactions::create::request::{
     InteractionCreateRequest, InteractionEnvironment,
 };
+use betterlite_core::api::interactions::get::InteractionGetRequest;
+use betterlite_core::api::interactions::lifecycle::request::InteractionLifecycleRequest;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::interactions::base::Params;
 use betterlite_interactions::types::{interaction::InteractionInput, json::Object, tools::Tool};
@@ -41,6 +43,30 @@ pub(super) struct Call {
     pub(super) kwargs: IndexMap<String, Json>,
 }
 impl Call {
+    pub(super) fn get(&self) -> Result<InteractionGetRequest<'_>, TryFromFloatSecsError> {
+        Ok(InteractionGetRequest {
+            interaction_id: &self.interaction_id,
+            custom_llm_provider: self.custom_llm_provider.as_deref(),
+            extra_headers: self.extra_headers.clone(),
+            timeout: self.timeout.map(Duration::try_from_secs_f64).transpose()?,
+            kwargs: &self.kwargs,
+        })
+    }
+    pub(super) fn lifecycle(
+        &self,
+        request_timeout: RequestTimeout,
+    ) -> Result<InteractionLifecycleRequest<'_>, TryFromFloatSecsError> {
+        let item = self.get()?;
+        Ok(InteractionLifecycleRequest {
+            interaction_id: item.interaction_id,
+            custom_llm_provider: item.custom_llm_provider,
+            extra_headers: item.extra_headers,
+            timeout: item.timeout,
+            request_timeout,
+            kwargs: item.kwargs,
+        })
+    }
+
     pub(super) fn create(
         &self,
         request_timeout: RequestTimeout,
