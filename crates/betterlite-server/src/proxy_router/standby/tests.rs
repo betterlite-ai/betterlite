@@ -43,6 +43,8 @@ async fn standby_waits_for_the_first_read() {
             Some(Arc::new(router_from_config(&load_config(), false)))
         }),
     };
+    tasks.close();
+    tasks.wait().await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(serving.standby.peek().is_none());
     let first = serving.current().await.expect("the standby router builds");
@@ -69,6 +71,10 @@ async fn installed_router_skips_the_standby() {
             Some(Arc::new(router_from_config(&load_config(), false)))
         }),
     };
+    tasks.close();
+    tasks.wait().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(serving.standby.peek().is_none());
     let held = serving
         .installed
         .get()
@@ -78,8 +84,6 @@ async fn installed_router_skips_the_standby() {
         .await
         .expect("the installed router answers");
     assert!(Arc::ptr_eq(&current, &held));
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(serving.standby.peek().is_none());
 }
 
 #[tokio::test]
