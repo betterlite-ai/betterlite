@@ -57,7 +57,6 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_management::jobs::ptu::PtuRollupRegistration;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -74,6 +73,7 @@ use betterlite_server_ops::periodic_reloads::sources::{
 };
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
 };

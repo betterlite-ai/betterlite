@@ -88,13 +88,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "workflow_run_body"
-path = "fuzz_targets/workflow_run_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "spend_totals_query"
 path = "fuzz_targets/spend_totals_query.rs"
 test = false

@@ -11,7 +11,7 @@ description: >-
   database the way LiteLLM does, hands it to Shared, and replaces each of those stubs.
 
 
-  Server side, module `server_registries::vectors`: crates/betterlite-server/src/server_registries/vectors.rs and
+  Server side, module `server_registries::vectors`: crates/betterlite-server-ops/src/server_registries/vectors.rs and
   server_registries/vectors/. Add `pub mod vectors;` to server_registries.rs, which B8614 wrote. `VectorStores` holds
   B1062's store registry and index registry (read core::api::vector_store_registry for the merged type names), each an
   Option behind a std RwLock, None until a loader creates it, so a reader can still tell "no registry" from "an empty
@@ -68,8 +68,8 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/server_registries/vectors.rs
-    - crates/betterlite-server/src/server_registries/vectors/**
+    - crates/betterlite-server-ops/src/server_registries/vectors.rs
+    - crates/betterlite-server-ops/src/server_registries/vectors/**
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
     - crates/betterlite-server/src/server.rs
@@ -115,7 +115,7 @@ checks:
   commands:
     - id: vectors-registry-tests
       why: a registry exists before any loader created it, or a clone holds a different registry
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server_registries::vectors::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::vectors::/)'
     - id: vectors-boot-tests
       why: a configured vector_store_registry still hits the stub, loads into a copy, or swallows B1062's error
       run: test -z "$(grep -rl boot_unbuilt_vector_store_registry crates/betterlite/src/boot_registries.rs crates/betterlite/src/boot_registries)" && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::tests::vectors_/)'
@@ -127,7 +127,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_vector_stores/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::.*::handoff_vector_stores/)'
     - id: regressions
       why: the new BootRegistries, DbObjectSync, Started, StartupOutputs or Shared field broke an existing boot, sync, lifespan, Shared, server or route test
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::tests::vectors_/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::/) | test(/^db_object_sync::/) | test(/^lifespan::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server_registries::/) | test(/^state::shared::/) | test(/^server::/) | test(/^routes::tests::/) | test(/^cost_service::/)'
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::tests::vectors_/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::/) | test(/^db_object_sync::/) | test(/^lifespan::/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::/) | test(/^state::shared::/) | test(/^server::/) | test(/^routes::tests::/) | test(/^cost_service::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
