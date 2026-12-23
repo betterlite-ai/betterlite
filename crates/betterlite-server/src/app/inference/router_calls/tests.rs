@@ -652,6 +652,12 @@ fn context_failure(status: u16) -> MessagesCallError {
 #[case::rate_limit(context_failure(429), "RateLimitError", Some(429))]
 #[case::bad_gateway(context_failure(502), "BadGatewayError", Some(502))]
 #[case::unavailable(context_failure(503), "ServiceUnavailableError", Some(503))]
+#[case::unlisted_server_status(context_failure(501), "APIError", Some(501))]
+#[case::wire_not_implemented(
+    call_failure(Some(501), Some("internal_server_error")),
+    "APIError",
+    Some(501)
+)]
 #[case::wire_invalid_request(
     call_failure(Some(400), Some("invalid_request_error")),
     "BadRequestError",

@@ -18,6 +18,8 @@ use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
+use betterlite_error::facts::ProviderErrorFacts;
+use betterlite_error::status::status_error_class;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
@@ -31,6 +33,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
+use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_sdk::router_generic::ports::MessagesCallAnswer;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_vertex::credential_sources::sdk::{
@@ -274,17 +277,17 @@ pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
     }
 }
 
-// exception_mapping_utils' status table for a provider error that names no LiteLLM class
-const fn failure_class(status: u16) -> &'static str {
-    match status {
-        401 => "AuthenticationError",
-        403 => "PermissionDeniedError",
-        404 => "NotFoundError",
-        408 | 504 => "Timeout",
-        429 => "RateLimitError",
-        502 => "BadGatewayError",
-        503 => "ServiceUnavailableError",
-        client if client < 500 => "BadRequestError",
-        _ => "InternalServerError",
-    }
+// _map_exception_by_status names the class for a provider error that names none; a status below 400 maps to no class there, so it stays an APIError
+fn failure_class(status: u16) -> &'static str {
+    let facts = ProviderErrorFacts {
+        status_code: Some(status),
+        status_code_is_synthesized: false,
+        message: None,
+        body: None,
+        headers: None,
+        response: None,
+        litellm_response_headers: None,
+        request: None,
+    };
+    status_error_class(&facts, "", "", None, None).map_or("APIError", |class| class_name(&class))
 }
