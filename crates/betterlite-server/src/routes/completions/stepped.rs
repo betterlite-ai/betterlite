@@ -61,12 +61,26 @@ async fn routed_completion(
 ) -> Response {
     let include = state.include_call_id;
     let (call_id, hooked) = hooks.attach(output);
+    let model = hooked.data.get("model").and_then(JsonValue::as_str);
+    let deployment = match read_through::route(&state.state, model, caller).await {
+        Ok(deployment) => deployment,
+        Err(answer) => return render(&answer, Some(&call_id), include),
+    };
     let controls = CUSTOM_PROMPT_PARAMS
         .into_iter()
         .chain(["timeout", "max_retries"]);
     let mut fields = provider_body(&request.data, &hooked.data, controls);
+    // The request overrides the deployment default, but the global flag always enables dropping.
+    let call_drop = match fields.get("drop_params") {
+        None | Some(JsonValue::Null) => deployment.drop_policy.drop_params.unwrap_or(false),
+        Some(JsonValue::Bool(flag)) => *flag,
+        Some(_other) => {
+            let error = exception(String::from("drop_params must be a boolean"), 400);
+            return exception_response(&error, Some(&call_id), include);
+        }
+    };
+    let drop_params = deployment.global_drop_params || call_drop;
     // Intake controls travel with the request but are outside the text endpoint's parameter list.
-    let drop_params = fields.get("drop_params") == Some(&JsonValue::Bool(true));
     let intake = ["ttl", "drop_params"].map(|key| fields.remove_entry(key));
     let encoded = match serde_json::to_vec(&fields) {
         Ok(encoded) => encoded,
@@ -77,11 +91,6 @@ async fn routed_completion(
         Err(error) => return request_failure(&error, &encoded, &call_id, include),
     };
     parsed.passthrough.extend(intake.into_iter().flatten());
-    let model = hooked.data.get("model").and_then(JsonValue::as_str);
-    let deployment = match read_through::route(&state.state, model, caller).await {
-        Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, Some(&call_id), include),
-    };
     let call = RouteCall {
         id: &call_id,
         started: request.started,

@@ -363,6 +363,28 @@ async fn text_accepts_intake_options() {
     assert_eq!(fields["prompt"], "hi");
 }
 
+const GLOBAL_DROP: &str = "litellm_settings: {drop_params: true}\n";
+const DEPLOYMENT_DROP: &str = "      drop_params: true\n";
+
+#[rstest]
+#[case::global(GLOBAL_DROP, "")]
+#[case::deployment(DEPLOYMENT_DROP, "")]
+#[case::global_over_false(GLOBAL_DROP, r#","drop_params":false"#)]
+#[case::inherit_on_null(DEPLOYMENT_DROP, r#","drop_params":null"#)]
+#[tokio::test]
+async fn text_uses_configured_drop(#[case] config: &str, #[case] flag: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, config).await;
+    let body = format!(r#"{{"model":"routed","prompt":"hi","reasoning_effort":"low"{flag}}}"#);
+    let exchange = exchanged(app, posted("/v1/completions", &body), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let sent: JsonValue = serde_json::from_str(&exchange.sent).unwrap();
+    assert_eq!(sent["prompt"], "hi");
+    assert!(sent.get("reasoning_effort").is_none());
+    assert!(sent.get("drop_params").is_none());
+}
+
 #[rstest]
 #[case::buffered(false, "application/json", CHAT_ANSWER)]
 #[case::streamed(true, "text/event-stream", CHAT_STREAM)]
@@ -431,15 +453,23 @@ async fn bridge_honors_drop_params(#[case] drop_params: bool, #[case] expected: 
 
 #[rstest]
 #[case::explicit_false(
+    DEPLOYMENT_DROP,
     r#"{"model":"routed","prompt":"hi","drop_params":false,"reasoning_effort":"low"}"#
 )]
-#[case::unset(r#"{"model":"routed","prompt":"hi","reasoning_effort":"low"}"#)]
-#[case::invalid_type(r#"{"model":"routed","prompt":"hi","drop_params":true,"max_tokens":"wrong"}"#)]
+#[case::unset("", r#"{"model":"routed","prompt":"hi","reasoning_effort":"low"}"#)]
+#[case::invalid_type(
+    "",
+    r#"{"model":"routed","prompt":"hi","drop_params":true,"max_tokens":"wrong"}"#
+)]
+#[case::invalid_flag(
+    GLOBAL_DROP,
+    r#"{"model":"routed","prompt":"hi","drop_params":"wrong"}"#
+)]
 #[tokio::test]
-async fn text_validates_before_send(#[case] body: &str) {
+async fn text_validates_before_send(#[case] config: &str, #[case] body: &str) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, config).await;
     let exchange = exchanged(app, posted("/v1/completions", body), upstream).await;
     assert_eq!(
         exchange.status,
