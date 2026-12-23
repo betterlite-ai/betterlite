@@ -294,6 +294,26 @@ async fn live_build_registers_ollama_runtime_context_length() {
         fields.get("supports_function_calling"),
         Some(&Json::Bool(true))
     );
+    assert_eq!(
+        fields.get("supported_openai_params"),
+        Some(&Json::List(
+            [
+                "max_tokens",
+                "stream",
+                "top_p",
+                "temperature",
+                "seed",
+                "frequency_penalty",
+                "stop",
+                "response_format",
+                "max_completion_tokens",
+                "reasoning_effort",
+            ]
+            .into_iter()
+            .map(text)
+            .collect()
+        ))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -322,6 +342,7 @@ async fn live_ollama_read_uses_registered_metadata_without_asking() {
     let config = loaded(OLLAMA_CONFIG, &[("OLLAMA_API_BASE", server.base.as_str())]);
     let router = live_router(&config);
     assert_eq!(server.requests().len(), 1);
+    let fields = registered_entry(&router, "test-runtime");
     let info = router
         .model_info("ollama/test-runtime", None)
         .expect("registered model info");
@@ -331,6 +352,10 @@ async fn live_ollama_read_uses_registered_metadata_without_asking() {
     assert_eq!(
         info.get("supports_function_calling"),
         Some(&Json::Bool(true))
+    );
+    assert_eq!(
+        info.get("supported_openai_params"),
+        fields.get("supported_openai_params")
     );
     let cached = router
         .model_info("ollama/test-runtime", None)

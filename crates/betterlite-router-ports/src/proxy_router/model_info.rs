@@ -28,12 +28,13 @@ use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use serde_json::value::RawValue;
 
-use super::parameters::OpenAiParameters;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
+use parameters::RouterParameters;
 use tables::{fireworks_catalog, static_cost_entries};
 
 pub mod live_snapshot;
+mod parameters;
 pub mod tables;
 
 mod tests;
@@ -266,7 +267,7 @@ where
     };
     let fireworks = fireworks_catalog(tables.cost_map, request.custom_llm_provider, request.model);
     let generation = keys.generation;
-    let parameters = OpenAiParameters {
+    let parameters = RouterParameters {
         resolution: tables.resolution,
         cost_map: tables.cost_map,
     };
