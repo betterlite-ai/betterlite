@@ -1,13 +1,13 @@
 id: B10583
 milestone: M8 platform
 title: The production Gemini and Vertex interactions config implements the create, get, delete, cancel and stream traits over the studio and vertex interaction ports
-status: todo
+status: done
 depends_on: [B10581, B10582, B10584]
 file: tasks/B10583-google-interactions-config.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4382

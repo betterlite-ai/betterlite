@@ -3,7 +3,7 @@ use axum::response::Response;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::debug_routes::unsupported::unsupported_runtime;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 mod tests;
 

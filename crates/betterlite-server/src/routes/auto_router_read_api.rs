@@ -20,11 +20,12 @@ use crate::auto_router_read_api::service::{benchmarks_for, session_for};
 use crate::auto_router_read_api::store::AutoRouterReadStore;
 use crate::auto_router_read_api::{BENCHMARKS_PATH, SESSION_PATH, VIEW_ACTION};
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::routing::auto_router_read_api::{ConfiguredRouter, configured_deployments};
 use crate::shadow_eval_lifecycle::access::require_admin;
 use crate::shadow_eval_validation::access::AdminRole;
 use crate::state::ServerState;
-use crate::tracing_routes::router::{ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::ValidationIssue;
 
 // what the two reads open, resolved once when the router is built
 struct ReadState {

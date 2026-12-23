@@ -17,7 +17,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
-use super::redis_support::{FakeRedis, fake_redis};
 use crate::cache_routes::admin::{CacheAdmin, CacheAdminError, RedisAdmin};
 use crate::cache_routes::live::LiveResponseCache;
 use crate::cache_routes::{CacheRoutesState, router as cache_routes_router};
@@ -72,16 +71,6 @@ pub(crate) fn fake_cache() -> FakeCache {
         writes: AtomicUsize::new(0),
         redis: None,
     }
-}
-
-// A working cache for a Redis-backed route test.
-pub(crate) fn working_cache() -> Arc<FakeCache> {
-    let redis = Arc::new(fake_redis());
-    let admin: Arc<dyn RedisAdmin> = Arc::<FakeRedis>::clone(&redis);
-    let mut cache = fake_cache();
-    cache.kind = "redis".to_owned();
-    cache.redis = Some(admin);
-    Arc::new(cache)
 }
 
 #[async_trait]

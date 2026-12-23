@@ -10,8 +10,8 @@ use crate::auth::auth_identity::AuthContext;
 use crate::cache_activity_routes::date::parse_date;
 use crate::cache_activity_routes::error::DATABASE_MISSING_ERROR;
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::spend::totals::responses::detail_error;
-use crate::tracing_routes::router::unauthenticated;
 
 use super::aggregate::{activity_report, model_reports, provider_spending};
 use super::error::{CaughtError, RequestFailure, Route, RouteFailure, request_failure};

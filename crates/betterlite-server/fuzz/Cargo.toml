@@ -16,7 +16,6 @@ cargo-fuzz = true
 ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", "serde", "thiserror"]
 
 [dependencies]
-axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
@@ -49,13 +48,6 @@ bench = false
 [[bin]]
 name = "ocr_multipart_form"
 path = "fuzz_targets/ocr_multipart_form.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "route_path"
-path = "fuzz_targets/route_path.rs"
 test = false
 doc = false
 bench = false
@@ -112,41 +104,6 @@ bench = false
 [[bin]]
 name = "spend_log_query"
 path = "fuzz_targets/spend_log_query.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "usage_ai_chat_body"
-path = "fuzz_targets/usage_ai_chat_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "roi_settings_body"
-path = "fuzz_targets/roi_settings_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "pass_through_config_reads"
-path = "fuzz_targets/pass_through_config_reads.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "credential_request"
-path = "fuzz_targets/credential_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "pass_through_config_writes"
-path = "fuzz_targets/pass_through_config_writes.rs"
 test = false
 doc = false
 bench = false
@@ -252,20 +209,6 @@ bench = false
 [[bin]]
 name = "health_connection_body"
 path = "fuzz_targets/health_connection_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "lens_admin_parsers"
-path = "fuzz_targets/lens_admin_parsers.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "lens_worker_parsers"
-path = "fuzz_targets/lens_worker_parsers.rs"
 test = false
 doc = false
 bench = false
@@ -420,6 +363,13 @@ bench = false
 [[bin]]
 name = "scim_list_query"
 path = "fuzz_targets/scim_list_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eval_run_body"
+path = "fuzz_targets/eval_run_body.rs"
 test = false
 doc = false
 bench = false

@@ -10,8 +10,6 @@ pub mod sync;
 
 mod decode;
 mod manager;
-mod reports;
-mod spend;
 mod stored;
 
 use axum::Router;

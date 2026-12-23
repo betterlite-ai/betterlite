@@ -15,9 +15,9 @@ use chrono::Utc;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::CALLBACK_LOGS_PATH;
 use crate::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
+use crate::error_body::unauthenticated;
 use crate::error_handlers::request::{LocationPart, ValidationIssue};
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 mod build;
 mod tests;

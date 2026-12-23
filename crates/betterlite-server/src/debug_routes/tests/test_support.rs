@@ -3,16 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use axum::middleware;
-use betterlite_config::sections::auth_route_patterns::Settings;
+use axum::{Extension, Router};
 use betterlite_models::decisions::Json;
-use secrecy::SecretString;
+use betterlite_server_base::auth_context::testing::master_caller;
 use tower::ServiceExt as _;
 
-use crate::auth::auth_route_patterns::{AuthSettings, stage};
 use crate::debug_routes::cache_memory::{CacheSnapshot, CacheSource};
 use crate::debug_routes::otel_spans::{FinishedSpanSource, RecordedSpan};
 use crate::debug_routes::{DebugRoutesState, router as debug_router};
@@ -104,13 +101,8 @@ pub(crate) fn router(state: DebugRoutesState, profile: Option<&str>) -> Router {
 }
 
 pub(crate) fn protected(router: Router) -> Router {
-    let auth = AuthSettings {
-        master_key: Some(SecretString::from(MASTER_KEY.to_owned())),
-        routes: Settings {
-            public_routes: Vec::new(),
-        },
-    };
-    router.layer(middleware::from_fn_with_state(auth, stage))
+    // attaches the caller the key stage would
+    router.layer(Extension(master_caller()))
 }
 
 pub(crate) async fn call(
