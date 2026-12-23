@@ -84,6 +84,8 @@ async fn installed_router_skips_the_standby() {
         .await
         .expect("the installed router answers");
     assert!(Arc::ptr_eq(&current, &held));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(serving.standby.peek().is_none());
 }
 
 #[tokio::test]
