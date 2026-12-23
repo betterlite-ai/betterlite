@@ -138,6 +138,12 @@ pub(in crate::guardrail_dispatch) fn clock() -> Arc<dyn InvocationClock> {
     Arc::new(TestClock)
 }
 
+fn tool_calls() -> Arc<dyn CallerToolCalls> {
+    Arc::new(KeyedToolCalls {
+        store: ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
+    })
+}
+
 pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
     let (client, aws) = outbound();
     ClassPortInputs {
@@ -160,9 +166,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         clock: clock(),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_calls: Arc::new(KeyedToolCalls {
-            store: ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
-        }),
+        tool_calls: tool_calls(),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
         global_keys: GlobalApiKeys::default(),

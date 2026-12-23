@@ -148,9 +148,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let proxy_logging = Arc::new(memory_logging(&auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
     let jwt_signer = Arc::new(JwtSignerSlot::new());
-    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
-    let guards = offline::guardrails(client, &proxy_logging, &secrets, &jwt_signer, &tool_calls)
-        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    let (tool_calls, guards) = memory_guardrails(client, &proxy_logging, &secrets, &jwt_signer)?;
     let cache_writes = CacheWriteTracker {
         tasks: TaskTracker::new(),
         cancellation: CancellationToken::new(),
@@ -175,6 +173,18 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
         cache_writes: Arc::new(cache_writes),
         tool_calls,
     })
+}
+
+fn memory_guardrails(
+    client: ProxiedClient,
+    logging: &ProxyLogging,
+    secrets: &Arc<SecretLookup>,
+    jwt_signer: &Arc<JwtSignerSlot>,
+) -> Result<(Arc<ToolCallStore>, SharedGuardrails), InMemoryError> {
+    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
+    let guards = offline::guardrails(client, logging, secrets, jwt_signer, &tool_calls)
+        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    Ok((tool_calls, guards))
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach

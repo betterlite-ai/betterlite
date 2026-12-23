@@ -162,7 +162,10 @@ async fn tool_call_view_semantic_guard_reads_each_keys_own_view() {
     let mut data = tool_output_request();
     let outcome = live.pre_call(&key_a, &mut data, "aresponses").await;
     assert_eq!(outcome.unwrap(), PreCallOutcome::Unchanged);
-    assert_eq!(*spy.keys.lock().unwrap(), [hashed_a.clone()]);
+    assert_eq!(
+        spy.keys.lock().unwrap().as_slice(),
+        std::slice::from_ref(&hashed_a)
+    );
     live.pre_call(&key_b, &mut data, "aresponses")
         .await
         .unwrap();

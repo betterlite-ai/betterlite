@@ -114,6 +114,11 @@ impl CallerToolCalls for OpenToolCalls {
     }
 }
 
+fn tool_calls() -> Arc<dyn CallerToolCalls> {
+    let store = ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap();
+    Arc::new(OpenToolCalls(store))
+}
+
 fn ports() -> ClassPorts {
     let (client, aws) = outbound();
     ClassPorts {
@@ -130,9 +135,7 @@ fn ports() -> ClassPorts {
         token: PreCallToken("preview".to_owned()),
         secrets: Arc::new(Offline),
         embedder: Arc::default(),
-        tool_calls: Arc::new(OpenToolCalls(
-            ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
-        )),
+        tool_calls: tool_calls(),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
         clock: Arc::new(Offline),
