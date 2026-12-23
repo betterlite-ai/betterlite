@@ -373,3 +373,10 @@ path = "fuzz_targets/eval_run_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "responses_ws_auth"
+path = "fuzz_targets/responses_ws_auth.rs"
+test = false
+doc = false
+bench = false
