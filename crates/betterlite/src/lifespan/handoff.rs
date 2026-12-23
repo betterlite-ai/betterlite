@@ -3,7 +3,6 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::SharedRedis;
 
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
