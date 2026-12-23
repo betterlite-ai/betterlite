@@ -202,10 +202,7 @@ async fn router_model_info(
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let static_cost: &IndexMap<String, Box<RawValue>> = match snapshot.as_deref() {
-        Some(entries) => entries,
-        None => &router.cost_map.entries,
-    };
+    let static_cost = snapshot.as_deref().unwrap_or(&router.cost_map.entries);
     let tables = ModelInfoTables {
         cost_map: &router.cost_map,
         model_cost: static_cost,
@@ -240,13 +237,16 @@ async fn model_info_from_tables(
 }
 
 // B2225's get_model_info: the parameters, the helper metadata and the provider overlay as one record.
-async fn full_model_info<Source: DynamicMetadataSource>(
+async fn full_model_info<Source>(
     tables: &ModelInfoTables<'_, '_>,
     dynamic: &Source,
     request: &MetadataRequest<'_>,
     keys: &mut ModelCostKeys,
     caches: &MetadataCaches,
-) -> Option<JsonObject> {
+) -> Option<JsonObject>
+where
+    Source: DynamicMetadataSource,
+{
     let environment =
         model_metadata_environment(tables.cost_map, tables.model_cost, tables.resolution);
     let helper = HelperSources {

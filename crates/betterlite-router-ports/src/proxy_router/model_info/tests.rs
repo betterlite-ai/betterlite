@@ -122,7 +122,7 @@ impl LiveServer {
         tasks.spawn(accept_loop(
             listener,
             Arc::clone(&recorded),
-            Arc::new(replies),
+            Arc::from(replies),
         ));
         Self {
             base,
@@ -142,7 +142,7 @@ impl LiveServer {
 async fn accept_loop(
     listener: TcpListener,
     recorded: Arc<Mutex<Vec<String>>>,
-    replies: Arc<Vec<Vec<u8>>>,
+    replies: Arc<[Vec<u8>]>,
 ) {
     let mut connections = JoinSet::new();
     while let Ok((stream, _)) = listener.accept().await {
@@ -159,7 +159,7 @@ async fn accept_loop(
 async fn serve_connection(
     mut stream: TcpStream,
     recorded: Arc<Mutex<Vec<String>>>,
-    replies: Arc<Vec<Vec<u8>>>,
+    replies: Arc<[Vec<u8>]>,
 ) {
     let mut buffer = Vec::new();
     let Some(request) = read_request(&mut stream, &mut buffer).await else {

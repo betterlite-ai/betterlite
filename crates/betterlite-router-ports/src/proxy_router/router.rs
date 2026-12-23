@@ -39,6 +39,9 @@ use super::parts::RouterParts;
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+// The live cost entries after an in-place registration, replacing the built map's entries for reads.
+pub type LiveCostEntries = RwLock<Option<Arc<IndexMap<String, Box<RawValue>>>>>;
+
 // A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
 const GROUP_INFO_CAPACITY: i64 = 64;
 
@@ -66,7 +69,7 @@ pub struct ProxyRouter {
     // self-hosted reads for the live router, or the cost map only for config copies
     pub metadata: RouterMetadata,
     // the live cost entries after an in-place registration, replacing the built map's entries for reads
-    pub(super) live_cost: RwLock<Option<Arc<IndexMap<String, Box<RawValue>>>>>,
+    pub live_cost: LiveCostEntries,
     // every reader shares the list the router was built with
     pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
@@ -95,8 +98,7 @@ impl ProxyRouter {
 
     fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
         let mut bundled = BundledTables::load(&parts.entries)?;
-        let hf = hf_client();
-        let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
+        let (hf, model_info_cache) = (hf_client(), ModelInfoCache::new(MODEL_INFO_CAPACITY));
         let metadata_caches = MetadataCaches {
             full: ModelInfoCache::new(MODEL_INFO_CAPACITY),
             helper: ModelInfoCache::new(MODEL_INFO_CAPACITY),
