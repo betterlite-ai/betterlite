@@ -1,0 +1,33 @@
+name: interaction-lifecycle
+config: |
+  general_settings: {master_key: oracle-master}
+env: {GEMINI_API_BASE: "{{upstream}}", GEMINI_API_KEY: studio}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: job-1, status: in_progress}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: job-1, status: cancelled}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+steps:
+  - request:
+      method: GET
+      path: /interactions/job-1
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-goog-api-key], ignore: []}
+  - request:
+      method: POST
+      path: /v1beta/interactions/job-1/cancel
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-goog-api-key], ignore: []}
+  - request:
+      method: DELETE
+      path: /interactions/job-1
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-goog-api-key], ignore: []}
