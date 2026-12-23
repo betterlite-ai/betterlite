@@ -8,7 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 use super::error::{caught_failure, prisma_not_initialized};
 use super::state::DiagnosticsState;

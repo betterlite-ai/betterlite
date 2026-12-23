@@ -37,7 +37,7 @@ async fn permission_row_exists(database: &TestDatabase, object_permission_id: &s
 
 #[tokio::test]
 async fn postgres_permission_row() {
-    let database = TestDatabase::start().await;
+    let database = TestDatabase::start().await.expect("the test database");
     let availability = Availability::default();
     let client = PrismaClient {
         writer: database.store(),
@@ -54,13 +54,13 @@ async fn postgres_permission_row() {
     };
     assert!(!fields.contains_key("object_permission"));
     assert!(permission_row_exists(&database, &permission_id).await);
-    database.close().await;
+    database.close().await.expect("the database closes");
 }
 
 #[tokio::test]
 async fn permission_retained_after_alias_failure() {
     // a duplicate alias rejection leaves the permission row the create already wrote
-    let database = TestDatabase::start().await;
+    let database = TestDatabase::start().await.expect("the test database");
     let availability = Availability::default();
     let client = PrismaClient {
         writer: database.store(),
@@ -81,24 +81,26 @@ async fn permission_retained_after_alias_failure() {
             key_alias: Some("taken"),
             budget_id: None,
         })
-        .await;
+        .await
+        .expect("the seed");
     let duplicate = enforce_unique_key_alias(Some("taken"), Some(database.store()), None).await;
     assert!(duplicate.is_err());
     assert!(permission_row_exists(&database, &permission_id).await);
-    database.close().await;
+    database.close().await.expect("the database closes");
 }
 
 #[tokio::test]
 async fn key_retained_after_response_failure() {
     // a response decode failure leaves the persisted key row untouched
-    let database = TestDatabase::start().await;
+    let database = TestDatabase::start().await.expect("the test database");
     database
         .seed_key(SeedKey {
             token: "kept-token",
             key_alias: Some("kept"),
             budget_id: None,
         })
-        .await;
+        .await
+        .expect("the seed");
     let row = BTreeMap::from([(
         "spend".to_owned(),
         JsonData::Number(serde_json::Number::from(1_i64)),
@@ -107,6 +109,12 @@ async fn key_retained_after_response_failure() {
         json: JsonData::Object(row),
     });
     assert!(decode_failed.is_err());
-    assert_eq!(database.key_count("kept-token").await, 1);
-    database.close().await;
+    assert_eq!(
+        database
+            .key_count("kept-token")
+            .await
+            .expect("the row read"),
+        1
+    );
+    database.close().await.expect("the database closes");
 }

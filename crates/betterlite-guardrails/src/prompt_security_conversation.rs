@@ -4,6 +4,7 @@ mod protect;
 mod response;
 pub mod wire;
 
+use std::collections::BTreeMap;
 use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_config::loader::EnvironmentLookup;
@@ -24,6 +25,7 @@ use crate::guardrail_message_scope::Object;
 use crate::hook_registry::{hooks, wire::PROMPT_SECURITY};
 use crate::prompt_security_files::error::FileSanitizationError;
 use crate::prompt_security_files::{FileSanitizer, FileSanitizerConfig, FileSanitizerSettings};
+use crate::unified_dispatch::flags::{STREAMING_TRANSFORM_MODE, transform_mode_value};
 
 #[derive(Debug, Error)]
 pub enum SetupError {
@@ -184,6 +186,13 @@ impl GuardrailContract for PromptSecurity {
                 GuardrailValue::Text(PromptSecurityConfigModel::ui_friendly_name().to_owned()),
             ),
         ])))
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::from([(
+            STREAMING_TRANSFORM_MODE.to_owned(),
+            transform_mode_value(self.streaming_transform_mode),
+        )])
     }
 }
 

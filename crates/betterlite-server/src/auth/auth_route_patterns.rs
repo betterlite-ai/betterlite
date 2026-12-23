@@ -30,8 +30,8 @@ use crate::api::messages_token_route::{
 use crate::app::management::KEYED_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use crate::virtual_key_auth::authenticate as virtual_key_authenticate;
 use crate::virtual_key_auth::authorize as virtual_key_authorize;
 

@@ -109,7 +109,7 @@ deadpool-postgres.workspace = true
 flate2 = "1.1.5"
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 regex.workspace = true
-rquickjs = "0.14.0"
+rquickjs = "0.15.0"
 rstest = "=0.27.0"
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }

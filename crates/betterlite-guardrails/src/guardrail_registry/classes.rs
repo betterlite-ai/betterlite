@@ -6,6 +6,7 @@ use thiserror::Error;
 
 use self::apply_vendor_error::ApplyVendorError;
 use self::builtin_error::BuiltinBuildError;
+use self::detect_vendor_error::DetectVendorError;
 use self::inspect_vendor_error::InspectVendorError;
 use self::model_armor_error::ModelArmorBuildError;
 use self::pillar_error::PillarBuildError;
@@ -26,6 +27,7 @@ use crate::xecguard_runtime::error::XecGuardRuntimeError;
 
 pub mod apply_vendor_error;
 pub mod builtin_error;
+pub mod detect_vendor_error;
 pub mod inspect_vendor_error;
 pub mod model_armor_error;
 pub mod pillar_error;
@@ -86,6 +88,8 @@ pub enum ClassBuildError {
     ScanVendor(#[from] ScanVendorError),
     #[error(transparent)]
     InspectVendor(#[from] InspectVendorError),
+    #[error(transparent)]
+    DetectVendor(#[from] DetectVendorError),
 }
 
 impl ClassBuildError {
@@ -124,6 +128,7 @@ impl ClassBuildError {
             Self::RouterKind(error) => error.skips_startup(),
             Self::ScanVendor(error) => error.skips_startup(),
             Self::InspectVendor(error) => error.skips_startup(),
+            Self::DetectVendor(error) => error.skips_startup(),
         }
     }
 }
