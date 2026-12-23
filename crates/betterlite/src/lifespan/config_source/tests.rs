@@ -88,6 +88,7 @@ fn lookup_with(
         system: Some(system),
         access_mode,
         hosted_keys,
+        writer: None,
     }))
 }
 
