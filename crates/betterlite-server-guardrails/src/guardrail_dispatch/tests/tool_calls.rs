@@ -35,7 +35,7 @@ struct SeenKeys {
 
 impl CallerToolCalls for SeenKeys {
     fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
-        let hashed = auth.and_then(|auth| account_limits(auth).hashed_api_key);
+        let hashed = auth.and_then(|held| account_limits(held).hashed_api_key);
         self.keys.lock().unwrap().push(hashed.map(str::to_owned));
         self.inner.for_key(auth)
     }

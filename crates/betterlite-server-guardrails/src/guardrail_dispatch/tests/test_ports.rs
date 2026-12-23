@@ -97,7 +97,7 @@ pub(in crate::guardrail_dispatch) struct KeyedToolCalls {
 
 impl CallerToolCalls for KeyedToolCalls {
     fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
-        let tenant = auth.and_then(|auth| account_limits(auth).hashed_api_key);
+        let tenant = auth.and_then(|held| account_limits(held).hashed_api_key);
         let caller = tenant.map_or(ToolCallCaller::Unauthenticated, |hashed| {
             ToolCallCaller::Authenticated(ToolCallIdentity {
                 tenant: Some(hashed),
