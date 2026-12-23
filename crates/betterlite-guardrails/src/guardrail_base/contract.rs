@@ -33,4 +33,8 @@ pub trait GuardrailContract: Sync {
     fn messages_cover_full_request(&self) -> bool {
         false
     }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
+    }
 }

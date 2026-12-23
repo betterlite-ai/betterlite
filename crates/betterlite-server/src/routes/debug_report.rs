@@ -14,8 +14,8 @@ use betterlite_reporting::safe_proxy_config::build_proxy_environment_report;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 const REPORT_PATH: &str = "/debug/report";
 const ADMIN_ONLY_DETAIL: &str = "Only proxy admins can read /debug/report";

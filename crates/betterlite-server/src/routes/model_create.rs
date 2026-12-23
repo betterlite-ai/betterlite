@@ -31,11 +31,11 @@ use betterlite_server_management::team_fields::rows::TeamObjectCache;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_effective_fields::rate_limits::check_rate_limits;
 use crate::model_effective_fields::strategy::check_strategy_router_write;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 mod ports;
 

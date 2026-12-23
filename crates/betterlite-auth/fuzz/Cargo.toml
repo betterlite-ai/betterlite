@@ -125,6 +125,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "route_path"
+path = "fuzz_targets/route_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "saml_metadata"
 path = "fuzz_targets/saml_metadata.rs"
 test = false

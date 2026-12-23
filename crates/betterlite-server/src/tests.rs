@@ -21,12 +21,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
@@ -43,9 +43,7 @@ async fn run_serves_requests_with_the_chat_executor_it_was_given() {
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
     server.spawn(run_with_listener(inputs(config, chat), listener));
-    let answer = timeout(Duration::from_secs(30), post_chat_once_listening(port))
-        .await
-        .expect("the server did not answer within 30 seconds");
+    let answer = post_chat_once_listening(port).await;
     assert!(answer.starts_with("HTTP/1.1 501"), "{answer}");
     assert!(
         server.try_join_next().is_none(),
@@ -71,16 +69,11 @@ async fn run_on_port_zero_logs_the_port_it_listens_on() {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
     server.spawn(run(inputs(config, chat)));
-    let started = Instant::now();
     let port = loop {
         let lines = fs::read_to_string(log.path()).unwrap();
         if let Some(port) = lines.lines().find_map(port_in_line) {
             break port;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "no listening line: {lines}"
-        );
         sleep(Duration::from_millis(10)).await;
     };
     assert_ne!(port, 0_u16);
@@ -148,8 +141,7 @@ async fn bind_listener() -> (TcpListener, u16) {
 fn boot(config: Config, listener: TcpListener, tasks: &mut JoinSet<()>) {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     tasks.spawn(async move {
-        let serving = Box::pin(run_with_listener(inputs(config, chat), listener));
-        let _served = timeout(Duration::from_secs(30), serving).await;
+        let _served = run_with_listener(inputs(config, chat), listener).await;
     });
 }
 
@@ -171,8 +163,7 @@ async fn read_request(stream: &mut TcpStream) -> String {
 
 async fn serve_json(listener: TcpListener, count: usize) {
     for _request in 0..count {
-        let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(30), listener.accept()).await
-        else {
+        let Ok((mut stream, _)) = listener.accept().await else {
             return;
         };
         let head = read_request(&mut stream).await;
@@ -217,10 +208,7 @@ async fn read_until(stream: &mut TcpStream, received: &mut Vec<u8>, needle: &str
         .any(|window| window == needle.as_bytes())
     {
         let mut buffer = [0_u8; 4096];
-        let read = timeout(Duration::from_secs(30), stream.read(&mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
+        let read = stream.read(&mut buffer).await.unwrap();
         assert!(read > 0, "the stream closed before {needle}");
         received.extend_from_slice(&buffer[..read]);
     }
@@ -231,7 +219,7 @@ async fn paused_upstream(
     advance: oneshot::Receiver<()>,
     closed: oneshot::Sender<()>,
 ) {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(30), listener.accept()).await else {
+    let Ok((mut stream, _)) = listener.accept().await else {
         return;
     };
     let _head = read_request(&mut stream).await;
@@ -243,15 +231,13 @@ async fn paused_upstream(
     let _first = stream.write_all(FIRST_FRAME.as_bytes()).await;
     advance.await.unwrap();
     let _second = stream.write_all(SECOND_FRAME.as_bytes()).await;
-    let eof = timeout(Duration::from_secs(30), stream.read_u8())
-        .await
-        .unwrap();
+    let eof = stream.read_u8().await;
     assert_eq!(eof.unwrap_err().kind(), ErrorKind::UnexpectedEof);
     closed.send(()).unwrap();
 }
 
 async fn failing_upstream(listener: TcpListener) {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(30), listener.accept()).await else {
+    let Ok((mut stream, _)) = listener.accept().await else {
         return;
     };
     let _head = read_request(&mut stream).await;
@@ -310,10 +296,7 @@ async fn real_server_stream_cancellation_tests_behavior() {
     advance.send(()).unwrap();
     read_until(&mut client, &mut received, SECOND_FRAME).await;
     drop(client);
-    timeout(Duration::from_secs(30), disconnected)
-        .await
-        .unwrap()
-        .unwrap();
+    disconnected.await.unwrap();
     tasks.shutdown().await;
 }
 

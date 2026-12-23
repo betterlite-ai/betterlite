@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::debug_routes::DebugRoutesState;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 mod tests;
 

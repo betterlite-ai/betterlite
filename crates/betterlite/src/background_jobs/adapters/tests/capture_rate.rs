@@ -516,6 +516,7 @@ fn vault_manager(probe: Arc<RuntimeProbe>) -> ManagerState {
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }
 }
 

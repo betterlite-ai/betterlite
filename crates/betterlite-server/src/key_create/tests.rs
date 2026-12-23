@@ -33,7 +33,7 @@ mod support;
 // the postgres-tests check selects these two tests by their module-root nextest names
 #[tokio::test]
 async fn postgres_pinned_rows() {
-    let database = TestDatabase::start().await;
+    let database = TestDatabase::start().await.expect("the test database");
     let availability = Availability::default();
     let client = PrismaClient {
         writer: database.store(),
@@ -56,6 +56,7 @@ async fn postgres_pinned_rows() {
     let row = database
         .budget_row(&budget_id)
         .await
+        .expect("the row read")
         .expect("the budget row");
     assert_eq!(number(row.get("soft_budget")).to_bits(), 5.0_f64.to_bits());
     assert_eq!(
@@ -67,14 +68,15 @@ async fn postgres_pinned_rows() {
         Some(&JsonData::Object(model_max_budget.clone()))
     );
 
-    assert!(database.budget_row(&budget_id).await.is_some());
-    database.close().await;
+    let kept = database.budget_row(&budget_id).await;
+    assert!(kept.expect("the row read").is_some());
+    database.close().await.expect("the database closes");
 }
 
 #[tokio::test]
 async fn postgres_failure_effects() {
     // budget_retained_after_permission_failure: the failed insert leaves the soft-budget row in place
-    let database = TestDatabase::start().await;
+    let database = TestDatabase::start().await.expect("the test database");
     let availability = Availability::default();
     let client = PrismaClient {
         writer: database.store(),
@@ -106,6 +108,12 @@ async fn postgres_failure_effects() {
         )))
     ));
     assert!(!fields.contains_key("object_permission_id"));
-    assert!(database.budget_row(&budget_id).await.is_some());
-    database.close().await;
+    assert!(
+        database
+            .budget_row(&budget_id)
+            .await
+            .expect("the row read")
+            .is_some()
+    );
+    database.close().await.expect("the database closes");
 }
