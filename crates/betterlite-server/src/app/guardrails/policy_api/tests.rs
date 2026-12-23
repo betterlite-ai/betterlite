@@ -70,7 +70,7 @@ async fn send(app: &Router, path: &str, body: &'static str) -> Response {
 async fn success(app: &Router, path: &str, body: &'static str) -> Bytes {
     let response = send(app, path, body).await;
     assert_eq!(response.status(), StatusCode::OK);
-    to_bytes(response.into_body(), 1_048_576).await.unwrap()
+    to_bytes(response.into_body(), 0x0010_0000).await.unwrap()
 }
 
 #[rstest]
@@ -166,10 +166,7 @@ async fn inspection_uses_shared_runtime() {
     load_policy(&state).await;
     let list: PolicyListResponse =
         serde_json::from_slice(&success(&app, "/policy/list", "").await).unwrap();
-    assert_eq!(
-        list.policies.get("sample").unwrap().resolved_guardrails,
-        ["tools"]
-    );
+    assert_eq!(list.policies["sample"].resolved_guardrails, ["tools"]);
     let info: PolicyInfoResponse =
         serde_json::from_slice(&success(&app, "/policy/info/sample", "").await).unwrap();
     assert_eq!(info.policy_name, "sample");
@@ -233,10 +230,7 @@ async fn stream_checks_template_first() {
     let app = application(&server(""));
     let response = send(&app, STREAM, r#"{"template_id":"unknown","parameters":{}}"#).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/json"
-    );
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     assert!(!response.headers().contains_key(header::CACHE_CONTROL));
     assert!(!response.headers().contains_key("x-accel-buffering"));
 }
