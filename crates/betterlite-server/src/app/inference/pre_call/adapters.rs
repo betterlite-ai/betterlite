@@ -20,7 +20,6 @@ use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{RouterSettingsSource, StreamOptionsCheck, VectorStoreAccess};
-use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
@@ -113,13 +112,12 @@ impl RouterSettingsSource<StepKey> for HierarchicalSettings {
 
 // B175's get_supported_openai_params over the serving router's resolver and cost map
 pub(super) struct StreamOptions {
-    pub(super) handle: Arc<RouterHandle>,
-    pub(super) standby: Option<Arc<ProxyRouter>>,
+    pub(super) router: Option<Arc<ProxyRouter>>,
 }
 
 impl StreamOptionsCheck for StreamOptions {
     fn supports(&self, litellm_model: &str) -> bool {
-        let Some(router) = self.handle.get().or_else(|| self.standby.clone()) else {
+        let Some(router) = self.router.as_ref() else {
             return false;
         };
         let resolution = router.lookup.resolution();

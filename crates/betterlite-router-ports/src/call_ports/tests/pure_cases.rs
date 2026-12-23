@@ -121,6 +121,7 @@ fn provider_names_exposed() {
         context_window_fallbacks: Vec::new(),
         content_policy_fallbacks: Vec::new(),
         max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
     };
     let request = RequestMap::from([(
         String::from("content_policy_fallbacks"),

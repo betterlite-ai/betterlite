@@ -211,3 +211,10 @@ path = "fuzz_targets/usage_ai_chat_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "workflow_run_body"
+path = "fuzz_targets/workflow_run_body.rs"
+test = false
+doc = false
+bench = false

@@ -90,6 +90,7 @@ description: >-
   the evals step's one. Roughly 350 changed lines.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/video_content_remix/tests.rs"
   - crates/betterlite-server/src/proxy_router.rs
   - crates/betterlite-server/src/proxy_router/standby.rs
   - crates/betterlite-server/src/proxy_router/standby/tests.rs

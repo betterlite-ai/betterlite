@@ -37,6 +37,7 @@ use crate::proxy_logging::startup::register_callback_loggers;
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::tests::state_for;
+use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -331,6 +332,7 @@ fn builtin_inputs(state: &Arc<ServerState>) -> BuiltinHookInputs {
     });
     BuiltinHookInputs {
         prompt_cache_hook: prompt_cache_hook(Arc::clone(&usage_cache)),
+        autorouter_baseline_cache: AutoRouterBaselineCache(Arc::clone(&usage_cache)),
         usage_cache,
         router,
         agents,

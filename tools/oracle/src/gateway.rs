@@ -87,6 +87,7 @@ pub(crate) fn spec(
     } else {
         "betterlite.log"
     };
+    dashboard_fixture::stage_dashboard(&mut env, input.group_dir, log)?;
     Ok(GatewaySpec {
         command,
         args,
