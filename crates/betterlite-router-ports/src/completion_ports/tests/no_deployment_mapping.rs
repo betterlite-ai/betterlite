@@ -148,8 +148,10 @@ impl AsyncAttempt for NoDeploymentThenSuccess {
 
 #[tokio::test]
 async fn no_deployment_fallback_error_header_keeps_type_when_fallback_succeeds() {
+    let mut request = chat_request("chat");
+    request.insert(String::from("include_fallback_errors"), Json::Bool(true));
     let run = FallbackRun {
-        request: chat_request("chat"),
+        request,
         fallbacks: Json::List(vec![Json::Text(String::from("backup"))]),
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,

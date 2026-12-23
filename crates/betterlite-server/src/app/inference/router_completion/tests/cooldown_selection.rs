@@ -32,19 +32,23 @@ fn fixture_answer() -> Serving {
 
 // second_weight is a whole yaml line: with dep-two weighted and dep-one not, an unfiltered shuffle always picks dep-two
 fn two_groups(
+    id_suffix: &str,
     first_base: &str,
     second_base: &str,
     other_base: &str,
     second_weight: &str,
 ) -> String {
     format!(
-        "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {first_base}\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {second_base}\n      api_key: deployment-key\n{second_weight}  - model_name: other\n    model_info:\n      id: dep-other\n    litellm_params:\n      model: openai/gpt-4.1\n      api_base: {other_base}\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n"
+        "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {first_base}\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-two-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {second_base}\n      api_key: deployment-key\n{second_weight}  - model_name: other\n    model_info:\n      id: dep-other-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4.1\n      api_base: {other_base}\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n"
     )
 }
 
-fn unreachable_groups(second_weight: &str) -> Arc<ServerState> {
+fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> {
     let base = "http://127.0.0.1:1/v1";
-    let state = state_from(&two_groups(base, base, base, second_weight), &environment());
+    let state = state_from(
+        &two_groups(id_suffix, base, base, base, second_weight),
+        &environment(),
+    );
     assert!(install_router(&state, false));
     state
 }
@@ -95,19 +99,19 @@ async fn picked_ids(state: &Arc<ServerState>, picks: usize) -> Vec<String> {
 
 #[tokio::test]
 async fn cooldown_keeps_a_cooled_deployment_out_of_every_pick() {
-    let state = unreachable_groups("      weight: 1\n");
-    cool(&state, "dep-two", 9.0_f64).await;
+    let state = unreachable_groups("cooled", "      weight: 1\n");
+    cool(&state, "dep-two-cooled", 9.0_f64).await;
     let ids = picked_ids(&state, 20).await;
-    assert_eq!(ids, vec![String::from("dep-one"); 20]);
+    assert_eq!(ids, vec![String::from("dep-one-cooled"); 20]);
 }
 
 #[tokio::test]
 async fn cooldown_of_another_group_leaves_the_pick_alone() {
-    let state = unreachable_groups("");
-    cool(&state, "dep-other", 9.0_f64).await;
+    let state = unreachable_groups("other-group", "");
+    cool(&state, "dep-other-other-group", 9.0_f64).await;
     let ids = picked_ids(&state, 60).await;
-    assert!(ids.contains(&String::from("dep-one")));
-    assert!(ids.contains(&String::from("dep-two")));
+    assert!(ids.contains(&String::from("dep-one-other-group")));
+    assert!(ids.contains(&String::from("dep-two-other-group")));
 }
 
 #[tokio::test]
@@ -115,6 +119,7 @@ async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_r
     let first = fixture_answer();
     let second = fixture_answer();
     let source = two_groups(
+        "all-cooled",
         &format!("http://{}/v1", first.address),
         &format!("http://{}/v1", second.address),
         "http://127.0.0.1:1/v1",
@@ -122,8 +127,8 @@ async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_r
     );
     let state = state_from(&source, &environment());
     assert!(install_router(&state, false));
-    cool(&state, "dep-one", 3.0_f64).await;
-    cool(&state, "dep-two", 9.0_f64).await;
+    cool(&state, "dep-one-all-cooled", 3.0_f64).await;
+    cool(&state, "dep-two-all-cooled", 9.0_f64).await;
     let completion = router_completion(&state).unwrap();
     let Err(error) = completion.acompletion(chat_request()).await else {
         panic!("a group with every deployment cooling answered");
@@ -149,6 +154,7 @@ async fn cooldown_sends_the_request_to_the_deployment_that_is_not_cooling() {
     let live = fixture_answer();
     let cooled = fixture_answer();
     let source = two_groups(
+        "live-pick",
         &format!("http://{}/v1", live.address),
         &format!("http://{}/v1", cooled.address),
         "http://127.0.0.1:1/v1",
@@ -156,7 +162,7 @@ async fn cooldown_sends_the_request_to_the_deployment_that_is_not_cooling() {
     );
     let state = state_from(&source, &environment());
     assert!(install_router(&state, false));
-    cool(&state, "dep-two", 9.0_f64).await;
+    cool(&state, "dep-two-live-pick", 9.0_f64).await;
     let completion = router_completion(&state).unwrap();
     let body = response_body(completion.acompletion(chat_request()).await.unwrap());
     assert!(matches!(body, Json::Object(_)));
@@ -166,17 +172,21 @@ async fn cooldown_sends_the_request_to_the_deployment_that_is_not_cooling() {
 
 #[tokio::test]
 async fn cooldown_reads_exist_only_with_the_routing_runtime() {
-    let state = unreachable_groups("");
-    cool(&state, "dep-one", 3.0_f64).await;
-    let ids = vec![String::from("dep-one"), String::from("dep-two")];
+    let state = unreachable_groups("runtime-check", "");
+    cool(&state, "dep-one-runtime-check", 3.0_f64).await;
+    let ids = vec![
+        String::from("dep-one-runtime-check"),
+        String::from("dep-two-runtime-check"),
+    ];
     let services = Inputs::load(&state).unwrap().services;
     assert_eq!(
         services.cooling_deployments(&ids).await,
-        vec![String::from("dep-one")]
+        vec![String::from("dep-one-runtime-check")]
     );
     assert_eq!(services.min_cooldown(&ids).to_bits(), 3.0_f64.to_bits());
     let mut raw_state = server_state(
         &two_groups(
+            "no-runtime",
             "http://127.0.0.1:1/v1",
             "http://127.0.0.1:1/v1",
             "http://127.0.0.1:1/v1",
