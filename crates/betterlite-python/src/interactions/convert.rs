@@ -95,14 +95,15 @@ impl Call {
         })
     }
 }
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct ErrorPayload {
     #[serde(rename = "type")]
-    pub(super) kind: &'static str,
+    pub(super) kind: String,
     pub(super) message: String,
     pub(super) status_code: Option<u16>,
     pub(super) llm_provider: Option<String>,
     pub(super) model: Option<String>,
+    #[serde(default)]
     pub(super) headers: BTreeMap<String, String>,
 }
 impl From<&ErrorClass> for ErrorPayload {
@@ -113,7 +114,7 @@ impl From<&ErrorClass> for ErrorPayload {
             headers.clone_from(&details.headers);
         }
         Self {
-            kind: class_name(class),
+            kind: class_name(class).to_owned(),
             message: class_message(class),
             status_code: class_status(class),
             llm_provider: metadata.provider,

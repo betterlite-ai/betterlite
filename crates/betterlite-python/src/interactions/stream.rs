@@ -1,5 +1,5 @@
 mod tests;
-use super::bridge::{Failure, FailureBody, Responses};
+use super::bridge::{Failure, Responses, scrub_message};
 use super::{invalid, provider};
 use betterlite_core::api::agents::item::error::ProviderFailure as _;
 use betterlite_core::api::interactions::create::error::operation::{
@@ -13,6 +13,7 @@ use betterlite_core::api::interactions::utils::selection::{
     InteractionConfigs, InteractionsProvider,
 };
 use betterlite_core::api::responses_handler::error::InteractionsStreamError;
+use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_redact::secret::Redactor;
 use betterlite_vertex::studio_interactions::config::GoogleInteractionsConfig;
@@ -123,19 +124,18 @@ fn native_class(
         InteractionStreamError::Source { source } => (source.to_string(), None),
         InteractionStreamError::FieldType(field) => (field.to_string(), None),
     };
-    let failure = FailureBody {
-        message,
+    let safe_message = scrub_message(message, credential);
+    let raw = RawException {
+        model: model.to_owned(),
+        custom_llm_provider: provider_name.to_owned(),
+        error_str: safe_message.clone(),
         status_code,
-        kind: String::new(),
-        model: None,
-        llm_provider: None,
+        status_code_is_synthesized: false,
+        message: Some(safe_message),
+        body: None,
+        exception_type: String::new(),
     };
-    failure.class(&ClassScope {
-        model,
-        provider: provider_name,
-        redactor,
-        credential,
-    })
+    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
 }
 
 fn bridge_error(error: &InteractionsStreamError<Failure>, scope: &ClassScope<'_>) -> PyErr {

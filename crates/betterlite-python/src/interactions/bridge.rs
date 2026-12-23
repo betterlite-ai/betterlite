@@ -1,4 +1,5 @@
 mod tests;
+use super::convert::ErrorPayload;
 use async_trait::async_trait;
 use betterlite_core::api::interactions::create::error::operation::{ClassScope, OperationFailure};
 use betterlite_core::api::responses_handler::operation::AsyncResponsesOperation;
@@ -6,11 +7,12 @@ use betterlite_core::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer,
 };
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::details::{
-    MidStreamFallbackDetails, MidStreamStatus, ResponseDetails,
+    ApiDetails, BudgetExceededDetails, GuardrailDetails, MidStreamFallbackDetails, MidStreamStatus,
+    RateLimitDetails, ResponseDetails, SchemaValidationDetails, TimeoutDetails, TimeoutStatus,
 };
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
@@ -18,6 +20,7 @@ use betterlite_redact::structured::REDACTED;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::Number;
@@ -40,67 +43,110 @@ impl OperationFailure for Failure {
         let Self::Call(error) = self else {
             return plain_error(&self.to_string());
         };
-        let message = Python::attach(|py| error.value(py).to_string());
-        let Ok(payload) = serde_json::from_str::<FailureBody>(&message) else {
+        let text = Python::attach(|py| error.value(py).to_string());
+        let Ok(payload) = serde_json::from_str::<ErrorPayload>(&text) else {
             return plain_error(&self.to_string());
         };
-        payload.class(scope)
+        let message = scrub_message(payload.message, scope.credential);
+        let context = ErrorContext {
+            message: scope.redactor.redact_string(&message),
+            model: Some(payload.model.unwrap_or_else(|| scope.model.to_owned())),
+            provider: Some(
+                payload
+                    .llm_provider
+                    .unwrap_or_else(|| scope.provider.to_owned()),
+            ),
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        };
+        mapped(&payload.kind, context, payload.status_code, payload.headers)
     }
 }
-#[derive(Deserialize)]
-pub(super) struct FailureBody {
-    #[serde(rename = "type")]
-    pub(super) kind: String,
-    pub(super) message: String,
-    pub(super) status_code: Option<u16>,
-    pub(super) model: Option<String>,
-    pub(super) llm_provider: Option<String>,
+
+// Responses already classified the event. Its status alone cannot recover the exception name.
+fn mapped(
+    kind: &str,
+    context: ErrorContext,
+    status: Option<u16>,
+    headers: BTreeMap<String, String>,
+) -> ErrorClass {
+    macro_rules! response {
+        ($variant:ident) => {
+            ErrorClass::$variant(Box::new(ResponseDetails::with_status(context, status)))
+        };
+    }
+    match kind {
+        "AuthenticationError" => response!(Authentication),
+        "BadRequestError" => response!(BadRequest),
+        "NotFoundError" => response!(NotFound),
+        "PermissionDeniedError" => response!(PermissionDenied),
+        "UnprocessableEntityError" => response!(UnprocessableEntity),
+        "ContentPolicyViolationError" => response!(ContentPolicyViolation),
+        "ContextWindowExceededError" => response!(ContextWindowExceeded),
+        "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(context)),
+        "InternalServerError" => ErrorClass::InternalServer(Box::new(context)),
+        "BadGatewayError" => ErrorClass::BadGateway(Box::new(context)),
+        "APIConnectionError" => ErrorClass::ApiConnection(Box::new(context)),
+        "APIResponseValidationError" => ErrorClass::ApiResponseValidation(Box::new(context)),
+        "UnsupportedParamsError" => ErrorClass::UnsupportedParams(Box::new(context)),
+        "APIError" => ErrorClass::Api(Box::new(ApiDetails {
+            context,
+            status: status.unwrap_or(500),
+        })),
+        "Timeout" => ErrorClass::Timeout(Box::new(TimeoutDetails {
+            context,
+            original_status: status.map(TimeoutStatus).unwrap_or_default(),
+        })),
+        "RateLimitError" => ErrorClass::RateLimit(Box::new(RateLimitDetails {
+            context,
+            category: RateLimitCategory::VendorRateLimit,
+            dimension: None,
+            headers,
+        })),
+        _ => specialized(kind, context, status),
+    }
 }
-impl FailureBody {
-    pub(super) fn class(self, scope: &ClassScope<'_>) -> ErrorClass {
-        let message = scrub_message(self.message, scope.credential);
-        let model = self.model.unwrap_or_else(|| scope.model.to_owned());
-        let provider_name = self
-            .llm_provider
-            .unwrap_or_else(|| scope.provider.to_owned());
-        let mapped = ["BadRequestError", "MidStreamFallbackError"];
-        if mapped.contains(&self.kind.as_str()) {
-            let context = ErrorContext {
-                message: scope.redactor.redact_string(&message),
-                model: Some(model),
-                provider: Some(provider_name),
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-            };
-            if self.kind == "BadRequestError" {
-                let details = ResponseDetails::with_status(context, self.status_code);
-                return ErrorClass::BadRequest(Box::new(details));
-            }
-            return ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+fn specialized(kind: &str, context: ErrorContext, status: Option<u16>) -> ErrorClass {
+    match kind {
+        "MidStreamFallbackError" => {
+            ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
                 context,
-                original_status: self.status_code.map(MidStreamStatus).unwrap_or_default(),
+                original_status: status.map(MidStreamStatus).unwrap_or_default(),
                 generated_content: String::new(),
                 is_pre_first_chunk: false,
-            }));
+            }))
         }
-        let raw = RawException {
-            model,
-            custom_llm_provider: provider_name,
-            error_str: message.clone(),
-            status_code: self.status_code,
-            status_code_is_synthesized: false,
-            message: Some(message),
-            body: None,
-            exception_type: self.kind,
-        };
-        dispatch(&DispatchInput::Raw(Box::new(raw)), scope.redactor)
+        "GuardrailRaisedException" => ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+            guardrail_name: None,
+            message: context.message,
+            status_code: status.unwrap_or(400),
+            blocked_content: false,
+        })),
+        "BudgetExceededError" => ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+            current_cost: Decimal::ZERO,
+            max_budget: Decimal::ZERO,
+            message: Some(context.message),
+            provider: context.provider.unwrap_or_default(),
+            entity_type: None,
+            entity_id: None,
+            status_code: status.unwrap_or(422),
+        })),
+        "JSONSchemaValidationError" => {
+            ErrorClass::JsonSchemaValidation(Box::new(SchemaValidationDetails {
+                model: context.model.unwrap_or_default(),
+                provider: context.provider.unwrap_or_default(),
+                raw_response: context.message,
+                schema: String::new(),
+            }))
+        }
+        _ => ErrorClass::Unclassified(Box::new(context)),
     }
 }
 // Remove exact echoes before pattern redaction or dispatch can split an unfamiliar key.
-fn scrub_message(message: String, credential: Option<&SecretString>) -> String {
+pub(super) fn scrub_message(message: String, credential: Option<&SecretString>) -> String {
     match credential.map(ExposeSecret::expose_secret) {
         Some(secret) if !secret.is_empty() => message.replace(secret, REDACTED),
         Some(_) | None => message,

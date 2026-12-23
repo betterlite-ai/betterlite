@@ -21,7 +21,7 @@ from betterlite._endpoints.proxy import ProxyAuthProvider
 from betterlite._interactions.runner import VertexSettings, current_settings, prepare, session
 from betterlite._interactions.stream import InteractionsStream
 from betterlite._native import NativeInteractionsError
-from betterlite.exceptions import BadRequestError
+from betterlite.exceptions import BadRequestError, NotFoundError
 from betterlite.interactions import get as retrieve
 from betterlite.types.utils.base import ResponseObject
 
@@ -301,6 +301,29 @@ def test_stream_close_early() -> None:
         stream.close()
         stream.close()
         assert next(stream, None) is None
+
+
+async def missing_model(url: str) -> None:
+    result = await api.acreate(
+        "openai/gpt-4o", input="Hi", stream=True, api_key=GOOD_KEY, api_base=url,
+    )
+    match result:
+        case InteractionsStream() as stream:
+            with pytest.raises(NotFoundError, match="does not exist") as raised:
+                await anext(stream)
+            assert raised.value.status_code == HTTPStatus.BAD_REQUEST
+            match raised.value.__cause__:
+                case NativeInteractionsError() as cause:
+                    assert BODY.validate_json(str(cause))["type"] == "NotFoundError"
+                case object():
+                    raise AssertionError("missing native cause")
+        case ResponseObject():
+            raise AssertionError("expected a stream")
+
+
+def test_stream_model_not_found() -> None:
+    with Server() as server:
+        asyncio.run(missing_model(f"{server.url}/missing/v1"))
 
 
 async def waiting_call(url: str, action: Action) -> Answer:

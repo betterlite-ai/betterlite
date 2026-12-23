@@ -8,6 +8,7 @@ use betterlite_core::api::responses_transform::request::to_responses_request;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_sdk::call_wrapper::error::class_name;
 use pyo3::Python;
 use pyo3::exceptions::PyValueError;
 use rstest::rstest;
@@ -81,7 +82,7 @@ fn preserves_stream_fallback() {
 #[rstest]
 #[case::configured("custom-prefix-42", "rejected REDACTED and REDACTED")]
 #[case::empty("", "rejected custom-prefix-42 and custom-prefix-42")]
-fn raw_error_credentials(#[case] key: &str, #[case] expected: &str) {
+fn mapped_error_credentials(#[case] key: &str, #[case] expected: &str) {
     Python::initialize();
     let failure = Failure::Call(PyValueError::new_err(
         r#"{"type":"AuthenticationError","message":"rejected custom-prefix-42 and custom-prefix-42","status_code":401}"#,
@@ -95,4 +96,78 @@ fn raw_error_credentials(#[case] key: &str, #[case] expected: &str) {
     let class = failure.operation_class(&scope);
     assert_eq!(class.metadata().status_code, 401);
     assert!(class_message(&class).contains(expected));
+}
+
+#[rstest]
+#[case::not_found("NotFoundError", 400)]
+#[case::authentication("AuthenticationError", 401)]
+#[case::permission("PermissionDeniedError", 403)]
+#[case::bad_request("BadRequestError", 422)]
+#[case::unprocessable("UnprocessableEntityError", 422)]
+#[case::context("ContextWindowExceededError", 400)]
+#[case::policy("ContentPolicyViolationError", 400)]
+#[case::service("ServiceUnavailableError", 503)]
+#[case::gateway("BadGatewayError", 502)]
+#[case::server("InternalServerError", 500)]
+#[case::connection("APIConnectionError", 500)]
+#[case::validation("APIResponseValidationError", 500)]
+#[case::unsupported("UnsupportedParamsError", 400)]
+#[case::timeout("Timeout", 504)]
+#[case::rate_limit("RateLimitError", 429)]
+#[case::api("APIError", 409)]
+#[case::budget("BudgetExceededError", 422)]
+#[case::schema("JSONSchemaValidationError", 500)]
+#[case::guardrail("GuardrailRaisedException", 400)]
+#[case::fallback("MidStreamFallbackError", 503)]
+#[case::plain("Exception", 500)]
+fn preserves_mapped_kind(#[case] kind: &str, #[case] status: u16) {
+    Python::initialize();
+    let payload =
+        format!(r#"{{"type":"{kind}","message":"provider failure","status_code":{status}}}"#);
+    let failure = Failure::Call(PyValueError::new_err(payload));
+    let scope = ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        credential: None,
+        redactor: &redactor().unwrap(),
+    };
+    let class = failure.operation_class(&scope);
+    assert_eq!(class_name(&class), kind);
+    assert_eq!(class.metadata().status_code, status);
+}
+
+#[test]
+fn not_found_keeps_original_status() {
+    Python::initialize();
+    let failure = Failure::Call(PyValueError::new_err(
+        r#"{"type":"NotFoundError","message":"The model does not exist","status_code":400}"#,
+    ));
+    let scope = ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        credential: None,
+        redactor: &redactor().unwrap(),
+    };
+    let class = failure.operation_class(&scope);
+    assert!(matches!(class, ErrorClass::NotFound(_)));
+    assert_eq!(class.metadata().status_code, 400);
+    assert_eq!(class_message(&class), "The model does not exist");
+}
+
+#[test]
+fn rate_limit_keeps_headers() {
+    Python::initialize();
+    let failure = Failure::Call(PyValueError::new_err(
+        r#"{"type":"RateLimitError","message":"busy","status_code":429,"headers":{"retry-after":"5"}}"#,
+    ));
+    let scope = ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        credential: None,
+        redactor: &redactor().unwrap(),
+    };
+    let ErrorClass::RateLimit(details) = failure.operation_class(&scope) else {
+        panic!("expected rate limit");
+    };
+    assert_eq!(details.headers["retry-after"], "5");
 }

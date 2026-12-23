@@ -78,7 +78,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         events: tuple[dict[str, JsonValue], ...] = EVENTS
-        if self.path == "/v1/responses":
+        if self.path == "/missing/v1/responses":
+            events = ({"type": "error", "error": {
+                "type": "invalid_request_error", "code": "model_not_found",
+                "message": "The model `gpt-4o` does not exist",
+            }},)
+        elif self.path == "/v1/responses":
             authorization = self.headers.get("Authorization")
             if authorization is None:
                 raise AssertionError("missing Responses authorization")
