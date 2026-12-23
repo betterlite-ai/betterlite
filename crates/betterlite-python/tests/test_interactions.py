@@ -2,20 +2,31 @@ import asyncio
 import importlib
 import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Final, Protocol, TypeAlias
+from http import HTTPStatus
+from typing import Final, Protocol, TypeAlias, TypedDict
 
 import pytest
 from interactions_server import PATH, Server
 from pydantic import JsonValue
+from responses_server import GOOD_KEY, RESPONSES_PATH, ResponsesServer
+from typing_extensions import override
 
+import betterlite
 from betterlite import interactions as api
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite._endpoints.proxy import ProxyAuthProvider
 from betterlite._interactions.stream import InteractionsStream
 from betterlite._native import NativeInteractionsError
 from betterlite.exceptions import BadRequestError
+from betterlite.interactions import get as retrieve
 from betterlite.types.utils.base import ResponseObject
 
 MODEL: Final = "gemini/gemini-2.5-flash"
+
+
+class Endpoint(TypedDict):
+    api_base: str
+    api_key: str
 
 
 class Reply(Protocol):
@@ -66,12 +77,14 @@ def dumped(answer: Answer | Awaitable[Answer]) -> dict[str, JsonValue]:
 
 def test_create_get_delete_cancel() -> None:
     with Server() as server:
-        args = {"api_base": server.url, "api_key": "test-key"}
+        args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
         headers = {"x-test": "sent"}
         ours = api.create(MODEL, None, "Hello", store=False, extra_headers=headers, **args)
         expected = REF.create(MODEL, None, "Hello", store=False, extra_headers=headers, **args)
         assert dumped(ours) == expected.model_dump()
-        assert dumped(api.get("i1", headers, **args)) == REF.get("i1", headers, **args).model_dump()
+        reference = REF.get
+        fetched = retrieve("i1", headers, **args)
+        assert dumped(fetched) == reference("i1", headers, **args).model_dump()
         assert dumped(api.cancel("i1", **args)) == REF.cancel("i1", **args).model_dump()
         assert dumped(api.delete("i1", **args)) == REF.delete("i1", **args).model_dump()
         assert server.calls[::2] == server.calls[1::2]
@@ -82,7 +95,7 @@ def test_create_get_delete_cancel() -> None:
 
 
 async def run_async(url: str) -> None:
-    args = {"api_base": url, "api_key": "test-key"}
+    args: Endpoint = {"api_base": url, "api_key": "test-key"}
     created = await api.acreate(agent="research", input="Hi", **args)
     expected = await ASYNC.acreate(agent="research", input="Hi", **args)
     assert dumped(created) == expected.model_dump()
@@ -93,24 +106,29 @@ async def run_async(url: str) -> None:
     assert dumped(await api.adelete("i1", **args)) == expected.model_dump()
     for pending in (
         api.create(MODEL, input="Hi", acreate_interaction=True, **args),
-        api.get("i1", aget_interaction=True, **args),
+        retrieve("i1", aget_interaction=True, **args),
         api.cancel("i1", acancel_interaction=True, **args),
         api.delete("i1", adelete_interaction=True, **args),
     ):
-        assert inspect.iscoroutine(pending)
-        assert dumped(await pending)["id"] == "i1"
+        coroutine = inspect.iscoroutine(pending)
+        assert coroutine
+        match pending:
+            case ResponseObject() | InteractionsStream():
+                raise AssertionError("expected a coroutine")
+            case object():
+                assert dumped(await pending)["id"] == "i1"
 
 
 def test_async_coroutine() -> None:
     with Server() as server:
         asyncio.run(run_async(server.url))
         assert server.calls[:8:2] == server.calls[1:8:2]
-        result = api.get("i1", api_base=server.url, api_key="test-key", aget_interaction=1)
+        result = retrieve("i1", api_base=server.url, api_key="test-key", aget_interaction=1)
         assert dumped(result)["id"] == "i1"
 
 
 async def async_stream(url: str) -> None:
-    args = {"api_base": url, "api_key": "test-key"}
+    args: Endpoint = {"api_base": url, "api_key": "test-key"}
     ours = await api.acreate(MODEL, input="Hi", stream=True, **args)
     expected = await ASYNC.acreate(MODEL, input="Hi", stream=True, **args)
     match ours:
@@ -126,7 +144,7 @@ async def async_stream(url: str) -> None:
 
 def test_stream() -> None:
     with Server() as server:
-        args = {"api_base": server.url, "api_key": "test-key"}
+        args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
         ours = api.create(MODEL, input="Hi", stream=True, **args)
         expected = REF.create(MODEL, input="Hi", stream=True, **args)
         match ours:
@@ -144,9 +162,89 @@ def test_stream() -> None:
 
 def test_error_and_client() -> None:
     with Server() as server, pytest.raises(BadRequestError) as raised:
-        api.create(MODEL, input="Hi", api_key="bad-key", api_base=server.url)
-    assert NativeInteractionsError is type(raised.value.__cause__)
+        dumped(api.create(MODEL, input="Hi", api_key="bad-key", api_base=server.url))
+    match raised.value.__cause__:
+        case NativeInteractionsError():
+            assert raised.value.status_code == HTTPStatus.BAD_REQUEST
+        case object():
+            raise AssertionError("missing native cause")
     with pytest.raises(UnsupportedCallArgument):
-        api.get("i1", client="custom")
+        dumped(retrieve("i1", client="custom"))
     with pytest.raises(UnsupportedCallArgument):
-        api.create(shared_session="custom")
+        dumped(api.create(shared_session="custom"))
+
+
+class Proxy(ProxyAuthProvider):
+    @override
+    def get_auth_headers(self) -> dict[str, str]:
+        return {"x-test": "proxy"}
+
+
+def test_create_settings() -> None:
+    old_key, old_base = betterlite.api_key, betterlite.api_base
+    old_proxy = betterlite.proxy_auth
+    with Server() as server:
+        try:
+            betterlite.api_base = server.url
+            betterlite.api_key = "bad-key"
+            with pytest.raises(BadRequestError):
+                dumped(api.create(MODEL, input="first"))
+            betterlite.api_key = "test-key"
+            betterlite.proxy_auth = Proxy()
+            result = api.create(MODEL, input="second", litellm_logging_obj=b"dropped")
+            assert dumped(result)["id"] == "i1"
+            assert server.calls[-1][2]["input"] == "second"
+            assert server.calls[-1][3] == "proxy"
+        finally:
+            betterlite.api_key, betterlite.api_base = old_key, old_base
+            betterlite.proxy_auth = old_proxy
+
+
+def test_create_responses() -> None:
+    with ResponsesServer() as server:
+        args: Endpoint = {"api_key": GOOD_KEY, "api_base": server.url}
+        result = dumped(api.create("openai/gpt-4o", input="Hi", **args))
+        assert result["object"] == "interaction"
+        assert result["status"] == "completed"
+        assert server.calls[0]["path"] == RESPONSES_PATH
+        assert server.calls[0]["body"]["model"] == "gpt-4o"
+        match api.create("openai/gpt-4o", input="Hi", stream=True, **args):
+            case InteractionsStream() as stream:
+                events = [event["event_type"] for event in stream]
+                assert "interaction.completed" in events
+            case object():
+                raise AssertionError("expected a bridged stream")
+
+
+def test_stream_close_early() -> None:
+    with Server() as server:
+        args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
+        match api.create(MODEL, input="Hi", stream=True, **args):
+            case InteractionsStream() as stream:
+                stream.close()
+                stream.close()
+                assert next(stream, None) is None
+            case object():
+                raise AssertionError("expected a stream")
+
+
+async def while_waiting(server: Server) -> None:
+    args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
+    pending = asyncio.create_task(api.aget("i1", {"x-test": "wait"}, **args))
+    try:
+        assert await asyncio.to_thread(server.waiting.wait, 10)
+    finally:
+        server.release.set()
+    assert dumped(await pending)["id"] == "i1"
+    with pytest.raises(BadRequestError) as raised:
+        await api.acreate(MODEL, input="Hi", api_base=server.url, api_key="bad-key")
+    match raised.value.__cause__:
+        case NativeInteractionsError():
+            assert raised.value.status_code == HTTPStatus.BAD_REQUEST
+        case object():
+            raise AssertionError("missing async native cause")
+
+
+def test_async_get_and_error() -> None:
+    with Server() as server:
+        asyncio.run(while_waiting(server))

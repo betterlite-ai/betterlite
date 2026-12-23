@@ -2,8 +2,11 @@ import asyncio
 import json
 from collections.abc import Awaitable, Mapping
 from functools import lru_cache
-from typing import Final, TypeAlias
+from typing import Protocol, TypeAlias, runtime_checkable
 
+from pydantic import JsonValue
+
+import betterlite
 from betterlite._completion.errors import raise_native_error
 from betterlite._endpoints import (
     CallPayload,
@@ -12,6 +15,7 @@ from betterlite._endpoints import (
     read_settings,
     to_call_payload,
 )
+from betterlite._endpoints.payload import LOGGER_FN, REFUSED
 from betterlite._interactions.stream import InteractionsStream
 from betterlite._native import (
     NativeInteractionsError,
@@ -23,22 +27,49 @@ from betterlite.types.utils.base import ResponseObject
 Created: TypeAlias = ResponseObject | InteractionsStream
 Headers: TypeAlias = Mapping[str, str] | None
 
+
 # Keep the poll registry alive between create and delete for the current settings.
-session: Final = lru_cache(maxsize=1)(NativeInteractionsSession)
+@lru_cache(maxsize=1)
+def session(settings: str) -> NativeInteractionsSession:
+    try:
+        return NativeInteractionsSession(settings)
+    except NativeInteractionsError as failure:
+        raise_native_error(failure)
+
+
+@runtime_checkable
+class VertexSettings(Protocol):
+    vertex_credentials: JsonValue
+
+
+def current_settings() -> dict[str, JsonValue]:
+    names = ("api_key", "api_base", "vertex_project", "vertex_location")
+    match betterlite:
+        case VertexSettings() as module:
+            try:
+                return read_settings((*names, "vertex_credentials"))
+            except AttributeError:
+                # The shared table currently omits this optional module attribute.
+                settings = read_settings(names)
+                settings["vertex_credentials"] = module.vertex_credentials
+                return settings
+        case object():
+            return read_settings(names)
 
 
 def prepare(
     values: dict[str, CallValue], headers: Headers, kwargs: dict[str, CallValue],
 ) -> tuple[str, CallPayload]:
-    settings = read_settings(("api_key", "api_base", "vertex_project", "vertex_location"))
-    for name, value in settings.items():
+    settings = current_settings()
+    for name in ("api_key", "api_base"):
+        value = settings[name]
         if value is not None and kwargs.get(name) is None:
             kwargs[name] = value
     kwargs.pop("litellm_logging_obj", None)
-    merged = {} if headers is None else dict(headers)
+    merged: dict[str, str] = {} if headers is None else dict(headers)
     merged.update(proxy_headers())
     values["extra_headers"] = merged
-    for name in ("client", "shared_session", "logger_fn"):
+    for name in (*REFUSED, LOGGER_FN):
         if name in kwargs:
             values[name] = kwargs.pop(name)
     if "interaction_id" not in values:
@@ -50,10 +81,8 @@ def prepare(
 
 
 async def open_session(settings: str) -> NativeInteractionsSession:
-    try:
-        return await asyncio.to_thread(session, settings)
-    except NativeInteractionsError as failure:
-        raise_native_error(failure)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, session, settings)
 
 
 async def start(settings: str, payload: CallPayload) -> Created:
@@ -71,7 +100,8 @@ def created(answer: tuple[str, str | NativeInteractionsStream]) -> Created:
             return ResponseObject.model_validate_json(text)
         case "stream", NativeInteractionsStream() as stream:
             return InteractionsStream(stream)
-    raise TypeError("invalid native interaction response")
+        case object():
+            raise TypeError("invalid native interaction response")
 
 
 async def awaited(result: ResponseObject | Awaitable[ResponseObject]) -> ResponseObject:
