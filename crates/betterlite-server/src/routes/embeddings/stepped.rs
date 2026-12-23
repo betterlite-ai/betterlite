@@ -34,7 +34,6 @@ pub(super) struct StepRequest<'req> {
     pub(super) started: Instant,
 }
 
-// embeddings' base_process_llm_request: B8801's pre-call step first, under the header's call id until the step resolves its own
 pub(super) async fn stepped_embedding(
     state: &EmbeddingState,
     request: StepRequest<'_>,
