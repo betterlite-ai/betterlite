@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::StartupOutputs;
+use super::model_sync_offline::ModelSyncOfflineError;
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::counter_cache;
@@ -44,7 +45,7 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedRedis};
+use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
 
 type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
 
@@ -62,11 +63,14 @@ pub enum InMemoryError {
     Logging(#[from] ProxyLoggingError),
     #[error("the in-memory guardrails could not be built: {0}")]
     Guardrails(#[source] Box<OfflineError>),
+    #[error(transparent)]
+    ModelSync(#[from] ModelSyncOfflineError),
 }
 
 // what in_memory takes from the cache and logging values start makes
 struct MemoryValues {
     redis: SharedRedis,
+    model_sync: SharedModelSync,
     auth_cache: MemoryAuthCache,
     spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     router: Arc<RouterHandle>,
@@ -90,6 +94,7 @@ impl StartupOutputs {
         Ok(Self {
             db: None,
             redis: values.redis,
+            model_sync: values.model_sync,
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
@@ -137,12 +142,11 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
-    let client = ProxiedClient::outbound(&Arc::new(policy))?;
+    let client = memory_client()?;
     let proxy_logging = Arc::new(memory_logging(&auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
     let jwt_signer = Arc::new(JwtSignerSlot::new());
-    let guards = offline::guardrails(client, &proxy_logging, &secrets, &jwt_signer)
+    let guards = offline::guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)
         .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
     let cache_writes = CacheWriteTracker {
         tasks: TaskTracker::new(),
@@ -154,6 +158,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             usage: None,
             buffer: None,
         },
+        model_sync: SharedModelSync::offline(&client)?,
         auth_cache,
         spend_counter_cache,
         router,
@@ -167,6 +172,11 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
         cache_writes: Arc::new(cache_writes),
     })
+}
+
+fn memory_client() -> Result<ProxiedClient, InMemoryError> {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
+    Ok(ProxiedClient::outbound(&Arc::new(policy))?)
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach

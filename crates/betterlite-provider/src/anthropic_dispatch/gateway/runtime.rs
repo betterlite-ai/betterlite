@@ -81,7 +81,7 @@ pub struct AnthropicRuntime {
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
-    pub beta: BetaConfigLoader,
+    pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
@@ -129,6 +129,7 @@ impl AnthropicRuntime {
         config: &Config,
         client: &ProxiedClient,
         catalog: Arc<ModelCatalog>,
+        beta: Arc<BetaConfigLoader>,
     ) -> Result<Self, RuntimeError> {
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
@@ -138,7 +139,7 @@ impl AnthropicRuntime {
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
-            beta: beta_config(config, client),
+            beta,
             catalog,
             map,
             patterns,
