@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
-    self, DuringCall, PostCall, PreCall,
-};
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{self, PostCall};
 use betterlite_streaming::stream_content_assembly::wire::Chunk;
 use betterlite_streaming::stream_content_assembly::{ContentField, get_combined_content};
 
@@ -13,25 +11,9 @@ use crate::guardrail_message_scope::StreamItem;
 use crate::guardrail_selection::gate::GuardrailSelection as _;
 use crate::tool_permission_requests::header_mutation::record_applied_guardrail;
 
-type Data = BTreeMap<String, GuardrailValue>;
+pub type Data = BTreeMap<String, GuardrailValue>;
 
-// LiteLLM's async_pre_call_hook: inspect each string message content, then record the guardrail
-pub async fn async_pre_call_hook(
-    guardrail: &EnkryptAiGuardrail,
-    data: &mut Data,
-) -> Result<(), GuardrailFailure> {
-    inspect_for_event(guardrail, data, PreCall, message_texts(data), false).await
-}
-
-// LiteLLM's async_moderation_hook: inspect the request alongside the model call
-pub async fn async_moderation_hook(
-    guardrail: &EnkryptAiGuardrail,
-    data: &mut Data,
-) -> Result<(), GuardrailFailure> {
-    inspect_for_event(guardrail, data, DuringCall, message_texts(data), false).await
-}
-
-async fn inspect_for_event(
+pub async fn inspect_for_event(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
     event: GuardrailEventHooks,
@@ -81,14 +63,6 @@ pub async fn async_post_call_success_hook(
 }
 
 // LiteLLM passes the stream through; betterlite inspects the assembled output text before releasing it.
-pub async fn async_streaming_iterator(
-    guardrail: &EnkryptAiGuardrail,
-    data: &mut Data,
-    chunks: &[StreamItem],
-) -> Result<(), GuardrailFailure> {
-    inspect_for_event(guardrail, data, PostCall, stream_texts(chunks), true).await
-}
-
 async fn inspect_texts(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
@@ -118,7 +92,7 @@ fn texts_along(items: &[GuardrailValue], path: &[&str]) -> Vec<String> {
     texts
 }
 
-fn message_texts(data: &Data) -> Vec<String> {
+pub fn message_texts(data: &Data) -> Vec<String> {
     let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
         return Vec::new();
     };
@@ -138,7 +112,7 @@ fn choice_texts(response: &GuardrailValue) -> Vec<String> {
         .collect()
 }
 
-fn stream_texts(chunks: &[StreamItem]) -> Vec<String> {
+pub fn stream_texts(chunks: &[StreamItem]) -> Vec<String> {
     let parsed: Vec<Chunk> = chunks
         .iter()
         .filter_map(|item| match item {

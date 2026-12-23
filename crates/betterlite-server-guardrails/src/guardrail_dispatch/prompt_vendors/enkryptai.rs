@@ -2,6 +2,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use betterlite_config::sections::enkryptai_detection::{Configured, DEFAULT_API_BASE};
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
+    DuringCall, PostCall, PreCall,
+};
 use betterlite_guardrails::enkryptai::EnkryptAiGuardrail;
 use betterlite_guardrails::enkryptai::hooks as enkryptai_hooks;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
@@ -35,10 +38,12 @@ impl VendorHook for EnkryptAiVendorHook {
     }
 
     hook_pre_call!(this, _key, data, _call_type, {
-        enkryptai_hooks::async_pre_call_hook(&this.guard, &mut *data).await
+        let texts = enkryptai_hooks::message_texts(data);
+        enkryptai_hooks::inspect_for_event(&this.guard, &mut *data, PreCall, texts, false).await
     });
     hook_moderation!(this, _key, data, _call_type, {
-        enkryptai_hooks::async_moderation_hook(&this.guard, &mut *data).await
+        let texts = enkryptai_hooks::message_texts(data);
+        enkryptai_hooks::inspect_for_event(&this.guard, &mut *data, DuringCall, texts, false).await
     });
     hook_post_success!(this, _key, data, response, {
         enkryptai_hooks::async_post_call_success_hook(&this.guard, &mut *data, &*response).await?;
@@ -55,7 +60,14 @@ impl VendorHook for EnkryptAiVendorHook {
         while let Some(item) = input.recv().await {
             items.push(item);
         }
-        enkryptai_hooks::async_streaming_iterator(&this.guard, &mut *data, &items).await?;
+        enkryptai_hooks::inspect_for_event(
+            &this.guard,
+            &mut *data,
+            PostCall,
+            enkryptai_hooks::stream_texts(&items),
+            true,
+        )
+        .await?;
         forward_items(&output, items).await;
         Ok(None)
     });

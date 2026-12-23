@@ -13,6 +13,9 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::enkryptai_detection::{Configured, DEFAULT_API_BASE};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
+    DuringCall, PostCall, PreCall,
+};
 use betterlite_http::proxy::base_builder;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -204,10 +207,12 @@ async fn enkryptai_hooks_pre_call_and_moderation_inspect_message_texts() {
         r#"{"messages":[{"role":"user","content":"hello"},{"role":"user","content":7}]}"#,
     )
     .unwrap();
-    hooks::async_pre_call_hook(&guardrail, &mut data)
+    let texts = hooks::message_texts(&data);
+    hooks::inspect_for_event(&guardrail, &mut data, PreCall, texts, false)
         .await
         .unwrap();
-    let error = hooks::async_moderation_hook(&guardrail, &mut data)
+    let texts = hooks::message_texts(&data);
+    let error = hooks::inspect_for_event(&guardrail, &mut data, DuringCall, texts, false)
         .await
         .unwrap_err();
     assert!(raised_message(error).contains("PROMPT_INJECTION"));
@@ -240,12 +245,24 @@ async fn enkryptai_hooks_post_call_and_stream_inspect_assistant_text() {
         StreamItem::Json(parse_value(r#"{"choices":[{"delta":{"content":"he"}}]}"#)),
         StreamItem::Json(parse_value(r#"{"choices":[{"delta":{"content":"llo"}}]}"#)),
     ];
-    hooks::async_streaming_iterator(&guardrail, &mut BTreeMap::new(), &chunks)
-        .await
-        .unwrap();
-    let error = hooks::async_streaming_iterator(&guardrail, &mut BTreeMap::new(), &chunks)
-        .await
-        .unwrap_err();
+    hooks::inspect_for_event(
+        &guardrail,
+        &mut BTreeMap::new(),
+        PostCall,
+        hooks::stream_texts(&chunks),
+        true,
+    )
+    .await
+    .unwrap();
+    let error = hooks::inspect_for_event(
+        &guardrail,
+        &mut BTreeMap::new(),
+        PostCall,
+        hooks::stream_texts(&chunks),
+        true,
+    )
+    .await
+    .unwrap_err();
     assert!(raised_message(error).contains("BIAS"));
     let captured = state.captured.lock().unwrap().clone();
     let texts: Vec<String> = captured.iter().map(|item| payload(item).text).collect();
