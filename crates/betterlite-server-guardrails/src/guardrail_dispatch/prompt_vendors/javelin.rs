@@ -103,7 +103,7 @@ where
         return Ok(None);
     };
     convert::<GuardrailValue, Option<T>>(value)
-        .map_err(|_| PromptVendorError::InvalidParam(field, expected.to_owned()))
+        .map_err(|source| PromptVendorError::InvalidParam(field, format!("{expected}: {source}")))
 }
 
 pub(crate) fn build(

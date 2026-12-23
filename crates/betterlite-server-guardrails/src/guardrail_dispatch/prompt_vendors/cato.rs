@@ -26,13 +26,12 @@ struct CatoVendorHook {
 }
 
 fn caller_identity(key: Option<&UserAPIKeyAuth>) -> (Option<String>, Option<String>) {
-    match key {
-        Some(credential) => (
+    key.map_or((None, None), |credential| {
+        (
             SessionRecord::from_auth(credential).key_alias,
             token_view(credential).user_email,
-        ),
-        None => (None, None),
-    }
+        )
+    })
 }
 
 impl VendorHook for CatoVendorHook {
@@ -46,7 +45,7 @@ impl VendorHook for CatoVendorHook {
             };
             pre_call_hook(&this.guard, &mut *data, call_type, caller)
                 .await
-                .map_err(cato_failure)?;
+                .map_err(|error| cato_failure(&error))?;
         }
         Ok(())
     });
@@ -59,7 +58,7 @@ impl VendorHook for CatoVendorHook {
             };
             moderation_hook(&this.guard, &mut *data, call_type, caller)
                 .await
-                .map_err(cato_failure)?;
+                .map_err(|error| cato_failure(&error))?;
         }
         Ok(())
     });
@@ -79,7 +78,7 @@ impl VendorHook for CatoVendorHook {
         };
         post_call_success_hook(&this.guard, &*data, caller, kind, &mut *response)
             .await
-            .map_err(cato_failure)?;
+            .map_err(|error| cato_failure(&error))?;
         Ok(Some(response.clone()))
     });
     hook_streaming_iterator!(this, stream, {
@@ -118,12 +117,12 @@ impl VendorHook for CatoVendorHook {
             }
         };
         let ((), outcome, ()) = tokio::join!(forward, scan, relay);
-        outcome.map_err(cato_failure)?;
+        outcome.map_err(|error| cato_failure(&error))?;
         Ok(None)
     });
 }
 
-fn cato_failure(error: CatoError) -> GuardrailFailure {
+fn cato_failure(error: &CatoError) -> GuardrailFailure {
     GuardrailFailure::Http {
         status: error.status_code().as_u16(),
         detail: error.to_string(),

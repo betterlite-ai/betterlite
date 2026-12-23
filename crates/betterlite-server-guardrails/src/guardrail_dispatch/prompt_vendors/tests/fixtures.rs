@@ -154,7 +154,10 @@ impl Callback for Handshake {
         request: &Request,
         response: HandshakeResponse,
     ) -> Result<HandshakeResponse, ErrorResponse> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.path = request.uri().path().to_owned();
         for (name, raw) in request.headers() {
             if let Ok(value) = raw.to_str() {
@@ -178,10 +181,10 @@ where
     let mut received = Vec::new();
     while let Some(message) = socket.next().await {
         match message {
-            Ok(Message::Text(text)) => {
-                let text = text.as_str().to_owned();
-                let finished = done_frame(&text);
-                received.push(text);
+            Ok(Message::Text(frame)) => {
+                let frame = frame.as_str().to_owned();
+                let finished = done_frame(&frame);
+                received.push(frame);
                 if finished {
                     break;
                 }

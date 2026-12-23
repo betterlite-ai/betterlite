@@ -363,14 +363,14 @@ async fn prompt_dynamoai_build_maps_startup_errors() {
         r#"{"guardrail":"dynamoai","mode":["pre_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9","timeout":-1}"#,
     )
     .await;
-    let Err(error) = bad else {
+    let Err(timeout_error) = bad else {
         panic!("expected the timeout to fail the build");
     };
     assert!(matches!(
-        &error,
+        &timeout_error,
         ClassBuildError::PromptVendor(PromptVendorError::Timeout(..))
     ));
-    assert!(error.skips_startup());
+    assert!(timeout_error.skips_startup());
 }
 
 #[tokio::test]
@@ -385,8 +385,8 @@ async fn prompt_dynamoai_maps_upstream_errors_to_http() {
     let bad_fixture = fixtures::serve_dynamoai(200, "not json").await;
     let (broken, _) = live_vendor("dynamo-bad-json", &dynamoai_params(&bad_fixture.base)).await;
     let mut broken_data = object(CHAT_DATA);
-    let (status, detail) =
+    let (bad_status, bad_detail) =
         http_plain_failure(run_pre(&broken, &key("{}"), &mut broken_data, "completion").await);
-    assert_eq!(status, 500);
-    assert!(detail.contains("not valid JSON"));
+    assert_eq!(bad_status, 500);
+    assert!(bad_detail.contains("not valid JSON"));
 }

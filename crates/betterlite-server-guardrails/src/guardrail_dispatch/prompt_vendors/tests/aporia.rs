@@ -266,18 +266,18 @@ async fn prompt_aporia_build_requires_environment_settings() {
         r#"{"guardrail":"aporia","mode":["during_call"],"default_on":true,"api_key":"k"}"#,
     )
     .await;
-    let Err(error) = missing_base else {
+    let Err(base_error) = missing_base else {
         panic!("expected the missing base to fail the build");
     };
     assert!(matches!(
-        &error,
+        &base_error,
         ClassBuildError::PromptVendor(PromptVendorError::Aporia(
             AporiaGuardrailError::MissingEnvironment {
                 name: "APORIO_API_BASE"
             }
         ))
     ));
-    assert!(!error.skips_startup());
+    assert!(!base_error.skips_startup());
 }
 
 #[tokio::test]

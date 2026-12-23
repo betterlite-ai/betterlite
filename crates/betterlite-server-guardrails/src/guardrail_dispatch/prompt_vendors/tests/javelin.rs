@@ -22,8 +22,8 @@ async fn build_error(id: &str, config: &str) -> ClassBuildError {
     error
 }
 
-fn assert_invalid_param(error: ClassBuildError, field: &'static str) {
-    let ClassBuildError::PromptVendor(PromptVendorError::InvalidParam(name, _)) = &error else {
+fn assert_invalid_param(error: &ClassBuildError, field: &'static str) {
+    let ClassBuildError::PromptVendor(PromptVendorError::InvalidParam(name, _)) = error else {
         panic!("expected an invalid {field} error");
     };
     assert_eq!(*name, field);
@@ -225,7 +225,7 @@ async fn prompt_javelin_build_requires_guard_name_and_valid_objects() {
     ));
     assert!(!missing.skips_startup());
     assert_invalid_param(
-        build_error(
+        &build_error(
             "javelin-metadata",
             r#"{"guardrail":"javelin","mode":"pre_call","default_on":true,"guard_name":"trustsafety","metadata":7}"#,
         )
@@ -233,7 +233,7 @@ async fn prompt_javelin_build_requires_guard_name_and_valid_objects() {
         "metadata",
     );
     assert_invalid_param(
-        build_error(
+        &build_error(
             "javelin-config",
             r#"{"guardrail":"javelin","mode":"pre_call","default_on":true,"guard_name":"trustsafety","config":"bad"}"#,
         )
@@ -245,7 +245,7 @@ async fn prompt_javelin_build_requires_guard_name_and_valid_objects() {
 #[tokio::test]
 async fn prompt_javelin_build_validates_scalar_fields_and_timeout() {
     assert_invalid_param(
-        build_error(
+        &build_error(
             "javelin-app",
             r#"{"guardrail":"javelin","mode":"pre_call","default_on":true,"guard_name":"trustsafety","application":7}"#,
         )
@@ -253,7 +253,7 @@ async fn prompt_javelin_build_validates_scalar_fields_and_timeout() {
         "application",
     );
     assert_invalid_param(
-        build_error(
+        &build_error(
             "javelin-version",
             r#"{"guardrail":"javelin","mode":"pre_call","default_on":true,"guard_name":"trustsafety","api_version":true}"#,
         )

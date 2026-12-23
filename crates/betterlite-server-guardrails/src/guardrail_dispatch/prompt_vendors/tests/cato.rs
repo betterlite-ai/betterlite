@@ -350,14 +350,14 @@ async fn prompt_cato_build_maps_startup_errors() {
         r#"{"guardrail":"cato_networks","mode":["pre_call"],"default_on":true,"api_key":"k","timeout":-1}"#,
     )
     .await;
-    let Err(error) = bad else {
+    let Err(timeout_error) = bad else {
         panic!("expected the timeout to fail the build");
     };
     assert!(matches!(
-        &error,
+        &timeout_error,
         ClassBuildError::PromptVendor(PromptVendorError::Cato(CatoError::TimeoutSetting { .. }))
     ));
-    assert!(error.skips_startup());
+    assert!(timeout_error.skips_startup());
 }
 
 #[tokio::test]

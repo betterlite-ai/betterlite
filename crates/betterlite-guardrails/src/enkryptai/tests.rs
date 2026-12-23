@@ -856,16 +856,20 @@ mod config {
         assert_eq!(configured.policy_name, None);
         assert!(configured.block_on_violation);
         assert_eq!(configured.guardrail_name, "guard");
-        let lookup = BTreeMap::from([
+        let api_base_lookup = BTreeMap::from([
             ("ENKRYPTAI_API_KEY".to_owned(), "env-key".to_owned()),
             (
                 "ENKRYPTAI_API_BASE".to_owned(),
                 "http://enkrypt.test".to_owned(),
             ),
         ]);
-        let config = ConfigLoader { lookup }.load(source).expect("config");
-        let configured = &config.sections.enkryptai_detection.guardrails[0];
-        assert_eq!(configured.api_base, "http://enkrypt.test");
+        let api_base_config = ConfigLoader {
+            lookup: api_base_lookup,
+        }
+        .load(source)
+        .expect("config with api base");
+        let configured_api_base = &api_base_config.sections.enkryptai_detection.guardrails[0];
+        assert_eq!(configured_api_base.api_base, "http://enkrypt.test");
     }
 
     #[test]
@@ -880,13 +884,16 @@ mod config {
         let configured_key_source = "guardrails:\n  - guardrail_name: guard\n    litellm_params:\n      guardrail: enkryptai\n      api_key: ''\n";
         let configured_key_lookup =
             BTreeMap::from([("ENKRYPTAI_API_KEY".to_owned(), "env-key".to_owned())]);
-        let config = ConfigLoader {
+        let configured_key_config = ConfigLoader {
             lookup: configured_key_lookup,
         }
         .load(configured_key_source)
         .expect("empty configured key uses environment");
         assert_eq!(
-            config.sections.enkryptai_detection.guardrails[0]
+            configured_key_config
+                .sections
+                .enkryptai_detection
+                .guardrails[0]
                 .api_key
                 .expose_secret(),
             "env-key"
@@ -905,13 +912,13 @@ mod config {
         let source = format!(
             "guardrails:\n  - guardrail_name: guard\n    litellm_params:\n      guardrail: enkryptai\n      api_key: key\n      timeout: {value}\n"
         );
-        let config = ConfigLoader {
+        let loaded_config = ConfigLoader {
             lookup: BTreeMap::new(),
         }
         .load(&source)
         .expect("config");
         assert_eq!(
-            config.sections.enkryptai_detection.guardrails[0].timeout,
+            loaded_config.sections.enkryptai_detection.guardrails[0].timeout,
             expected
         );
         let defaults = "guardrails:\n  - guardrail_name: guard\n    litellm_params:\n      guardrail: enkryptai\n      api_key: key\n";
@@ -963,17 +970,16 @@ mod config {
         assert!(!configured.block_on_violation);
         assert!(configured.detectors.is_some());
         let empty_policy_source = "guardrails:\n  - guardrail_name: guard\n    litellm_params:\n      guardrail: enkryptai\n      api_key: key\n      policy_name: ''\n";
-        let config = ConfigLoader {
+        let empty_policy_config = ConfigLoader {
             lookup: BTreeMap::new(),
         }
         .load(empty_policy_source)
         .expect("config");
         assert_eq!(
-            config.sections.enkryptai_detection.guardrails[0].policy_name,
+            empty_policy_config.sections.enkryptai_detection.guardrails[0].policy_name,
             None
         );
     }
-
     #[test]
     fn enkryptai_config_keeps_keys_private_and_filters_other_guardrails() {
         let lookup = BTreeMap::from([("ENKRYPTAI_API_KEY".to_owned(), "super-secret".to_owned())]);
@@ -981,13 +987,13 @@ mod config {
         let config = ConfigLoader { lookup }.load(source).expect("config");
         let configured = &config.sections.enkryptai_detection.guardrails[0];
         assert!(!format!("{configured:?}").contains("super-secret"));
-        let source = "guardrails:\n  - guardrail_name: other\n    litellm_params:\n      guardrail: lasso\n      api_key: key\n  - guardrail_name: guard\n    litellm_params:\n      guardrail: enkryptai\n      api_key: key\n";
-        let config = ConfigLoader {
+        let filter_source = "guardrails:\n  - guardrail_name: other\n    litellm_params:\n      guardrail: lasso\n      api_key: key\n  - guardrail_name: guard\n    litellm_params:\n      guardrail: enkryptai\n      api_key: key\n";
+        let filtered_config = ConfigLoader {
             lookup: BTreeMap::new(),
         }
-        .load(source)
+        .load(filter_source)
         .expect("config");
-        let guardrails = &config.sections.enkryptai_detection.guardrails;
+        let guardrails = &filtered_config.sections.enkryptai_detection.guardrails;
         assert_eq!(guardrails.len(), 1);
         assert_eq!(guardrails[0].guardrail_name, "guard");
     }

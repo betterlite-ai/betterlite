@@ -36,9 +36,7 @@ macro_rules! vendor_dispatch {
                 HookKind::SemanticGuard(args) => semantic_guard(self, args, base),
                 HookKind::VigilGuard(args) => self.vigil((**args).clone()),
                 HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
-                HookKind::Xecguard(args) => Ok(LiveGuardrail::Xecguard(Box::new(
-                    XecGuardGuard::new(args, &self.xecguard, base.clone(), self.client.client.clone())?,
-                ))),
+                HookKind::Xecguard(_) => xecguard(self, kind, base),
                 HookKind::Conduct(args) => conduct_not_built(args),
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
@@ -56,12 +54,10 @@ macro_rules! vendor_dispatch {
                 HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
                 HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
-                HookKind::Aim(args) => prompt_vendors::aim::build(self, args, base),
-                HookKind::Aporia(args) => prompt_vendors::aporia::build(self, args, base),
-                HookKind::CatoNetworks(args) => prompt_vendors::cato::build(self, args, base),
-                HookKind::Dynamoai(args) => prompt_vendors::dynamoai::build(self, args, base),
-                HookKind::Enkryptai(args) => prompt_vendors::enkryptai::build(self, args, base),
-                HookKind::Javelin(args) => prompt_vendors::javelin::build(self, args, base),
+                HookKind::Aim(_) | HookKind::Aporia(_) | HookKind::CatoNetworks(_)
+                | HookKind::Dynamoai(_) | HookKind::Enkryptai(_) | HookKind::Javelin(_) => {
+                    prompt_vendor(self, kind, base)
+                }
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
                 HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
@@ -80,6 +76,48 @@ macro_rules! vendor_dispatch {
             }
         }
     };
+}
+
+fn prompt_vendor(
+    ports: &ClassPorts,
+    kind: &HookKind,
+    base: &GuardrailBase,
+) -> Result<LiveGuardrail, ClassBuildError> {
+    if let HookKind::Aim(args) = kind {
+        return prompt_vendors::aim::build(ports, args, base);
+    }
+    if let HookKind::Aporia(args) = kind {
+        return prompt_vendors::aporia::build(ports, args, base);
+    }
+    if let HookKind::CatoNetworks(args) = kind {
+        return prompt_vendors::cato::build(ports, args, base);
+    }
+    if let HookKind::Dynamoai(args) = kind {
+        return prompt_vendors::dynamoai::build(ports, args, base);
+    }
+    if let HookKind::Enkryptai(args) = kind {
+        return prompt_vendors::enkryptai::build(ports, args, base);
+    }
+    let HookKind::Javelin(args) = kind else {
+        unreachable!("prompt_vendor only handles prompt vendor kinds");
+    };
+    prompt_vendors::javelin::build(ports, args, base)
+}
+
+fn xecguard(
+    ports: &ClassPorts,
+    kind: &HookKind,
+    base: &GuardrailBase,
+) -> Result<LiveGuardrail, ClassBuildError> {
+    let HookKind::Xecguard(args) = kind else {
+        unreachable!("xecguard only handles the Xecguard kind");
+    };
+    Ok(LiveGuardrail::Xecguard(Box::new(XecGuardGuard::new(
+        args,
+        &ports.xecguard,
+        base.clone(),
+        ports.client.client.clone(),
+    )?)))
 }
 impl ClassPorts {
     vendor_dispatch! {

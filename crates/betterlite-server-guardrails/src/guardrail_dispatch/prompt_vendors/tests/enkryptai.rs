@@ -375,12 +375,12 @@ async fn prompt_enkryptai_build_maps_startup_errors() {
         r#"{"guardrail":"enkryptai","mode":["pre_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9","timeout":-1}"#,
     )
     .await;
-    let Err(error) = bad else {
+    let Err(timeout_error) = bad else {
         panic!("expected the timeout to fail the build");
     };
     assert!(matches!(
-        &error,
+        &timeout_error,
         ClassBuildError::PromptVendor(PromptVendorError::Timeout(..))
     ));
-    assert!(error.skips_startup());
+    assert!(timeout_error.skips_startup());
 }

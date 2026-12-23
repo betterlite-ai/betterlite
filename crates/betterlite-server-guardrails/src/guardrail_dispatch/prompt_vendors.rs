@@ -46,12 +46,14 @@ pub(super) fn optional_duration(
     seconds: Option<f64>,
     field: &'static str,
 ) -> Result<Option<Duration>, PromptVendorError> {
-    match seconds {
-        Some(value) => Duration::try_from_secs_f64(value)
-            .map(Some)
-            .map_err(|source| PromptVendorError::Timeout(field, source)),
-        None => Ok(None),
-    }
+    seconds.map_or_else(
+        || Ok(None),
+        |value| {
+            Duration::try_from_secs_f64(value)
+                .map(Some)
+                .map_err(|source| PromptVendorError::Timeout(field, source))
+        },
+    )
 }
 
 pub(super) fn should_run(
