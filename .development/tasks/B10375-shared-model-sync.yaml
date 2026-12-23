@@ -86,6 +86,7 @@ scope:
     - crates/betterlite/src/setup_wizard/runtime/probe.rs
     - crates/betterlite/src/lifespan/handoff.rs
     - crates/betterlite/src/lifespan/handoff/**
+    - tools/oracle/src/helpers/provider/bedrock_agent_dispatch/deployment.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9128
