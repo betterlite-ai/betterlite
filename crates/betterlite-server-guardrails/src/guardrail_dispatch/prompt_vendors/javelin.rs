@@ -91,11 +91,14 @@ fn javelin_failure(error: JavelinError) -> GuardrailFailure {
     }
 }
 
-fn extra_field<T: DeserializeOwned>(
+fn extra_field<T>(
     extra: &BTreeMap<String, GuardrailValue>,
     field: &'static str,
     expected: &'static str,
-) -> Result<Option<T>, PromptVendorError> {
+) -> Result<Option<T>, PromptVendorError>
+where
+    T: DeserializeOwned,
+{
     let Some(value) = extra.get(field) else {
         return Ok(None);
     };

@@ -16,8 +16,8 @@ use super::{
     ClassBuildError, ClassPorts, DuringCall, GuardrailBase, GuardrailFailure, GuardrailValue,
     HookFuture, LiveGuardrail, MOD, Object, POST, PRE, PostCall, PreCall, PreCallOutcome,
     PromptVendorError, STREAM, STREAM_CAPACITY, SharedEnvironment, StreamItem, UserAPIKeyAuth,
-    VendorStream, forward_raw, hook_identity, hook_moderation, hook_post_success, hook_pre_call,
-    hook_streaming_iterator, key_text, response_object, should_run, stream_value,
+    VendorHook, VendorStream, forward_raw, hook_identity, hook_moderation, hook_post_success,
+    hook_pre_call, hook_streaming_iterator, key_text, response_object, should_run, stream_value,
 };
 
 struct CatoVendorHook {

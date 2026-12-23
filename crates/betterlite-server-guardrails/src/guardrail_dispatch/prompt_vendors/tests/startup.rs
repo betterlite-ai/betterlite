@@ -15,7 +15,7 @@ use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::prompt_vendor_error::PromptVendorError;
 use betterlite_guardrails::javelin::error::JavelinInitializationError;
-use reqwest::StatusCode;
+use http::StatusCode;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::mpsc;
 

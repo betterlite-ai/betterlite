@@ -17,10 +17,10 @@ use betterlite_streaming::stream_content_assembly::{ContentField, get_combined_c
 use super::{
     ClassBuildError, ClassPorts, DEFAULT_TIMEOUT, DuringCall, GuardrailBase, GuardrailFailure,
     GuardrailValue, HookFuture, LiveGuardrail, MOD, Object, POST, PRE, PostCall, PreCall,
-    PreCallOutcome, PromptVendorError, STREAM, SharedEnvironment, StreamItem, UserAPIKeyAuth,
-    VendorHook, VendorStream, api_base_or_default, convert, forward_items, forward_raw,
-    hook_identity, hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator,
-    optional_duration, qualified_api_key, record_applied_guardrail, response_object, should_run,
+    PreCallOutcome, STREAM, SharedEnvironment, StreamItem, UserAPIKeyAuth, VendorHook,
+    VendorStream, api_base_or_default, convert, forward_items, forward_raw, hook_identity,
+    hook_moderation, hook_post_success, hook_pre_call, hook_streaming_iterator, optional_duration,
+    qualified_api_key, record_applied_guardrail, response_object, should_run,
 };
 
 struct DynamoAiVendorHook {
