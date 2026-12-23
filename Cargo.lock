@@ -4757,6 +4757,7 @@ name = "betterlite-router-fuzz"
 version = "0.0.0"
 dependencies = [
  "betterlite-router",
+ "indexmap 2.14.2",
  "libfuzzer-sys",
 ]
 
