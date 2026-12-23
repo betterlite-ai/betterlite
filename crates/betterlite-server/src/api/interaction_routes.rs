@@ -23,6 +23,7 @@ use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::mcp::oauth_routes::body_failure;
@@ -242,7 +243,10 @@ where
         data: data_view,
         log: Some(log),
     };
-    match Box::pin(state.dispatch(operation, prepared)).await {
+    let markers = parts.extensions.get::<Markers>();
+    let original = markers.and_then(|marker| marker.client_model.as_deref());
+    let client_model = original.or(model.as_deref());
+    match Box::pin(state.dispatch(operation, prepared, client_model)).await {
         Ok(answer) => reply.success(answer),
         Err(error) => reply.exception(error.raised()),
     }

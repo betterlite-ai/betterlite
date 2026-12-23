@@ -32,6 +32,7 @@ use super::Routes;
 use super::calls::{Configs, Failure, decode};
 use super::polls::Registry;
 use super::reply::Answer;
+use crate::stream_chunks::restamp::should_return_raw_model_name;
 
 #[derive(Deserialize)]
 struct Creation {
@@ -95,6 +96,7 @@ pub(super) async fn create<Release>(
     data: Object,
     handles: StreamHandles,
     configs: &Configs,
+    client_model: Option<&str>,
 ) -> Result<Answer, Failure>
 where
     Release: ReservationRelease + Clone + 'static,
@@ -106,11 +108,6 @@ where
     };
     let request = fields.request(routes.server.config.sections.routing_timeouts.global)?;
     let mut registry = Registry::default();
-    let polling = PollingDeps {
-        registry: &mut registry,
-        fetch: routes.fetch(configs),
-        settings: routes.polling,
-    };
     let deps = AsyncInteractionCreateDeps {
         clients: &mut routes.clients(),
         http: &mut Logging::default(),
@@ -124,11 +121,18 @@ where
         ids: &UuidV4,
         zone: &TimeZone::UTC,
         limits: ApiLimits::default(),
-        polling,
+        polling: PollingDeps {
+            registry: &mut registry,
+            fetch: routes.fetch(configs),
+            settings: routes.polling,
+        },
     };
-    let result = Box::pin(acreate(deps, configs, &NativeOnly, (), &request)).await?;
-    match result {
-        CreateAnswer::Complete(response) => {
+    match Box::pin(acreate(deps, configs, &NativeOnly, (), &request)).await? {
+        CreateAnswer::Complete(mut response) => {
+            let visible = client_model.filter(|_| !should_return_raw_model_name(request.kwargs));
+            if let Some(name) = visible {
+                response.model = Some(name.to_owned());
+            }
             if let Some(id) = &response.id {
                 routes.track(id, registry);
             }

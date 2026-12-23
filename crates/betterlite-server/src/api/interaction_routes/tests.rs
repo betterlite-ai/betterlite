@@ -30,12 +30,14 @@ use super::{VERSION, routes};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::tests::support::context;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
 use crate::routes::tests::state_for;
 
 const CREATE: &str = r#"{"model":"gemini-2.5-flash","input":"hello","previous_interaction_id":"last","store":false,"generation_config":{"temperature":0}}"#;
-const RESULT: &str = r#"{"id":"job-1","status":"completed","steps":[{"text":"answer"}]}"#;
+const RESULT: &str =
+    r#"{"id":"job-1","model":"provider","status":"completed","steps":[{"text":"answer"}]}"#;
 const STREAM: &str = r#"{"model":"gemini-2.5-flash","input":"hello","stream":true}"#;
 
 #[derive(Clone, Default)]
@@ -203,6 +205,7 @@ async fn create_forwards_body(#[case] path: &str) {
     headers(&response);
     assert_eq!(response.headers()["llm_provider-x-reply"], "seen");
     let answer = json(response, StatusCode::OK).await;
+    assert_eq!(answer["model"], "gemini-2.5-flash");
     assert_eq!(answer.pointer("/steps/0/text").unwrap(), "answer");
     assert!(answer.get("_hidden_params").is_none());
     let seen = app.only_call();
@@ -219,6 +222,28 @@ async fn create_forwards_body(#[case] path: &str) {
     assert_eq!(data.get("previous_interaction_id").unwrap(), "last");
     assert_eq!(data.get("store"), Some(&JsonValue::Bool(false)));
     assert_eq!(data["generation_config"]["temperature"], 0_i64);
+}
+
+#[rstest]
+#[case::alias(CREATE, "alias")]
+#[case::raw(
+    r#"{"model":"gemini-2.5-flash","input":"hello","metadata":{"_complexity_router_return_raw_model_name":true}}"#,
+    "provider"
+)]
+#[tokio::test]
+async fn create_response_model(#[case] body: &'static str, #[case] expected: &str) {
+    let (app, mock) = App::upstream("200 OK", RESULT);
+    let mut call = request(Method::POST, "/interactions", body);
+    let markers = Markers {
+        client_model: Some("alias".to_owned()),
+        ..Markers::default()
+    };
+    call.extensions_mut().insert(markers);
+    let response = app.router.oneshot(call).await.unwrap();
+    assert_eq!(json(response, StatusCode::OK).await["model"], expected);
+    let sent = captured(mock, "studio-test").await;
+    let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(data["model"], "gemini-2.5-flash");
 }
 
 const GET: (&str, &str) = (
@@ -278,8 +303,8 @@ async fn agent_and_caller_key() {
     call.extensions_mut()
         .insert(context(r#"{"team_id":"lab"}"#));
     let response = app.router.oneshot(call).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-litellm-model-id"], "deployment-1");
+    assert_eq!(json(response, StatusCode::OK).await["model"], "provider");
     let sent = captured(mock, "caller-key").await;
     let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert!(sent.head.to_ascii_lowercase().contains("x-test: ok"));

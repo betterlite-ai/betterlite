@@ -77,6 +77,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
         &self,
         operation: Operation,
         prepared: PreCallOutput,
+        client_model: Option<&str>,
     ) -> Result<Answer, Failure> {
         let handles = StreamHandles {
             state: Arc::default(),
@@ -92,7 +93,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
                         logging,
                         correlation: CorrelationContext::default(),
                     });
-                create(self, data, handles, &configs).await
+                create(self, data, handles, &configs, client_model).await
             }
             Operation::Get | Operation::Delete | Operation::Cancel => {
                 let deps = InteractionLifecycleDeps {
