@@ -30,10 +30,15 @@ PUBLIC_CALLS: Final = (
     "compact_responses",
     "acompact_responses",
     "mock_responses_api_response",
+    "anthropic_messages",
+    "anthropic_messages_handler",
     "messages.anthropic_messages",
     "messages.anthropic_messages_handler",
+    "anthropic.messages.create",
+    "anthropic.messages.acreate",
     "anthropic_interface.messages.create",
     "anthropic_interface.messages.acreate",
+    "agenerate_content",
     "google_genai.generate_content",
     "google_genai.agenerate_content",
     "google_genai.generate_content_stream",
@@ -125,6 +130,23 @@ from betterlite.responses.main import responses
 
 if not callable(responses) or betterlite.responses is not responses or original is not responses:
     raise SystemExit("betterlite.responses must remain the function from betterlite.responses.main")
+
+from betterlite import agenerate_content, anthropic, anthropic_messages, anthropic_messages_handler
+
+if anthropic is not betterlite.anthropic_interface:
+    raise SystemExit("anthropic must alias anthropic_interface")
+if anthropic_messages is not betterlite.messages.anthropic_messages:
+    raise SystemExit("anthropic_messages must come from messages")
+if anthropic_messages_handler is not betterlite.messages.anthropic_messages_handler:
+    raise SystemExit("anthropic_messages_handler must come from messages")
+if agenerate_content is not betterlite.google_genai.agenerate_content:
+    raise SystemExit("agenerate_content must come from google_genai")
+if not callable(betterlite.interactions.create) or not callable(betterlite.aresponses):
+    raise SystemExit("Interactions and Responses must expose callable entry points")
+
+unexpected = {"openai", "httpx"}.intersection(sys.modules)
+if unexpected:
+    raise SystemExit(f"loading the API families imported {sorted(unexpected)}")
 
 betterlite.responses = betterlite.aresponses
 if betterlite.responses is not betterlite.aresponses:
