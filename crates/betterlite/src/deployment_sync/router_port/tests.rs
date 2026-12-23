@@ -47,6 +47,7 @@ use serde_json::value::RawValue;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::catalog::{LiveLookup, LiveRuntime};
 use super::{HandleRouter, split_deployment};
@@ -968,7 +969,7 @@ async fn in_flight_read_does_not_seed_caches_after_the_snapshot_swap() {
     let reading = Arc::clone(&installed);
     reads.spawn(async move { reading.model_info("ollama/test-runtime", None) });
     assert!(
-        tokio::time::timeout(Duration::from_secs(5), received.notified())
+        timeout(Duration::from_secs(5), received.notified())
             .await
             .is_ok(),
         "the in-flight model info read reaches Ollama"
