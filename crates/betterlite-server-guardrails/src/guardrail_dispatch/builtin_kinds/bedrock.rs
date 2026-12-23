@@ -66,20 +66,18 @@ impl BedrockVendor {
         }
     }
 
-    fn scan<'call>(
-        &'call self,
-        key: Option<&'call UserAPIKeyAuth>,
-        body: &'call mut Object,
-        route_kind: &'call str,
+    async fn scan(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        body: &mut Object,
+        route_kind: &str,
         which: InputHook,
-    ) -> BoxFuture<'call, Result<(), GuardrailFailure>> {
-        Box::pin(async move {
-            let mut runtime = self.runtime.clone();
-            runtime.tool_cache = runtime.tool_calls.for_key(key);
-            Box::pin(scan_input(&runtime, body, route_kind, which))
-                .await
-                .map_err(|failure| hook_to_guardrail(failure, &runtime.base, body))
-        })
+    ) -> Result<(), GuardrailFailure> {
+        let mut runtime = self.runtime.clone();
+        runtime.tool_cache = runtime.tool_calls.for_key(key);
+        Box::pin(scan_input(&runtime, body, route_kind, which))
+            .await
+            .map_err(|failure| hook_to_guardrail(failure, &runtime.base, body))
     }
 
     async fn stream_hook<'call>(
@@ -153,8 +151,8 @@ impl VendorHook for BedrockVendor {
     ) -> BoxFuture<'call, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
             self.scan(Some(key), data, call_type, InputHook::PreCall)
-                .await
-                .map(|()| PreCallOutcome::Data(data.clone()))
+                .await?;
+            Ok(PreCallOutcome::Data(data.clone()))
         })
     }
     fn moderation<'call>(
@@ -163,7 +161,7 @@ impl VendorHook for BedrockVendor {
         payload: &'call mut Object,
         kind: &'call str,
     ) -> HookFuture<'call, ()> {
-        self.scan(key, payload, kind, InputHook::Moderation)
+        Box::pin(self.scan(key, payload, kind, InputHook::Moderation))
     }
     fn post_call_success<'call>(
         &'call self,
