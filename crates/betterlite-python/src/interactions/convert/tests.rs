@@ -8,9 +8,8 @@ use std::time::Duration;
 fn request_create() {
     let call: Call = serde_json::from_str(
         r#"{"model":"gemini/test","input":"hi","stream":false,"tools":[],
-        "system_instruction":"concise","generation_config":{"temperature":0},
-        "background":false,"store":true,"environment":"remote","response_modalities":["TEXT"],
-        "response_format":{"type":"object"},"response_mime_type":"application/json",
+        "system_instruction":"concise",
+        "background":false,"store":true,"environment":"remote",
         "previous_interaction_id":"i0","extra_body":{"a":1},
         "extra_headers":{"x-test":"a"},"timeout":1.5,"kwargs":{"vertex_project":"p"}}"#,
     )
@@ -24,25 +23,35 @@ fn request_create() {
         Some(&InteractionInput::Text("hi".to_owned()))
     );
     assert_eq!(request.system_instruction, Some("concise"));
+    assert_eq!(request.stream, Some(false));
+    assert_eq!(request.background, Some(false));
+    assert_eq!(request.store, Some(true));
+    assert!(request.environment.is_some());
+    assert_eq!(request.previous_interaction_id, Some("i0"));
+    assert!(request.extra_body.unwrap().contains_key("a"));
+    assert!(request.tools.unwrap().is_empty());
+    assert_eq!(request.timeout, Some(Duration::from_millis(1500)));
+    assert_eq!(request.extra_headers["x-test"], "a");
+    assert!(request.kwargs.contains_key("vertex_project"));
+}
+#[test]
+fn request_output_options() {
+    let call: Call = serde_json::from_str(
+        r#"{"generation_config":{"temperature":0},"response_modalities":["TEXT"],
+        "response_format":{"type":"object"},"response_mime_type":"application/json"}"#,
+    )
+    .unwrap();
+    let deadline = RequestTimeout::resolve(&BTreeMap::<String, String>::new()).unwrap();
+    let request = call.create(deadline).unwrap();
     assert!(
         request
             .generation_config
             .unwrap()
             .contains_key("temperature")
     );
-    assert_eq!(request.stream, Some(false));
-    assert_eq!(request.background, Some(false));
-    assert_eq!(request.store, Some(true));
-    assert!(request.environment.is_some());
     assert_eq!(request.response_modalities.unwrap(), ["TEXT"]);
     assert!(request.response_format.unwrap().contains_key("type"));
     assert_eq!(request.response_mime_type, Some("application/json"));
-    assert_eq!(request.previous_interaction_id, Some("i0"));
-    assert!(request.extra_body.unwrap().contains_key("a"));
-    assert!(request.tools.unwrap().is_empty());
-    assert_eq!(request.timeout, Some(Duration::from_millis(1500)));
-    assert_eq!(request.extra_headers.get("x-test").unwrap(), "a");
-    assert!(request.kwargs.contains_key("vertex_project"));
 }
 #[test]
 fn error_fields() {
@@ -76,7 +85,7 @@ fn request_item() {
     let delete = call.lifecycle(deadline).unwrap();
     assert_eq!(delete.interaction_id, request.interaction_id);
     assert_eq!(delete.timeout, request.timeout);
-    assert_eq!(delete.extra_headers.get("x-test").unwrap(), "a");
+    assert_eq!(delete.extra_headers["x-test"], "a");
     assert_eq!(delete.kwargs, request.kwargs);
     assert_eq!(delete.custom_llm_provider, request.custom_llm_provider);
     assert_eq!(delete.request_timeout, deadline);

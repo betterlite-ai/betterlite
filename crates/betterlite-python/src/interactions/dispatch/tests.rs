@@ -1,5 +1,6 @@
 #![cfg(test)]
-use super::{Host, Session, logging};
+use super::{Host, logging};
+use crate::interactions::session;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -7,6 +8,7 @@ use betterlite_interactions::polling::context::{InteractionPollContext, Settleme
 use betterlite_logging::logging_interactions::reservation::ReservationRelease as _;
 use betterlite_models::call_helpers::metadata::MetadataMap;
 use betterlite_models::decisions::Json;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
 use chrono::Utc;
 use secrecy::SecretString;
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn session_services() {
-    let session = Session::build(
+    let session = session::build(
         r#"{"api_base":"http://127.0.0.1:1","vertex_project":"p","vertex_location":"global",
         "vertex_credentials":"credentials.json"}"#,
     )
@@ -42,14 +44,13 @@ async fn session_services() {
     assert!(handles.state.lock().unwrap().is_some());
     logging::Local.release(&MetadataMap::new()).await.unwrap();
     let credentials = ConfiguredCredentials::Text(SecretString::from("invalid-json"));
-    assert!(
-        resources
-            .shared
-            .mint
-            .mint(Some(&credentials), None)
-            .await
-            .is_err()
-    );
+    let failure = resources
+        .shared
+        .mint
+        .mint(Some(&credentials), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, CredentialCacheError::Load(_)));
 }
 
 #[tokio::test]
@@ -60,7 +61,7 @@ async fn poll_through_get() {
         Duration::ZERO,
     )
     .unwrap();
-    let session = Session::build("{}").unwrap();
+    let session = session::build("{}").unwrap();
     let resources = &session.resources;
     let (handles, _configs) = resources.configs(None);
     let context = InteractionPollContext {

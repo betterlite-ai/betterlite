@@ -9,6 +9,9 @@ from typing_extensions import override
 
 PATH: Final = "/v1beta/interactions"
 BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+BRIDGE_ERROR: Final[tuple[dict[str, JsonValue], ...]] = (
+    {"type": "error", "error": {"type": "invalid_request_error", "message": "bad input"}},
+)
 EVENTS: Final[tuple[dict[str, JsonValue], ...]] = (
     {"event_type": "interaction.created", "interaction": {"id": "i1"}},
     {"event_type": "step.delta", "index": 0, "delta": {"text": "Hi"}},
@@ -60,11 +63,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
                                       "message": "Invalid JSON payload received."}})
         elif body.get("stream") is True:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for event in EVENTS:
-                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+            self.events()
         elif self.path.endswith(":cancel"):
             self.reply(200, {"id": "i1", "status": "cancelled"})
         else:
@@ -76,6 +75,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         self.do_POST()
+
+    def events(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        events = BRIDGE_ERROR if self.path == "/v1/responses" else EVENTS
+        for event in events:
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
     def reply(self, status: int, data: dict[str, JsonValue]) -> None:
         content = json.dumps(data).encode()

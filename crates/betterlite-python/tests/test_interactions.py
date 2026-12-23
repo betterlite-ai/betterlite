@@ -4,12 +4,12 @@ import inspect
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from http import HTTPStatus
 from inspect import signature
-from typing import Final, Protocol, TypeAlias, TypedDict, TypeVar
+from typing import Final, Literal, Protocol, TypeAlias, TypedDict, TypeVar
 
 import pytest
-from interactions_server import PATH, Server
+from interactions_server import BODY, PATH, Server
 from pydantic import JsonValue
-from responses_server import GOOD_KEY, RESPONSES_PATH, ResponsesServer
+from responses_server import GOOD_KEY, RESPONSES_PATH, ResponsesServer, header_of
 from typing_extensions import override
 
 import betterlite
@@ -17,7 +17,7 @@ from betterlite import interactions as api
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._endpoints import CallValue
 from betterlite._endpoints.proxy import ProxyAuthProvider
-from betterlite._interactions.runner import session
+from betterlite._interactions.runner import VertexSettings, current_settings, prepare, session
 from betterlite._interactions.stream import InteractionsStream
 from betterlite._native import NativeInteractionsError
 from betterlite.exceptions import BadRequestError
@@ -56,6 +56,7 @@ class AsyncReference(Protocol):
 REF: Reference = importlib.import_module("litellm.interactions")
 ASYNC: AsyncReference = importlib.import_module("litellm.interactions")
 Answer: TypeAlias = ResponseObject | InteractionsStream
+Action: TypeAlias = Literal["create", "get", "delete", "cancel"]
 
 
 def parameters(spec: inspect.Signature) -> list[inspect.Parameter]:
@@ -170,14 +171,18 @@ def test_stream() -> None:
         assert server.calls[::2] == server.calls[1::2]
 
 
+def check_bad_request(error: BadRequestError) -> None:
+    match error.__cause__:
+        case NativeInteractionsError():
+            assert error.status_code == HTTPStatus.BAD_REQUEST
+        case object():
+            raise AssertionError("missing native cause")
+
+
 def test_error_and_client() -> None:
     with Server() as server, pytest.raises(BadRequestError) as raised:
         dumped(api.create(MODEL, input="Hi", api_key="bad-key", api_base=server.url))
-    match raised.value.__cause__:
-        case NativeInteractionsError():
-            assert raised.value.status_code == HTTPStatus.BAD_REQUEST
-        case object():
-            raise AssertionError("missing native cause")
+    check_bad_request(raised.value)
     with pytest.raises(UnsupportedCallArgument):
         dumped(retrieve("i1", client="custom"))
     with pytest.raises(UnsupportedCallArgument):
@@ -196,6 +201,36 @@ def test_get_session_reuse() -> None:
     second = session('{"vertex_project":"second"}')
     assert second is not first
     assert session('{"vertex_project":"first"}') is not first
+
+
+class Runner(Protocol):
+    def __getattr__(self, name: str) -> VertexSettings: ...
+
+
+def test_create_vertex_settings() -> None:
+    runner: Runner = importlib.import_module("betterlite._interactions.runner")
+    module = runner.betterlite
+    old_project, old_location = betterlite.vertex_project, betterlite.vertex_location
+    previous = current_settings()
+    try:
+        betterlite.vertex_project = "project"
+        betterlite.vertex_location = "global"
+        module.vertex_credentials = "first.json"
+        text, _payload = prepare({}, None, {})
+        settings = BODY.validate_json(text)
+        assert settings["vertex_project"] == "project"
+        assert settings["vertex_location"] == "global"
+        assert settings["vertex_credentials"] == "first.json"
+        first = session(text)
+        module.vertex_credentials = "other.json"
+        updated, _payload = prepare({}, None, {})
+        assert session(updated) is not first
+    finally:
+        betterlite.vertex_project, betterlite.vertex_location = old_project, old_location
+        if "vertex_credentials" in previous:
+            module.vertex_credentials = previous["vertex_credentials"]
+        else:
+            del module.vertex_credentials
 
 
 def test_create_settings() -> None:
@@ -234,6 +269,32 @@ def test_create_responses() -> None:
                 raise AssertionError("expected a bridged stream")
 
 
+def test_create_responses_key() -> None:
+    old_key, old_openai = betterlite.api_key, betterlite.openai_key
+    try:
+        betterlite.api_key = None
+        betterlite.openai_key = GOOD_KEY
+        with ResponsesServer() as server:
+            result = dumped(api.create("openai/gpt-4o", input="Hi", api_base=server.url))
+            assert result["status"] == "completed"
+            assert header_of(server.calls[0], "Authorization") == f"Bearer {GOOD_KEY}"
+    finally:
+        betterlite.api_key, betterlite.openai_key = old_key, old_openai
+
+
+def test_stream_bridge_error() -> None:
+    with Server() as server:
+        args: Endpoint = {"api_key": GOOD_KEY, "api_base": f"{server.url}/v1"}
+        match api.create("openai/gpt-4o", input="Hi", stream=True, **args):
+            case InteractionsStream() as stream:
+                with pytest.raises(BadRequestError, match="bad input") as raised:
+                    next(stream)
+                check_bad_request(raised.value)
+                assert next(stream, None) is None
+            case object():
+                raise AssertionError("expected a bridged stream")
+
+
 def test_stream_close_early() -> None:
     with Server() as server:
         args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
@@ -246,23 +307,35 @@ def test_stream_close_early() -> None:
                 raise AssertionError("expected a stream")
 
 
-async def while_waiting(server: Server) -> None:
-    args: Endpoint = {"api_base": server.url, "api_key": "test-key"}
-    pending = asyncio.create_task(api.aget("i1", {"x-test": "wait"}, **args))
+async def waiting_call(url: str, action: Action) -> Answer:
+    args: Endpoint = {"api_base": url, "api_key": "test-key"}
+    headers = {"x-test": "wait"}
+    match action:
+        case "create":
+            return await api.acreate(MODEL, input="Hi", extra_headers=headers, **args)
+        case "get":
+            return await api.aget("i1", headers, **args)
+        case "delete":
+            return await api.adelete("i1", headers, **args)
+        case "cancel":
+            return await api.acancel("i1", headers, **args)
+
+
+async def while_waiting(server: Server, action: Action) -> None:
+    pending = asyncio.create_task(waiting_call(server.url, action))
     try:
         assert await asyncio.to_thread(server.waiting.wait, 10)
+        assert not pending.done()
     finally:
         server.release.set()
     assert dumped(await pending)["id"] == "i1"
     with pytest.raises(BadRequestError) as raised:
         await api.acreate(MODEL, input="Hi", api_base=server.url, api_key="bad-key")
-    match raised.value.__cause__:
-        case NativeInteractionsError():
-            assert raised.value.status_code == HTTPStatus.BAD_REQUEST
-        case object():
-            raise AssertionError("missing async native cause")
+    check_bad_request(raised.value)
 
 
 def test_async_get_and_error() -> None:
-    with Server() as server:
-        asyncio.run(while_waiting(server))
+    actions: tuple[Action, ...] = ("create", "get", "delete", "cancel")
+    for action in actions:
+        with Server() as server:
+            asyncio.run(while_waiting(server, action))
