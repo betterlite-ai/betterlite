@@ -9,6 +9,7 @@ use axum::Router;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
@@ -36,8 +37,9 @@ fn services(state: &Arc<ServerState>) -> Routes {
     let sdk = caller(state);
     let handle = Arc::clone(&state.shared.router);
     // As in the production pre-call, prefer the live router once startup installs it.
+    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
     let standby = if handle.get().is_none() {
-        ProxyRouter::build(RouterParts::from_config(&state.config, false))
+        ProxyRouter::build(RouterParts::from_config(&state.config, false, construction))
             .inspect_err(|error| tracing::warn!(%error, "video router could not load"))
             .ok()
             .map(Arc::new)
