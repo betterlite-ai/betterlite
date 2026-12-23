@@ -11,16 +11,12 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
-use betterlite_core::api::request_intake::handoff::TRUSTED_CALLBACK_VARS_FIELD;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::params::classification::{
-    CHAT_STANDARD_PARAMETER_NAMES, EMBEDDING_STANDARD_NAMES,
-};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
@@ -229,43 +225,6 @@ pub(crate) fn request_data(body: &[u8]) -> Option<JsonMap> {
         return Some(JsonMap::new());
     }
     serde_json::from_slice(body).ok()
-}
-
-// A hook may add provider parameters. Proxy metadata and callback credentials stay on the gateway.
-pub(crate) fn provider_body(client: &JsonMap, data: &JsonMap) -> JsonMap {
-    let secrets = data
-        .get(TRUSTED_CALLBACK_VARS_FIELD)
-        .and_then(JsonValue::as_object);
-    let mut sent = JsonMap::new();
-    for (name, value) in data {
-        let field = name.as_str();
-        if matches!(
-            field,
-            "metadata"
-                | "litellm_metadata"
-                | "api_key"
-                | "litellm_call_id"
-                | "proxy_server_request"
-                | TRUSTED_CALLBACK_VARS_FIELD
-        ) {
-            continue;
-        }
-        if secrets.is_some_and(|vars| vars.contains_key(name)) {
-            continue;
-        }
-        if field == "model" {
-            if let Some(requested) = client.get(name) {
-                sent.insert(name.clone(), requested.clone());
-            }
-        } else if client.contains_key(name)
-            || CHAT_STANDARD_PARAMETER_NAMES.contains(&field)
-            || EMBEDDING_STANDARD_NAMES.contains(&field)
-            || matches!(field, "messages" | "prompt" | "input")
-        {
-            sent.insert(name.clone(), value.clone());
-        }
-    }
-    sent
 }
 
 pub(crate) fn overlay(headers: &mut HeaderMap, added: BTreeMap<String, String>) {

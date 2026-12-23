@@ -36,6 +36,7 @@ async fn a_model_that_is_no_string_is_refused_before_the_provider() {
 
 #[rstest]
 #[case::body("/v1/chat/completions", "asked")]
+#[case::query_version("/v1/chat/completions?api-version=2024-10-21", "asked")]
 #[case::engine("/engines/asked/chat/completions", "body-model")]
 #[case::deployment("/openai/deployments/asked/chat/completions", "body-model")]
 #[tokio::test]

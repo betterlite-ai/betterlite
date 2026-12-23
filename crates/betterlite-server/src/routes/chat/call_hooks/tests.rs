@@ -27,7 +27,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::failure::{RaisedAt, clause_exception, hook_exception, pre_call_response};
-use super::{CallFailure, RouteHooks, provider_body, request_data};
+use super::{CallFailure, RouteHooks, request_data};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -36,6 +36,7 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
+use crate::routes::chat::provider_fields::provider_body;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_process;
@@ -451,17 +452,25 @@ fn provider_body_takes_the_step_values_for_the_client_keys() {
         "messages": [{"role": "user", "content": "masked"}],
         "stream_options": {"include_usage": true}
     }));
-    assert_eq!(provider_body(&client, &data), expected);
+    assert_eq!(provider_body(&client, &data, []), expected);
 }
 
 #[test]
 fn provider_keeps_new_inputs() {
     let client = object(json!({"custom": "old"}));
     let data = object(json!({
-        "model":"routed", "custom":"changed", "input":["safe"], "dimensions":5, "internal":"private"
+        "model":"routed", "custom":"changed", "input":["safe"], "dimensions":5,
+        "api_version":"2024-10-21", "ttl":42, "drop_params":true, "extra_headers":{"x-test":"yes"},
+        "provider_extension":{"nested":true}, "_litellm_private":"private",
+        "router_settings_override":{}, "api_base":"private", "langfuse_secret":"private",
+        "litellm_call_id":"only-on-proxy", "proxy_server_request":{}, "guardrails":["guard"]
     }));
-    let expected = object(json!({"custom":"changed", "input":["safe"], "dimensions":5}));
-    assert_eq!(provider_body(&client, &data), expected);
+    let expected = object(json!({
+        "custom":"changed", "input":["safe"], "dimensions":5,
+        "api_version":"2024-10-21", "ttl":42, "drop_params":true, "extra_headers":{"x-test":"yes"},
+        "provider_extension":{"nested":true}
+    }));
+    assert_eq!(provider_body(&client, &data, []), expected);
 }
 
 #[tokio::test]
@@ -490,4 +499,13 @@ async fn state_keeps_the_step_identity() {
     let shared = Arc::clone(&step.logging);
     assert_eq!(shared.lock().unwrap().litellm_call_id, "client-call");
     assert_eq!(Arc::strong_count(&shared), 2);
+}
+
+#[test]
+fn parser_receives_controls() {
+    let client = object(json!({"model":"alias","mock_timeout":true}));
+    let data = object(json!({"model":"routed","mock_timeout":true,"timeout":6}));
+    assert_eq!(provider_body(&client, &data, ["mock_timeout"]), client);
+    let text = provider_body(&client, &data, ["timeout"]);
+    assert_eq!(text, object(json!({"model":"alias","timeout":6})));
 }

@@ -2,6 +2,7 @@ pub(crate) mod blocked;
 pub(crate) mod call_hooks;
 pub(crate) mod headers;
 pub(crate) mod prompt_execution;
+pub(crate) mod provider_fields;
 pub(crate) mod streaming;
 
 use streaming::ChatCalls;

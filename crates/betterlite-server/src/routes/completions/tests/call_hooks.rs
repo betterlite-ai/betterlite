@@ -11,6 +11,7 @@ use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit}
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::{ANSWER, STREAM};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
@@ -334,4 +335,25 @@ async fn text_routes_on_the_step_model(#[case] path: &str, #[case] model: &str) 
     assert_eq!(posted_body["model"], "gpt-3.5-turbo-instruct");
     let received: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(received["model"], model);
+}
+
+#[tokio::test]
+async fn text_accepts_intake_options() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, "").await;
+    let mut request = posted(
+        "/v1/completions?api-version=2024-10-21",
+        r#"{"model":"routed","prompt":"hi","drop_params":true,"extra_headers":{"x-demo":"kept"}}"#,
+    );
+    request
+        .headers_mut()
+        .insert("cache-control", "s-maxage=45".parse().unwrap());
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    assert!(sent.head.to_lowercase().contains("x-demo: kept"));
+    let fields: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert!(fields.get("ttl").is_none());
+    assert!(fields.get("drop_params").is_none());
 }

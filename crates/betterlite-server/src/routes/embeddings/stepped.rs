@@ -19,8 +19,9 @@ use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{
     RaisedAt, exception, exception_response, hook_exception, pre_call_response,
 };
-use crate::routes::chat::call_hooks::{RouteCall, RouteHooks, provider_body};
+use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::headers::success_headers;
+use crate::routes::chat::provider_fields::provider_body;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 
@@ -80,7 +81,8 @@ async fn routed_embedding(
     let config = &request.server.config.sections.error_body_call_id;
     let (call_id, hooked) = hooks.attach(output);
     let redactor = &state.executor.redactor;
-    let encoded = match serde_json::to_vec(&provider_body(&request.data, &hooked.data)) {
+    let fields = provider_body(&request.data, &hooked.data, ["mock_delay", "mock_timeout"]);
+    let encoded = match serde_json::to_vec(&fields) {
         Ok(encoded) => encoded,
         Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
     };

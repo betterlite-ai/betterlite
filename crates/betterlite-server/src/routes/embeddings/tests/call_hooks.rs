@@ -9,6 +9,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::EMBEDDING_ANSWER;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -156,4 +157,33 @@ async fn embed_routes_on_the_step_model(#[case] path: &str, #[case] model: &str)
     assert!(posted_body.get("metadata").is_none());
     let received: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(received["model"], model);
+}
+
+#[tokio::test]
+async fn azure_uses_query_api_version() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        EMBEDDING_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app(
+        "azure/embed-up",
+        upstream.address,
+        "      api_version: '2024-06-01'\n",
+    )
+    .await;
+    let request = posted(
+        "/v1/embeddings?api-version=2024-10-21",
+        r#"{"model":"routed","input":"hello"}"#,
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.line.contains("/embeddings?api-version=2024-10-21 "),
+        "{}",
+        sent.line
+    );
+    assert!(!sent.body.contains("api_version"), "{}", sent.body);
 }

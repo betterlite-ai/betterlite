@@ -20,9 +20,10 @@ use crate::pre_call_step::PreCallInput;
 use crate::state::ServerState;
 
 use super::call_hooks::failure::{exception, exception_response, pre_call_response};
-use super::call_hooks::{Hooked, RouteHooks, provider_body};
+use super::call_hooks::{Hooked, RouteHooks};
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};
+use super::provider_fields::{REFUSED_KEYS, provider_body};
 use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
 
 pub(super) struct StepRequest {
@@ -98,8 +99,13 @@ fn stepped_prepared(
         .get("model")
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
-    let encoded = serde_json::to_vec(&provider_body(&client, &hooked.data))
-        .map_err(|error| internal(&error, call))?;
+    // Let ChatRequest reject unsupported client controls. Replay applies the intake version after parsing.
+    let controls = REFUSED_KEYS
+        .into_iter()
+        .filter(|key| client.contains_key(*key));
+    let mut fields = provider_body(&client, &hooked.data, controls);
+    fields.remove("api_version");
+    let encoded = serde_json::to_vec(&fields).map_err(|error| internal(&error, call))?;
     let parsed = parsed_request(&encoded, call)?;
     let view = intake_view(&hooked.data).map_err(|error| internal(&error, call))?;
     let mut replayed =
