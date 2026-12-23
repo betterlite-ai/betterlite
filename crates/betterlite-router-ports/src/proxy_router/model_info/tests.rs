@@ -36,6 +36,13 @@ model_list:
     model_info: {id: runtime-ollama}
 ";
 
+const OLLAMA_CHAT_CONFIG: &str = "
+model_list:
+  - model_name: runtime
+    litellm_params: {model: ollama_chat/test-runtime}
+    model_info: {id: runtime-ollama-chat}
+";
+
 const LEMONADE_CONFIG: &str = "
 model_list:
   - model_name: citrus
@@ -314,6 +321,44 @@ async fn live_build_registers_ollama_runtime_context_length() {
             .collect()
         ))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_ollama_chat_params() {
+    let server = LiveServer::start(vec![json_reply("200 OK", OLLAMA_REPLY)]).await;
+    let config = loaded(
+        OLLAMA_CHAT_CONFIG,
+        &[("OLLAMA_API_BASE", server.base.as_str())],
+    );
+    let router = live_router(&config);
+    assert_eq!(server.requests().len(), 1);
+
+    let expected = Json::List(
+        [
+            "max_tokens",
+            "max_completion_tokens",
+            "stream",
+            "top_p",
+            "temperature",
+            "seed",
+            "frequency_penalty",
+            "stop",
+            "tools",
+            "tool_choice",
+            "functions",
+            "response_format",
+            "reasoning_effort",
+        ]
+        .into_iter()
+        .map(text)
+        .collect(),
+    );
+    let registered = registered_entry(&router, "test-runtime");
+    assert_eq!(registered.get("supported_openai_params"), Some(&expected));
+    let info = router
+        .model_info("ollama_chat/test-runtime", None)
+        .expect("live ollama_chat model info");
+    assert_eq!(info.get("supported_openai_params"), Some(&expected));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
