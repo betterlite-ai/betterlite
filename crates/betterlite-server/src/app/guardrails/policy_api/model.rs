@@ -150,3 +150,5 @@ impl CompetitorModelClient for RouterCompetitorClient {
         }))
     }
 }
+
+mod tests;
