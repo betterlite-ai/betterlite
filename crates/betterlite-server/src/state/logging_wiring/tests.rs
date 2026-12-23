@@ -14,7 +14,7 @@ use crate::server::shared_state::shared;
 use crate::server::start_logging_empty;
 use crate::state::ServerState;
 
-fn state() -> Arc<ServerState> {
+fn server_state() -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -40,7 +40,7 @@ fn built(state: &ServerState) -> LoggingWiring {
 
 #[tokio::test]
 async fn install_hands_the_pipeline_to_the_lock_events() {
-    let state = state();
+    let state = server_state();
     assert!(state.shared.model_sync.lock_events.get().is_none());
     let wiring = Slot::install(&state, built(&state));
     let events = state.shared.model_sync.lock_events.get().unwrap();
@@ -50,7 +50,7 @@ async fn install_hands_the_pipeline_to_the_lock_events() {
 
 #[tokio::test]
 async fn install_keeps_the_pipeline_a_slot_already_holds() {
-    let state = state();
+    let state = server_state();
     let first = Slot::install(&state, built(&state));
     let second = Slot::install(&state, built(&state));
     let events = state.shared.model_sync.lock_events.get().unwrap();
@@ -62,7 +62,7 @@ async fn install_keeps_the_pipeline_a_slot_already_holds() {
 
 #[tokio::test]
 async fn wiring_without_an_install_leaves_the_lock_events_empty() {
-    let state = state();
+    let state = server_state();
     let wiring = Slot::wiring(&state).unwrap();
     assert!(state.shared.model_sync.lock_events.get().is_none());
     wiring.pipeline.stop().await;

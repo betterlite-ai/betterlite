@@ -8,7 +8,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use betterlite_config::sections::anthropic_beta_config::Settings as BetaSettings;
+use betterlite_config::sections::anthropic_beta_config::{
+    DEFAULT_BETA_HEADERS_URL, Settings as BetaSettings,
+};
 use betterlite_config::sections::catalog_source::{DEFAULT_MODEL_COST_MAP_URL, Settings};
 use betterlite_config::spend_queue::DEFAULT_LOCK_TTL_SECONDS;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
@@ -66,11 +68,12 @@ impl SharedModelSync {
             }),
             PodId::try_from(Uuid::new_v4())?,
         );
-        let beta = BetaConfigLoader::new(
-            client.clone(),
-            BetaSettings::default(),
-            ApiLimits::default(),
-        );
+        // like the cost map, the bundled beta headers keep a test off the network
+        let beta_settings = BetaSettings {
+            local_only: true,
+            url: DEFAULT_BETA_HEADERS_URL.to_owned(),
+        };
+        let beta = BetaConfigLoader::new(client.clone(), beta_settings, ApiLimits::default());
         Ok(Self {
             deployment_sync: Arc::new(NoDeploymentSync),
             auto_router_catalog: Arc::new(NoCatalog),

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::job_scheduler::BoxFuture;
@@ -188,18 +189,22 @@ async fn handoff_outputs_model_sync_catalog_is_the_deployment_sync() {
     let outputs = started.outputs();
     let catalog = Arc::as_ptr(&outputs.model_sync.auto_router_catalog);
     let sync = Arc::as_ptr(&started.model_sync.deployment_sync);
-    assert!(std::ptr::addr_eq(catalog, sync));
+    assert!(ptr::addr_eq(catalog, sync));
     drop(outputs);
     handoff.stop().await;
 }
 
 #[tokio::test]
-async fn handoff_outputs_model_sync_read_through_follows_the_database() {
-    let plain = start_handoff(PLAIN).await;
-    let outputs = plain.started().outputs();
+async fn handoff_outputs_model_sync_read_through_is_empty_without_a_database() {
+    let handoff = start_handoff(PLAIN).await;
+    let outputs = handoff.started().outputs();
     assert!(outputs.model_sync.model_read_through.is_none());
     drop(outputs);
-    plain.stop().await;
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_read_through_is_the_one_start_made() {
     let with_database = HandoffSetup {
         extras: &[Extra::Database],
         ..PLAIN
