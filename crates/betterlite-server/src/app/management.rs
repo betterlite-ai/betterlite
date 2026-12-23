@@ -44,6 +44,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     router
         .merge(ui_discovery::routes(discovery))
         .merge(invitation_routes::public_routes(login))
+        .merge(onboarding::routes(state))
 }
 
 #[cfg_attr(test, mutants::skip)]

@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging and MCP area slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -18,6 +18,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::redis_cache_wiring::build::{
     RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
@@ -129,6 +130,7 @@ pub struct Shared {
     pub budget: Arc<BudgetServices>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
+    pub router_completion: OnceLock<RouterCompletion>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);

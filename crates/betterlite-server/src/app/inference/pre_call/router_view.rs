@@ -28,10 +28,10 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
 
-// shared.router (B8611), else the router the loaded config builds, since LiteLLM's load_config always builds one
+// the request's router: shared.router when installed, else the config stand-in, read once before the step runs
 pub(super) struct ProxyRouterView {
     pub(super) state: Arc<ServerState>,
-    pub(super) standby: Option<Arc<ProxyRouter>>,
+    pub(super) router: Option<Arc<ProxyRouter>>,
     pub(super) tables: Arc<CatalogTables>,
     pub(super) tasks: TaskTracker,
 }
@@ -39,7 +39,7 @@ pub(super) struct ProxyRouterView {
 #[async_trait]
 impl RouterView<StepKey> for ProxyRouterView {
     fn resolved_models(&self, model: &str, team_id: Option<&str>) -> Vec<String> {
-        let Some(router) = self.router() else {
+        let Some(router) = self.router.as_ref() else {
             return Vec::new();
         };
         let snapshot = router.catalog_snapshot();
@@ -54,7 +54,7 @@ impl RouterView<StepKey> for ProxyRouterView {
     fn arm_prefetch(&self, _model: &str, _data: &JsonMap) {}
 
     async fn fallbacks(&self) -> Option<Vec<JsonValue>> {
-        let router = self.router()?;
+        let router = self.router.as_ref()?;
         let mut listed = Vec::with_capacity(router.settings.fallbacks.len());
         for entry in &router.settings.fallbacks {
             listed.push(serde_json::to_value(entry).ok()?);
@@ -68,8 +68,8 @@ impl RouterView<StepKey> for ProxyRouterView {
             .iter()
             .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
             .collect();
-        let router = self.router();
-        let resolution = router
+        let resolution = self
+            .router
             .as_ref()
             .map_or_else(|| self.tables.context(), |held| held.lookup.resolution());
         let names = ProviderNames {
@@ -90,7 +90,7 @@ impl RouterView<StepKey> for ProxyRouterView {
     // can_key_call_resolved_model over the serving router's deployments and the group aliases, before the alias target is written
     async fn authorize_alias(&self, target: &str, key: &StepKey) -> Result<(), PreCallFailure> {
         let rows = RouterRows {
-            router: self.router(),
+            router: self.router.clone(),
         };
         let rule = production_rule(&self.state, &key.auth, &self.tasks, Some(&rows))
             .map_err(PreCallFailure::Proxy)?;
@@ -125,17 +125,6 @@ impl RouterView<StepKey> for ProxyRouterView {
                     }
                 }))
             })
-    }
-}
-
-impl ProxyRouterView {
-    // shared.router once B8611 installs it, else the config's standby router
-    fn router(&self) -> Option<Arc<ProxyRouter>> {
-        self.state
-            .shared
-            .router
-            .get()
-            .or_else(|| self.standby.clone())
     }
 }
 

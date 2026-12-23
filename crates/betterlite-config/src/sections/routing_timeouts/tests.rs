@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::env_integer::timeout::RequestTimeout;
@@ -129,4 +131,104 @@ fn boolean_timeout_is_a_field_error() {
     let source = "router_settings:\n  timeout: true";
     let error = settings(source, &[]).unwrap_err();
     assert!(error.contains("router_settings.timeout"));
+}
+
+#[test]
+fn default_litellm_params_keeps_every_key() {
+    let source = "router_settings:\n  default_litellm_params:\n    timeout: 5\n    temperature: 0.7\n    nested:\n      retries: 2\n      tags: [a, b]\n";
+    let resolved = settings(source, &[]).unwrap();
+    let params = &resolved.default_litellm_params;
+    assert_eq!(params.len(), 3);
+    assert!(
+        matches!(params.get("timeout"), Some(Json::Number(number)) if number.as_f64() == Some(5.0_f64))
+    );
+    assert!(
+        matches!(params.get("temperature"), Some(Json::Number(number)) if number.as_f64() == Some(0.7_f64))
+    );
+    assert_eq!(
+        params.get("nested"),
+        Some(&Json::Object(IndexMap::from([
+            (
+                String::from("retries"),
+                Json::Number(serde_json::Number::from(2_i64)),
+            ),
+            (
+                String::from("tags"),
+                Json::List(vec![
+                    Json::Text(String::from("a")),
+                    Json::Text(String::from("b"))
+                ]),
+            ),
+        ])))
+    );
+    let absent = settings("{}", &[]).unwrap();
+    assert!(absent.default_litellm_params.is_empty());
+}
+
+#[test]
+fn default_litellm_params_must_be_a_map() {
+    let error = settings("router_settings:\n  default_litellm_params: [timeout]", &[]).unwrap_err();
+    assert!(
+        error.contains("router_settings.default_litellm_params"),
+        "{error}"
+    );
+}
+
+#[test]
+fn default_litellm_params_timeout_is_validated() {
+    let error = settings(
+        "router_settings:\n  default_litellm_params:\n    timeout: true",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("router_settings.default_litellm_params.timeout"),
+        "{error}"
+    );
+}
+
+#[test]
+fn default_litellm_params_timeout_parses_environment() {
+    let source =
+        "router_settings:\n  default_litellm_params:\n    timeout: os.environ/DEFAULT_TIMEOUT\n";
+    let resolved = settings(source, &[("DEFAULT_TIMEOUT", "5.5")]).unwrap();
+    assert_eq!(resolved.router.default_timeout, Some(5.5_f64));
+    assert_eq!(
+        resolved.default_litellm_params.get("timeout"),
+        Some(&Json::Text(String::from("5.5")))
+    );
+}
+
+#[test]
+fn default_litellm_params_float_timeout_keeps_its_number() {
+    let source = "router_settings:\n  default_litellm_params:\n    timeout: 5.5\n";
+    let resolved = settings(source, &[]).unwrap();
+    assert_eq!(resolved.router.default_timeout, Some(5.5_f64));
+    assert!(matches!(
+        resolved.default_litellm_params.get("timeout"),
+        Some(Json::Number(number)) if number.as_f64() == Some(5.5_f64)
+    ));
+}
+
+#[test]
+fn default_litellm_params_resolves_environment_references() {
+    let source = "router_settings:\n  default_litellm_params:\n    api_key: os.environ/API_KEY\n    missing: os.environ/UNSET\n    empty: os.environ/EMPTY\n    items: [os.environ/RAW, {note: os.environ/API_KEY}]\n";
+    let resolved = settings(source, &[("API_KEY", "secret"), ("EMPTY", "  ")]).unwrap();
+    let params = &resolved.default_litellm_params;
+    assert_eq!(
+        params.get("api_key"),
+        Some(&Json::Text(String::from("secret")))
+    );
+    assert_eq!(params.get("missing"), Some(&Json::Null));
+    assert_eq!(params.get("empty"), Some(&Json::Null));
+    assert_eq!(
+        params.get("items"),
+        Some(&Json::List(vec![
+            Json::Text(String::from("os.environ/RAW")),
+            Json::Object(IndexMap::from([(
+                String::from("note"),
+                Json::Text(String::from("secret")),
+            )])),
+        ]))
+    );
 }
