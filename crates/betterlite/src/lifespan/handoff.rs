@@ -14,7 +14,7 @@ impl Started {
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
-            redis: self.shared_redis(),
+            redis: self.redis.as_ref().clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),
@@ -48,14 +48,6 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
             tool_calls: Arc::clone(&self.tool_calls),
-        }
-    }
-
-    fn shared_redis(&self) -> SharedRedis {
-        SharedRedis {
-            factory: Arc::clone(&self.redis_factory),
-            usage: self.usage_redis.clone(),
-            buffer: self.buffer_redis.clone(),
         }
     }
 }

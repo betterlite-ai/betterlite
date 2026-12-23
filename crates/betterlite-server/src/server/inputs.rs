@@ -50,6 +50,16 @@ use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::SharedRedis;
 
+impl Clone for SharedRedis {
+    fn clone(&self) -> Self {
+        Self {
+            factory: Arc::clone(&self.factory),
+            usage: self.usage.clone(),
+            buffer: self.buffer.clone(),
+        }
+    }
+}
+
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
