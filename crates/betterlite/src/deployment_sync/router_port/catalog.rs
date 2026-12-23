@@ -157,17 +157,21 @@ impl LiveContext<'_> {
             generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
         };
         let runtime = LiveRuntime { router: self.router, environment, timezones: self.timezones, resolution: &resolution };
-        let mut updater = CatalogUpdater {
-            catalog, effects: &runtime, env_vars: self.environment,
-            construction: Construction {
-                registry, environment: &registration, pricing: &pricing, policy: &runtime,
-                new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
-            },
+        let outcome = {
+            let mut updater = CatalogUpdater {
+                catalog, effects: &runtime, env_vars: self.environment,
+                construction: Construction {
+                    registry, environment: &registration, pricing: &pricing, policy: &runtime,
+                    new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
+                },
+            };
+            match edit {
+                CatalogEdit::Upsert(spec) => CatalogEditOutcome::Upserted(updater.upsert_deployment(*spec).now_or_never()),
+                CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
+            }
         };
-        match edit {
-            CatalogEdit::Upsert(spec) => CatalogEditOutcome::Upserted(updater.upsert_deployment(*spec).now_or_never()),
-            CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
-        }
+        self.router.store_live_cost(&registry.model_cost);
+        outcome
     }
 }
 
@@ -196,7 +200,6 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
-    router.store_live_cost(&registry.model_cost);
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
@@ -230,7 +233,6 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
-    router.store_live_cost(&registry.model_cost);
     drop(registry);
     let removed = edit.into_deleted();
     if removed.is_some() {
