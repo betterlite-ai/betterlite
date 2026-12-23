@@ -5,7 +5,7 @@ use betterlite_core::api::interactions::create::error::operation::{
     ClassScope, OperationFailure as _,
 };
 use betterlite_core::api::responses_transform::request::to_responses_request;
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use pyo3::Python;
@@ -53,6 +53,7 @@ fn error_bridge() {
         redactor: &redactor().unwrap(),
     };
     let class = failure.operation_class(&scope);
+    assert_eq!(class_message(&class), "bad input");
     assert_eq!(class.metadata().status_code, 400);
     assert_eq!(class.metadata().model.as_deref(), Some("gpt-4o"));
 }
@@ -61,15 +62,17 @@ fn error_bridge() {
 fn preserves_stream_fallback() {
     Python::initialize();
     let failure = Failure::Call(PyValueError::new_err(
-        r#"{"type":"MidStreamFallbackError","message":"busy","status_code":429}"#,
+        r#"{"type":"MidStreamFallbackError","message":"busy","status_code":429,"model":"resolved","llm_provider":"openai"}"#,
     ));
     let scope = ClassScope {
-        provider: "openai",
+        provider: "",
         model: "gpt-4o",
         credential: None,
         redactor: &redactor().unwrap(),
     };
     let class = failure.operation_class(&scope);
+    assert_eq!(class.metadata().model.as_deref(), Some("resolved"));
+    assert_eq!(class.metadata().provider.as_deref(), Some("openai"));
     assert_eq!(class.metadata().status_code, 429);
     assert!(matches!(class, ErrorClass::MidStreamFallback(_)));
 }

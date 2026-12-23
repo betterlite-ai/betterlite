@@ -25,7 +25,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.py().get_type::<NativeInteractionsError>(),
     )
 }
-fn invalid<E: Display>(error: E) -> PyErr {
+fn invalid<E>(error: E) -> PyErr
+where
+    E: Display,
+{
     let details = ResponseDetails::<400>::for_provider(
         format!("invalid interaction request: {error}"),
         None,
@@ -56,7 +59,7 @@ macro_rules! methods {
         impl NativeInteractionsSession {
             #[new]
             fn new(py: Python<'_>, settings: &str) -> PyResult<Self> {
-                let inner = py.detach(|| Session::build(settings))?;
+                let inner = py.detach(|| session::build(settings))?;
                 Ok(Self { inner: Arc::new(inner) })
             }
 

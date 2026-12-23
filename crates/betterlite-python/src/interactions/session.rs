@@ -76,7 +76,7 @@ pub(super) struct Session {
 pub(super) struct Resources {
     pub(super) shared: Arc<GoogleInteractionsShared>,
     pub(super) transport: McpTransports,
-    pub(super) redactor: Redactor,
+    pub(super) redactor: Arc<Redactor>,
     pub(super) timeout: RequestTimeout,
     pub(super) polling: PollSettings,
     pub(super) callbacks: Arc<OwnedSuccessHandler>,
@@ -90,25 +90,23 @@ struct Settings {
     api_base: Option<String>,
     api_key: Option<SecretString>,
 }
-impl Session {
-    pub(super) fn build(text: &str) -> PyResult<Self> {
-        let settings: Settings = serde_json::from_str(text).map_err(invalid)?;
-        let env = process_environment();
-        let shared = settings.google(&env)?;
-        let resources = Resources {
-            shared: Arc::new(shared),
-            transport: mcp_transports(&env).map_err(invalid)?,
-            redactor: redactor().map_err(invalid)?,
-            timeout: RequestTimeout::resolve(&env).map_err(invalid)?,
-            polling: PollSettings::from_env_map(&env).map_err(invalid)?,
-            callbacks: logging::callbacks(),
-            tasks: TaskTracker::new(),
-        };
-        Ok(Self {
-            resources: Arc::new(resources),
-            polls: Mutex::new(BackgroundPollRegistry::default()),
-        })
-    }
+pub(super) fn build(text: &str) -> PyResult<Session> {
+    let settings: Settings = serde_json::from_str(text).map_err(invalid)?;
+    let env = process_environment();
+    let shared = settings.google(&env)?;
+    let resources = Resources {
+        shared: Arc::new(shared),
+        transport: mcp_transports(&env).map_err(invalid)?,
+        redactor: Arc::new(redactor().map_err(invalid)?),
+        timeout: RequestTimeout::resolve(&env).map_err(invalid)?,
+        polling: PollSettings::from_env_map(&env).map_err(invalid)?,
+        callbacks: logging::callbacks(),
+        tasks: TaskTracker::new(),
+    };
+    Ok(Session {
+        resources: Arc::new(resources),
+        polls: Mutex::new(BackgroundPollRegistry::default()),
+    })
 }
 impl Settings {
     fn google(self, env: &BTreeMap<String, String>) -> PyResult<GoogleInteractionsShared> {

@@ -134,7 +134,7 @@ impl Session {
             .await
             .map_err(|failure| provider(&failure.class))?;
         drop(polls);
-        answer(result, handles.tasks)
+        answer(result, handles.tasks, Arc::clone(&resources.redactor))
     }
     #[cfg_attr(test, mutants::skip)]
     pub(super) async fn item(&self, call: Call, action: Action) -> PyResult<String> {
@@ -157,7 +157,7 @@ impl Session {
         };
         let request = call.lifecycle(resources.timeout).map_err(invalid)?;
 
-        if let Action::Delete = action {
+        if matches!(action, Action::Delete) {
             let polls = self.polls.lock().await;
             let settlement = BackgroundSettlement {
                 registry: &polls,

@@ -7,7 +7,10 @@ use betterlite_core::api::responses_handler::streams::{
 };
 use betterlite_core::api::responses_transform::request::ResponsesRequest;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::{
+    MidStreamFallbackDetails, MidStreamStatus, ResponseDetails,
+};
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as Event;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
@@ -40,25 +43,59 @@ impl OperationFailure for Failure {
         let Ok(payload) = serde_json::from_str::<FailureBody>(&message) else {
             return plain_error(&self.to_string());
         };
-        let raw = RawException {
-            model: scope.model.to_owned(),
-            custom_llm_provider: scope.provider.to_owned(),
-            error_str: payload.message.clone(),
-            status_code: payload.status_code,
-            status_code_is_synthesized: false,
-            message: Some(payload.message),
-            body: None,
-            exception_type: payload.kind,
-        };
-        dispatch(&DispatchInput::Raw(Box::new(raw)), scope.redactor)
+        payload.class(scope)
     }
 }
 #[derive(Deserialize)]
-struct FailureBody {
+pub(super) struct FailureBody {
     #[serde(rename = "type")]
-    kind: String,
-    message: String,
-    status_code: Option<u16>,
+    pub(super) kind: String,
+    pub(super) message: String,
+    pub(super) status_code: Option<u16>,
+    pub(super) model: Option<String>,
+    pub(super) llm_provider: Option<String>,
+}
+impl FailureBody {
+    pub(super) fn class(self, scope: &ClassScope<'_>) -> ErrorClass {
+        let model = self.model.unwrap_or_else(|| scope.model.to_owned());
+        let provider = self
+            .llm_provider
+            .unwrap_or_else(|| scope.provider.to_owned());
+        let mapped = ["BadRequestError", "MidStreamFallbackError"];
+        if mapped.contains(&self.kind.as_str()) {
+            let context = ErrorContext {
+                message: scope.redactor.redact_string(&self.message),
+                model: Some(model),
+                provider: Some(provider),
+                max_retries: None,
+                num_retries: None,
+                body_type: None,
+                body_param: None,
+                body_code: None,
+            };
+            if self.kind == "BadRequestError" {
+                let details = ResponseDetails::with_status(context, self.status_code);
+                return ErrorClass::BadRequest(Box::new(details));
+            }
+            return ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
+                context,
+                original_status: self.status_code.map(MidStreamStatus).unwrap_or_default(),
+                generated_content: String::new(),
+                is_pre_first_chunk: false,
+            }));
+        }
+        let raw = RawException {
+            model,
+            custom_llm_provider: provider,
+            error_str: self.message.clone(),
+            status_code: self.status_code,
+            status_code_is_synthesized: false,
+            message: Some(self.message),
+            body: None,
+            exception_type: self.kind,
+        };
+        dispatch(&DispatchInput::Raw(Box::new(raw)), scope.redactor)
+    }
 }
 #[derive(Deserialize)]
 struct Answer {
@@ -105,7 +142,12 @@ impl AsyncResponsesOperation for Responses {
             .spawn_blocking(move || {
                 Python::attach(|py| {
                     let module = py.import("betterlite._native")?;
-                    let session = module.getattr("NativeResponsesSession")?.call1(("{}",))?;
+                    let settings = py
+                        .import("betterlite._responses.calls")?
+                        .call_method0("session_settings")?;
+                    let session = module
+                        .getattr("NativeResponsesSession")?
+                        .call1((settings,))?;
                     let (kind, value): (String, Py<PyAny>) = session
                         .call_method1("responses", (payload, PyList::empty(py)))?
                         .extract()?;

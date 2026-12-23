@@ -1,18 +1,23 @@
 #![cfg(test)]
-use super::{NativeInteractionsStream, Outcome, finish, native_class};
+use super::{NativeInteractionsStream, Outcome, bridge_error, finish, native_class};
 use crate::completion::setup::redactor;
+use crate::interactions::{NativeInteractionsError, bridge::Failure};
+use betterlite_core::api::interactions::create::error::operation::ClassScope;
 use betterlite_core::api::interactions::streaming::error::InteractionStreamError;
 use betterlite_core::api::interactions::utils::selection::InteractionsProvider;
+use betterlite_core::api::responses_handler::error::InteractionsStreamError;
 use betterlite_error::error::ErrorClass;
 use betterlite_vertex::studio_interactions::config::error::GoogleInteractionError;
 use futures_util::FutureExt as _;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, oneshot};
+use tokio::task::yield_now;
 use tokio_util::task::TaskTracker;
-#[test]
-fn close_drains_tracker() {
+#[tokio::test]
+async fn close_drains_tracker() {
     let tasks = TaskTracker::new();
     let response = serde_json::from_str(r#"{"id":"i1"}"#).unwrap();
     let stream = NativeInteractionsStream {
@@ -20,13 +25,29 @@ fn close_drains_tracker() {
         tasks: tasks.clone(),
         redactor: Arc::new(redactor().unwrap()),
     };
-    Python::initialize();
-    Python::attach(|py| {
-        stream.close(py);
-        assert!(tasks.is_closed());
-        assert!(stream.stream.try_lock().unwrap().is_none());
-        assert!(stream.next_chunk(py).unwrap().is_none());
+    let (release, signal) = oneshot::channel::<()>();
+    let logged = tasks.spawn(async move {
+        signal.await.unwrap();
     });
+    let workers = TaskTracker::new();
+    let closing = workers.spawn_blocking(move || {
+        Python::initialize();
+        Python::attach(|py| {
+            stream.close(py);
+            assert!(stream.tasks.is_empty());
+            assert!(stream.stream.try_lock().unwrap().is_none());
+            assert!(stream.next_chunk(py).unwrap().is_none());
+        });
+    });
+    workers.close();
+    while !tasks.is_closed() {
+        assert!(!closing.is_finished());
+        yield_now().await;
+    }
+    release.send(()).unwrap();
+    closing.await.unwrap();
+    logged.await.unwrap();
+    workers.wait().await;
 }
 
 #[tokio::test]
@@ -65,4 +86,28 @@ fn native_provider_failure() {
         assert_eq!(class.metadata().model.as_deref(), Some("test-model"));
         assert!(matches!(class, ErrorClass::BadRequest(_)));
     }
+}
+
+#[test]
+fn bridge_preserves_bad_request() {
+    Python::initialize();
+    let upstream = Failure::Call(PyValueError::new_err(
+        r#"{"type":"BadRequestError","message":"bad input","status_code":400}"#,
+    ));
+    let scope = ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        credential: None,
+        redactor: &redactor().unwrap(),
+    };
+    let error = bridge_error(&InteractionsStreamError::Upstream(upstream), &scope);
+    Python::attach(|py| {
+        assert!(error.is_instance_of::<NativeInteractionsError>(py));
+        let text = error.value(py).to_string();
+        assert!(text.contains("BadRequestError"));
+        assert!(text.contains("bad input"));
+        assert!(text.contains("400"));
+        assert!(text.contains("gpt-4o"));
+        assert!(text.contains("openai"));
+    });
 }
