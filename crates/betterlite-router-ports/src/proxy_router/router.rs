@@ -76,6 +76,7 @@ pub struct ProxyRouter {
 impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
+        log_initialized_models(&parts.entries);
         Self::build_with(parts, RouterMetadata::CostMapOnly)
     }
 
@@ -84,11 +85,11 @@ impl ProxyRouter {
         parts: RouterParts,
         lookups: SelfHostedLookups,
     ) -> Result<Self, ProxyRouterError> {
+        log_initialized_models(&parts.entries);
         Self::build_with(parts, RouterMetadata::SelfHosted(Box::new(lookups)))
     }
 
     fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.entries);
         let mut bundled = BundledTables::load(&parts.entries)?;
         let hf = hf_client();
         let caches = RouterReadCaches::with_capacity(MODEL_INFO_CAPACITY);
