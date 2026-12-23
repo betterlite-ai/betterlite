@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use betterlite_db::autorouter_drain::{AutoRouterDrain, PostgresTurns};
-use betterlite_db::autorouter_facts::AutorouterFactsError;
+use betterlite_db::autorouter_facts::AutorouterFactsError::TokenTotalOverflow;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::auxiliary_repository::session::AutoRouterSessionRepository;
 use betterlite_db::baseline::flush::queue::BaselineQueue;
+use betterlite_db::baseline::records::BaselineAccountingRecord;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::migration_ledger::lock::SystemJitter;
@@ -15,50 +16,47 @@ use betterlite_db::request_usage::AutorouterQueues;
 use betterlite_db::request_usage::queues::{UsageQueue, UsageQueueError};
 use betterlite_db::spend_log_storage::rows::SpendLogQueue;
 use betterlite_db::tool_spend::TokioPause;
+use betterlite_logging::fields::status::LoggingStatus;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::routing_baselines::collector::CapturedObservation;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use tokio_postgres::NoTls;
 use tokio_util::sync::CancellationToken;
 
-use super::{Admission, LoggedTurn, RollupError, flush, latest};
+use super::RollupError::{Cancelled, Facts, Queue, Timeout};
+use super::{Admission, LoggedTurn, flush, latest};
 
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
-    url: Option<String>,
+    url: String,
 }
 
 async fn database() -> (PostgresFixture, PostgresTurns) {
-    let url = Environment::parse_from(["rollups"])
-        .url
-        .map(SecretString::from);
+    let url = SecretString::from(Environment::parse_from(["rollups"]).url);
     let schema = catalog_statements(&PACKAGED_CATALOGS).unwrap();
-    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), schema)
+    let fixture = PostgresFixture::provision_with_statements(Some(&url), schema)
         .resolve()
         .await
         .unwrap();
-    let config = fixture.options.url.expose_secret().parse().unwrap();
-    let manager = Manager::new(config, NoTls);
+    let manager = Manager::new(fixture.options.config.clone(), NoTls);
     let pool = Pool::builder(manager).max_size(4).build().unwrap();
     let store = PostgresStore { pool: Some(pool) };
     (fixture, PostgresTurns { store })
 }
 
 fn logged(model: &str, time: &str, usage: &str) -> LoggedTurn {
-    let mut log: LoggedTurn = serde_json::from_str(
-        r#"{
+    let data = r#"{
         "request_id":"served","status":"success","api_key":"hash","user":"one",
         "session_id":"chat","model":"a","startTime":"2026-01-01","spend":0.5,
         "prompt_tokens":3,"completion_tokens":2,"metadata":{"routing_decision":{
         "router_model_name":"router","router_type":"quality","tier":"high",
-        "savings_baseline_model":"base","classifier_cost":0.125}}}"#,
-    )
-    .unwrap();
+        "savings_baseline_model":"base","classifier_cost":0.125}}}"#;
+    let mut log: LoggedTurn = serde_json::from_str(data).unwrap();
     log.start_time = format!("2026-01-01T{time}");
     log.model = model.to_owned();
     log.metadata.usage_object = serde_json::from_str(usage).unwrap();
@@ -66,11 +64,8 @@ fn logged(model: &str, time: &str, usage: &str) -> LoggedTurn {
 }
 
 fn capture() -> CapturedObservation {
-    let observation = serde_json::from_str(
-        r#"{"request_id":"pre","started_at":1,"available_at":2,
-        "outcome":"uncertain","baseline_equivalent":false,"reason":"observation_unavailable"}"#,
-    )
-    .unwrap();
+    let data = r#"{"request_id":"pre","started_at":1,"available_at":2,
+        "outcome":"uncertain","baseline_equivalent":false,"reason":"observation_unavailable"}"#;
     CapturedObservation {
         scope: format!("autorouter-baseline:v3:{}", "a".repeat(64)),
         api_key_hash: "hash".to_owned(),
@@ -79,35 +74,66 @@ fn capture() -> CapturedObservation {
         baseline_model: "base".to_owned(),
         model: "a".to_owned(),
         prices: Some(serde_json::from_str(r#"{"input_cost_per_token":0.25}"#).unwrap()),
-        observation,
+        observation: serde_json::from_str(data).unwrap(),
     }
+}
+
+async fn uncounted(queues: &AutorouterQueues<'_>) {
+    let mut log = logged("a", "00:00:00", "null");
+    log.status = LoggingStatus::Failure;
+    let observed = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(observed, Admission::Observed);
+    let record = queues.baseline.lease(1).records.pop().unwrap().record;
+    assert!(record.turn.is_none());
+    assert_eq!(record.observation.request_id, "served");
+    let mut foreign = capture();
+    foreign.api_key_hash = "someone-else".to_owned();
+    let rejected = log.enqueue(queues, Some(foreign), None).await.unwrap();
+    assert_eq!(rejected, Admission::Excluded);
+    log.session_id = Some("other".to_owned());
+    let mismatch = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(mismatch, Admission::Excluded);
+    log.session_id = Some("chat".to_owned());
+    log.metadata.routing_decision = serde_json::from_str("{}").unwrap();
+    let empty = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(empty, Admission::Excluded);
+    log.metadata.routing_decision = None;
+    let absent = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(absent, Admission::Excluded);
+    assert!(queues.baseline.lease(1).records.is_empty());
+    assert!(queues.turns.is_empty());
 }
 
 async fn observations(queues: &AutorouterQueues<'_>) {
     let mut log = logged("a", "00:00:00", "null");
-    let admitted = log.enqueue(queues, Some(capture()), None).await.unwrap();
-    assert_eq!(admitted, Admission::Observed);
-    assert!(queues.turns.is_empty());
-    let lease = queues.baseline.lease(1);
-    let record = &lease.records.first().unwrap().record;
-    assert_eq!(record.observation.request_id, "served");
-    assert_eq!(record.pricing.classifier_cost, Decimal::new(125, 3));
-    assert_eq!(record.pricing.prices.as_ref().unwrap().len(), 1);
-    assert_eq!(record.turn.as_ref().unwrap().spend, Decimal::new(625, 3));
-    drop(lease);
-    let mut foreign = capture();
-    foreign.api_key_hash = "someone-else".to_owned();
-    let rejected = log.enqueue(queues, Some(foreign), None).await.unwrap();
-    assert_eq!(rejected, Admission::Retained);
-    assert_eq!(queues.turns.drain(1)[0].api_key, "hash");
     log.metadata.baseline_observation = Some("unreadable".to_owned());
     let retained = log.enqueue(queues, None, None).await.unwrap();
     assert_eq!(retained, Admission::Retained);
     assert_eq!(queues.turns.drain(1)[0].model, "a");
-    log.metadata.internal_call_origin = Some("shadow_eval".to_owned());
-    let excluded = log.enqueue(queues, None, None).await.unwrap();
-    assert_eq!(excluded, Admission::Excluded);
+    let admitted = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(admitted, Admission::Observed);
     assert!(queues.turns.is_empty());
+    let record = queues.baseline.lease(1).records.pop().unwrap().record;
+    assert_eq!(record.pricing.classifier_cost, Decimal::new(125, 3));
+    assert_eq!(record.pricing.prices.as_ref().unwrap().len(), 1);
+    assert_eq!(record.turn.as_ref().unwrap().spend, Decimal::new(625, 3));
+    queue_limit(queues, &log, &record).await;
+}
+
+async fn queue_limit(
+    queues: &AutorouterQueues<'_>,
+    log: &LoggedTurn,
+    record: &BaselineAccountingRecord,
+) {
+    for _ in 0_usize..9_999 {
+        queues.baseline.push(record.clone()).await.unwrap();
+    }
+    let last = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(last, Admission::Observed);
+    let full = log.enqueue(queues, Some(capture()), None).await.unwrap();
+    assert_eq!(full, Admission::Retained);
+    assert_eq!(queues.turns.drain(1)[0].api_key, "hash");
+    assert_eq!(queues.baseline.close(), 10_000);
 }
 
 const HIT: &str = r#"{"cache_read_input_tokens":1}"#;
@@ -125,31 +151,26 @@ async fn batch(drain: &AutoRouterDrain<'_, PostgresTurns>, logs: Vec<LoggedTurn>
         let admission = log.enqueue(&queues, None, None).await.unwrap();
         assert_eq!(admission, Admission::Queued);
     }
-    flush(queues.turns, drain, &CancellationToken::new())
-        .await
-        .unwrap();
+    let stop = CancellationToken::new();
+    flush(queues.turns, drain, &stop).await.unwrap();
     assert!(queues.turns.is_empty());
 }
 
 async fn check_rows(store: &PostgresStore) {
     let client = store.session().await.unwrap();
-    let row = client
-        .query_one(
-            r#"SELECT ARRAY[k.turns,k.unordered_turns,k.first_visit_turns,
+    let sql = r#"SELECT ARRAY[k.turns,k.unordered_turns,k.first_visit_turns,
         k.first_visit_hits,k.same_model_turns,k.same_model_hits,k.return_turns,k.return_hits,
         k.return_within_ttl_misses,k.return_expired_misses,k.ttl_5m_turns,k.ttl_1h_turns,
         k.cache_hits,k.covered_turns,k.classifier_cost_recorded_turns],k.total_tokens,
         k.first_turn_at::text,k.last_turn_at::text,to_jsonb(k)=to_jsonb(u)-'user_id',
         k.models->'a'->>'ttl' FROM "LiteLLM_AutoRouterSession" k
-        JOIN "LiteLLM_AutoRouterUserSession" u USING(api_key,session_id,router_name)"#,
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        row.get::<_, Vec<i32>>(0),
-        [7_i32, 1, 2, 1, 1, 1, 3, 1, 1, 1, 1, 1, 3, 7, 7]
-    );
+        JOIN "LiteLLM_AutoRouterUserSession" u USING(api_key,session_id,router_name)"#;
+    let row = client.query_one(sql, &[]).await.unwrap();
+    let counts = [
+        7_i32, 1_i32, 2_i32, 1_i32, 1_i32, 1_i32, 3_i32, 1_i32, 1_i32, 1_i32, 1_i32, 1_i32, 3_i32,
+        7_i32, 7_i32,
+    ];
+    assert_eq!(row.get::<_, Vec<i32>>(0), counts);
     assert_eq!(row.get::<_, i64>(1), 35);
     assert_eq!(row.get::<_, String>(2), "2025-12-31 23:00:00");
     assert_eq!(row.get::<_, String>(3), "2026-01-01 00:05:01");
@@ -183,24 +204,17 @@ async fn read_latest(store: &PostgresStore) {
 
 async fn failed_partition(drain: &AutoRouterDrain<'_, PostgresTurns>) {
     let client = drain.writer.store.session().await.unwrap();
-    client
-        .batch_execute(r#"ALTER TABLE "LiteLLM_AutoRouterUserSession" ADD CHECK (turns <= 7)"#)
-        .await
-        .unwrap();
+    let limit = r#"ALTER TABLE "LiteLLM_AutoRouterUserSession" ADD CHECK (turns <= 7)"#;
+    client.batch_execute(limit).await.unwrap();
     let first = logged("a", "00:06:00", HIT);
     let mut other = first.clone();
     other.user = "two".to_owned();
     batch(drain, vec![first.clone(), first, other]).await;
-    let row = client
-        .query_one(
-            r#"SELECT k.turns,u.turns,u.api_key FROM "LiteLLM_AutoRouterSession" k
-        CROSS JOIN "LiteLLM_AutoRouterUserSession" u WHERE u.user_id='two'"#,
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(row.get::<_, i32>(0), 7);
-    assert_eq!(row.get::<_, i32>(1), 1);
+    let sql = r#"SELECT k.turns,u.turns,u.api_key FROM "LiteLLM_AutoRouterSession" k
+        CROSS JOIN "LiteLLM_AutoRouterUserSession" u WHERE u.user_id='two'"#;
+    let row = client.query_one(sql, &[]).await.unwrap();
+    assert_eq!(row.get::<_, i32>(0), 7_i32);
+    assert_eq!(row.get::<_, i32>(1), 1_i32);
     assert_eq!(row.get::<_, String>(2), "hash");
 }
 
@@ -208,32 +222,25 @@ async fn failed_partition(drain: &AutoRouterDrain<'_, PostgresTurns>) {
 async fn auto_router_rollups_behaviors() {
     let queues = AutorouterQueues {
         turns: &UsageQueue::new(1).unwrap(),
-        baseline: &BaselineQueue::new(2).unwrap(),
+        baseline: &BaselineQueue::new(10_001).unwrap(),
         logs: &SpendLogQueue::new(1024),
     };
+    uncounted(&queues).await;
     observations(&queues).await;
     let (fixture, writer) = database().await;
     let jitter = SystemJitter::try_new().unwrap();
     let drain = AutoRouterDrain::new(&writer, &jitter, &TokioPause);
     batch(&drain, vec![logged("a", "00:00:00", WRITE)]).await;
-    tokio::join!(
-        batch(&drain, vec![logged("b", "00:01:00", HIT)]),
-        batch(&drain, vec![logged("b", "00:01:00", HIT)])
-    );
+    let concurrent = vec![logged("b", "00:01:00", HIT)];
+    tokio::join!(batch(&drain, concurrent.clone()), batch(&drain, concurrent));
     let mut priced = logged("a", "00:05:01", MISS);
     priced.saved_spend = Decimal::new(25, 2);
     priced.metadata.autorouter_savings = Some(priced.saved_spend);
     priced.metadata.autorouter_savings_estimate =
         serde_json::from_str(r#"{"version":3,"status":"estimated"}"#).unwrap();
-    batch(
-        &drain,
-        vec![
-            priced,
-            logged("a", "00:05:00", MISS),
-            logged("b", "00:05:00", HIT),
-        ],
-    )
-    .await;
+    let miss = logged("a", "00:05:00", MISS);
+    let hit = logged("b", "00:05:00", HIT);
+    batch(&drain, vec![priced, miss, hit]).await;
     let hour = r#"{"prompt_tokens_details":{"cache_creation_token_details":{"ephemeral_1h_input_tokens":1}}}"#;
     batch(&drain, vec![logged("a", "00:00:00+01:00", hour)]).await;
     check_rows(&writer.store).await;
@@ -243,12 +250,11 @@ async fn auto_router_rollups_behaviors() {
     fixture.close_async().await.unwrap();
 }
 
+const DIGEST: &str = "sha256:2af8c99ccdd8c38da1e1920a94e600700a4457cba16aa693f5903d298726d699";
+
 #[rstest]
 #[case::limit(256, None)]
-#[case::digest(
-    257,
-    Some("sha256:2af8c99ccdd8c38da1e1920a94e600700a4457cba16aa693f5903d298726d699")
-)]
+#[case::digest(257, Some(DIGEST))]
 #[tokio::test(start_paused = true)]
 async fn auto_router_rollups_boundaries(#[case] size: usize, #[case] digest: Option<&str>) {
     let mut log = logged("a", "00:00:00", "null");
@@ -267,25 +273,19 @@ async fn auto_router_rollups_boundaries(#[case] size: usize, #[case] digest: Opt
     };
     let jitter = SystemJitter::try_new().unwrap();
     let drain = AutoRouterDrain::new(&writer, &jitter, &TokioPause);
-    assert!(matches!(
-        flush(&queue, &drain, &stop).await,
-        Err(RollupError::Cancelled)
-    ));
+    let result = flush(&queue, &drain, &stop).await;
+    assert!(matches!(result, Err(Cancelled)));
     let queues = AutorouterQueues {
         turns: &queue,
         logs: &SpendLogQueue::new(1),
         baseline: &BaselineQueue::new(1).unwrap(),
     };
     let waiting = log.enqueue(&queues, None, None).await;
-    assert!(matches!(waiting, Err(RollupError::Timeout(_))));
+    assert!(matches!(waiting, Err(Timeout(_))));
     assert_eq!(queue.close(), 1);
-    assert!(matches!(
-        log.enqueue(&queues, None, None).await,
-        Err(RollupError::Queue(UsageQueueError::Closed))
-    ));
+    let closed = log.enqueue(&queues, None, None).await.unwrap_err();
+    assert!(matches!(closed, Queue(UsageQueueError::Closed)));
     log.prompt_tokens = i64::MAX;
-    assert!(matches!(
-        log.transaction(),
-        Err(RollupError::Facts(AutorouterFactsError::TokenTotalOverflow))
-    ));
+    let overflow = log.transaction();
+    assert!(matches!(overflow, Err(Facts(TokenTotalOverflow))));
 }

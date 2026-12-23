@@ -14,12 +14,14 @@ use betterlite_db::baseline::records::{
 use betterlite_db::managed_resource_rows::autorouter::AutoRouterSession;
 use betterlite_db::request_usage::AutorouterQueues;
 use betterlite_db::request_usage::baseline_capture::{
-    CapturedBaselineError, CapturedBaselineObservation, decode_captured_baseline,
+    BASELINE_QUEUE_LIMIT, CapturedBaselineError, CapturedBaselineObservation,
+    decode_captured_baseline,
 };
 use betterlite_db::request_usage::queues::{UsageQueue, UsageQueueError};
 use betterlite_db::spend_log_storage::rows::MAX_LOGS_PER_INTERVAL;
 use betterlite_logging::fields::status::LoggingStatus;
 use betterlite_logging::spend_metadata::records::SpendLogsMetadata;
+use betterlite_models::decisions::Json;
 use betterlite_models::savings_evidence::error::SavingsEvidenceError;
 use betterlite_models::savings_evidence::numeric::RoutingDecision;
 use betterlite_models::savings_evidence::snapshot::CostBreakdown;
@@ -124,29 +126,56 @@ impl LoggedTurn {
         capture: Option<CapturedObservation>,
         daily: Option<DailyBaselineAttribution>,
     ) -> Result<Admission, RollupError> {
-        let Some(turn) = self.transaction()? else {
+        let Some(Some(Json::Object(decision))) = &self.metadata.routing_decision else {
             return Ok(Admission::Excluded);
         };
-        let observation = async {
-            let Some(evidence) = self.evidence(capture)? else {
-                return Ok::<_, RollupError>(false);
-            };
-            let record = self.record(&turn, evidence, daily)?;
-            timeout(FLUSH_DEADLINE, queues.baseline.push(record)).await??;
-            queues.logs.request_flush();
-            Ok(true)
-        };
-        // Baseline accounting writes its own turn, so a successful capture must bypass the ordinary drain.
-        let outcome = match observation.await {
-            Ok(true) => return Ok(Admission::Observed),
-            Ok(false) => Admission::Queued,
-            Err(error) => {
-                tracing::warn!(%error, "Auto-router observation unavailable, retaining the actual turn");
+        if decision.is_empty() {
+            return Ok(Admission::Excluded);
+        }
+        let turn = self.transaction()?;
+        // Failed requests can still invalidate a baseline. Only an unclaimed turn enters the ordinary drain.
+        let outcome = self
+            .account(queues, turn.as_ref(), capture, daily)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "Auto-router baseline observation was unavailable; actual turn retained");
                 Admission::Retained
-            }
+            });
+        if outcome == Admission::Observed {
+            return Ok(outcome);
+        }
+        let Some(actual) = turn else {
+            return Ok(Admission::Excluded);
         };
-        timeout(FLUSH_DEADLINE, queues.turns.push(turn)).await??;
+        timeout(FLUSH_DEADLINE, queues.turns.push(actual)).await??;
         Ok(outcome)
+    }
+
+    async fn account(
+        &self,
+        queues: &AutorouterQueues<'_>,
+        turn: Option<&AutoRouterTurnTransaction>,
+        capture: Option<CapturedObservation>,
+        daily: Option<DailyBaselineAttribution>,
+    ) -> Result<Admission, RollupError> {
+        let Some(evidence) = self.evidence(capture)? else {
+            return Ok(Admission::Queued);
+        };
+        if evidence.api_key != self.key_hash
+            || self.session_id.as_ref() != Some(&evidence.session_id)
+        {
+            return Ok(Admission::Retained);
+        }
+        let record = self.record(turn, evidence, daily)?;
+        // Like baseline_capture::publish, count pending records only. Dropping the lease restores their order.
+        let pending = queues.baseline.lease(usize::MAX).records.len();
+        if pending >= BASELINE_QUEUE_LIMIT {
+            tracing::warn!("Auto-router baseline observation queue is full");
+            return Ok(Admission::Retained);
+        }
+        timeout(FLUSH_DEADLINE, queues.baseline.push(record)).await??;
+        queues.logs.request_flush();
+        Ok(Admission::Observed)
     }
 
     fn evidence(
@@ -171,7 +200,7 @@ impl LoggedTurn {
 
     fn record(
         &self,
-        turn: &AutoRouterTurnTransaction,
+        turn: Option<&AutoRouterTurnTransaction>,
         evidence: CapturedBaselineObservation,
         daily: Option<DailyBaselineAttribution>,
     ) -> Result<BaselineAccountingRecord, RollupError> {
@@ -194,7 +223,7 @@ impl LoggedTurn {
             baseline_model: evidence.baseline_model,
             observation: evidence.observation,
             pricing,
-            turn: Some(turn.clone()),
+            turn: turn.cloned(),
             daily,
         };
         record.observation.request_id.clone_from(&self.request_id);
@@ -204,11 +233,14 @@ impl LoggedTurn {
     }
 }
 
-pub async fn flush<Writer: TurnWriter>(
+pub async fn flush<Writer>(
     queue: &UsageQueue<AutoRouterTurnTransaction>,
     drain: &AutoRouterDrain<'_, Writer>,
     shutdown: &CancellationToken,
-) -> Result<(), RollupError> {
+) -> Result<(), RollupError>
+where
+    Writer: TurnWriter,
+{
     // Once a write might have reached PostgreSQL the batch cannot safely be replayed.
     if shutdown.is_cancelled() {
         return Err(RollupError::Cancelled);
