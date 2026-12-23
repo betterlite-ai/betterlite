@@ -18,9 +18,10 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
+use betterlite_models::lemonade_model_metadata::LemonadeCredentials;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
-use betterlite_models::ollama_model_metadata::OllamaSettings;
+use betterlite_models::ollama_model_metadata::{LiteLlmGlobals, OllamaSettings};
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -138,7 +139,16 @@ fn ollama_lookups(base: String) -> SelfHostedLookups {
                 api_key: None,
                 api_base: Some(base),
             },
-            ..SelfHostedCredentials::default()
+            globals: LiteLlmGlobals {
+                api_key: None,
+                openai_key: None,
+                secret_manager_api_key: None,
+            },
+            lemonade: LemonadeCredentials {
+                api_base: None,
+                api_key: None,
+                lemonade_key: None,
+            },
         },
     }
 }
