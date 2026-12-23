@@ -23,6 +23,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_semantic::{EmbedError, Embedder as _};
 use futures_util::future::BoxFuture;
@@ -33,13 +34,16 @@ use rstest::rstest;
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
+use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, router_calls};
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
+use crate::messages_call::{CallFailure, Context, MessagesCallError};
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::routes::anthropic_messages::gateway::chat_failure;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -571,4 +575,50 @@ fn deployments_config_follows_router_init(#[case] extra: &str, #[case] expected:
         .collect();
     assert_eq!(read, wanted);
     assert!(config.default_litellm_params.is_empty());
+}
+
+#[test]
+fn stream_facts_report_the_dispatched_model_and_nothing_buffered() {
+    let facts = StreamFacts {
+        model: String::from("claude-3-haiku-20240307"),
+    };
+    assert_eq!(facts.model().as_deref(), Some("claude-3-haiku-20240307"));
+    assert!(!facts.has_buffered_provider_output());
+    assert!(facts.chunks().is_none());
+    assert!(facts.messages().is_none());
+    assert!(facts.hidden_params().is_empty());
+}
+
+fn call_failure(status: Option<u16>, error_type: Option<&str>) -> MessagesCallError {
+    MessagesCallError::Call(Box::new(CallFailure {
+        status,
+        message: String::from("bridge failed"),
+        error_type: error_type.map(str::to_owned),
+        param: None,
+        headers: BTreeMap::new(),
+        timeout: None,
+        cooldown: None,
+    }))
+}
+
+#[rstest]
+#[case::client_side(MessagesCallError::Context(Context { status: 499, message: String::from("bridge failed") }), "BadRequestError", Some(499))]
+#[case::server_side(MessagesCallError::Context(Context { status: 500, message: String::from("bridge failed") }), "InternalServerError", Some(500))]
+#[case::typed_call(
+    call_failure(Some(429), Some("RateLimitError")),
+    "RateLimitError",
+    Some(429)
+)]
+#[case::untyped_call(call_failure(None, None), "InternalServerError", None)]
+fn chat_bridge_failure_keeps_its_class_and_status(
+    #[case] error: MessagesCallError,
+    #[case] class: &str,
+    #[case] status: Option<u16>,
+) {
+    let failure = chat_failure(error);
+    assert_eq!(failure.class, class);
+    assert_eq!(failure.status, status);
+    assert_eq!(failure.message, "bridge failed");
+    assert_eq!(failure.model, None);
+    assert_eq!(failure.provider, None);
 }

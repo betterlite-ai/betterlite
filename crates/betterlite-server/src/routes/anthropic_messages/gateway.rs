@@ -254,7 +254,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
 }
 
 // the chat bridge fails in the route's error type, and the router's failure table reads its class and status
-fn chat_failure(error: MessagesCallError) -> MessagesFailure {
+pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
     let status = error.status();
     let MessagesCallError::Call(failure) = error else {
         let class = if status < 500 {
