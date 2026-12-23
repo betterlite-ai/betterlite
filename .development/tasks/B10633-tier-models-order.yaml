@@ -32,6 +32,8 @@ description: >-
   and walks SIMPLE, MEDIUM, COMPLEX, REASONING.
 scope:
   paths:
+  - "crates/betterlite-router/src/complexity_sessions/tests/complexity_sessions_boundaries.rs"
+  - "crates/betterlite-router/src/capability_classifier/tests/boundaries.rs"
   - crates/betterlite-config/src/sections/tier_definitions.rs
   - crates/betterlite-config/src/sections/tier_definitions/**
   - crates/betterlite-router/src/tier_definitions.rs
