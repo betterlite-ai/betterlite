@@ -189,6 +189,7 @@ fn ok_reply(body: &str) -> Reply {
     }
 }
 
+#[path = "tests/hooks.rs"]
 mod hooks;
 
 #[tokio::test]
@@ -746,4 +747,5 @@ fn enkryptai_guardrail_processes_unknown_integer_detectors() {
     assert_eq!(process(&float).attacks, vec!["nsfw"]);
 }
 
+#[path = "tests/config.rs"]
 mod config;
