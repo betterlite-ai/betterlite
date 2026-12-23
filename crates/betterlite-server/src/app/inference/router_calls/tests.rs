@@ -43,8 +43,7 @@ use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
 use super::stream_facts::StreamFacts;
-use super::{CallExecutors, RouterCalls, assemble, router_calls};
-use crate::app::inference::router_completion::router_completion;
+use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -260,7 +259,7 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
     let registered: Arc<dyn GenericCallExecutor> = shared_executor;
     let calls = assemble(
         &state,
-        router_completion(&state).unwrap(),
+        completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
     )
     .unwrap();
@@ -323,6 +322,9 @@ async fn router_calls_builds_from_the_startup_router() {
         .get()
         .expect("the chat calls are kept");
     assert!(Arc::ptr_eq(&calls.completion.parts, &held.parts));
+    let shared = completion_parts(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
+    assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
 
 #[rstest]
@@ -362,7 +364,7 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         .map(|name| (String::from(*name), Arc::clone(&executor)))
         .collect();
     let Err(RouterCallsError::Executors(DuplicateCallType(name))) =
-        assemble(&state, router_completion(&state).unwrap(), executors)
+        assemble(&state, completion_parts(&state).unwrap(), executors)
     else {
         panic!("the duplicate {duplicate} executor was registered");
     };

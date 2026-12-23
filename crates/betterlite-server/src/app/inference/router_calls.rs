@@ -17,7 +17,8 @@ use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
-use crate::app::inference::router_completion::router_completion;
+// The batch builders also need the settings and counters kept alongside the shared parts.
+use crate::app::inference::router_completion::router_completion as completion_parts;
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
@@ -32,7 +33,7 @@ pub struct RouterCalls {
 
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let executors = passthrough(state)?;
-    let completion = router_completion(state)?;
+    let completion = completion_parts(state)?;
     assemble(state, completion, executors)
 }
 
