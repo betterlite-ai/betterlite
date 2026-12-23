@@ -9,6 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_policy::records::db::PolicyDBResponse;
@@ -213,7 +214,7 @@ model_list:
         state
             .shared
             .router
-            .install_from_config(&loaded, false)
+            .install_from_config(&loaded, false, RouterConstruction::default())
             .unwrap()
     );
     assert!(crud.validator.check_model_exists("chat"));

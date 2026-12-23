@@ -21,6 +21,7 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::ParsedBody;
 use betterlite_http_fixture::{
@@ -209,7 +210,7 @@ pub(super) fn server(model: &str, base: &str, settings: &str) -> Arc<ServerState
             state
                 .shared
                 .router
-                .install_from_config(&config, false)
+                .install_from_config(&config, false, RouterConstruction::default())
                 .unwrap()
         );
     }

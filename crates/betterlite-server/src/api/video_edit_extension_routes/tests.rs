@@ -38,6 +38,7 @@ use axum::http::HeaderValue;
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
@@ -424,7 +425,7 @@ async fn decoded_model_selects_deployment() {
 #[test]
 fn catalog_distinguishes_models() {
     let config = config_for("https://example.test");
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let mut team = parts.entries.first().unwrap().clone();
     team.model_name = "team-cinema".to_owned();
     team.model_info = Params::from([
@@ -452,7 +453,7 @@ fn catalog_distinguishes_models() {
     assert!(!view.deployment_names_has("cinema"));
     assert!(!view.pass_through_all_models());
     assert!(!view.has_default_or_pattern());
-    let mut wildcard = RouterParts::from_config(&config, false);
+    let mut wildcard = RouterParts::from_config(&config, false, RouterConstruction::default());
     wildcard.entries.first_mut().unwrap().model_name = "cinema-*".to_owned();
     let pattern = Catalog(Arc::new(ProxyRouter::build(wildcard).unwrap()));
     assert!(pattern.has_default_or_pattern());

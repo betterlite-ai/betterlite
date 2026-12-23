@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::phases::CallbackList;
@@ -149,7 +150,11 @@ async fn inputs_router_views_read_the_given_handle() {
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.router_views.handle, &router));
     assert!(shared.router_views.current().is_none());
-    assert!(router.install_from_config(&empty_config(), false).unwrap());
+    assert!(
+        router
+            .install_from_config(&empty_config(), false, RouterConstruction::default())
+            .unwrap()
+    );
     assert!(shared.router_views.current().is_some());
 }
 

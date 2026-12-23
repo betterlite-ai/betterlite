@@ -1,0 +1,6 @@
+task: B10366
+deviations:
+  - what: The config router reads LITELLM_ENABLE_PTU_COST_ATTRIBUTION once per build, also when no deployment declares PTU fields.
+    why: Router construction takes one flag for every deployment. LiteLLM asks only when a deployment declares PTU terms, so the extra read reaches the manager and changes no price.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9545-L9559
+kept_bugs: []

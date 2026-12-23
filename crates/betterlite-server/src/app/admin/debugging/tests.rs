@@ -12,6 +12,7 @@ use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
 use betterlite_logging::otel::service::management::ManagementPayload;
@@ -149,7 +150,7 @@ async fn router_installed_after_mount() {
         server
             .shared
             .router
-            .install_from_config(&server.config, false)
+            .install_from_config(&server.config, false, RouterConstruction::default())
             .unwrap()
     );
     let response = send(app, Method::GET, ITEMS, Some(MASTER)).await;

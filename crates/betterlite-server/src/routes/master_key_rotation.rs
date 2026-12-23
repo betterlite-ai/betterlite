@@ -111,7 +111,7 @@ impl MasterKeyService {
             cipher: stored_cipher(state.config.general_settings.cipher.clone()),
             environment: state.shared.environment.clone(),
             availability: Availability::default(),
-            secrets: Arc::new(SecretLookup::environment_only()),
+            secrets: Arc::clone(&state.shared.secrets),
             warnings: Arc::new(Warnings::default()),
         }
     }

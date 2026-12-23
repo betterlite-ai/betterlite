@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
@@ -51,7 +52,8 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
-    let standby = ProxyRouter::build(RouterParts::from_config(&state.config, false))
+    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
+    let standby = ProxyRouter::build(RouterParts::from_config(&state.config, false, construction))
         .inspect_err(|error| tracing::warn!(%error, "the config router did not build"))
         .ok()
         .map(Arc::new);
