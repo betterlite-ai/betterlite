@@ -186,9 +186,11 @@ impl GatewayRouterMessages {
 impl MessagesDispatcher for GatewayRouterMessages {
     async fn dispatch(
         &self,
-        input: MessagesDispatchInput,
+        mut input: MessagesDispatchInput,
     ) -> Result<RouterDispatch, MessagesFailure> {
         let parts = self.gateway.parts.as_ref();
+        // the router builds its input with the default settings; litellm.anthropic_messages reads the proxy's globals on this path too
+        input.settings = parts.settings;
         let host = parts
             .host
             .as_ref()
@@ -253,24 +255,36 @@ impl MessagesDispatcher for GatewayRouterMessages {
     }
 }
 
-// the chat bridge fails in the route's error type, and the router's failure table reads its class and status
+// the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
     let status = error.status();
     let MessagesCallError::Call(failure) = error else {
-        let class = if status < 500 {
-            "BadRequestError"
-        } else {
-            "InternalServerError"
-        };
-        return MessagesFailure::with_status(status, class, error.to_string());
+        return MessagesFailure::with_status(status, failure_class(status), error.to_string());
     };
+    let class = failure
+        .error_type
+        .filter(|named| named.starts_with(char::is_uppercase))
+        .unwrap_or_else(|| String::from(failure_class(status)));
     MessagesFailure {
-        class: failure
-            .error_type
-            .unwrap_or_else(|| String::from("InternalServerError")),
+        class,
         message: failure.message,
         status: failure.status,
         model: None,
         provider: None,
+    }
+}
+
+// exception_mapping_utils' status table for a provider error that names no LiteLLM class
+const fn failure_class(status: u16) -> &'static str {
+    match status {
+        401 => "AuthenticationError",
+        403 => "PermissionDeniedError",
+        404 => "NotFoundError",
+        408 | 504 => "Timeout",
+        429 => "RateLimitError",
+        502 => "BadGatewayError",
+        503 => "ServiceUnavailableError",
+        client if client < 500 => "BadRequestError",
+        _ => "InternalServerError",
     }
 }
