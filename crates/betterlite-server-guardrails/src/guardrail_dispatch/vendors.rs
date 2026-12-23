@@ -21,7 +21,6 @@ use betterlite_guardrails::third_party_hooks_a::conduct;
 use betterlite_guardrails::third_party_init_a::conduct::ConductArgs;
 use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
 use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
-use betterlite_guardrails::third_party_init_b::xecguard::XecGuardArgs;
 use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
 use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
@@ -37,7 +36,8 @@ macro_rules! vendor_dispatch {
                 HookKind::SemanticGuard(args) => semantic_guard(self, args, base),
                 HookKind::VigilGuard(args) => self.vigil((**args).clone()),
                 HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
-                HookKind::Xecguard(args) => xecguard(self, args, base),
+                HookKind::Xecguard(args) => XecGuardGuard::new(args, &self.xecguard, base.clone(), self.client.client.clone())
+                    .map(Box::new).map(LiveGuardrail::Xecguard).map_err(ClassBuildError::from),
                 HookKind::Conduct(args) => conduct_not_built(args),
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
@@ -76,21 +76,6 @@ macro_rules! vendor_dispatch {
     };
 }
 
-fn xecguard(
-    ports: &ClassPorts,
-    args: &XecGuardArgs,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    XecGuardGuard::new(
-        args,
-        &ports.xecguard,
-        base.clone(),
-        ports.client.client.clone(),
-    )
-    .map(Box::new)
-    .map(LiveGuardrail::Xecguard)
-    .map_err(ClassBuildError::from)
-}
 impl ClassPorts {
     vendor_dispatch! {
         CustomCode => CUSTOM_CODE,
