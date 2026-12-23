@@ -7,6 +7,8 @@ from typing_extensions import override
 
 from probes.protocol import Operation, Strict
 
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true
+
 
 class Turn(Strict):
     request_id: str
@@ -38,7 +40,7 @@ class Turn(Strict):
             model=self.model,
             model_id=None,
             model_group=self.model_group,
-            mcp_namespaced_tool_name=None, agent_id=None,
+            mcp_namespaced_tool_name=None, billing_agent_id=None, agent_id=None,
             api_base="",
             user=self.user,
             metadata="{}",
