@@ -741,8 +741,8 @@ async fn router_messages_read_the_proxy_call_settings() {
     let input = serde_json::from_str(
         r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}}"#,
     ).unwrap();
-    let dispatched = dispatcher.dispatch(input).await.unwrap();
-    let MessagesNativeCallResult::Chat(call) = dispatched.result else {
+    let outcome = dispatcher.dispatch(input).await.unwrap();
+    let MessagesNativeCallResult::Chat(call) = outcome.result else {
         panic!("the proxy setting did not select the chat bridge");
     };
     let answer = dispatcher.chat(*call).await.unwrap();

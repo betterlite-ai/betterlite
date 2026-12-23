@@ -99,7 +99,7 @@ fn messages_ports(
 ) -> Result<MessagesPorts, RouterCallsError> {
     let sections = &state.config.sections;
     let dispatcher = GatewayRouterMessages::new(state)
-        .map_err(|source| RouterCallsError::Messages(MessagesSetup(source)))?;
+        .map_err(|error| RouterCallsError::Messages(MessagesSetup(error)))?;
     let config = MessagesConfig {
         fallbacks,
         plans: sections.fallback_plans.clone(),
