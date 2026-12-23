@@ -1,0 +1,111 @@
+id: B10633
+title: complexity_router_config tiers keep their YAML order from the config section through TierSet
+description: >-
+  The gap. LiteLLM keeps complexity_router_config.tiers as a dict in the order the YAML wrote it: the tiers field and
+  its two validators rebuild it with comprehensions over value.items() (complexity_router/config.py L857-L863 and
+  L1506-L1567), and with no tiers it copies DEFAULT_TIER_MODELS in the order SIMPLE, MEDIUM, COMPLEX, REASONING
+  (config.py L470-L475). Code that walks it sees that order: arm_compaction's candidates come from dict.fromkeys over
+  tiers.values() (router.py L13856-L13862), and with context_compaction.model unset the first eligible candidate is the
+  compactor, and the tier affinity key hashes the dumped tiers in that order (complexity_router.py L1368-L1370).
+  betterlite sorts the tier names instead. crates/betterlite-config/src/sections/tier_definitions.rs keeps tier_models
+  in a BTreeMap in RawRouterConfig and Config, values::pools rebuilds one, B366's TierSet keeps pools in a BTreeMap
+  (crates/betterlite-router/src/tier_definitions/model.rs) and the pinned defaults load into Defaults.tier_models, a
+  BTreeMap (crates/betterlite-router/src/complexity_scoring/defaults.rs), although fixtures/defaults.json already lists
+  them in LiteLLM's order. So a config whose tiers name two capable compactors picks the one whose tier name sorts
+  first, not the one written first.
+
+
+  The change. Use IndexMap (indexmap with serde is already a dependency of betterlite-config and betterlite-router) for
+  those four maps: RawRouterConfig.tier_models, Config.tier_models and values::pools in betterlite-config, TierSet.pools
+  with resolve_pools, pinned_pools and the helpers over it in tier_definitions/definitions.rs, and Defaults.tier_models.
+  A null tier entry is still dropped, and the others keep their places. Every other user then follows the YAML order
+  with no change of its own; fix each literal that builds one of these maps (the TierSet and Config literals in tests,
+  the fuzz target, model_prompt_preview's synthetic_pools) by swapping the map type, nothing else. Maps derived from
+  pools that keep their own type, such as complexity_placement/pools.rs tier_pools, stay as they are.
+
+
+  Tests. sections::tier_definitions::tests (betterlite-config, tier_definitions/tests.rs): tiers_keep_yaml_order loads
+  a complexity_router_config whose tiers are REASONING, SIMPLE, MEDIUM in that order and gets tier_models keys in that
+  order; tiers_drop_null_in_yaml_order puts a null MEDIUM between them and gets REASONING, SIMPLE. tier_definitions::tests
+  (betterlite-router, tier_definitions/tests/tier_definitions_behaviors.rs): pools_keep_yaml_order resolves TierSet from
+  that section and walks pools in the same order; pinned_pools_keep_litellm_yaml_order resolves a section with no tiers
+  and walks SIMPLE, MEDIUM, COMPLEX, REASONING.
+scope:
+  paths:
+  - crates/betterlite-config/src/sections/tier_definitions.rs
+  - crates/betterlite-config/src/sections/tier_definitions/**
+  - crates/betterlite-router/src/tier_definitions.rs
+  - crates/betterlite-router/src/tier_definitions/**
+  - crates/betterlite-router/src/complexity_scoring/defaults.rs
+  - crates/betterlite-router/src/complexity_scoring/config.rs
+  - crates/betterlite-router/fuzz/fuzz_targets/class_reply.rs
+  - crates/betterlite-router/src/capability_classifier/tests/support.rs
+  - crates/betterlite-router/src/classifier_verdict/tests.rs
+  - crates/betterlite-router/src/classifier_verdict/tests/classifier_verdict_behaviors.rs
+  - crates/betterlite-router/src/complexity_adaptive_placement/tests/support.rs
+  - crates/betterlite-router/src/complexity_config/tests.rs
+  - crates/betterlite-router/src/complexity_config/tests/complexity_config_behaviors.rs
+  - crates/betterlite-router/src/complexity_config/tests/complexity_config_boundaries.rs
+  - crates/betterlite-router/src/complexity_pipeline/fixtures/scenario.rs
+  - crates/betterlite-router/src/complexity_pipeline/tests.rs
+  - crates/betterlite-router/src/complexity_placement_gates/tests/support.rs
+  - crates/betterlite-router/src/complexity_placement/tests/support.rs
+  - crates/betterlite-router/src/complexity_sessions/tests/support.rs
+  - crates/betterlite-router/src/complexity_turn_overrides/tests/support.rs
+  - crates/betterlite-router/src/complexity_turn_overrides/tests/complexity_turn_overrides_behaviors.rs
+  - crates/betterlite-router/src/complexity_turn_overrides/tests/complexity_turn_overrides_boundaries.rs
+  - crates/betterlite-router/src/context_placement/tests/support.rs
+  - crates/betterlite-router/src/jev_classifier/tests.rs
+  - crates/betterlite-router/src/llm_classifier/tests.rs
+  - crates/betterlite-router/src/routing_baselines/tests/behaviors.rs
+  - crates/betterlite-router/src/routing_baselines/tests/boundaries/cases.rs
+  - crates/betterlite-router/src/routing_plugins/tests.rs
+  - crates/betterlite-router/src/two_solver_classifier/tests.rs
+  - crates/betterlite-server-management/src/model_prompt_preview/definitions.rs
+  - crates/betterlite-server/src/routing/cache_alternatives/tests/eligibility.rs
+  - crates/betterlite-server/src/routing/cache_alternatives/tests/support.rs
+  - crates/betterlite-server/src/routing/cache_cost_routing/tests.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/config.py#L1506-L1567
+  why: The tiers validators rebuild the dict over value.items(), so the YAML order survives.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/config.py#L470-L475
+  why: DEFAULT_TIER_MODELS in the order SIMPLE, MEDIUM, COMPLEX, REASONING.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13856-L13862
+  why: The compaction candidates follow the tiers' order with first-seen dedup.
+dod:
+- text: The tier_definitions section keeps complexity_router_config tiers in YAML order, and a null tier is dropped without moving the others.
+  proof: [config-tests]
+- text: TierSet walks configured pools in YAML order and the pinned defaults in LiteLLM's order.
+  proof: [router-tests]
+- text: Every crate that builds these maps still passes its tests.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: config-tests
+    why: The section still sorts the tier names or moves a tier when a null one is dropped.
+    run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::tier_definitions::tests::tiers_.*yaml_order$/)'
+  - id: router-tests
+    why: TierSet or the pinned defaults still sort the tier names.
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^tier_definitions::tests::.*yaml_order$/)'
+  - id: regressions
+    why: The map type change broke a router, section or server test that builds the pools.
+    run: >-
+      cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::tier_definitions::/)'
+      && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^tier_definitions::/) | test(/^complexity_/) | test(/^capability_classifier::/) | test(/^classifier_verdict::/) | test(/^context_placement::/) | test(/^jev_classifier::/) | test(/^llm_classifier::/) | test(/^routing_baselines::/) | test(/^routing_plugins::/) | test(/^two_solver_classifier::/) | test(/^strategy_registration::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::cache_alternatives::/) | test(/^routing::cache_cost_routing::/)'
+      && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_prompt_preview::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The complexity_scoring section's own tier_models map and the maps derived from TierSet.pools keep their types."
+- "The arming table that walks the pools for compaction candidates: B10553."
+pitfalls:
+- "tier_definitions/definitions.rs is at 300 lines; swap the map type and its import without adding lines."
+- "The tier affinity key serializes declared.tiers.tier_models (strategy_registration/complexity.rs L102-L103), so it now changes when the tiers are reordered, as LiteLLM's key does. Do not sort the map back for it."
+- "serde's IndexMap deserializer keeps the document order, so no custom visitor is needed."
+review_level: standard
+budget:
+  max_changed_lines: 500
+  max_new_expects: 0
