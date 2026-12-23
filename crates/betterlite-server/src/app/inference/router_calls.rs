@@ -32,14 +32,15 @@ pub struct RouterCalls {
 
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let executors = passthrough(state)?;
-    assemble(state, executors)
+    let completion = router_completion(state)?;
+    assemble(state, completion, executors)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
+    completion: RouterCompletion,
     executors: CallExecutors,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let completion = router_completion(state)?;
     let ports = call_ports(state, &completion)?;
     let generic = RouterGeneric::new(ports.generic, executors.clone())
         .map_err(RouterCallsError::Executors)?;

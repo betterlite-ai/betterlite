@@ -36,6 +36,7 @@ use super::error::RouterCallsError;
 use super::ports::deployments_config;
 use super::stream_facts::StreamFacts;
 use super::{CallExecutors, RouterCalls, assemble, router_calls};
+use crate::app::inference::router_completion::router_completion;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -241,7 +242,12 @@ async fn embed_with(script: Script) -> EmbedRun {
         seen: Mutex::new(Vec::new()),
     });
     let registered: Arc<dyn GenericCallExecutor> = Arc::clone(&executor);
-    let calls = assemble(&state, vec![(String::from("aembedding"), registered)]).unwrap();
+    let calls = assemble(
+        &state,
+        router_completion(&state).unwrap(),
+        vec![(String::from("aembedding"), registered)],
+    )
+    .unwrap();
     let embedder = RouterEmbedder {
         logging: Arc::clone(&state.shared.proxy_logging),
         calls,
@@ -337,7 +343,8 @@ fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] duplic
         .iter()
         .map(|name| (String::from(*name), Arc::clone(&executor)))
         .collect();
-    let Err(RouterCallsError::Executors(DuplicateCallType(name))) = assemble(&state, executors)
+    let Err(RouterCallsError::Executors(DuplicateCallType(name))) =
+        assemble(&state, router_completion(&state).unwrap(), executors)
     else {
         panic!("the duplicate {duplicate} executor was registered");
     };
