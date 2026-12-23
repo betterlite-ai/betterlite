@@ -348,6 +348,11 @@ async fn a_rate_limited_step_answers_429() {
     "409",
     "'model' must be a string."
 )]
+#[case::rejected(
+    ProxyHookError::RejectedRequest { message: String::from("no"), model: String::from("m") },
+    "400",
+    "litellm.RejectedRequestError: no"
+)]
 #[case::other(ProxyHookError::Other(String::from("broken")), "500", "broken")]
 fn hook_errors_answer_as_proxy_exceptions(
     #[case] error: ProxyHookError,

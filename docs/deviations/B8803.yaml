@@ -16,6 +16,6 @@ deviations:
     why: The executors stamp the model where they build the answer, before the route's hook tail; the client gets the same model either way, and only a hook that reads the answer's model sees the difference.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2859-L2932
 kept_bugs:
-  - what: 'An HTTPException from the pre-call step or a call hook on /v1/completions and /v1/embeddings answers message "<status>: <detail>" with type and param set to the string "None".'
-    why: The except clauses read getattr(e, "type", "None") and getattr(e, "param", "None") over str(e); clients that match on those fields see exactly this today, so the strings stay.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12491-L12498
+  - what: 'An HTTPException from the pre-call step or a call hook on /v1/completions answers message "<status>: <detail>" with type and param set to the string "None".'
+    why: The completion except clause reads getattr(e, "type", "None") and getattr(e, "param", "None") over str(e); clients that match on those fields see exactly this today, so the strings stay.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12258-L12272

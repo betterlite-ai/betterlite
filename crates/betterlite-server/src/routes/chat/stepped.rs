@@ -43,7 +43,11 @@ pub(super) async fn stepped_chat(
         Err(error) => return internal_failure(&error.to_string(), call, None),
     };
     let server = &request.server;
-    let step = state.step.get_or_init(|| pre_call_step(server));
+    // clippy.toml bans std's OnceLock, so the async cell holds the synchronously built step
+    let step = state
+        .step
+        .get_or_init(|| async { pre_call_step(server) })
+        .await;
     let input = PreCallInput {
         data: request.data.clone(),
         request: &request.parts,

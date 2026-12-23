@@ -20,6 +20,9 @@ use crate::sse_error_frames::exception_detail_parts;
 use super::overlay;
 
 const RAISED_STATUS: u16 = 500;
+// RejectedRequestError sets status_code 400 and prefixes its message
+const REJECTED_STATUS: u16 = 400;
+pub(crate) const REJECTED_PREFIX: &str = "litellm.RejectedRequestError: ";
 
 #[derive(Serialize)]
 struct ExceptionReply<'reply> {
@@ -43,15 +46,11 @@ pub(crate) fn pre_call_exception(failure: PreCallFailure) -> ProxyException {
     }
 }
 
-// the completion and embeddings except clauses: a ProxyException goes out as raised, an HTTPException as ProxyException(str(e), "None", "None", status) under the call id header alone
+// the completion except clause: a ProxyException goes out as raised, an HTTPException as ProxyException(str(e), "None", "None", status)
 pub(crate) fn clause_step_exception(failure: PreCallFailure) -> ProxyException {
     match failure {
         PreCallFailure::Proxy(exception) => *exception,
-        PreCallFailure::RateLimited(limited) => {
-            let mut raised = rate_limited_exception(&limited);
-            raised.headers.clear();
-            raised
-        }
+        PreCallFailure::RateLimited(limited) => rate_limited_exception(&limited),
         PreCallFailure::Http { status, detail } => clause_exception(status, &detail),
     }
 }
@@ -59,9 +58,9 @@ pub(crate) fn clause_step_exception(failure: PreCallFailure) -> ProxyException {
 // which except answers what a call hook raised
 #[derive(Clone, Copy)]
 pub(crate) enum RaisedAt {
-    // chat's _handle_llm_api_exception: the type follows the status
+    // _handle_llm_api_exception on chat and embeddings: the type follows the status
     Handler,
-    // the completion and embeddings except clauses: str(e) of an HTTPException, with getattr's "None" for type and param
+    // the completion except clause: str(e) of an HTTPException, with getattr's "None" for type and param
     Clause,
 }
 
@@ -76,9 +75,11 @@ pub(crate) fn hook_exception(error: ProxyHookError, at: RaisedAt) -> ProxyExcept
         ProxyHookError::GuardrailRaised {
             message, status, ..
         } => (message, status),
+        ProxyHookError::RejectedRequest { message, .. } => {
+            (format!("{REJECTED_PREFIX}{message}"), REJECTED_STATUS)
+        }
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::RejectedRequest { .. }
         | ProxyHookError::Other(_)) => (raised.to_string(), RAISED_STATUS),
     };
     match at {
@@ -87,7 +88,7 @@ pub(crate) fn hook_exception(error: ProxyHookError, at: RaisedAt) -> ProxyExcept
     }
 }
 
-// the completion and embeddings except clauses: an HTTPException has no message, type or param, so they answer str(e) and getattr's "None"
+// the completion except clause: an HTTPException has no message, type or param, so it answers str(e) and getattr's "None"
 pub(crate) fn clause_exception(status: u16, detail: &JsonValue) -> ProxyException {
     let text = detail
         .as_str()

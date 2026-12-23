@@ -1,3 +1,4 @@
+pub(crate) mod blocked;
 pub(crate) mod call_hooks;
 pub(crate) mod headers;
 pub(crate) mod prompt_execution;
@@ -26,8 +27,9 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
@@ -37,7 +39,7 @@ use crate::server::failure;
 use crate::state::ServerState;
 
 use self::answer::completion_response;
-use self::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
+use self::blocked::hook_answer;
 use self::call_hooks::{CallFailure, RouteHooks, StepSlot, request_data};
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -63,7 +65,7 @@ pub(crate) fn chat_routes_with_call_id(
         calls: call_port,
         include_call_id,
         errors,
-        step: Arc::new(OnceLock::new()),
+        step: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -243,10 +245,7 @@ async fn execute_chat(
             call,
             Some(deployment),
         ),
-        Err(CallFailure::Hook(error)) => {
-            let raised = hook_exception(error, RaisedAt::Handler);
-            exception_response(&raised, call.id, call.include_in_body)
-        }
+        Err(CallFailure::Hook(error)) => hook_answer(error, &prepared.request, call),
         Err(CallFailure::Call(error)) => dispatch_failure(error, call, Some(deployment)),
     }
 }

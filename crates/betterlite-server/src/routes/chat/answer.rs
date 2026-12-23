@@ -7,7 +7,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::app::inference::chat_stream::guardrail_headers;
 
-use super::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
+use super::blocked::hook_answer;
 use super::failure::internal_failure;
 use super::headers::success_headers;
 use super::{CallContext, PreparedChat};
@@ -42,9 +42,6 @@ pub(super) async fn completion_response(
         .answer(&mut step.data, body, &mut response_headers);
     match hooked.await {
         Ok(answered) => (response_headers, Json(answered)).into_response(),
-        Err(error) => {
-            let raised = hook_exception(error, RaisedAt::Handler);
-            exception_response(&raised, call.id, call.include_in_body)
-        }
+        Err(error) => hook_answer(error, &prepared.request, call),
     }
 }

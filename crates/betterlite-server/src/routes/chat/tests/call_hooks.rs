@@ -7,10 +7,11 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use rstest::rstest;
 use serde_json::json;
 
 use super::ANSWER;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 
 pub(super) const STREAM: &str = concat!(
@@ -110,4 +111,135 @@ async fn a_during_call_refusal_answers_after_the_model_call() {
         exchange.sent
     );
     assert_eq!(test.hooks.calls().successes, 0);
+}
+
+fn modified() -> ProxyHookError {
+    ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+        message: String::from("blocked text"),
+        model: String::from("guarded-model"),
+        guardrail_name: None,
+        detection_info: BTreeMap::new(),
+        original_response: Some(
+            json!({"usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}),
+        ),
+    }))
+}
+
+fn rejected() -> ProxyHookError {
+    ProxyHookError::RejectedRequest {
+        message: String::from("no"),
+        model: String::from("routed"),
+    }
+}
+
+const REJECTED_TEXT: &str = "litellm.RejectedRequestError: no";
+
+// chat_completion's guardrail branches answer a block as a chat completion, not an error
+#[rstest]
+#[case::modified(modified(), "content_filter", Some("guarded-model"), "blocked text", 5)]
+#[case::rejected(rejected(), "stop", None, REJECTED_TEXT, 0)]
+#[tokio::test]
+async fn a_chat_guardrail_block_answers_as_a_chat_completion(
+    #[case] block: ProxyHookError,
+    #[case] finish_reason: &str,
+    #[case] model: Option<&str>,
+    #[case] text: &str,
+    #[case] total_tokens: u64,
+) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    test.hooks.set_during(Err(block));
+    let exchange = exchanged(app, posted("/v1/chat/completions", ASKED), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(body["object"], "chat.completion");
+    assert!(
+        body["id"].as_str().unwrap().starts_with("chatcmpl-"),
+        "{body}"
+    );
+    assert_eq!(body["model"].as_str(), model);
+    assert_eq!(body["system_fingerprint"], JsonValue::Null);
+    let choice = &body["choices"][0];
+    assert_eq!(choice["finish_reason"], finish_reason);
+    assert_eq!(choice["index"], 0);
+    assert_eq!(choice["message"]["content"], text);
+    assert_eq!(choice["message"]["role"], "assistant");
+    assert_eq!(body["usage"]["total_tokens"], total_tokens);
+    assert_eq!(test.hooks.calls().successes, 0);
+}
+
+// the stream branches send the text, an empty delta that finishes with stop, and [DONE]
+#[rstest]
+#[case::modified(modified(), 200, "guarded-model", "blocked text")]
+#[case::rejected(rejected(), 400, "routed", REJECTED_TEXT)]
+#[tokio::test]
+async fn a_chat_guardrail_block_streams_the_text_then_stop(
+    #[case] block: ProxyHookError,
+    #[case] status: u16,
+    #[case] model: &str,
+    #[case] text: &str,
+) {
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], STREAM);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    test.hooks.set_during(Err(block));
+    let request = posted("/v1/chat/completions", ASKED_STREAM);
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(exchange.status.as_u16(), status, "{}", exchange.body);
+    assert_eq!(exchange.headers["content-type"], "text/event-stream");
+    let frames: Vec<&str> = exchange.body.split_terminator("\n\n").collect();
+    assert_eq!(frames.len(), 3, "{}", exchange.body);
+    assert_eq!(frames[2], "data: [DONE]");
+    let chunks: Vec<JsonValue> = frames[..2]
+        .iter()
+        .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
+        .collect();
+    assert_eq!(chunks[0]["id"], chunks[1]["id"]);
+    assert_eq!(chunks[0]["object"], "chat.completion.chunk");
+    assert_eq!(chunks[1]["object"], "chat.completion.chunk");
+    assert_eq!(chunks[0]["model"], model);
+    assert_eq!(chunks[1]["model"], model);
+    assert_eq!(
+        chunks[0]["choices"][0],
+        json!({"index": 0, "delta": {"content": text, "role": "assistant"}})
+    );
+    assert_eq!(
+        chunks[1]["choices"][0],
+        json!({"finish_reason": "stop", "index": 0, "delta": {}})
+    );
+    assert_eq!(test.hooks.calls().headers, 0);
+}
+
+#[tokio::test]
+async fn a_chat_post_call_block_answers_as_a_chat_completion() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    test.hooks.set_success(Err(modified()));
+    let exchange = exchanged(app, posted("/v1/chat/completions", ASKED), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "blocked text");
+    assert_eq!(body["choices"][0]["finish_reason"], "content_filter");
+    assert_eq!(body["usage"]["total_tokens"], 5);
+}
+
+#[tokio::test]
+async fn a_chat_hook_error_that_is_no_block_answers_through_the_handler() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    test.hooks
+        .set_success(Err(ProxyHookError::Other(String::from("broken"))));
+    let exchange = exchanged(app, posted("/v1/chat/completions", ASKED), upstream).await;
+    assert_eq!(
+        exchange.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        exchange.body
+    );
+    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(body["error"]["message"], "broken");
+    assert_eq!(body["error"]["type"], "internal_server_error");
 }

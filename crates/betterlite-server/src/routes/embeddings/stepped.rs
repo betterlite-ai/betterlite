@@ -17,7 +17,7 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{
-    RaisedAt, clause_step_exception, exception_response, hook_exception, pre_call_response,
+    RaisedAt, exception_response, hook_exception, pre_call_exception, pre_call_response,
 };
 use crate::routes::chat::call_hooks::{Hooked, RouteCall, RouteHooks, provider_body};
 use crate::routes::chat::headers::success_headers;
@@ -52,7 +52,10 @@ pub(super) async fn stepped_embedding(
         Ok(hooks) => hooks,
         Err(error) => return internal_message(&error.to_string(), call_id, None, redactor),
     };
-    let step = state.step.get_or_init(|| pre_call_step(server));
+    let step = state
+        .step
+        .get_or_init(|| async { pre_call_step(server) })
+        .await;
     let input = PreCallInput {
         data: request.data.clone(),
         request: request.parts,
@@ -65,7 +68,7 @@ pub(super) async fn stepped_embedding(
     let outcome = step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
-        Err(error) => pre_call_response(error, call_id, include, clause_step_exception),
+        Err(error) => pre_call_response(error, call_id, include, pre_call_exception),
     }
 }
 
@@ -131,7 +134,7 @@ pub(super) async fn answered(
     match step.hooks.answer(&mut step.data, body, &mut headers).await {
         Ok(hooked) => (headers, Json(hooked)).into_response(),
         Err(error) => {
-            let raised = hook_exception(error, RaisedAt::Clause);
+            let raised = hook_exception(error, RaisedAt::Handler);
             exception_response(&raised, call.id, call.include_call_id)
         }
     }

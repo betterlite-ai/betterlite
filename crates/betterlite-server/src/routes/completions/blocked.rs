@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::Json as JsonBody;
 use axum::http::{HeaderMap, StatusCode};
@@ -10,13 +10,13 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde::Serialize;
-use uuid::Uuid;
 
 use super::error::{FailureAnswer, internal_failure, render};
 use super::streaming;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::routes::chat::blocked::{blocked_usage, stamp};
 use crate::routes::chat::call_hooks::RouteCall;
-use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
+use crate::routes::chat::call_hooks::failure::{REJECTED_PREFIX, RaisedAt, hook_exception};
 
 // TextCompletionResponse() as the completion handler's guardrail branches fill it
 #[derive(Serialize)]
@@ -52,7 +52,11 @@ pub(super) async fn hook_answer(
             (blocked(text, Some(modified.model), usage), StatusCode::OK)
         }
         ProxyHookError::RejectedRequest { message, .. } => (
-            blocked(message, None, blocked_usage(None)),
+            blocked(
+                format!("{REJECTED_PREFIX}{message}"),
+                None,
+                blocked_usage(None),
+            ),
             StatusCode::BAD_REQUEST,
         ),
         other @ (ProxyHookError::Http { .. }
@@ -98,11 +102,9 @@ async fn streamed(
 }
 
 fn blocked(text: String, model: Option<String>, usage: JsonValue) -> BlockedCompletion {
-    let created = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0_u64, |elapsed| elapsed.as_secs());
+    let (id, created) = stamp();
     BlockedCompletion {
-        id: format!("chatcmpl-{}", Uuid::new_v4()),
+        id,
         object: "text_completion",
         created,
         model,
@@ -113,31 +115,5 @@ fn blocked(text: String, model: Option<String>, usage: JsonValue) -> BlockedComp
             logprobs: None,
         }],
         usage,
-    }
-}
-
-// _blocked_response_usage: the blocked answer's own usage when it has one, else zero, as a pre-call block never reached the model
-fn blocked_usage(original: Option<&JsonValue>) -> JsonValue {
-    match original.and_then(|response| response.get("usage")) {
-        Some(usage @ JsonValue::Object(_)) => usage.clone(),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_),
-        )
-        | None => {
-            let zero = JsonValue::from(0_u64);
-            JsonValue::Object(
-                [
-                    (String::from("prompt_tokens"), zero.clone()),
-                    (String::from("completion_tokens"), zero.clone()),
-                    (String::from("total_tokens"), zero),
-                ]
-                .into_iter()
-                .collect(),
-            )
-        }
     }
 }

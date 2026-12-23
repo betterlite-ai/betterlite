@@ -6,6 +6,8 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
@@ -13,6 +15,8 @@ use serde_json::json;
 
 use super::{ANSWER, STREAM};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
+use crate::pre_call::failure::PreCallFailure;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 use crate::routes::completions::error::internal_failure;
 
@@ -151,6 +155,12 @@ async fn a_guardrail_block_answers_as_a_completion(
     #[case] model: Option<&str>,
     #[case] total_tokens: u64,
 ) {
+    // RejectedRequestError prefixes its message, and the branch answers e.message
+    let said = if model.is_some() {
+        "blocked text"
+    } else {
+        "litellm.RejectedRequestError: rejected text"
+    };
     let answer = if stream {
         reply("200 OK", &[("content-type", "text/event-stream")], STREAM)
     } else {
@@ -172,11 +182,7 @@ async fn a_guardrail_block_answers_as_a_completion(
     let completion: JsonValue = serde_json::from_str(&answered).unwrap();
     assert_eq!(completion["object"], "text_completion");
     assert!(completion["id"].as_str().unwrap().starts_with("chatcmpl-"));
-    let text = completion["choices"][0]["text"].as_str();
-    assert!(
-        text.is_some_and(|said| said.ends_with("text")),
-        "{completion}"
-    );
+    assert_eq!(completion["choices"][0]["text"], said, "{completion}");
     assert_eq!(completion["model"].as_str(), model);
     assert_eq!(completion["usage"]["total_tokens"], total_tokens);
     assert_eq!(test.hooks.calls().successes, 0);
@@ -195,6 +201,87 @@ async fn a_post_call_block_answers_as_a_completion() {
     assert_eq!(completion["choices"][0]["text"], "blocked text");
     assert_eq!(completion["usage"]["total_tokens"], 5);
     assert_eq!(test.hooks.calls().headers, 0);
+}
+
+#[test]
+fn a_completion_step_http_failure_answers_str_of_the_exception() {
+    let failure = PreCallFailure::Http {
+        status: 403,
+        detail: json!("denied"),
+    };
+    let raised = clause_step_exception(failure);
+    assert_eq!(raised.message, "403: denied");
+    assert_eq!(raised.error_type, "None");
+    assert_eq!(raised.param.as_deref(), Some("None"));
+    assert_eq!(raised.code, "403");
+}
+
+fn raised_conflict() -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: String::from("taken"),
+        error_type: String::from("conflict"),
+        param: Some(String::from("model")),
+        code: ExceptionCode::Status(409),
+        headers: BTreeMap::from([(String::from("x-kept"), String::from("1"))]),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+#[test]
+fn a_completion_step_proxy_exception_goes_out_as_raised() {
+    let failure = PreCallFailure::Proxy(Box::new(raised_conflict()));
+    assert_eq!(clause_step_exception(failure), raised_conflict());
+}
+
+#[test]
+fn a_completion_step_rate_limit_answers_429() {
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: json!("slow down"),
+        headers: Some(BTreeMap::from([(String::from("retry-after"), json!("2"))])),
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .unwrap();
+    let raised = clause_step_exception(PreCallFailure::RateLimited(Box::new(limited)));
+    assert_eq!(raised.code, "429");
+}
+
+#[rstest]
+#[case::http(ProxyHookError::Http { status: 422, detail: String::from("bad") }, "422", "422: bad")]
+#[case::guardrail(
+    ProxyHookError::GuardrailRaised {
+        message: String::from("blocked"),
+        guardrail_name: None,
+        status: 403,
+        blocked_content: true,
+    },
+    "403",
+    "blocked"
+)]
+#[case::rejected(rejected(), "400", "litellm.RejectedRequestError: rejected text")]
+#[case::other(ProxyHookError::Other(String::from("broken")), "500", "broken")]
+fn completion_hook_errors_answer_the_except_clause(
+    #[case] error: ProxyHookError,
+    #[case] code: &str,
+    #[case] message: &str,
+) {
+    let raised = hook_exception(error, RaisedAt::Clause);
+    assert_eq!(raised.code, code);
+    assert_eq!(raised.message, message);
+    assert_eq!(raised.error_type, "None");
+    assert_eq!(raised.param.as_deref(), Some("None"));
+}
+
+#[test]
+fn a_raised_proxy_exception_keeps_its_fields_through_the_except_clause() {
+    let raised = hook_exception(
+        ProxyHookError::Proxy(Box::new(raised_conflict())),
+        RaisedAt::Clause,
+    );
+    assert_eq!(raised, raised_conflict());
 }
 
 #[tokio::test]
