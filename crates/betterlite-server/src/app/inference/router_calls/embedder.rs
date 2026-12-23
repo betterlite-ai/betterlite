@@ -149,13 +149,29 @@ impl Embedder for RouterModelEmbedder {
     }
 }
 
-// _embed_all re-raises only HTTPException; every other hook failure ends the search as EmbeddingFailed.
+// _embed_all re-raises HTTPException: the rate-limit hooks' ProxyRateLimitError and a guardrail rejection carry their status; a hook failure with no status ends the search as EmbeddingFailed.
 fn hook_error(error: ProxyHookError) -> EmbedError {
-    let ProxyHookError::Http { status, detail } = error else {
-        return EmbedError::Other(error.to_string());
-    };
-    EmbedError::Http {
-        status_code: status,
-        detail,
+    match error {
+        ProxyHookError::Http { status, detail } => EmbedError::Http {
+            status_code: status,
+            detail,
+        },
+        ProxyHookError::GuardrailRaised {
+            message, status, ..
+        } => EmbedError::Http {
+            status_code: status,
+            detail: message,
+        },
+        ProxyHookError::Proxy(exception) => match exception.code.parse::<u16>() {
+            Ok(status_code) => EmbedError::Http {
+                status_code,
+                detail: exception.message,
+            },
+            Err(_) => EmbedError::Other(exception.message),
+        },
+        raised @ (ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Other(_)) => EmbedError::Other(raised.to_string()),
     }
 }
