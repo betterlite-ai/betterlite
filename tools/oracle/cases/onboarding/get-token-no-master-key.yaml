@@ -1,0 +1,17 @@
+name: onboarding-get-token-no-master-key
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /onboarding/get_token?invite_link=invite
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own error message

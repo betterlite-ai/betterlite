@@ -1,0 +1,377 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::header::{CONTENT_TYPE, LOCATION};
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use betterlite_auth::auth_cache::WriteOptions;
+use betterlite_auth::sso_types::identity::ReturnedUiTokenObject;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use betterlite_server_management::onboarding_routes::Backend as _;
+use betterlite_server_management::onboarding_routes::error::OnboardingError;
+use betterlite_server_management::password_login::error::LoginError;
+use betterlite_server_management::user_update::error::{UpdateDetail, UserUpdateError};
+use clap::Parser as _;
+use deadpool_postgres::{Manager, Pool};
+use jsonwebtoken::{DecodingKey, Validation, decode};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
+use tokio_postgres::NoTls;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use super::{assets, breach_checker, onboarding};
+use crate::app::management::mount_public;
+use crate::key_persistence::error::KeyPersistenceError;
+use crate::routes::tests::{empty_config, state_for};
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+
+const MASTER: &str = "general_settings: {master_key: sk-master}";
+const GET: &str = "/onboarding/get_token?invite_link=invite";
+const CLAIM: &str = "/onboarding/claim_token";
+const BODY: &str = r#"{"invitation_link":"invite","user_id":"alice","password":"PassWord!123456"}"#;
+const LOGO: &str = "https://cdn.example.org/logo.png";
+const DARK: &str = "https://cdn.example.org/dark.png";
+const ICON: &str = "https://cdn.example.org/icon.ico";
+
+fn server(
+    yaml: &str,
+    environment: &[(&str, &str)],
+    database: Option<Arc<PostgresStore>>,
+) -> Arc<ServerState> {
+    let lookup = environment
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(yaml)
+    .unwrap();
+    let executor = chat_executor(&config, &lookup, StdRng::seed_from_u64(7)).unwrap();
+    let mut values = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        lookup,
+    )
+    .unwrap();
+    values.db = database;
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(values),
+    ))
+}
+
+#[rstest]
+#[case::default_enabled("{}", true)]
+#[case::enabled(
+    "general_settings: {password_policy_check_breached_passwords: true}",
+    true
+)]
+#[case::disabled(
+    "general_settings: {password_policy_check_breached_passwords: false}",
+    false
+)]
+#[tokio::test]
+async fn shared_breach_checker(#[case] yaml: &str, #[case] enabled: bool) {
+    let state = server(yaml, &[], None);
+    let checker = breach_checker(&state.config, &state.shared);
+    assert_eq!(checker.enabled, enabled);
+    assert_eq!(checker.base, "https://api.pwnedpasswords.com/range");
+    assert_eq!(checker.timeout, Duration::from_secs(5));
+    let mounted = onboarding(&state);
+    assert_eq!(mounted.breach.enabled, enabled);
+    assert!(Arc::ptr_eq(
+        &checker.client.policy,
+        &state.shared.http.policy
+    ));
+    assert!(TaskTracker::ptr_eq(
+        &checker.client.tracker,
+        &state.shared.http.tracker
+    ));
+    assert!(TaskTracker::ptr_eq(
+        &mounted.breach.client.tracker,
+        &checker.client.tracker
+    ));
+    if !enabled {
+        assert!(
+            !mounted
+                .breach
+                .is_breached(&SecretString::from("password"))
+                .await
+        );
+    }
+}
+
+async fn text(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), 32_768).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn get(path: &str) -> Request<Body> {
+    Request::get(path).body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn missing_master_precedes_db() {
+    let state = state_for(&empty_config());
+    let mounted = onboarding(&state);
+    assert!(mounted.master_key.is_none());
+    assert!(mounted.database.is_none());
+    assert_eq!(
+        mounted.sections.password_login.auth_header.as_deref(),
+        Some("Authorization")
+    );
+    assert!(mounted.urls.proxy_base_url.is_none());
+    let response = mount_public(Router::new(), &state)
+        .oneshot(get(GET))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = text(response).await;
+    assert!(body.contains(r#""type":"auth_error""#));
+    assert!(body.contains(r#""param":"master_key""#));
+    assert!(body.contains(r#""code":"500""#));
+}
+
+#[rstest]
+#[case::get_token(get(GET))]
+#[case::claim_token(Request::post(CLAIM).header(CONTENT_TYPE, "application/json").body(Body::from(BODY)).unwrap())]
+#[tokio::test]
+async fn public_without_database(#[case] request: Request<Body>) {
+    let state = server(MASTER, &[], None);
+    let response = mount_public(Router::new(), &state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let expected = CommonProxyErrors::DbNotConnectedError.as_str();
+    assert_eq!(
+        text(response).await,
+        format!(r#"{{"detail":{{"error":"{expected}"}}}}"#)
+    );
+}
+
+#[rstest]
+#[case::https(LOGO, LOGO)]
+#[case::local("/private/logo.png", "")]
+#[case::empty("", "")]
+#[tokio::test]
+async fn public_logo(#[case] source: &str, #[case] expected: &str) {
+    let state = server(MASTER, &[("UI_LOGO_PATH", source)], None);
+    let response = mount_public(Router::new(), &state)
+        .oneshot(get("/get_logo_url"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        text(response).await,
+        format!(r#"{{"logo_url":"{expected}"}}"#)
+    );
+}
+
+#[rstest]
+#[case::image("/get_image", LOGO)]
+#[case::dark("/get_image?theme=dark", DARK)]
+#[case::favicon("/get_favicon", ICON)]
+#[tokio::test]
+async fn public_redirects(#[case] path: &str, #[case] location: &str) {
+    let state = server(
+        MASTER,
+        &[
+            ("UI_LOGO_PATH", LOGO),
+            ("UI_LOGO_PATH_DARK", DARK),
+            ("LITELLM_FAVICON_URL", ICON),
+        ],
+        None,
+    );
+    let response = mount_public(Router::new(), &state)
+        .oneshot(get(path))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(response.headers().get(LOCATION).unwrap(), location);
+}
+
+#[rstest]
+#[case::packaged(&[], "/bin", false)]
+#[case::non_root(&[("LITELLM_NON_ROOT", "true")], "/var/lib/litellm/assets", true)]
+#[case::custom(&[("LITELLM_NON_ROOT", "true"), ("LITELLM_ASSETS_PATH", "/images"), ("LITELLM_UI_PATH", "/dashboard")], "/images", true)]
+#[tokio::test]
+async fn packaged_paths(
+    #[case] inputs: &[(&str, &str)],
+    #[case] directory: &str,
+    #[case] non_root: bool,
+) {
+    let mut env = inputs.to_vec();
+    env.push(("HOME", "/home/alice"));
+    let state = server(MASTER, &env, None);
+    let files = assets(&state, Path::new("/bin/betterlite"));
+    assert_eq!(files.home.as_deref(), Some(Path::new("/home/alice")));
+    assert_eq!(files.bundled, Path::new("/bin"));
+    assert_eq!(files.dashboard, Path::new("/bin/ui"));
+    assert_eq!(files.directory.as_deref(), Some(Path::new(directory)));
+    assert_eq!(files.non_root, non_root);
+}
+
+#[tokio::test]
+async fn broken_store_is_not_absent() {
+    let store = PostgresStore { pool: None };
+    let state = server(MASTER, &[], Some(Arc::new(store)));
+    let database = onboarding(&state).database.unwrap();
+    assert!(matches!(
+        database.invitation("invite").await,
+        Err(OnboardingError::Database(_))
+    ));
+}
+
+#[test]
+fn mint_errors_keep_http_detail() {
+    let error = super::database::mint_error(KeyPersistenceError::Http {
+        status: 409,
+        message: "already exists".to_owned(),
+    });
+    assert!(matches!(error, LoginError::User(UserUpdateError::Http {
+        status: 409,
+        detail: UpdateDetail::Error(message),
+    }) if message == "already exists"));
+    assert!(matches!(
+        super::database::mint_error(KeyPersistenceError::NoDatabase),
+        LoginError::Store(_)
+    ));
+}
+
+#[derive(clap::Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+const SEED: &str = r#"
+INSERT INTO "LiteLLM_UserTable" (user_id,user_role,user_email,models)
+VALUES ('alice','internal_user','alice@example.org','{}');
+INSERT INTO "LiteLLM_InvitationLink" (id,user_id,created_at,expires_at,created_by,updated_at,updated_by)
+VALUES ('invite','alice',now(),now()+interval '1 day','admin',now(),'admin');
+INSERT INTO "LiteLLM_VerificationToken" (token,user_id,team_id,models)
+VALUES ('previous','alice','litellm-dashboard','{}');
+"#;
+
+async fn provision() -> (PostgresFixture, Arc<PostgresStore>) {
+    let configured = Environment::parse_from(["onboarding"])
+        .url
+        .map(SecretString::from);
+    let mut statements = pinned_schema::statements().await.unwrap();
+    statements.push(SEED.to_owned());
+    let fixture = PostgresFixture::provision_with_statements(configured.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
+    let connection = fixture.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(connection, NoTls))
+        .build()
+        .unwrap();
+    (fixture, Arc::new(PostgresStore { pool: Some(pool) }))
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login_url: String,
+    token: SecretString,
+}
+
+async fn ui_key(response: Response, prefix: &str) -> SecretString {
+    assert_eq!(response.status(), StatusCode::OK);
+    let login: Login = serde_json::from_str(&text(response).await).unwrap();
+    assert!(login.login_url.starts_with(prefix));
+    let mut validation = Validation::default();
+    validation.required_spec_claims.clear();
+    let token = decode::<ReturnedUiTokenObject>(
+        login.token.expose_secret(),
+        &DecodingKey::from_secret(b"sk-master"),
+        &validation,
+    )
+    .unwrap()
+    .claims;
+    assert_eq!(token.auth_header_name, "X-Invite");
+    assert_eq!(token.server_root_path, "/proxy");
+    assert_eq!(token.user_id, "alice");
+    token.key
+}
+
+async fn verify_sessions(store: &PostgresStore, key: &SecretString) {
+    let client = store.session().await.unwrap();
+    let fresh = client.query_one(
+        r#"SELECT token, user_id, team_id, max_budget = 7 AS budget,
+           expires BETWEEN now() + interval '89 minutes' AND now() + interval '91 minutes' AS duration
+           FROM "LiteLLM_VerificationToken" WHERE user_id = 'alice'"#, &[]
+    ).await.unwrap();
+    assert_eq!(
+        fresh.get::<_, String>("token"),
+        hash_token(key.expose_secret())
+    );
+    assert_eq!(fresh.get::<_, String>("team_id"), "litellm-dashboard");
+    assert!(fresh.get::<_, bool>("budget"));
+    assert!(fresh.get::<_, bool>("duration"));
+    let archived = client
+        .query_one(
+            r#"SELECT token FROM "LiteLLM_DeletedVerificationToken" WHERE user_id = 'alice'"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(archived.get::<_, String>("token"), "previous");
+}
+
+#[tokio::test]
+async fn claim_replaces_session() {
+    let (fixture, store) = provision().await;
+    let state = server(
+        "general_settings: {master_key: sk-master, password_policy_check_breached_passwords: false, litellm_key_header_name: X-Invite}\nlitellm_settings: {max_ui_session_budget: 7}",
+        &[
+            ("PROXY_BASE_URL", "https://public.example.org"),
+            ("SERVER_ROOT_PATH", "/proxy"),
+            ("LITELLM_UI_SESSION_DURATION", "90m"),
+        ],
+        Some(Arc::clone(&store)),
+    );
+    let cache = &state.shared.auth_cache;
+    cache
+        .set(Some("previous"), &"old", WriteOptions::default())
+        .unwrap();
+    assert!(cache.get("previous", true).is_some());
+    let router = mount_public(Router::new(), &state);
+    let invite = router.clone().oneshot(get(GET)).await.unwrap();
+    let key = ui_key(
+        invite,
+        "https://public.example.org/proxy/ui/onboarding?token=",
+    )
+    .await;
+    let claim = Request::post(CLAIM)
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-invite", key.expose_secret())
+        .body(Body::from(BODY))
+        .unwrap();
+    let result = router.oneshot(claim).await.unwrap();
+    let session = ui_key(result, "https://public.example.org/proxy/ui?login=success").await;
+    assert!(cache.get("previous", true).is_none());
+    verify_sessions(&store, &session).await;
+    drop(state);
+    store.pool.as_ref().unwrap().close();
+    fixture.close_async().await.unwrap();
+}
