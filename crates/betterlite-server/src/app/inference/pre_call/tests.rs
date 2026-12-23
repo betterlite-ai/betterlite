@@ -28,7 +28,6 @@ use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
-use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
@@ -129,6 +128,58 @@ async fn access_group_alias_allowed(#[case] live: bool) {
     assert_eq!(model(&output.data), Some("second"));
 }
 
+#[tokio::test]
+async fn step_reads_a_router_installed_after_it_was_built() {
+    let state = server_state(TWO_MODELS);
+    let step = pre_call_step(&state);
+    let caller = key(
+        r#"{"api_key":"key-1","models":["beta"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
+    );
+    let request = parts();
+    let first = step
+        .pre_call(PreCallInput {
+            data: data(ALIAS_BODY),
+            request: &request,
+            key: &caller,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await;
+    let Err(denied) = first else {
+        panic!("the alias target is outside the key's models");
+    };
+    let PreCallFailure::Proxy(exception) = &denied.failure else {
+        panic!("the denial is a proxy exception: {denied:?}");
+    };
+    assert_eq!(exception.code, "403");
+    assert_eq!(model(&denied.data), Some("alias"));
+    let installed = state
+        .shared
+        .router
+        .install_from_config(
+            &server_state(GROUPED_SECOND).config,
+            false,
+            RouterConstruction::default(),
+        )
+        .expect("the live router installs");
+    assert!(installed, "the grouped router replaces the empty handle");
+    let second = step
+        .pre_call(PreCallInput {
+            data: data(ALIAS_BODY),
+            request: &request,
+            key: &caller,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+        .expect("the key's access group holds the alias target");
+    assert_eq!(model(&second.data), Some("second"));
+}
+
 #[rstest]
 #[case::router(
     "router_settings:\n  fallbacks: [{first: [second]}]\n",
@@ -223,15 +274,11 @@ fn stream_check_needs_router() {
         RouterConstruction::default(),
     ))
     .expect("the config router builds");
-    let standby = StreamOptions {
-        handle: Arc::new(RouterHandle::new(None)),
-        standby: Some(Arc::new(built)),
+    let configured = StreamOptions {
+        router: Some(Arc::new(built)),
     };
-    assert!(standby.supports("openai/up-first"));
-    let empty = StreamOptions {
-        handle: Arc::new(RouterHandle::new(None)),
-        standby: None,
-    };
+    assert!(configured.supports("openai/up-first"));
+    let empty = StreamOptions { router: None };
     assert!(!empty.supports("openai/up-first"));
 }
 
