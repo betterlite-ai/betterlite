@@ -85,6 +85,9 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
 pub(crate) fn selection_error(error: RoutingError) -> RouterError {
     if let RoutingError::NoDeployment(exhausted) = &error {
         let mut mapped = RouterError::from(exhausted.to_string());
+        if let ErrorClass::Unclassified(context) = &mut mapped.class {
+            context.body_type = Some(exhausted.error_type.wire_name().to_owned());
+        }
         mapped.no_deployment = Some(Box::new(NoDeploymentFacts {
             error_type: exhausted.error_type.wire_name().to_owned(),
             cooldown_time: exhausted.cooldown_time,

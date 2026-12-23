@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
@@ -130,4 +131,58 @@ async fn no_deployment_survives_the_fallback_walk(
     assert_eq!(error.to_string(), failure.to_string());
     assert_eq!(error.no_deployment.is_some(), keeps_facts);
     assert_eq!(error.no_deployment, failure.no_deployment);
+}
+
+struct NoDeploymentThenSuccess;
+
+#[async_trait]
+impl AsyncAttempt for NoDeploymentThenSuccess {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        if request.get("model") == Some(&Json::Text(String::from("chat"))) {
+            return Err(cooled_group());
+        }
+        let body = JsonObject::from([("model".to_owned(), request["model"].clone())]);
+        Ok(AsyncAnswer::Response(Box::new(Json::Object(body))))
+    }
+}
+
+#[tokio::test]
+async fn no_deployment_fallback_error_header_keeps_type_when_fallback_succeeds() {
+    let run = FallbackRun {
+        request: chat_request("chat"),
+        fallbacks: Json::List(vec![Json::Text(String::from("backup"))]),
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        include_fallback_errors: true,
+    };
+    let attempt: Arc<dyn AsyncAttempt> = Arc::new(NoDeploymentThenSuccess);
+    let answer = cooled_walk(with_backup(), Arc::new(Services))
+        .run(Box::new(run), attempt)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the backup deployment returns a response");
+    };
+    let Json::Object(fields) = *body else {
+        panic!("the response body is an object");
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("the successful fallback carries hidden response headers");
+    };
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        panic!("the successful fallback carries additional headers");
+    };
+    let Some(Json::Text(encoded)) = headers.get("x-litellm-fallback-errors") else {
+        panic!("the requested fallback error header is present");
+    };
+    let Json::List(errors) = serde_json::from_str::<Json>(encoded).unwrap() else {
+        panic!("the fallback error header is a JSON list");
+    };
+    let Some(Json::Object(error)) = errors.first() else {
+        panic!("the header contains the original no-deployment error");
+    };
+    assert_eq!(
+        error.get("type"),
+        Some(&Json::Text(String::from("all_deployments_in_cooldown")))
+    );
 }
