@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -16,7 +16,6 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
 use thiserror::Error;
-use tokio::sync::OnceCell;
 
 use self::options::provider_request;
 use super::intake::routed_deployment;
@@ -194,7 +193,7 @@ fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
             .error_body_call_id
             .include_call_id_in_error_body,
         errors: Arc::new(ErrorLayer::new()?),
-        step: Arc::new(OnceCell::new()),
+        step: Arc::new(OnceLock::new()),
     })
 }
 

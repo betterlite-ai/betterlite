@@ -4,7 +4,7 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
@@ -14,7 +14,6 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::{Either, select};
-use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 
 use crate::api::request_intake::IntakeCaller;
@@ -54,7 +53,7 @@ pub(crate) enum CallFailure<E> {
 }
 
 // pre_call_step builds a router, so a route without the server at build time builds it once, on its first request
-pub(crate) type StepSlot = Arc<OnceCell<Arc<dyn PreCall<UserAPIKeyAuth>>>>;
+pub(crate) type StepSlot = Arc<OnceLock<Arc<dyn PreCall<UserAPIKeyAuth>>>>;
 
 // a hooked route's call: its id, its clock, whether its error bodies carry the id, and the step's hooks and data when the step ran
 pub(crate) struct RouteCall<'id> {

@@ -55,10 +55,7 @@ pub(super) async fn stepped_embedding(
         Ok(hooks) => hooks,
         Err(error) => return internal_message(&error.to_string(), call_id, None, redactor),
     };
-    let step = state
-        .step
-        .get_or_init(|| async { pre_call_step(server) })
-        .await;
+    let step = state.step.get_or_init(|| pre_call_step(server));
     let input = PreCallInput {
         data: request.data.clone(),
         request: request.parts,

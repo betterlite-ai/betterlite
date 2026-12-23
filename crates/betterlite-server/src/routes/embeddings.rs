@@ -23,9 +23,8 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_redact::secret::Redactor;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
@@ -69,7 +68,7 @@ pub(crate) fn embedding_routes(
         calls,
         dispatch,
         read_through,
-        step: Arc::new(OnceCell::new()),
+        step: Arc::new(OnceLock::new()),
     })
 }
 

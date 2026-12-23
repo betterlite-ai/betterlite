@@ -43,7 +43,7 @@ pub(super) async fn stepped_chat(
         Err(error) => return internal_failure(&error.to_string(), call, None),
     };
     let server = &request.server;
-    let step = state.step.get_or_init(|| async { pre_call_step(server) });
+    let step = state.step.get_or_init(|| pre_call_step(server));
     let input = PreCallInput {
         data: request.data.clone(),
         request: &request.parts,
@@ -53,7 +53,7 @@ pub(super) async fn stepped_chat(
         model: request.path_model.as_deref(),
         skip_guardrails: false,
     };
-    let output = match step.await.pre_call(input).await {
+    let output = match step.pre_call(input).await {
         Ok(output) => output,
         Err(error) => {
             return pre_call_response(error, call.id, call.include_in_body, pre_call_exception);

@@ -26,9 +26,8 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
@@ -64,7 +63,7 @@ pub(crate) fn chat_routes_with_call_id(
         calls: call_port,
         include_call_id,
         errors,
-        step: Arc::new(OnceCell::new()),
+        step: Arc::new(OnceLock::new()),
     }))
 }
 
