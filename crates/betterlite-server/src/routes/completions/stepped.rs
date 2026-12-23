@@ -10,7 +10,8 @@ use betterlite_openai::text_completion_request::CompletionRequest;
 use crate::api::request_intake::IntakeCaller;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
-use crate::routes::chat::call_hooks::{Hooked, RouteCall, RouteHooks, provider_body};
+use crate::routes::chat::call_hooks::failure::{exception, exception_response};
+use crate::routes::chat::call_hooks::{RouteCall, RouteHooks, provider_body};
 
 use super::error::{internal_failure, pre_call_failure, render, request_failure};
 use super::{CompletionState, execute, read_through};
@@ -27,12 +28,11 @@ pub(super) async fn stepped_completion(
     state: &CompletionState,
     request: StepRequest<'_>,
     caller: &IntakeCaller,
-    call_id: &str,
 ) -> Response {
     let include = state.include_call_id;
     let hooks = match RouteHooks::new(&state.state, caller, CallType::AtextCompletion) {
         Ok(hooks) => hooks,
-        Err(error) => return internal_failure(&error.to_string(), call_id, include),
+        Err(error) => return exception_response(&exception(error.to_string(), 500), None, include),
     };
     let input = PreCallInput {
         data: request.data.clone(),
@@ -46,7 +46,7 @@ pub(super) async fn stepped_completion(
     let outcome = state.step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_completion(state, request, hooks, output, caller)).await,
-        Err(error) => pre_call_failure(error, call_id, include),
+        Err(error) => pre_call_failure(error, include),
     }
 }
 
@@ -59,8 +59,8 @@ async fn routed_completion(
     caller: &IntakeCaller,
 ) -> Response {
     let include = state.include_call_id;
-    let call_id = output.logging.litellm_call_id.clone();
-    let encoded = match serde_json::to_vec(&provider_body(&request.data, &output.data)) {
+    let (call_id, hooked) = hooks.attach(output);
+    let encoded = match serde_json::to_vec(&provider_body(&request.data, &hooked.data)) {
         Ok(encoded) => encoded,
         Err(error) => return internal_failure(&error.to_string(), &call_id, include),
     };
@@ -68,19 +68,16 @@ async fn routed_completion(
         Ok(parsed) => parsed,
         Err(error) => return request_failure(&error, &encoded, &call_id, include),
     };
-    let model = output.data.get("model").and_then(JsonValue::as_str);
+    let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let deployment = match read_through::route(&state.state, model, caller).await {
         Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, &call_id, include),
+        Err(answer) => return render(&answer, Some(&call_id), include),
     };
     let call = RouteCall {
         id: &call_id,
         started: request.started,
         include_call_id: include,
-        stepped: Some(Hooked {
-            hooks,
-            data: output.data,
-        }),
+        stepped: Some(hooked),
     };
     Box::pin(execute(state, parsed, &deployment, call)).await
 }

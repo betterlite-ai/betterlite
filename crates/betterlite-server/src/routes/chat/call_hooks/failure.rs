@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::envelope::error_body_call_id;
+use betterlite_error::envelope::{allowed_response_headers, error_body_call_id};
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
@@ -103,25 +103,19 @@ fn clause_raised(message: String, status: u16) -> ProxyException {
     raised
 }
 
-// a failed step answers under the call id it wrote into its data, else the one the route resolved from the header
-pub(crate) fn pre_call_response(
-    error: PreCallError,
-    resolved: &str,
-    include_call_id: bool,
-    raised: fn(PreCallFailure) -> ProxyException,
-) -> Response {
+// A rejection before resolve_call_id has no call id, even if a header was supplied.
+pub(crate) fn pre_call_response(error: PreCallError, include_call_id: bool) -> Response {
     let written = error
         .data
         .get("litellm_call_id")
         .and_then(JsonValue::as_str);
-    let call_id = written.unwrap_or(resolved).to_owned();
-    exception_response(&raised(error.failure), &call_id, include_call_id)
+    exception_response(&pre_call_exception(error.failure), written, include_call_id)
 }
 
 // openai_exception_handler: the status is int(code), the body is to_dict() and the exception's headers go out with the call id
 pub(crate) fn exception_response(
     exception: &ProxyException,
-    call_id: &str,
+    call_id: Option<&str>,
     include_call_id: bool,
 ) -> Response {
     let status = exception
@@ -130,12 +124,14 @@ pub(crate) fn exception_response(
         .ok()
         .and_then(|code| StatusCode::from_u16(code).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut headers = failure_headers(None, None, call_id, None);
-    overlay(&mut headers, exception.headers.clone());
+    let mut headers =
+        call_id.map_or_else(HeaderMap::new, |id| failure_headers(None, None, id, None));
+    let safe = allowed_response_headers(&exception.headers, &BTreeMap::new());
+    overlay(&mut headers, safe);
     let reply = ExceptionReply {
         error: ExceptionFields {
             body: exception.to_body(),
-            litellm_call_id: error_body_call_id(include_call_id, Some(call_id)),
+            litellm_call_id: error_body_call_id(include_call_id, call_id),
         },
     };
     (status, headers, Json(reply)).into_response()

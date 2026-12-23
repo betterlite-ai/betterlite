@@ -65,7 +65,7 @@ pub(super) async fn hook_answer(
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::Other(_)) => {
             let raised = FailureAnswer::from(&hook_exception(other, RaisedAt::Clause));
-            return render(&raised, call.id, call.include_call_id);
+            return render(&raised, Some(call.id), call.include_call_id);
         }
     };
     if !stream {

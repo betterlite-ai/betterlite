@@ -14,6 +14,7 @@ use crate::app::inference::chat_stream::{
     CLIENT_MODEL_KEY, ChatStreamError, ChatStreamInput, StreamCaller, chat_stream,
     guardrail_headers,
 };
+use crate::routes::chat::call_hooks::Hooked;
 use crate::routes::chat::failure::internal_failure;
 use crate::routes::chat::headers::stream_headers;
 use crate::routes::chat::{CallContext, PreparedChat, Stepped};
@@ -105,9 +106,11 @@ async fn stepped_caller(
     headers: &mut HeaderMap,
 ) -> Result<StreamCaller, ChatStreamError> {
     let Stepped {
-        hooks,
-        mut data,
-        logging,
+        hooked: Hooked {
+            hooks,
+            mut data,
+            logging,
+        },
         server,
         parts,
         client_model,

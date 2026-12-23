@@ -13,7 +13,6 @@ use axum::extract::{Path, State};
 use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
-use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -21,16 +20,13 @@ use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequ
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::StreamCaller;
@@ -40,7 +36,7 @@ use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::blocked::hook_answer;
-use self::call_hooks::{CallFailure, RouteHooks, StepSlot, request_data};
+use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
 use self::stepped::{StepRequest, stepped_chat};
@@ -156,14 +152,7 @@ async fn chat_completion(
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    let header = caller.headers.get("x-litellm-call-id");
-    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
-    let mut call = CallContext {
-        id: &call_id,
-        include_in_body: state.include_call_id,
-        started: Instant::now(),
-        errors: &state.errors,
-    };
+    let started = Instant::now();
     let path_model = model_in_path.map(|Path(model)| model);
     let step_inputs = (caller.server.clone(), request_data(&body));
     if let (Some(server), Some(data)) = step_inputs {
@@ -173,8 +162,16 @@ async fn chat_completion(
             path_model,
             data,
         };
-        return Box::pin(stepped_chat(&state, request, &caller, &call)).await;
+        return Box::pin(stepped_chat(&state, request, &caller, started)).await;
     }
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
+    let mut call = CallContext {
+        id: &call_id,
+        include_in_body: state.include_call_id,
+        started,
+        errors: &state.errors,
+    };
     let request = match parsed_request(&body, &mut call) {
         Ok(request) => request,
         Err(response) => return *response,
@@ -198,9 +195,7 @@ pub(crate) struct PreparedChat {
 
 // what the pre-call step returned, kept for the hooks and the stream for the rest of the request
 pub(crate) struct Stepped {
-    pub(crate) hooks: RouteHooks,
-    pub(crate) data: JsonMap,
-    pub(crate) logging: Arc<Mutex<LoggingState>>,
+    pub(crate) hooked: Hooked,
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
@@ -222,17 +217,8 @@ async fn execute_chat(
         first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
     });
-    let context = DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    let dispatched = dispatch.execute(operation, &context);
-    let result = match prepared.stepped.as_mut() {
-        Some(step) => step.hooks.during(&mut step.data, call.id, dispatched).await,
-        None => dispatched.await.map_err(CallFailure::Call),
-    };
+    let hooked = prepared.stepped.as_mut().map(|step| &mut step.hooked);
+    let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
     match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             Box::pin(completion_response(answer, deployment, call, prepared)).await

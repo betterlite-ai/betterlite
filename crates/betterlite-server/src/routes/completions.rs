@@ -1,6 +1,6 @@
 use crate::api::request_intake::IntakeCaller;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -10,7 +10,6 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -28,12 +27,11 @@ use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call_step::PreCall;
-use crate::routes::chat::call_hooks::{CallFailure, RouteCall, request_data};
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
 use self::answer::completion_answer;
@@ -160,8 +158,6 @@ async fn completions(
 ) -> Response {
     state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let started = Instant::now();
-    let header = caller.headers.get("x-litellm-call-id");
-    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let path_model = model_in_path.map(|Path(model)| model);
     // the step runs where the server put itself on the request; a route test without it stays bare
     let stepped = caller
@@ -175,8 +171,10 @@ async fn completions(
             data,
             started,
         };
-        return Box::pin(stepped_completion(&state, request, &caller, &call_id)).await;
+        return Box::pin(stepped_completion(&state, request, &caller)).await;
     }
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
@@ -184,7 +182,7 @@ async fn completions(
     let model = path_model.or_else(|| request.model.clone());
     let deployment = match read_through::route(&state.state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, &call_id, state.include_call_id),
+        Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };
     let call = RouteCall {
         id: &call_id,
@@ -206,8 +204,7 @@ async fn execute(
     let streaming = request.stream == Some(true);
     let endpoint = state.execution.endpoint(deployment).await;
     let operation = dispatch_operation(state, request, deployment, call.id);
-    let context = dispatch_context();
-    let outcome = call.run(state.dispatch.execute(operation, &context)).await;
+    let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
@@ -217,9 +214,11 @@ async fn execute(
             let unbuilt = DispatchError::NotBuilt {
                 entry: "text_stream",
             };
-            return render(&failure_answer(unbuilt), call.id, include);
+            return render(&failure_answer(unbuilt), Some(call.id), include);
         }
-        Err(CallFailure::Call(error)) => return render(&failure_answer(error), call.id, include),
+        Err(CallFailure::Call(error)) => {
+            return render(&failure_answer(error), Some(call.id), include);
+        }
         Err(CallFailure::Hook(error)) => {
             return Box::pin(hook_answer(error, streaming, deployment, call)).await;
         }
@@ -229,16 +228,6 @@ async fn execute(
         result.response.model = Some(model);
     }
     Box::pin(completion_answer(result, endpoint, deployment, call)).await
-}
-
-// one dispatch context per request: a call id, a clock and no deadline until the request sets one
-fn dispatch_context() -> DispatchContext<'static> {
-    DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    })
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it

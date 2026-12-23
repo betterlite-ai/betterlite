@@ -7,7 +7,6 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_config::sections::mock_response::selection::resolve_mock;
-use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -24,14 +23,15 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
-use crate::routes::chat::call_hooks::{CallFailure, RouteCall, StepSlot, request_data};
+use crate::routes::chat::call_hooks::{
+    CallFailure, RouteCall, StepSlot, dispatch_call, request_data,
+};
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
@@ -100,8 +100,6 @@ async fn embeddings(
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
-    let header = caller.headers.get("x-litellm-call-id");
-    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let path_model = model_in_path.map(|Path(model)| model);
     let step_inputs = (caller.server.clone(), request_data(&body));
     if let (Some(server), Some(data)) = step_inputs {
@@ -112,8 +110,10 @@ async fn embeddings(
             data,
             started,
         };
-        return Box::pin(stepped_embedding(&state, request, &caller, &call_id)).await;
+        return Box::pin(stepped_embedding(&state, request, &caller)).await;
     }
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let redactor = &state.executor.redactor;
     let mut request = match EmbeddingRequest::parse(&body) {
         Ok(request) => request,
@@ -147,14 +147,8 @@ async fn execute(
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     });
-    let context = DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
     let redactor = &state.executor.redactor;
-    match call.run(state.dispatch.execute(operation, &context)).await {
+    match dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await {
         Ok(CallResult::Embedding(result)) => {
             Box::pin(answered(result, requested, deployment, call, redactor)).await
         }
@@ -167,7 +161,7 @@ async fn execute(
         }
         Err(CallFailure::Hook(error)) => {
             let raised = hook_exception(error, RaisedAt::Handler);
-            exception_response(&raised, call.id, call.include_call_id)
+            exception_response(&raised, Some(call.id), call.include_call_id)
         }
     }
 }

@@ -4,19 +4,29 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
+use betterlite_core::api::request_intake::handoff::TRUSTED_CALLBACK_VARS_FIELD;
+use betterlite_core::dispatch::Dispatch;
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::params::classification::{
+    CHAT_STANDARD_PARAMETER_NAMES, EMBEDDING_STANDARD_NAMES,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
@@ -25,7 +35,7 @@ use crate::app::inference::chat_stream::guardrail_headers;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call_step::PreCall;
+use crate::pre_call_step::{PreCall, PreCallOutput};
 use crate::proxy_logging::state::ProxyLogging;
 // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
@@ -68,18 +78,25 @@ pub(crate) struct RouteCall<'id> {
 pub(crate) struct Hooked {
     pub(crate) hooks: RouteHooks,
     pub(crate) data: JsonMap,
+    pub(crate) logging: Arc<Mutex<LoggingState>>,
 }
 
-impl RouteCall<'_> {
-    // a bare call runs as it is; a stepped one runs joined with the during-call hook
-    pub(crate) async fn run<T, E, F>(&mut self, call: F) -> Result<T, CallFailure<E>>
-    where
-        F: Future<Output = Result<T, E>>,
-    {
-        match self.stepped.as_mut() {
-            Some(step) => step.hooks.during(&mut step.data, self.id, call).await,
-            None => call.await.map_err(CallFailure::Call),
-        }
+pub(crate) async fn dispatch_call(
+    dispatch: &Dispatch,
+    operation: Operation,
+    call_id: &str,
+    hooked: Option<&mut Hooked>,
+) -> Result<CallResult, CallFailure<DispatchError>> {
+    let context = DispatchContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    });
+    let call = dispatch.execute(operation, &context);
+    match hooked {
+        Some(step) => step.hooks.during(&mut step.data, call_id, call).await,
+        None => call.await.map_err(CallFailure::Call),
     }
 }
 
@@ -125,6 +142,21 @@ impl RouteHooks {
             tasks: server.shared.http.tracker.clone(),
             request_headers,
         })
+    }
+
+    pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {
+        let id = output
+            .data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or(&output.logging.litellm_call_id)
+            .to_owned();
+        let step = Hooked {
+            hooks: self,
+            data: output.data,
+            logging: Arc::new(Mutex::new(output.logging)),
+        };
+        (id, step)
     }
 
     // LiteLLM starts the hook task before the call task and gathers both; the call still reaches the provider when the hook refuses
@@ -199,22 +231,39 @@ pub(crate) fn request_data(body: &[u8]) -> Option<JsonMap> {
     serde_json::from_slice(body).ok()
 }
 
-// the client's own keys with the step's values, so hook edits reach the provider; the model stays the one the client named
+// A hook may add provider parameters. Proxy metadata and callback credentials stay on the gateway.
 pub(crate) fn provider_body(client: &JsonMap, data: &JsonMap) -> JsonMap {
+    let secrets = data
+        .get(TRUSTED_CALLBACK_VARS_FIELD)
+        .and_then(JsonValue::as_object);
     let mut sent = JsonMap::new();
-    for (name, value) in client {
-        let chosen = if name == "model" {
-            Some(value)
-        } else {
-            data.get(name)
-        };
-        if let Some(kept) = chosen {
-            sent.insert(name.clone(), kept.clone());
+    for (name, value) in data {
+        let field = name.as_str();
+        if matches!(
+            field,
+            "metadata"
+                | "litellm_metadata"
+                | "api_key"
+                | "litellm_call_id"
+                | "proxy_server_request"
+                | TRUSTED_CALLBACK_VARS_FIELD
+        ) {
+            continue;
         }
-    }
-    // the step adds stream_options when always_include_stream_usage turns usage on
-    if let Some(options) = data.get("stream_options") {
-        sent.insert(String::from("stream_options"), options.clone());
+        if secrets.is_some_and(|vars| vars.contains_key(name)) {
+            continue;
+        }
+        if field == "model" {
+            if let Some(requested) = client.get(name) {
+                sent.insert(name.clone(), requested.clone());
+            }
+        } else if client.contains_key(name)
+            || CHAT_STANDARD_PARAMETER_NAMES.contains(&field)
+            || EMBEDDING_STANDARD_NAMES.contains(&field)
+            || matches!(field, "messages" | "prompt" | "input")
+        {
+            sent.insert(name.clone(), value.clone());
+        }
     }
     sent
 }

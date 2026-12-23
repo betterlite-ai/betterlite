@@ -26,7 +26,7 @@ pub(super) async fn completion_response(
         answer.upstream_time,
         call.started.elapsed(),
     );
-    let Some(mut step) = prepared.stepped else {
+    let Some(mut step) = prepared.stepped.map(|state| state.hooked) else {
         if let Some(bare) = &prepared.stream {
             guardrail_headers(&mut response_headers, &bare.data);
         }

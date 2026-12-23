@@ -8,6 +8,8 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 
+use rstest::rstest;
+
 use super::EMBEDDING_ANSWER;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
@@ -35,7 +37,7 @@ async fn an_embedding_step_failure_answers_through_the_handler() {
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["param"], "model");
-    assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
+    assert!(!exchange.headers.contains_key("x-litellm-call-id"));
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
     assert!(test.hooks.calls().during.is_empty());
 }
@@ -127,4 +129,31 @@ async fn embedding_answer_is_the_post_call_body_with_the_hook_headers() {
     assert_eq!(calls.successes, 1);
     assert_eq!(calls.headers, 1);
     assert!(exchange.sent.contains(r#""hi""#), "{}", exchange.sent);
+}
+
+#[rstest]
+#[case::body("/embeddings", "asked")]
+#[case::engine("/engines/asked/embeddings", "body-model")]
+#[case::deployment("/openai/deployments/asked/embeddings", "body-model")]
+#[tokio::test]
+async fn embed_routes_on_the_step_model(#[case] path: &str, #[case] model: &str) {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        EMBEDDING_ANSWER,
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let extra = "litellm_settings:
+  model_alias_map:
+    asked: routed
+";
+    let (app, _state, _test) = hooked_app(EMBEDDING_MODEL, upstream.address, extra).await;
+    let body = format!(r#"{{"model":"{model}","input":"hi","metadata":{{}}}}"#);
+    let exchange = exchanged(app, posted(path, &body), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let posted_body: JsonValue = serde_json::from_str(&exchange.sent).unwrap();
+    assert_eq!(posted_body["model"], "text-embedding-3-small");
+    assert!(posted_body.get("metadata").is_none());
+    let received: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(received["model"], model);
 }

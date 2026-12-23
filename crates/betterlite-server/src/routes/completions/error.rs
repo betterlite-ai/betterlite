@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
@@ -73,7 +73,7 @@ pub(super) fn request_failure(
         include &= body.is_empty() || !(source.is_syntax() || source.is_eof());
     }
     let raised = exception(error.to_string(), 400);
-    render(&FailureAnswer::from(&raised), call_id, include)
+    render(&FailureAnswer::from(&raised), Some(call_id), include)
 }
 
 // a step the route could not set up, or an answer it could not encode or read back
@@ -85,23 +85,18 @@ pub(super) fn internal_failure(message: &str, call_id: &str, include_call_id: bo
             param: None,
             message: message.to_owned(),
         },
-        call_id,
+        Some(call_id),
         include_call_id,
     )
 }
 
-// a failed step answers under the call id it wrote into its data, else the one the route resolved from the header
-pub(super) fn pre_call_failure(
-    error: PreCallError,
-    resolved: &str,
-    include_call_id: bool,
-) -> Response {
+pub(super) fn pre_call_failure(error: PreCallError, include_call_id: bool) -> Response {
     let written = error
         .data
         .get("litellm_call_id")
         .and_then(JsonValue::as_str);
     let raised = FailureAnswer::from(&clause_step_exception(error.failure));
-    render(&raised, written.unwrap_or(resolved), include_call_id)
+    render(&raised, written, include_call_id)
 }
 
 // the except clause's ProxyException(message, type, param, code): a raised ProxyException keeps all four
@@ -117,7 +112,11 @@ impl From<&ProxyException> for FailureAnswer {
 }
 
 // proxy_server.py's completion except answers a failure with litellm_call_id_headers alone, so no provider or deployment header comes back
-pub(super) fn render(answer: &FailureAnswer, call_id: &str, include_call_id: bool) -> Response {
+pub(super) fn render(
+    answer: &FailureAnswer,
+    call_id: Option<&str>,
+    include_call_id: bool,
+) -> Response {
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = ErrorBody {
         error: ErrorObject {
@@ -126,12 +125,12 @@ pub(super) fn render(answer: &FailureAnswer, call_id: &str, include_call_id: boo
             param: answer.param.clone(),
             code: answer.status.to_string(),
             provider_specific_fields: None,
-            litellm_call_id: error_body_call_id(include_call_id, Some(call_id)).map(str::to_owned),
+            litellm_call_id: error_body_call_id(include_call_id, call_id).map(str::to_owned),
         },
     };
     (
         status,
-        failure_headers(None, None, call_id, None),
+        call_id.map_or_else(HeaderMap::new, |id| failure_headers(None, None, id, None)),
         Json(body),
     )
         .into_response()

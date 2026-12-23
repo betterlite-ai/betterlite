@@ -26,14 +26,15 @@ use rstest::rstest;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::failure::{
-    RaisedAt, clause_exception, hook_exception, pre_call_exception, pre_call_response,
-};
+use super::failure::{RaisedAt, clause_exception, hook_exception, pre_call_response};
 use super::{CallFailure, RouteHooks, provider_body, request_data};
+use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::PreCallInput;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
@@ -273,21 +274,24 @@ fn exception(status: i64, param: Option<&str>) -> ProxyException {
         error_type: String::from("invalid_request_error"),
         param: param.map(str::to_owned),
         code: ExceptionCode::Status(status),
-        headers: BTreeMap::from([(String::from("retry-after"), String::from("2"))]),
+        headers: BTreeMap::from([
+            (String::from("retry-after"), String::from("2")),
+            (String::from("set-cookie"), String::from("unsafe")),
+        ]),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
 }
 
 #[rstest]
-#[case::written(json!({"litellm_call_id": "step-id"}), true, "step-id", Some("step-id"))]
-#[case::resolved(json!({}), true, "header-id", Some("header-id"))]
-#[case::left_out(json!({"litellm_call_id": "step-id"}), false, "step-id", None)]
+#[case::written(json!({"litellm_call_id": "step-id"}), true, Some("step-id"), Some("step-id"))]
+#[case::early(json!({}), true, None, None)]
+#[case::left_out(json!({"litellm_call_id": "step-id"}), false, Some("step-id"), None)]
 #[tokio::test]
 async fn pre_call_failure_keeps_the_exception_fields(
     #[case] data: JsonValue,
     #[case] include: bool,
-    #[case] header: &str,
+    #[case] header: Option<&str>,
     #[case] in_body: Option<&str>,
 ) {
     let failure = PreCallFailure::Proxy(Box::new(exception(400, Some("model"))));
@@ -295,10 +299,17 @@ async fn pre_call_failure_keeps_the_exception_fields(
         failure,
         data: object(data),
     };
-    let response = pre_call_response(error, "header-id", include, pre_call_exception);
+    let response = pre_call_response(error, include);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(response.headers()["x-litellm-call-id"], header);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-litellm-call-id")
+            .map(|value| value.to_str().unwrap()),
+        header
+    );
     assert_eq!(response.headers()["retry-after"], "2");
+    assert!(!response.headers().contains_key("set-cookie"));
     let body = body_of(response).await;
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["type"], "invalid_request_error");
@@ -329,7 +340,7 @@ async fn pre_call_failure_status(
         failure,
         data: JsonMap::new(),
     };
-    let response = pre_call_response(error, "header-id", false, pre_call_exception);
+    let response = pre_call_response(error, false);
     assert_eq!(response.status().as_u16(), status);
     assert_eq!(body_of(response).await["error"]["message"], message);
 }
@@ -349,7 +360,7 @@ async fn a_rate_limited_step_answers_429() {
         failure: PreCallFailure::RateLimited(Box::new(limited)),
         data: JsonMap::new(),
     };
-    let response = pre_call_response(error, "header-id", false, pre_call_exception);
+    let response = pre_call_response(error, false);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(body_of(response).await["error"]["code"], "429");
 }
@@ -418,17 +429,65 @@ fn request_data_reads_an_object_or_an_empty_body(
 
 #[test]
 fn provider_body_takes_the_step_values_for_the_client_keys() {
-    let client = object(json!({"model": "alias", "messages": [], "user": "dropped"}));
+    let client = object(json!({
+        "model":"alias", "messages":[], "user":"dropped", "metadata":{},
+        "litellm_metadata":{}, "api_key":"ignored", "callback_key":"ignored"
+    }));
     let data = object(json!({
         "model": "routed",
         "messages": [{"role": "user", "content": "masked"}],
         "stream_options": {"include_usage": true},
-        "metadata": {"user_api_key": "hidden"}
+        "metadata": {"user_api_key": "hidden"},
+        "litellm_metadata": {"user_api_key": "hidden"},
+        "temperature": 0.4,
+        "max_tokens": 10,
+        "litellm_trusted_callback_vars": {"callback_key":"secret"},
+        "callback_key":"secret",
+        "api_key":"secret"
     }));
     let expected = object(json!({
+        "temperature": 0.4, "max_tokens":10,
         "model": "alias",
         "messages": [{"role": "user", "content": "masked"}],
         "stream_options": {"include_usage": true}
     }));
     assert_eq!(provider_body(&client, &data), expected);
+}
+
+#[test]
+fn provider_keeps_new_inputs() {
+    let client = object(json!({"custom": "old"}));
+    let data = object(json!({
+        "model":"routed", "custom":"changed", "input":["safe"], "dimensions":5, "internal":"private"
+    }));
+    let expected = object(json!({"custom":"changed", "input":["safe"], "dimensions":5}));
+    assert_eq!(provider_body(&client, &data), expected);
+}
+
+#[tokio::test]
+async fn state_keeps_the_step_identity() {
+    let (_app, state, test) =
+        hooked_app("openai/gpt-4o-mini", "127.0.0.1:9".parse().unwrap(), "").await;
+    let hooks = hooked(&test, &TaskTracker::new());
+    let (parts, _body) = posted("/v1/chat/completions", "").into_parts();
+    let mut output = pre_call_step(&state)
+        .pre_call(PreCallInput {
+            data: object(json!({"model":"routed", "messages":[]})),
+            request: &parts,
+            key: &hooks.key,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+        .unwrap();
+    output
+        .data
+        .insert("litellm_call_id".to_owned(), json!("returned-id"));
+    let (id, step) = hooks.attach(output);
+    assert_eq!(id, "returned-id");
+    let shared = Arc::clone(&step.logging);
+    assert_eq!(shared.lock().unwrap().litellm_call_id, "client-call");
+    assert_eq!(Arc::strong_count(&shared), 2);
 }

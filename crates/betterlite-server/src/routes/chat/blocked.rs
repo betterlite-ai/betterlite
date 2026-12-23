@@ -89,7 +89,7 @@ pub(super) fn hook_answer(
         Ok(block) => block,
         Err(other) => {
             let raised = hook_exception(other, RaisedAt::Handler);
-            return exception_response(&raised, call.id, call.include_in_body);
+            return exception_response(&raised, Some(call.id), call.include_in_body);
         }
     };
     let (id, created) = stamp();

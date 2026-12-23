@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Instant;
 
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -15,11 +16,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call_step::PreCallInput;
 use crate::state::ServerState;
 
-use super::call_hooks::failure::{pre_call_exception, pre_call_response};
-use super::call_hooks::{RouteHooks, provider_body};
+use super::call_hooks::failure::{exception, exception_response, pre_call_response};
+use super::call_hooks::{Hooked, RouteHooks, provider_body};
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};
 use super::{CallContext, ChatRouteState, PreparedChat, Stepped, execute_chat, parsed_request};
@@ -36,14 +37,16 @@ pub(super) async fn stepped_chat(
     state: &ChatRouteState,
     request: StepRequest,
     caller: &IntakeCaller,
-    call: &CallContext<'_>,
+    started: Instant,
 ) -> Response {
+    let include = state.include_call_id;
     let hooks = match RouteHooks::new(&request.server, caller, CallType::Acompletion) {
         Ok(hooks) => hooks,
-        Err(error) => return internal_failure(&error.to_string(), call, None),
+        Err(error) => {
+            return exception_response(&exception(error.to_string(), 500), None, include);
+        }
     };
     let server = &request.server;
-    // clippy.toml bans std's OnceLock, so the async cell holds the synchronously built step
     let step = state
         .step
         .get_or_init(|| async { pre_call_step(server) })
@@ -59,18 +62,16 @@ pub(super) async fn stepped_chat(
     };
     let output = match step.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => {
-            return pre_call_response(error, call.id, call.include_in_body, pre_call_exception);
-        }
+        Err(error) => return pre_call_response(error, include),
     };
-    let call_id = output.logging.litellm_call_id.clone();
+    let (call_id, hooked) = hooks.attach(output);
     let mut stepped_call = CallContext {
         id: &call_id,
-        include_in_body: call.include_in_body,
-        started: call.started,
-        errors: call.errors,
+        include_in_body: include,
+        started,
+        errors: &state.errors,
     };
-    match stepped_prepared(request, hooks, output, &mut stepped_call) {
+    match stepped_prepared(request, hooked, &mut stepped_call) {
         Ok((prepared, view)) => {
             Box::pin(routed_chat(state, prepared, &view, caller, &stepped_call)).await
         }
@@ -81,8 +82,7 @@ pub(super) async fn stepped_chat(
 // the typed request the provider gets, read from the step's data so hook edits reach it
 fn stepped_prepared(
     request: StepRequest,
-    hooks: RouteHooks,
-    output: PreCallOutput,
+    hooked: Hooked,
     call: &mut CallContext<'_>,
 ) -> Result<(PreparedChat, RequestIntakeResult), Box<Response>> {
     let StepRequest {
@@ -98,18 +98,16 @@ fn stepped_prepared(
         .get("model")
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
-    let encoded = serde_json::to_vec(&provider_body(&client, &output.data))
+    let encoded = serde_json::to_vec(&provider_body(&client, &hooked.data))
         .map_err(|error| internal(&error, call))?;
     let parsed = parsed_request(&encoded, call)?;
-    let view = intake_view(&output.data).map_err(|error| internal(&error, call))?;
+    let view = intake_view(&hooked.data).map_err(|error| internal(&error, call))?;
     let mut replayed =
         replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
     let stepped = Stepped {
-        hooks,
-        data: output.data,
-        logging: Arc::new(Mutex::new(output.logging)),
+        hooked,
         server,
         parts,
         client_model,
@@ -165,7 +163,7 @@ async fn routed_chat(
 ) -> Response {
     let stepped = prepared.stepped.as_ref();
     let model = stepped
-        .and_then(|step| step.data.get("model"))
+        .and_then(|step| step.hooked.data.get("model"))
         .and_then(JsonValue::as_str);
     let deployment = match routed_deployment(state, model, caller).await {
         Ok(deployment) => apply_edge_overrides(deployment, view),

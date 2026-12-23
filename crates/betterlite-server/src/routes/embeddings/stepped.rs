@@ -17,9 +17,9 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{
-    RaisedAt, exception_response, hook_exception, pre_call_exception, pre_call_response,
+    RaisedAt, exception, exception_response, hook_exception, pre_call_response,
 };
-use crate::routes::chat::call_hooks::{Hooked, RouteCall, RouteHooks, provider_body};
+use crate::routes::chat::call_hooks::{RouteCall, RouteHooks, provider_body};
 use crate::routes::chat::headers::success_headers;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
@@ -39,7 +39,6 @@ pub(super) async fn stepped_embedding(
     state: &EmbeddingState,
     request: StepRequest<'_>,
     caller: &IntakeCaller,
-    call_id: &str,
 ) -> Response {
     let server = &request.server;
     let include = server
@@ -47,10 +46,9 @@ pub(super) async fn stepped_embedding(
         .sections
         .error_body_call_id
         .include_call_id_in_error_body;
-    let redactor = &state.executor.redactor;
     let hooks = match RouteHooks::new(server, caller, CallType::Aembedding) {
         Ok(hooks) => hooks,
-        Err(error) => return internal_message(&error.to_string(), call_id, None, redactor),
+        Err(error) => return exception_response(&exception(error.to_string(), 500), None, include),
     };
     let step = state
         .step
@@ -68,7 +66,7 @@ pub(super) async fn stepped_embedding(
     let outcome = step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
-        Err(error) => pre_call_response(error, call_id, include, pre_call_exception),
+        Err(error) => pre_call_response(error, include),
     }
 }
 
@@ -81,9 +79,9 @@ async fn routed_embedding(
     caller: &IntakeCaller,
 ) -> Response {
     let config = &request.server.config.sections.error_body_call_id;
-    let call_id = output.logging.litellm_call_id.clone();
+    let (call_id, hooked) = hooks.attach(output);
     let redactor = &state.executor.redactor;
-    let encoded = match serde_json::to_vec(&provider_body(&request.data, &output.data)) {
+    let encoded = match serde_json::to_vec(&provider_body(&request.data, &hooked.data)) {
         Ok(encoded) => encoded,
         Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
     };
@@ -92,7 +90,7 @@ async fn routed_embedding(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     strip_untrusted_root_controls(&mut parsed.passthrough);
-    let model = output.data.get("model").and_then(JsonValue::as_str);
+    let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let deployment = match read_through::route(state, model, caller).await {
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
@@ -101,10 +99,7 @@ async fn routed_embedding(
         id: &call_id,
         started: request.started,
         include_call_id: config.include_call_id_in_error_body,
-        stepped: Some(Hooked {
-            hooks,
-            data: output.data,
-        }),
+        stepped: Some(hooked),
     };
     execute(state, parsed, &deployment, call).await
 }
@@ -135,7 +130,7 @@ pub(super) async fn answered(
         Ok(hooked) => (headers, Json(hooked)).into_response(),
         Err(error) => {
             let raised = hook_exception(error, RaisedAt::Handler);
-            exception_response(&raised, call.id, call.include_call_id)
+            exception_response(&raised, Some(call.id), call.include_call_id)
         }
     }
 }

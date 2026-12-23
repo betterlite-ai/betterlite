@@ -14,10 +14,10 @@ use rstest::rstest;
 
 use super::{ANSWER, STREAM};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
-use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
-use crate::routes::completions::error::internal_failure;
+use crate::routes::completions::error::{internal_failure, pre_call_failure};
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 
@@ -96,7 +96,7 @@ async fn a_completion_step_failure_keeps_its_status() {
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["param"], "model");
     assert_eq!(body["error"]["code"], "400");
-    assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
+    assert!(!exchange.headers.contains_key("x-litellm-call-id"));
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
     assert!(test.hooks.calls().during.is_empty());
 }
@@ -295,4 +295,43 @@ async fn internal_failure_answers_500_with_its_message() {
     assert_eq!(body["error"]["message"], "the hooks could not start");
     assert_eq!(body["error"]["type"], "internal_server_error");
     assert_eq!(body["error"]["litellm_call_id"], "call-7");
+}
+
+#[tokio::test]
+async fn failed_step_uses_recorded_id() {
+    let error = PreCallError {
+        failure: PreCallFailure::Proxy(Box::new(raised_conflict())),
+        data: serde_json::from_value(json!({"litellm_call_id": "step-id"})).unwrap(),
+    };
+    let response = pre_call_failure(error, true);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.headers()["x-litellm-call-id"], "step-id");
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["litellm_call_id"], "step-id");
+    assert_eq!(body["error"]["type"], "conflict");
+    assert_eq!(body["error"]["param"], "model");
+    assert_eq!(body["error"]["code"], "409");
+}
+
+#[rstest]
+#[case::body("/completions", "asked")]
+#[case::engine("/engines/asked/completions", "body-model")]
+#[case::deployment("/openai/deployments/asked/completions", "body-model")]
+#[tokio::test]
+async fn text_routes_on_the_step_model(#[case] path: &str, #[case] model: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let extra = "litellm_settings:
+  model_alias_map:
+    asked: routed
+";
+    let (app, _state, _test) = hooked_app(TEXT_MODEL, upstream.address, extra).await;
+    let body = format!(r#"{{"model":"{model}","prompt":"hi"}}"#);
+    let exchange = exchanged(app, posted(path, &body), upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let posted_body: JsonValue = serde_json::from_str(&exchange.sent).unwrap();
+    assert_eq!(posted_body["model"], "gpt-3.5-turbo-instruct");
+    let received: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    assert_eq!(received["model"], model);
 }

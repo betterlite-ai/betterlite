@@ -76,7 +76,7 @@ fn encoded(
                     param: failure.param,
                     message: failure.message,
                 };
-                Err(Box::new(render(&answer, call.id, include)))
+                Err(Box::new(render(&answer, Some(call.id), include)))
             }
         },
     }

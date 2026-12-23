@@ -6,6 +6,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 
+use rstest::rstest;
+
 use super::ANSWER;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 use crate::routes::chat::stepped::intake_view;
@@ -27,22 +29,29 @@ async fn a_model_that_is_no_string_is_refused_before_the_provider() {
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["param"], "model");
     assert_eq!(body["error"]["code"], "400");
-    assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
+    assert!(!exchange.headers.contains_key("x-litellm-call-id"));
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
     assert!(test.hooks.calls().during.is_empty());
 }
 
+#[rstest]
+#[case::body("/v1/chat/completions", "asked")]
+#[case::engine("/engines/asked/chat/completions", "body-model")]
+#[case::deployment("/openai/deployments/asked/chat/completions", "body-model")]
 #[tokio::test]
-async fn the_alias_map_routes_and_the_answer_keeps_the_client_model() {
+async fn the_alias_map_routes_and_the_answer_keeps_the_client_model(
+    #[case] path: &str,
+    #[case] model: &str,
+) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let extra = "litellm_settings:\n  model_alias_map:\n    asked: routed\n";
     let (app, _state, _test) = hooked_app("openai/gpt-4o-mini", upstream.address, extra).await;
-    let body = r#"{"model":"asked","messages":[{"role":"user","content":"hi"}]}"#;
-    let exchange = exchanged(app, posted("/v1/chat/completions", body), upstream).await;
+    let body = format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]}}"#);
+    let exchange = exchanged(app, posted(path, &body), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     let answered: JsonValue = serde_json::from_str(&exchange.body).unwrap();
-    assert_eq!(answered["model"], "asked");
+    assert_eq!(answered["model"], model);
     assert!(
         exchange.sent.contains(r#""model":"gpt-4o-mini""#),
         "{}",
@@ -54,12 +63,15 @@ async fn the_alias_map_routes_and_the_answer_keeps_the_client_model() {
 async fn the_step_call_id_names_the_answer() {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let (app, state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
     let body = r#"{"model":"routed","messages":[{"role":"user","content":"hi"}]}"#;
     let exchange = exchanged(app, posted("/v1/chat/completions", body), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
+    state.shared.http.tracker.close();
+    state.shared.http.tracker.wait().await;
     let statuses = test.statuses.statuses();
+    assert_eq!(statuses.len(), 1);
     assert!(
         statuses.iter().all(|(id, _status)| id == "client-call"),
         "{statuses:?}"
