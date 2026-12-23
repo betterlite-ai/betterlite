@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -155,7 +156,7 @@ fn install_router(state: &Arc<ServerState>, cache_enabled: bool) -> bool {
     state
         .shared
         .router
-        .install_from_config(&state.config, cache_enabled)
+        .install_from_config(&state.config, cache_enabled, RouterConstruction::default())
         .unwrap()
 }
 
