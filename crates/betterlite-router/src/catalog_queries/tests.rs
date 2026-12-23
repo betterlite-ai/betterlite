@@ -333,6 +333,7 @@ fn plans(fallbacks: Vec<FallbackChainEntry>, content_policy: Vec<FallbackChainEn
         context_window_fallbacks: Vec::new(),
         content_policy_fallbacks: content_policy,
         max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
     }
 }
 
