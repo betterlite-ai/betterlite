@@ -45,11 +45,10 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
-use super::database::{mint_error, session_input};
+use super::database::mint_error;
 use super::{assets, breach_checker, onboarding};
 use crate::app::management::mount_public;
 use crate::key_persistence::error::KeyPersistenceError;
-use crate::key_persistence::input::RequestType;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -276,15 +275,18 @@ async fn broken_store_is_not_absent() {
     ));
 }
 
-#[test]
-fn session_key_fields() {
+#[tokio::test]
+async fn session_key_fields() {
+    let (fixture, store) = provision().await;
+    let state = server(MASTER, &[], Some(Arc::clone(&store)));
+    let database = onboarding(&state).database.unwrap();
     let request = SessionRequest {
         request_type: KeyOperation::Key,
         llm_router: None,
         models: vec!["model".to_owned()],
         aliases: BTreeMap::new(),
         config: BTreeMap::new(),
-        user_id: "alice".to_owned(),
+        user_id: "bob".to_owned(),
         user_role: Some("internal_user".to_owned()),
         duration: "12h".to_owned(),
         key_max_budget: Some(Decimal::from(7_i32)),
@@ -293,17 +295,37 @@ fn session_key_fields() {
         metadata: None,
         allowed_routes: None,
     };
-    let input = session_input(&request);
-    assert_eq!(input.request_type, RequestType::Key);
-    assert_eq!(input.user_id.as_deref(), Some("alice"));
-    assert_eq!(input.user_role, request.user_role);
-    assert_eq!(input.team_id.as_deref(), Some(request.team_id));
-    assert_eq!(input.duration.as_deref(), Some("12h"));
-    assert_eq!(input.key_max_budget, request.key_max_budget);
-    assert_eq!(input.spend, request.spend);
-    assert_eq!(input.models, request.models);
-    assert!(input.aliases.0.unwrap().is_empty());
-    assert!(input.config.0.unwrap().is_empty());
+    let key = database.mint(&request).await.unwrap();
+    verify_minted_fields(&store, &key).await;
+    store.pool.as_ref().unwrap().close();
+    fixture.close_async().await.unwrap();
+}
+
+async fn verify_minted_fields(store: &PostgresStore, key: &SecretString) {
+    let client = store.session().await.unwrap();
+    let row = client
+        .query_one(
+            r#"SELECT k.user_id, u.user_role, k.team_id, k.models,
+                      k.spend = 1 AS spent, k.max_budget = 7 AS budget,
+                      k.aliases #>> '{}' AS aliases, k.config #>> '{}' AS config,
+                      k.expires BETWEEN now() + interval '719 minutes'
+                                    AND now() + interval '721 minutes' AS duration
+               FROM "LiteLLM_VerificationToken" k
+               JOIN "LiteLLM_UserTable" u ON u.user_id = k.user_id
+               WHERE k.token = $1"#,
+            &[&hash_token(key.expose_secret())],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>("user_id"), "bob");
+    assert_eq!(row.get::<_, String>("user_role"), "internal_user");
+    assert_eq!(row.get::<_, String>("team_id"), "litellm-dashboard");
+    assert_eq!(row.get::<_, Vec<String>>("models"), ["model"]);
+    assert_eq!(row.get::<_, String>("aliases"), "{}");
+    assert_eq!(row.get::<_, String>("config"), "{}");
+    assert!(row.get::<_, bool>("spent"));
+    assert!(row.get::<_, bool>("budget"));
+    assert!(row.get::<_, bool>("duration"));
 }
 
 #[tokio::test]
@@ -323,14 +345,14 @@ async fn evicts_late_key_cache() {
     assert!(composed.cache.get("previous", true).is_some());
     database.evict(&["previous".to_owned()]).await.unwrap();
     assert!(composed.cache.get("previous", true).is_none());
-    let shared = &state.shared.auth_cache;
+    let cache = &state.shared.auth_cache;
     let group = "access_group_id:group";
-    shared
+    cache
         .set(Some(group), &"model", WriteOptions::default())
         .unwrap();
-    assert!(shared.get(group, true).is_some());
+    assert!(cache.get(group, true).is_some());
     database.delete_access_group("group").await.unwrap();
-    assert!(shared.get(group, true).is_none());
+    assert!(cache.get(group, true).is_none());
 }
 
 #[test]

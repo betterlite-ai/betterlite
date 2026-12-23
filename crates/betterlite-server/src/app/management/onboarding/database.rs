@@ -143,7 +143,19 @@ impl Backend for Database {
     }
 
     async fn mint(&self, request: &SessionRequest) -> Result<SecretString, LoginError> {
-        let mut row = self.generate(&session_input(request)).await?;
+        // Onboarding uses the default key operation, empty aliases and config, and no login metadata.
+        let defaults = GenerateKeyInput::default();
+        let input = GenerateKeyInput {
+            user_id: Some(request.user_id.clone()),
+            user_role: request.user_role.clone(),
+            team_id: Some(request.team_id.to_owned()),
+            duration: Some(request.duration.clone()),
+            key_max_budget: request.key_max_budget,
+            spend: request.spend,
+            models: request.models.clone(),
+            ..defaults
+        };
+        let mut row = self.generate(&input).await?;
         let Some(JsonData::String(token)) = row.remove("token") else {
             return Err(LoginError::from(rejection(
                 500,
@@ -152,21 +164,6 @@ impl Backend for Database {
             )));
         };
         Ok(SecretString::from(token))
-    }
-}
-
-pub(super) fn session_input(request: &SessionRequest) -> GenerateKeyInput {
-    // Onboarding uses the generator's key operation, empty aliases and config, and no login metadata.
-    let defaults = GenerateKeyInput::default();
-    GenerateKeyInput {
-        user_id: Some(request.user_id.clone()),
-        user_role: request.user_role.clone(),
-        team_id: Some(request.team_id.to_owned()),
-        duration: Some(request.duration.clone()),
-        key_max_budget: request.key_max_budget,
-        spend: request.spend,
-        models: request.models.clone(),
-        ..defaults
     }
 }
 
