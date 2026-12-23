@@ -422,16 +422,6 @@ fn rotation_failure<T>(result: Result<T, RotationError<StoredKeyError>>) -> Cust
     }
 }
 
-fn host_failure<T>(result: Result<T, StoredKeyError>) -> (CustomSecretOperation, String) {
-    match result {
-        Ok(_) => panic!("expected a host failure"),
-        Err(StoredKeyError::Custom(CustomSecretError::Host { operation, source })) => {
-            (operation, source.to_string())
-        }
-        Err(other) => panic!("expected a host failure, got {other}"),
-    }
-}
-
 async fn write_failure(manager: &PythonSecretManager, name: &str) -> CustomOperationFailure {
     let value = SecretString::from("sk-value");
     custom_failure(
@@ -798,8 +788,10 @@ async fn stored_write_past_deadline_is_a_host_failure() {
             tags: None,
         })
         .await;
-    let (operation, message) = host_failure(outcome);
+    let Err(StoredKeyError::Custom(CustomSecretError::Host { operation, source })) = outcome else {
+        panic!("expected a host failure");
+    };
     assert_eq!(operation, CustomSecretOperation::AsyncWrite);
-    assert!(!message.is_empty());
+    assert!(!source.to_string().is_empty());
     fixture.service.shutdown().await;
 }

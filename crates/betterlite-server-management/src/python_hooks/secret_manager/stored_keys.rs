@@ -58,7 +58,7 @@ fn answer_error(operation: CustomSecretOperation, error: CallError) -> CustomSec
     }
 }
 
-async fn call_python(
+async fn call_custom_method(
     manager: &PythonSecretManager,
     operation: CustomSecretOperation,
     method: &str,
@@ -86,23 +86,25 @@ async fn call_python(
         .map_err(|error| answer_error(operation, error))
 }
 
-fn decode_secret(answer: JsonValue) -> Result<Option<SecretString>, CustomSecretError> {
-    match answer {
-        JsonValue::Null => Ok(None),
-        JsonValue::String(text) => Ok(Some(SecretString::from(text))),
+fn read_answer(
+    operation: CustomSecretOperation,
+    method: &str,
+    answer: JsonValue,
+) -> Result<Option<SecretString>, CustomSecretError> {
+    let JsonValue::String(text) = match answer {
+        JsonValue::Null => return Ok(None),
+        JsonValue::String(text) => text,
         other @ (JsonValue::Bool(_)
         | JsonValue::Number(_)
         | JsonValue::Array(_)
-        | JsonValue::Object(_)) => Err(invalid_answer(
-            CustomSecretOperation::AsyncRead,
-            "async_read_secret",
-            &other,
-            "str or None",
-        )),
-    }
+        | JsonValue::Object(_)) => {
+            return Err(invalid_answer(operation, method, &other, "str or None"));
+        }
+    };
+    Ok(Some(SecretString::from(text)))
 }
 
-fn decode_map(
+fn map_answer(
     operation: CustomSecretOperation,
     method: &str,
     answer: JsonValue,
@@ -117,90 +119,77 @@ fn decode_map(
     }
 }
 
-async fn read_secret(
-    manager: &PythonSecretManager,
-    secret_name: &str,
-    options: SecretOptions<'_, StoredKeyMap>,
-) -> Result<Option<SecretString>, StoredKeyError> {
-    let keywords = named_keywords(secret_name, options.optional_params);
-    let answer = call_python(
-        manager,
-        CustomSecretOperation::AsyncRead,
-        "async_read_secret",
-        keywords,
-    )
-    .await
-    .map_err(StoredKeyError::Custom)?;
-    decode_secret(answer).map_err(StoredKeyError::Custom)
+enum Call<'borrowed> {
+    Read(&'borrowed str, SecretOptions<'borrowed, StoredKeyMap>),
+    Write(SecretWrite<'borrowed, StoredKeyMap>),
+    Delete(&'borrowed str, DeleteOptions<'borrowed, StoredKeyMap>),
+    Rotate(SecretRotation<'borrowed, StoredKeyMap>),
 }
 
-async fn write_secret(
+async fn run<T>(
+    manager: &PythonSecretManager,
+    request: Call<'_>,
+    decode: fn(CustomSecretOperation, &str, JsonValue) -> Result<T, CustomSecretError>,
+) -> Result<T, StoredKeyError> {
+    let (operation, method, keywords) = match request {
+        Call::Read(name, options) => (
+            CustomSecretOperation::AsyncRead,
+            "async_read_secret",
+            named_keywords(name, options.optional_params),
+        ),
+        Call::Write(write) => (
+            CustomSecretOperation::AsyncWrite,
+            "async_write_secret",
+            write_keywords(&write),
+        ),
+        // LiteLLM omits recovery_window_in_days so the class's own default applies
+        Call::Delete(name, options) => (
+            CustomSecretOperation::AsyncDelete,
+            "async_delete_secret",
+            named_keywords(name, options.operation.optional_params),
+        ),
+        Call::Rotate(rotation) => (
+            CustomSecretOperation::AsyncRotate,
+            "async_rotate_secret",
+            rotate_keywords(&rotation),
+        ),
+    };
+    let answer = call_custom_method(manager, operation, method, keywords)
+        .await
+        .map_err(StoredKeyError::Custom)?;
+    decode(operation, method, answer).map_err(StoredKeyError::Custom)
+}
+
+async fn read_request(
+    manager: &PythonSecretManager,
+    name: &str,
+    options: SecretOptions<'_, StoredKeyMap>,
+) -> Result<Option<SecretString>, StoredKeyError> {
+    run(manager, Call::Read(name, options), read_answer).await
+}
+
+async fn write_request(
     manager: &PythonSecretManager,
     write: SecretWrite<'_, StoredKeyMap>,
 ) -> Result<StoredKeyMap, StoredKeyError> {
-    let keywords = write_keywords(&write);
-    let answer = call_python(
-        manager,
-        CustomSecretOperation::AsyncWrite,
-        "async_write_secret",
-        keywords,
-    )
-    .await
-    .map_err(StoredKeyError::Custom)?;
-    decode_map(
-        CustomSecretOperation::AsyncWrite,
-        "async_write_secret",
-        answer,
-    )
-    .map_err(StoredKeyError::Custom)
+    run(manager, Call::Write(write), map_answer).await
 }
 
-async fn delete_secret(
+async fn delete_request(
     manager: &PythonSecretManager,
-    secret_name: &str,
+    name: &str,
     options: DeleteOptions<'_, StoredKeyMap>,
 ) -> Result<StoredKeyMap, StoredKeyError> {
-    // LiteLLM omits recovery_window_in_days so the class's own default applies
-    let keywords = named_keywords(secret_name, options.operation.optional_params);
-    let answer = call_python(
-        manager,
-        CustomSecretOperation::AsyncDelete,
-        "async_delete_secret",
-        keywords,
-    )
-    .await
-    .map_err(StoredKeyError::Custom)?;
-    decode_map(
-        CustomSecretOperation::AsyncDelete,
-        "async_delete_secret",
-        answer,
-    )
-    .map_err(StoredKeyError::Custom)
+    run(manager, Call::Delete(name, options), map_answer).await
 }
 
-async fn rotate_secret(
+async fn rotate_request(
     manager: &PythonSecretManager,
     rotation: SecretRotation<'_, StoredKeyMap>,
 ) -> Result<StoredKeyMap, RotationError<StoredKeyError>> {
-    let keywords = rotate_keywords(&rotation);
-    let answer = call_python(
-        manager,
-        CustomSecretOperation::AsyncRotate,
-        "async_rotate_secret",
-        keywords,
-    )
-    .await
-    .map_err(|source| RotationError::Operation {
-        source: StoredKeyError::Custom(source),
-    })?;
-    decode_map(
-        CustomSecretOperation::AsyncRotate,
-        "async_rotate_secret",
-        answer,
-    )
-    .map_err(|source| RotationError::Operation {
-        source: StoredKeyError::Custom(source),
-    })
+    run(manager, Call::Rotate(rotation), map_answer)
+        .await
+        .map_err(|source| RotationError::Operation { source })
 }
 
 impl StoredKeyWriter for PythonSecretManager {
@@ -209,14 +198,14 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: SecretOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
-        Box::pin(read_secret(self, secret_name, options))
+        Box::pin(read_request(self, secret_name, options))
     }
 
     fn async_write_secret<'borrowed>(
         &'borrowed self,
         write: SecretWrite<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(write_secret(self, write))
+        Box::pin(write_request(self, write))
     }
 
     fn async_delete_secret<'borrowed>(
@@ -224,14 +213,14 @@ impl StoredKeyWriter for PythonSecretManager {
         secret_name: &'borrowed str,
         options: DeleteOptions<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
-        Box::pin(delete_secret(self, secret_name, options))
+        Box::pin(delete_request(self, secret_name, options))
     }
 
     fn async_rotate_secret<'borrowed>(
         &'borrowed self,
         rotation: SecretRotation<'borrowed, StoredKeyMap>,
     ) -> SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>> {
-        Box::pin(rotate_secret(self, rotation))
+        Box::pin(rotate_request(self, rotation))
     }
 }
 
