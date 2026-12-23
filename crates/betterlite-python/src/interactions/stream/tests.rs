@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::{NativeInteractionsStream, Outcome, bridge_error, finish, native_class};
+use super::{Active, NativeInteractionsStream, Outcome, bridge_error, finish, native_class};
 use crate::completion::setup::redactor;
 use crate::interactions::{NativeInteractionsError, bridge::Failure};
 use betterlite_core::api::interactions::create::error::operation::ClassScope;
@@ -12,6 +12,7 @@ use futures_util::FutureExt as _;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rstest::rstest;
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, oneshot};
@@ -21,8 +22,12 @@ use tokio_util::task::TaskTracker;
 async fn close_drains_tracker() {
     let tasks = TaskTracker::new();
     let response = serde_json::from_str(r#"{"id":"i1"}"#).unwrap();
+    let active = Active {
+        outcome: Outcome::Complete(response),
+        credential: Some(SecretString::from("custom-prefix-42")),
+    };
     let stream = NativeInteractionsStream {
-        stream: Arc::new(Mutex::new(Some(Box::new(Outcome::Complete(response))))),
+        stream: Arc::new(Mutex::new(Some(Box::new(active)))),
         tasks: tasks.clone(),
         redactor: Arc::new(redactor().unwrap()),
     };
@@ -75,11 +80,19 @@ fn native_provider_failure(#[case] provider: InteractionsProvider, #[case] name:
     let error = InteractionStreamError::Transform {
         source: GoogleInteractionError::Status {
             status: 400,
-            message: "Invalid JSON payload received.".to_owned(),
+            // An unstripped 403 in a provider message overrides the real HTTP status.
+            message: "Invalid JSON payload received for custom-403.".to_owned(),
             headers: BTreeMap::new(),
         },
     };
-    let class = native_class(&error, provider, "test-model", &redactor().unwrap());
+    let credential = SecretString::from("custom-403");
+    let class = native_class(
+        &error,
+        provider,
+        "test-model",
+        &redactor().unwrap(),
+        Some(&credential),
+    );
     assert_eq!(class.metadata().status_code, 400);
     assert_eq!(class.metadata().provider.as_deref(), Some(name));
     assert_eq!(class.metadata().model.as_deref(), Some("test-model"));
@@ -90,12 +103,12 @@ fn native_provider_failure(#[case] provider: InteractionsProvider, #[case] name:
 fn bridge_preserves_bad_request() {
     Python::initialize();
     let upstream = Failure::Call(PyValueError::new_err(
-        r#"{"type":"BadRequestError","message":"bad input","status_code":400}"#,
+        r#"{"type":"BadRequestError","message":"bad input for custom-prefix-42","status_code":400}"#,
     ));
     let scope = ClassScope {
         provider: "openai",
         model: "gpt-4o",
-        credential: None,
+        credential: Some(&SecretString::from("custom-prefix-42")),
         redactor: &redactor().unwrap(),
     };
     let error = bridge_error(&InteractionsStreamError::Upstream(upstream), &scope);
@@ -103,7 +116,8 @@ fn bridge_preserves_bad_request() {
         assert!(error.is_instance_of::<NativeInteractionsError>(py));
         let text = error.value(py).to_string();
         assert!(text.contains("BadRequestError"));
-        assert!(text.contains("bad input"));
+        assert!(text.contains("bad input for REDACTED"));
+        assert!(!text.contains("custom-prefix-42"));
         assert!(text.contains("400"));
         assert!(text.contains("gpt-4o"));
         assert!(text.contains("openai"));

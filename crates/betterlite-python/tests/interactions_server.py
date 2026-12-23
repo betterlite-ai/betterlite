@@ -9,9 +9,6 @@ from typing_extensions import override
 
 PATH: Final = "/v1beta/interactions"
 BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
-BRIDGE_ERROR: Final[tuple[dict[str, JsonValue], ...]] = (
-    {"type": "error", "error": {"type": "invalid_request_error", "message": "bad input"}},
-)
 EVENTS: Final[tuple[dict[str, JsonValue], ...]] = (
     {"event_type": "interaction.created", "interaction": {"id": "i1"}},
     {"event_type": "step.delta", "index": 0, "delta": {"text": "Hi"}},
@@ -80,7 +77,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        events = BRIDGE_ERROR if self.path == "/v1/responses" else EVENTS
+        events: tuple[dict[str, JsonValue], ...] = EVENTS
+        if self.path == "/v1/responses":
+            authorization = self.headers.get("Authorization")
+            if authorization is None:
+                raise AssertionError("missing Responses authorization")
+            echoed = authorization.removeprefix("Bearer ")
+            events = ({"type": "error", "error": {
+                "type": "invalid_request_error", "message": f"bad input for {echoed}",
+            }},)
         for event in events:
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 

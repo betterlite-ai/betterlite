@@ -285,11 +285,13 @@ def test_create_responses_key() -> None:
 
 def test_stream_bridge_error() -> None:
     with Server() as server:
-        args: Endpoint = {"api_key": GOOD_KEY, "api_base": f"{server.url}/v1"}
+        args: Endpoint = {"api_key": "custom-prefix-42", "api_base": f"{server.url}/v1"}
         stream = open_stream("openai/gpt-4o", args)
-        with pytest.raises(BadRequestError, match="bad input") as raised:
+        with pytest.raises(BadRequestError, match="bad input for REDACTED") as raised:
             next(stream)
         check_bad_request(raised.value)
+        assert args["api_key"] not in str(raised.value)
+        assert args["api_key"] not in str(raised.value.__cause__)
         assert next(stream, None) is None
 
 
