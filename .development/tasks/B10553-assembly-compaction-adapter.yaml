@@ -79,7 +79,7 @@ description: >-
 
   Tests. router_compaction::tests::armings (betterlite-router, router_compaction/tests/armings.rs, declared from
   router_compaction/tests.rs): a complexity marker with tiers and context_compaction {model, trigger_ratio, max_tokens}
-  gives that config, its candidates in first-seen order and its escalation flag; context_compaction false and null arm
+  gives that config, its candidates with a name shared by two tiers listed once and its escalation flag; context_compaction false and null arm
   Off; a marker with no complexity_router_config arms the defaults; a semantic marker is a strategy with no compaction;
   a plain row has no entry; the first of two rows with one model_name wins.
   completion_ports::tests::compaction_calls (betterlite-router-ports, completion_ports/tests/compaction_calls.rs,
@@ -143,6 +143,8 @@ references:
   why: The chat attempt compacts after the pick and before the deployment slot.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/compaction.py#L40-L48
   why: With no executor the chat summary runs the router's own acompletion with stream false and the payload's other keys, and answers the response's dump.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L459-L474
+  why: The summary protocol follows the parent's surface, so a chat parent always dispatches the chat arm and the child carries stream false, num_retries 0, disable_fallbacks true and the timeout.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1350-L1353
   why: A complexity router with no complexity_router_config takes ComplexityRouterConfig's defaults, so its context_compaction is armed with defaults.
 dod:
@@ -167,7 +169,7 @@ dod:
   proof: [mutants]
 checks:
   optional: [mutants]
-  mutants_tests: '(test(/^router_compaction::/) - test(/replays_the_.*_corpus/)) | test(/^completion_ports::/) | test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^app::inference::router_completion::/)'
+  mutants_tests: 'test(/^router_compaction::/) | test(/^completion_ports::/) | test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^app::inference::router_completion::/)'
   commands:
   - id: armings-tests
     why: The arming table misses a marker, its compaction setting, its candidates or its escalation flag.
@@ -184,7 +186,7 @@ checks:
   - id: regressions
     why: The new port, the handle or the sixth Selection field broke a router, port, sdk or assembly test.
     run: >-
-      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_compaction::/) - test(/replays_the_.*_corpus/)'
+      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_compaction::/)'
       && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)'
       && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^router_passthrough::/)'
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/)'
@@ -196,6 +198,7 @@ out_of_scope:
 - "RouterGeneric's generic attempts (router.py L5380-L5386) pass no handle in their Selection, so anthropic_messages and aresponses through RouterGeneric stay unarmed and the summary router's messages arm answers an error. The gateway messages and responses routes compact through B9810; arming RouterGeneric waits for its own task once B8631 assembles RouterGeneric."
 - "B10463 hands the authenticated caller to RouterCompletion's acompletion. Until then RouterCompletion's Selection carries no caller, and the handle reads view(None) as the pre-call count does."
 - "B6022's Python NativeRouter (todo) builds this CompactionAdapter with the new constructor and binds its summary router to its own RouterCompletion; no crates/betterlite-python file changes here."
+- "The YAML order of complexity_router_config.tiers. betterlite-config's tier_definitions section keeps tier_models in a BTreeMap, so the candidate walk follows sorted tier names; that map's order is a config change for the architect to place, not this task."
 - "compact_to_fit, arm_compaction, the summary call and the child check: B336. CompactionState and compaction_pending: B10153. The dispatch over CompactionRouter: B3545. RouterCompletion's attempt order: B6020."
 pitfalls:
 - "The summary child runs inside native_compaction_call's task-local scope (B10084). Await RouterCompletion::acompletion in the same task: a spawned task loses the scope, so the child's own compact skips child_fit and its selection never refuses an auto-router compactor. Check the scheduler path a default_priority sends the child through."
@@ -203,7 +206,8 @@ pitfalls:
 - "Arm only in the async select, before prepare_route, and only through the handle the Selection carries. select_sync and every sync caller pass None."
 - "parent_model is the model the attempt asked for (router.py L13865), not the alias target and not the picked deployment's model_name."
 - "Only an explicit false or null turns context_compaction off; a missing key or a missing complexity_router_config arms with the defaults (config.py L1335-L1343)."
-- "LiteLLM walks strategy.config.tiers in its dict order with first-seen dedup (router.py L13856-L13862), and the order picks the compactor when context_compaction.model is unset. tier_definitions keeps tier_models in a BTreeMap, which sorts the tier names. If no loaded value keeps the YAML order, write the sorted walk as a deviation in docs/deviations/B10553.yaml with that link and a test that pins it."
+- "LiteLLM walks strategy.config.tiers in its dict order with first-seen dedup (router.py L13856-L13862), and with context_compaction.model unset the first eligible candidate is the compactor (compaction_history/compactor.rs first_eligible). Walk the pools in the order TierSet gives them and never sort or reorder them here. The tier map's own order is a betterlite-config question outside this task; the armings tests write their tiers in sorted name order (COMPLEX, MEDIUM, REASONING, SIMPLE) so they hold either way."
+- "Nothing on RouterCompletion's path rejects an auto_router/ model today (classify_strategy_router_model is read only by deployment_pricing and strategy_registration), so the marker row reaches the stand-in target. If a step does refuse it, report that as a blocker; never add a pre-routing hook here."
 - "RouterCompletion's selection runs no pre-routing hook until B10423, so the server tests pick the auto-compact row itself. Give that row the tier's model_info window, map every tier to tier-model and assert on messages, never on the model, so the tests still hold once the hook routes to the tier."
 - "The child request carries num_retries 0, disable_fallbacks true, timeout and the compaction kwargs; check that B017's and B310's walk and the stand-in target receive them as LiteLLM's router does."
 - "compaction.rs is 248 of 300 lines, routing.rs 290 and the sdk's router_completion.rs 285, and router_completion/tests.rs in the server is 844 of 1000. New code goes into child files and the new server tests into router_completion/tests/compaction.rs."
