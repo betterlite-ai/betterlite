@@ -14,6 +14,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
@@ -49,12 +50,14 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
-const EMBED_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
+const EMBED_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: embed-two\n    model_info:\n      id: embed-two\n    litellm_params:\n      model: openai/text-embedding-3-large\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const DEPLOYMENT_ONLY: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n";
 const EMBEDDINGS: &str = r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
 const PASSTHROUGH_ARGS: &str = r#"{"model":"primary","method":"POST","endpoint":"chat/completions","json":{"model":"primary","messages":[{"role":"user","content":"hi"}]}}"#;
 const MESSAGES_ARGS: &str =
     r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
+const UNCAPPED_MESSAGES_ARGS: &str =
+    r#"{"model":"primary","messages":[{"role":"user","content":"hi"}]}"#;
 const MESSAGE_ANSWER: &str = r#"{"id":"msg_backup","type":"message","role":"assistant","model":"claude-3-5-haiku-20241022","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
 const MESSAGE_FAILURE: &str =
     r#"{"type":"error","error":{"type":"api_error","message":"upstream broke"}}"#;
@@ -237,11 +240,14 @@ async fn embed_with(script: Script) -> EmbedRun {
         seen: Mutex::new(Vec::new()),
         inner: RecordingProxyHooks::default(),
     });
-    install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    let shared_hooks = Arc::clone(&hooks);
+    let installed_hooks: Arc<dyn ProxyHooks> = shared_hooks;
+    install_hooks_service(&state.shared.proxy_logging, installed_hooks);
     let executor = Arc::new(FakeEmbeddings {
         seen: Mutex::new(Vec::new()),
     });
-    let registered: Arc<dyn GenericCallExecutor> = Arc::clone(&executor);
+    let shared_executor = Arc::clone(&executor);
+    let registered: Arc<dyn GenericCallExecutor> = shared_executor;
     let calls = assemble(
         &state,
         router_completion(&state).unwrap(),
@@ -471,7 +477,7 @@ async fn embedder_sends_the_texts_and_spend_metadata_to_the_router() {
 #[tokio::test]
 async fn embedder_sends_what_the_hook_handed_back() {
     let rewritten = json_map(
-        r#"{"model":"embed","input":["rewritten"],"metadata":{"tag":"hooked"},"ignored":true}"#,
+        r#"{"model":"embed-two","input":["rewritten"],"metadata":{"tag":"hooked"},"ignored":true}"#,
     );
     let run = embed_with(Script::Replace(rewritten)).await;
     assert_eq!(run.answer.unwrap().len(), 2);
@@ -479,6 +485,10 @@ async fn embedder_sends_what_the_hook_handed_back() {
     assert_eq!(calls.len(), 1);
     let args = &calls[0];
     assert_eq!(input_texts(args.get("input")), vec!["rewritten"]);
+    let Some(Json::Text(model)) = args.get("model") else {
+        panic!("the deployment model is not sent");
+    };
+    assert!(model.contains("text-embedding-3-large"), "{model}");
     let metadata = object(args.get("metadata"));
     assert_eq!(
         metadata.get("tag"),
@@ -487,15 +497,30 @@ async fn embedder_sends_what_the_hook_handed_back() {
     assert_eq!(metadata.get("user_api_key"), None);
 }
 
+fn proxy_error(code: &str, message: &str) -> ProxyHookError {
+    ProxyHookError::Proxy(Box::new(ProxyException {
+        message: String::from(message),
+        error_type: String::from("rate_limit_error"),
+        param: None,
+        code: String::from(code),
+        openai_code: None,
+        headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
+    }))
+}
+
 #[rstest]
-#[case::rate_limited(429)]
-#[case::budget(400)]
+#[case::rate_limited(ProxyHookError::Http { status: 429, detail: String::from("slow down") }, 429, "slow down")]
+#[case::budget(ProxyHookError::Http { status: 400, detail: String::from("over budget") }, 400, "over budget")]
+#[case::guardrail(ProxyHookError::GuardrailRaised { message: String::from("blocked"), guardrail_name: None, status: 400, blocked_content: true }, 400, "blocked")]
+#[case::rate_limit_exception(proxy_error("429", "rate limited"), 429, "rate limited")]
+#[case::unavailable_exception(proxy_error("503", "limiter down"), 503, "limiter down")]
 #[tokio::test]
-async fn hook_http_error_is_an_embed_http_error(#[case] status: u16) {
-    let failure = ProxyHookError::Http {
-        status,
-        detail: String::from("slow down"),
-    };
+async fn hook_error_with_a_status_is_an_embed_http_error(
+    #[case] failure: ProxyHookError,
+    #[case] status: u16,
+    #[case] message: &str,
+) {
     let run = embed_with(Script::Fail(failure)).await;
     assert!(run.executor.seen.lock().unwrap().is_empty());
     let EmbedError::Http {
@@ -506,21 +531,22 @@ async fn hook_http_error_is_an_embed_http_error(#[case] status: u16) {
         panic!("the hook's HTTP error lost its status");
     };
     assert_eq!(status_code, status);
-    assert_eq!(detail, "slow down");
+    assert_eq!(detail, message);
 }
 
 #[rstest]
-#[case::guardrail(ProxyHookError::GuardrailRaised { message: String::from("blocked"), guardrail_name: None, status: 400, blocked_content: true }, "blocked")]
 #[case::other(ProxyHookError::Other(String::from("hook broke")), "hook broke")]
+#[case::codeless_exception(proxy_error("rate_limit", "no status"), "no status")]
+#[case::rejected(ProxyHookError::RejectedRequest { message: String::from("rejected"), model: String::from("embed") }, "rejected")]
 #[tokio::test]
-async fn other_hook_error_is_an_embedding_failure(
+async fn hook_error_without_a_status_is_an_embedding_failure(
     #[case] failure: ProxyHookError,
     #[case] message: &str,
 ) {
     let run = embed_with(Script::Fail(failure)).await;
     assert!(run.executor.seen.lock().unwrap().is_empty());
     let EmbedError::Other(text) = embedding_failure(run) else {
-        panic!("a non-HTTP hook error became an HTTP error");
+        panic!("a hook error without a status became an HTTP error");
     };
     assert_eq!(text, message);
 }
@@ -608,10 +634,35 @@ fn call_failure(status: Option<u16>, error_type: Option<&str>) -> MessagesCallEr
     }))
 }
 
+fn context_failure(status: u16) -> MessagesCallError {
+    MessagesCallError::Context(Context {
+        status,
+        message: String::from("bridge failed"),
+    })
+}
+
 #[rstest]
-#[case::client_side(MessagesCallError::Context(Context { status: 499, message: String::from("bridge failed") }), "BadRequestError", Some(499))]
-#[case::server_side(MessagesCallError::Context(Context { status: 500, message: String::from("bridge failed") }), "InternalServerError", Some(500))]
-#[case::typed_call(
+#[case::client_side(context_failure(499), "BadRequestError", Some(499))]
+#[case::server_side(context_failure(500), "InternalServerError", Some(500))]
+#[case::authentication(context_failure(401), "AuthenticationError", Some(401))]
+#[case::permission(context_failure(403), "PermissionDeniedError", Some(403))]
+#[case::not_found(context_failure(404), "NotFoundError", Some(404))]
+#[case::timeout(context_failure(408), "Timeout", Some(408))]
+#[case::gateway_timeout(context_failure(504), "Timeout", Some(504))]
+#[case::rate_limit(context_failure(429), "RateLimitError", Some(429))]
+#[case::bad_gateway(context_failure(502), "BadGatewayError", Some(502))]
+#[case::unavailable(context_failure(503), "ServiceUnavailableError", Some(503))]
+#[case::wire_invalid_request(
+    call_failure(Some(400), Some("invalid_request_error")),
+    "BadRequestError",
+    Some(400)
+)]
+#[case::wire_authentication(
+    call_failure(Some(401), Some("authentication_error")),
+    "AuthenticationError",
+    Some(401)
+)]
+#[case::class_name_kept(
     call_failure(Some(429), Some("RateLimitError")),
     "RateLimitError",
     Some(429)
@@ -628,4 +679,27 @@ fn chat_bridge_failure_keeps_its_class_and_status(
     assert_eq!(failure.message, "bridge failed");
     assert_eq!(failure.model, None);
     assert_eq!(failure.provider, None);
+}
+
+#[tokio::test]
+async fn router_messages_read_the_proxy_call_settings() {
+    let upstream = answering_upstream(MESSAGE_ANSWER);
+    let models = [
+        "anthropic/claude-3-haiku-20240307",
+        "anthropic/claude-3-5-haiku-20241022",
+    ];
+    let source = format!(
+        "{}litellm_settings:\n  default_max_tokens: 77\n",
+        fallback_config(models, upstream.address, upstream.address)
+    );
+    let state = installed(&source);
+    let calls = router_calls(&state).unwrap();
+    let outcome = calls
+        .generic
+        .anthropic_messages(json_request(UNCAPPED_MESSAGES_ARGS))
+        .await
+        .unwrap();
+    assert!(matches!(outcome, GenericOutcome::Json(_)));
+    let sent = upstream.finish().unwrap();
+    assert!(sent.body.contains("\"max_tokens\":77"), "{}", sent.body);
 }
