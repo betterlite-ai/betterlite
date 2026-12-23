@@ -1,12 +1,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_availability::chain::Chain;
-use betterlite_db::database_availability::projection::service_unavailable_error;
-use betterlite_db::database_faults::native::is_native_transport_error;
 
 use crate::config_fields::ConfigFieldState;
 use crate::config_fields::error::ConfigFieldError;
@@ -19,12 +15,9 @@ use crate::config_fields::write::update_config_general_settings;
 use crate::config_overlay_port::ConfigOverlayPort;
 use crate::endpoints::passthrough_config_writes::settings_port::{
     ConfigFieldInfo, ConfigFieldUpdate, GeneralSettingsError, GeneralSettingsStore,
+    internal_failure,
 };
-use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_config_state::state::ProxyConfigState;
-
-const INTERNAL_MESSAGE: &str = "Internal server error";
-const UNAUTHENTICATED_MESSAGE: &str = "the API key is not valid";
 
 // get_config_general_settings and update_config_general_settings over B8595's services, with the status and detail those services answer
 pub struct ProxySettingsStore {
@@ -124,65 +117,5 @@ fn json_data(value: JsonValue) -> JsonData {
                 .map(|(key, entry)| (key, json_data(entry)))
                 .collect(),
         ),
-    }
-}
-
-impl From<ConfigFieldError> for GeneralSettingsError {
-    fn from(error: ConfigFieldError) -> Self {
-        match error {
-            ConfigFieldError::Unauthenticated => Self {
-                status: StatusCode::UNAUTHORIZED,
-                detail: UNAUTHENTICATED_MESSAGE.to_owned(),
-            },
-            ConfigFieldError::BadRequest { detail } => Self {
-                status: StatusCode::BAD_REQUEST,
-                detail,
-            },
-            ConfigFieldError::Unprocessable { detail } => Self {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
-                detail: detail.to_owned(),
-            },
-            ConfigFieldError::Unavailable => Self {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                detail: service_unavailable_error(&Chain::default()).message,
-            },
-            ConfigFieldError::Save(source) => save_failure(source),
-            ConfigFieldError::Internal => internal_failure(),
-        }
-    }
-}
-
-// SettingsUpdateError's projection: a refused config-owned key is a 400 with its own detail, a transport failure a 503, the rest a logged 500
-fn save_failure(error: ConfigStateError) -> GeneralSettingsError {
-    match error {
-        ConfigStateError::ConfigOwned(detail) => GeneralSettingsError {
-            status: StatusCode::BAD_REQUEST,
-            detail: detail.error,
-        },
-        ConfigStateError::Database { source } if is_native_transport_error(&source) => {
-            GeneralSettingsError {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                detail: service_unavailable_error(&Chain::default()).message,
-            }
-        }
-        other @ (ConfigStateError::InvalidSetting { .. }
-        | ConfigStateError::InvalidStoredSection { .. }
-        | ConfigStateError::MissingTeamId { .. }
-        | ConfigStateError::WriteConfigFile { .. }
-        | ConfigStateError::SerializeConfig { .. }
-        | ConfigStateError::Encode { .. }
-        | ConfigStateError::Decode { .. }
-        | ConfigStateError::Database { .. }
-        | ConfigStateError::EnvironmentValue(_)) => {
-            tracing::error!(error = %other, "the settings update failed");
-            internal_failure()
-        }
-    }
-}
-
-fn internal_failure() -> GeneralSettingsError {
-    GeneralSettingsError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        detail: INTERNAL_MESSAGE.to_owned(),
     }
 }

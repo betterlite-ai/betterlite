@@ -212,6 +212,7 @@ fn recording_manager(client: Arc<dyn SyncSecretReader>) -> ManagerState {
         access_mode: SecretAccessMode::ReadOnly,
         // the credential is the only managed key, so every other name must fall through to the environment
         hosted_keys: Some(vec![String::from("MODEL_KEY")]),
+        writer: None,
     }
 }
 

@@ -5,7 +5,7 @@ use axum::response::{IntoResponse as _, Response};
 use crate::auth::auth_identity::AuthContext;
 use crate::debug_routes::query::{self, QueryError};
 use crate::debug_routes::unsupported::unsupported_runtime;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 mod tests;
 

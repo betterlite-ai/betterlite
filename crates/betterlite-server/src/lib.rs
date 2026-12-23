@@ -28,10 +28,8 @@ pub(crate) use betterlite_server_management::{
 pub(crate) use betterlite_server_management::{
     key_create_caller, key_limit_policy, key_reassignment, model_alerts,
 };
-pub(crate) use betterlite_server_mcp::{
-    agent_rows, lens_billing, lens_inference, proxy_config_state,
-};
-pub(crate) use betterlite_server_mcp::{mcp, mcp_toolsets_and_sessions};
+pub(crate) use betterlite_server_mcp::{agent_rows, proxy_config_state};
+pub(crate) use betterlite_server_mcp::{lens_access, mcp, mcp_toolsets_and_sessions};
 pub(crate) use betterlite_server_ops::{
     cache_settings, config_audit, config_overlay_port, coord_redis_boot, custom_headers,
     health_persistence, redis_cache_wiring, redis_cloud_auth, request_error_span,
@@ -40,6 +38,11 @@ pub(crate) use betterlite_server_ops::{
 pub(crate) use betterlite_server_ops::{
     cache_settings_read, cache_settings_update, config_fields, public_endpoints,
 };
+pub(crate) use betterlite_server_ops::{
+    credentials, key_persistence, roi_cache, roi_settings, roi_spend, tracing_routes,
+    usage_ai_chat_route,
+};
+pub(crate) use betterlite_server_ops::{endpoints, pass_through_lifecycle};
 pub(crate) use betterlite_server_passthrough::passthrough;
 pub(crate) use betterlite_server_passthrough::{
     pass_through_credentials, pass_through_logging, passthrough_processor, vertex_passthrough_auth,
@@ -65,9 +68,7 @@ pub mod cache_settings_test;
 pub mod compliance_checks;
 pub mod cost_estimate_route;
 pub mod cost_service;
-pub mod credentials;
 pub mod debug_routes;
-pub mod endpoints;
 pub mod error_handlers;
 pub mod health_access_and_connections;
 pub mod health_readiness;
@@ -77,10 +78,6 @@ pub mod health_status_routes;
 pub mod invitation_routes;
 pub mod key_create;
 pub mod key_list_filters;
-pub mod key_persistence;
-pub mod lens_access;
-pub mod lens_admin_routes;
-pub mod lens_worker_routes;
 pub mod management;
 pub mod mcp_live_gates;
 pub mod mcp_proxy_hooks;
@@ -88,10 +85,8 @@ pub mod messages_call;
 pub mod model_effective_fields;
 pub mod model_info_search;
 mod model_list;
-pub mod model_ptu_pricing;
 pub mod model_team_scope;
 pub mod organization_create;
-pub mod pass_through_lifecycle;
 pub mod passthrough_route_factory;
 pub mod passthrough_route_helpers;
 pub mod passthrough_runtime;
@@ -103,13 +98,9 @@ pub mod proxy_router;
 pub mod rag_credential_lookup;
 pub mod rag_ingest_store;
 pub mod release_info;
-pub mod roi_cache;
 pub mod roi_connections;
 pub mod roi_routes;
-pub mod roi_settings;
-pub mod roi_spend;
 pub mod roi_sync;
-pub mod root_routes;
 pub mod router_settings;
 pub mod router_views;
 mod routes;
@@ -132,10 +123,7 @@ pub mod spend;
 pub mod state;
 pub mod terraform_openapi;
 mod tests;
-pub mod tracing_routes;
-pub mod usage_ai_chat_route;
 pub mod utility_routes;
-pub mod vector_retrieval_guardrails;
 pub mod vertex_passthrough_routes;
 pub mod virtual_key_auth;
 pub mod workflow_events;

@@ -5,9 +5,9 @@ use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::error_body::unauthenticated;
 use crate::roi_github::error::SourceError;
 use crate::roi_settings::error::RoiSettingsError;
-use crate::tracing_routes::router::unauthenticated;
 
 #[derive(Debug, Error)]
 pub enum RoiConnectionsError {

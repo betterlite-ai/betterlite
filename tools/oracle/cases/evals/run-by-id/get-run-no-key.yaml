@@ -1,0 +1,21 @@
+name: get-run-no-key
+config: |-
+  model_list:
+    - model_name: eval-account-a
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key-a}
+      model_info: {id: eval-deployment-a}
+    - model_name: eval-account-b
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}/b", api_key: oracle-key-b}
+  general_settings: {master_key: oracle-master, disable_model_info_refresh: true}
+env: {}
+request:
+  method: GET
+  path: /v1/evals/ev_42/runs/run_7
+  headers: {x-litellm-model: eval-account-a}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

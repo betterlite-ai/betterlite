@@ -19,6 +19,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_pyhost::json_values::JsonValue;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::headers;
+use betterlite_router_ports::router_caches::scheduler::request_scheduler;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -33,7 +34,6 @@ use crate::invitation_routes::state::{
 };
 use crate::invitation_routes::store::{InvitationStore, InvitationStoreError};
 use crate::pre_call::rewrites::CliOverrides;
-use crate::routing::request_scheduler::build;
 use crate::sse_data_generator::types::{StreamFailure, StreamSource};
 use crate::stream_chunks::StreamItem;
 use crate::user_invitation::{InvitationError, InvitationRecord};
@@ -464,7 +464,7 @@ pub(super) fn scheduler() -> Arc<RequestScheduler> {
     }
     .load("model_list: []\n")
     .expect("the scheduler config loads");
-    build(&config).expect("a scheduler")
+    request_scheduler(&config, None, Arc::new(|| 0.0_f64)).expect("a scheduler")
 }
 
 pub(super) fn queue_state(

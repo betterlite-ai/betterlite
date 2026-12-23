@@ -10,8 +10,8 @@ use serde::Serialize;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_activity_routes::date::parse_date;
 use crate::cache_activity_routes::error::DATABASE_MISSING_ERROR;
+use crate::error_body::unauthenticated;
 use crate::spend::totals::responses::detail_error;
-use crate::tracing_routes::router::unauthenticated;
 
 use super::error::{MISSING_DATES, internal_error};
 use super::query::decode_chart_query;

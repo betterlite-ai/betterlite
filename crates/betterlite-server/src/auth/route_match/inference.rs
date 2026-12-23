@@ -1,6 +1,7 @@
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 
+use crate::api::eval_run_lifecycle_routes::RUN_PATH;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::video_character_routes::LOOKUPS;
 
@@ -13,11 +14,12 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
 ];
 
 // LiteLLM mounts evals separately from its OpenAI permission table.
-const EVAL_ROUTES: [&str; 4] = [
+const EVAL_ROUTES: [&str; 5] = [
     "/v1/evals",
     "/v1/evals/{eval_id}",
     "/v1/evals/{eval_id}/cancel",
     "/v1/evals/{eval_id}/runs",
+    RUN_PATH,
 ];
 
 pub(super) fn admits(route: &str, method: &str) -> bool {

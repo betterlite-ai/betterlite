@@ -8,7 +8,7 @@ use serde_json::error::Category;
 use serde_path_to_error::Segment;
 use thiserror::Error;
 
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 use crate::workflow_runs::store::StoreError;
 
 const INTERNAL_DETAIL: &str = "Internal server error";
