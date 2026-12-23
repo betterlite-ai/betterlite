@@ -676,11 +676,9 @@ fn routing_config() -> Config {
 
 #[tokio::test]
 async fn active_router_takes_priority() {
-    let routes = for_test(Some(RouterParts::from_config(
-        &empty_config(),
-        false,
-        RouterConstruction::default(),
-    )));
+    let construction = RouterConstruction::default();
+    let parts = RouterParts::from_config(&empty_config(), false, construction);
+    let routes = for_test(Some(parts));
     let handle = &routes.server.shared.router;
     assert!(
         handle
@@ -705,11 +703,8 @@ async fn unavailable_standby() {
 async fn catalog_routing() {
     let config = routing_config();
     let server = state_for(&config);
-    let routes = for_test(Some(RouterParts::from_config(
-        &config,
-        false,
-        RouterConstruction::default(),
-    )));
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let routes = for_test(Some(parts));
     let normal = routes.catalog().unwrap().unwrap();
     let repeated = routes.catalog().unwrap().unwrap();
     assert!(Arc::ptr_eq(&normal.router, &repeated.router));
@@ -735,14 +730,8 @@ async fn specific_and_blocked() {
     let config = routing_config();
     let server = state_for(&config);
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let normal = for_test(Some(RouterParts::from_config(
-        &config,
-        false,
-        RouterConstruction::default(),
-    )))
-    .catalog()
-    .unwrap()
-    .unwrap();
+    let other = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let normal = for_test(Some(other)).catalog().unwrap().unwrap();
     let chosen = normal
         .choose(&server.executor, "openai/sora-2", None, true)
         .unwrap();
