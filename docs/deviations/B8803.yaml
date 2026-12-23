@@ -3,9 +3,6 @@ deviations:
   - what: A ProxyException raised in the pre-call step or a call hook of /v1/completions answers with its own status code. LiteLLM's completion except clause reads getattr(e, "status_code", 500), a ProxyException has no status_code, so LiteLLM answers 500 with a body that still says the original code.
     why: A 400 the step meant (for example "'model' must be a string.") turning into a 500 is the 4xx-as-500 bug the rules say to fix; the chat and embeddings routes already keep the code.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12258-L12272
-  - what: When during_call_hook fails while the model call is still running, betterlite waits for the model call to finish and then answers the hook's error. LiteLLM's asyncio.gather raises the hook error at once and leaves the model call running unawaited.
-    why: An unawaited call keeps running after the request is answered, a leaked task; waiting changes only when the same error arrives.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2601-L2629
   - what: When a guardrail blocks a streamed /v1/completions request with a ModifyResponseException, the one stream chunk carries the guardrail's text, the error's model and the blocked answer's usage, the same body the non-stream branch answers. LiteLLM sets the text on the choice instead of on message.content, and ModelResponseIterator copies only message.content into a fresh chunk, so its chunk has a null text, no model and zero usage.
     why: The guardrail's message is lost on the way to the client, lost data no working setup can rely on.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12186-L12198

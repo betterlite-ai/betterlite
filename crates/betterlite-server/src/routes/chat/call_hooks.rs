@@ -13,6 +13,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
@@ -142,7 +143,8 @@ impl RouteHooks {
         let answer = match select(hook, dispatched).await {
             Either::Left((Ok(()), pending)) => pending.await.map_err(CallFailure::Call)?,
             Either::Left((Err(error), pending)) => {
-                drop(pending.await);
+                // An immediate refusal still gives dispatch its first poll, but never waits on the provider.
+                drop(pending.now_or_never());
                 return Err(CallFailure::Hook(error));
             }
             Either::Right((Ok(answer), pending)) => {

@@ -1,5 +1,16 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
+
+use axum::body::to_bytes;
+use futures_util::future::BoxFuture;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::time::timeout;
+use tower::ServiceExt as _;
+
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
@@ -9,7 +20,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 
-use super::ANSWER;
+use super::{ANSWER, provider};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 
@@ -89,26 +100,46 @@ async fn chat_stream_sends_the_hook_headers_before_the_body() {
     assert_eq!(calls.headers, 1);
 }
 
+// A remote moderation decision can arrive after the upstream has seen the request.
+struct Moderation {
+    answered: Notify,
+}
+
+impl ProxyCallbackSource for Moderation {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        Box::pin(async {
+            self.answered.notified().await;
+            Vec::new()
+        })
+    }
+}
+
 #[tokio::test]
 async fn a_during_call_refusal_answers_after_the_model_call() {
-    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
-    let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (app, _state, test) = hooked_app("openai/gpt-4o-mini", address, "").await;
     let refusal = ProxyHookError::Http {
         status: 403,
         detail: String::from("moderation refused the request"),
     };
     test.hooks.set_during(Err(refusal));
-    let exchange = exchanged(app, posted("/v1/chat/completions", ASKED), upstream).await;
-    assert_eq!(exchange.status, StatusCode::FORBIDDEN, "{}", exchange.body);
-    let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
+    let moderation = Arc::new(Moderation {
+        answered: Notify::new(),
+    });
+    add_proxy_callbacks(&test.logging, Arc::<Moderation>::clone(&moderation));
+    let request = app.oneshot(posted("/v1/chat/completions", ASKED));
+    let upstream = async {
+        let sent = provider(listener, (200, ANSWER), Duration::ZERO).await;
+        assert!(sent.contains(r#""content":"hi""#), "{sent}");
+        moderation.answered.notify_one();
+    };
+    let (response, ()) = tokio::join!(timeout(Duration::from_secs(5), request), upstream);
+    let refused = response.unwrap().unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(refused.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["error"]["message"], "moderation refused the request");
-    // the model request still went out, and the answer never ran the success hook
-    assert!(
-        exchange.sent.contains(r#""content":"hi""#),
-        "{}",
-        exchange.sent
-    );
     assert_eq!(test.hooks.calls().successes, 0);
 }
 

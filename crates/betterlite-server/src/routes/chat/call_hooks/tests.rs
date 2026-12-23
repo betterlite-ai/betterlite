@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,7 @@ use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit}
 use betterlite_http_fixture::server::Serving;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_management::python_hooks::PythonHooks;
+use futures_util::FutureExt as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -143,6 +145,20 @@ async fn during_hook_error_is_the_answer_when_the_call_succeeds() {
     tasks.close();
     tasks.wait().await;
     assert!(test.statuses.statuses().is_empty());
+}
+
+#[tokio::test]
+async fn refusal_cancels_pending_call() {
+    let test = proxy_logging().unwrap();
+    test.hooks
+        .set_during(Err(ProxyHookError::Other(String::from("blocked"))));
+    let hooks = hooked(&test, &TaskTracker::new());
+    let mut data = JsonMap::new();
+    let call = pending::<Result<(), String>>();
+    let result = hooks.during(&mut data, "pending", call).now_or_never();
+    assert!(
+        matches!(result, Some(Err(CallFailure::Hook(ProxyHookError::Other(message)))) if message == "blocked")
+    );
 }
 
 #[tokio::test]
