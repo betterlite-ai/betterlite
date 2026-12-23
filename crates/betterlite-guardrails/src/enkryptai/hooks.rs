@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
-    DuringCall, PostCall, PreCall,
+    self, DuringCall, PostCall, PreCall,
 };
 use betterlite_streaming::stream_content_assembly::wire::Chunk;
 use betterlite_streaming::stream_content_assembly::{ContentField, get_combined_content};
@@ -20,14 +20,8 @@ pub async fn async_pre_call_hook(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
 ) -> Result<(), GuardrailFailure> {
-    if !guardrail
-        .base
-        .should_run_guardrail(&*data, PreCall, &BTreeSet::new())?
-    {
-        return Ok(());
-    }
     let texts = message_texts(data);
-    inspect_texts(guardrail, data, texts).await
+    inspect_for_event(guardrail, data, PreCall, texts, false).await
 }
 
 // LiteLLM's async_moderation_hook: inspect the request alongside the model call
@@ -35,14 +29,28 @@ pub async fn async_moderation_hook(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
 ) -> Result<(), GuardrailFailure> {
-    let should_inspect =
-        guardrail
-            .base
-            .should_run_guardrail(&*data, DuringCall, &BTreeSet::new())?;
-    if !should_inspect {
+    let texts = message_texts(data);
+    inspect_for_event(guardrail, data, DuringCall, texts, false).await
+}
+
+async fn inspect_for_event(
+    guardrail: &EnkryptAiGuardrail,
+    data: &mut Data,
+    event: GuardrailEventHooks,
+    texts: Vec<String>,
+    warn_on_empty: bool,
+) -> Result<(), GuardrailFailure> {
+    if !guardrail
+        .base
+        .should_run_guardrail(&*data, event, &BTreeSet::new())?
+    {
         return Ok(());
     }
-    inspect_texts(guardrail, data, message_texts(data)).await
+    if texts.is_empty() && warn_on_empty {
+        tracing::warn!("EnkryptAI: not running guardrail. No output text in stream");
+        return Ok(());
+    }
+    inspect_texts(guardrail, data, texts).await
 }
 
 // LiteLLM's async_post_call_success_hook: inspect string choice contents, skipping empty output
@@ -80,18 +88,8 @@ pub async fn async_streaming_iterator(
     data: &mut Data,
     chunks: &[StreamItem],
 ) -> Result<(), GuardrailFailure> {
-    if !guardrail
-        .base
-        .should_run_guardrail(&*data, PostCall, &BTreeSet::new())?
-    {
-        return Ok(());
-    }
     let texts = stream_texts(chunks);
-    if texts.is_empty() {
-        tracing::warn!("EnkryptAI: not running guardrail. No output text in stream");
-        return Ok(());
-    }
-    inspect_texts(guardrail, data, texts).await
+    inspect_for_event(guardrail, data, PostCall, texts, true).await
 }
 
 async fn inspect_texts(
