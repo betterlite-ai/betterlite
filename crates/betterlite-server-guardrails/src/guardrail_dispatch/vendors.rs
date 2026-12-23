@@ -6,7 +6,7 @@ use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
     apply_vendors, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
-    prompt_security, router_kinds, scan_vendors,
+    prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -56,6 +56,12 @@ macro_rules! vendor_dispatch {
                 HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
                 HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
+                HookKind::Aim(args) => prompt_vendors::aim::build(self, args, base),
+                HookKind::Aporia(args) => prompt_vendors::aporia::build(self, args, base),
+                HookKind::CatoNetworks(args) => prompt_vendors::cato::build(self, args, base),
+                HookKind::Dynamoai(args) => prompt_vendors::dynamoai::build(self, args, base),
+                HookKind::Enkryptai(args) => prompt_vendors::enkryptai::build(self, args, base),
+                HookKind::Javelin(args) => prompt_vendors::javelin::build(self, args, base),
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
                 HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
@@ -77,13 +83,6 @@ macro_rules! vendor_dispatch {
 }
 impl ClassPorts {
     vendor_dispatch! {
-        Aim => AIM,
-        Aporia => APORIA,
-        CatoNetworks => CATO_NETWORKS,
-        Dynamoai => DYNAMOAI,
-        Enkryptai => ENKRYPTAI,
-        Javelin => JAVELIN,
-
         CustomCode => CUSTOM_CODE,
 
         McpEndUserPermission => MCP_END_USER_PERMISSION,
