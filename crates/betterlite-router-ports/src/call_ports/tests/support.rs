@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::fallback_plans;
 use betterlite_config::sections::weighted_failover;
 use betterlite_config::types::RouterSettings as ConfigSettings;
@@ -129,7 +129,7 @@ pub(super) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     }
 }
