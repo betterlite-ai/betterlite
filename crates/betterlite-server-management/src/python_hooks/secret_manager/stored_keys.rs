@@ -5,47 +5,18 @@ use betterlite_secret_managers::custom_interface::{
     CustomOperationFailure, CustomSecretError, CustomSecretOperation,
 };
 use betterlite_secret_managers::secret_contracts::options::{
-    DeleteOptions, SecretOptions, SecretRotation, SecretTags, SecretWrite,
+    DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
 };
 use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
 use betterlite_secret_managers::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
 use betterlite_secret_managers::secret_contracts::{RotationError, SecretFuture};
 use pyo3::Bound;
 use pyo3::types::PyAnyMethods as _;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
+use self::keywords::{named_keywords, rotate_keywords, write_keywords};
 use super::PythonSecretManager;
 use super::calls::{call_error, operation_failure};
-
-fn stored_params(optional_params: Option<&StoredKeyMap>) -> JsonValue {
-    match optional_params {
-        Some(map) => JsonValue::Object(map.clone()),
-        None => JsonValue::Null,
-    }
-}
-
-fn tags_json(tags: Option<&SecretTags>) -> JsonValue {
-    match tags {
-        None => JsonValue::Null,
-        Some(SecretTags::Mapping(entries)) => JsonValue::Object(
-            entries
-                .iter()
-                .map(|(name, value)| (name.clone(), JsonValue::String(value.clone())))
-                .collect(),
-        ),
-        Some(SecretTags::List(items)) => JsonValue::Array(
-            items
-                .iter()
-                .map(|tag| {
-                    let mut entry = JsonObject::new();
-                    entry.insert(String::from("Key"), JsonValue::String(tag.key.clone()));
-                    entry.insert(String::from("Value"), JsonValue::String(tag.value.clone()));
-                    JsonValue::Object(entry)
-                })
-                .collect(),
-        ),
-    }
-}
 
 fn invalid_answer(
     operation: CustomSecretOperation,
@@ -113,56 +84,6 @@ async fn call_python(
         )
         .await
         .map_err(|error| answer_error(operation, error))
-}
-
-fn named_keywords(secret_name: &str, optional_params: Option<&StoredKeyMap>) -> JsonObject {
-    let mut keywords = JsonObject::new();
-    keywords.insert(
-        String::from("secret_name"),
-        JsonValue::String(secret_name.to_owned()),
-    );
-    keywords.insert(
-        String::from("optional_params"),
-        stored_params(optional_params),
-    );
-    keywords
-}
-
-fn write_keywords(write: &SecretWrite<'_, StoredKeyMap>) -> JsonObject {
-    let mut keywords = named_keywords(write.secret_name, write.options.optional_params);
-    keywords.insert(
-        String::from("secret_value"),
-        JsonValue::String(write.secret_value.expose_secret().to_owned()),
-    );
-    keywords.insert(
-        String::from("description"),
-        write
-            .description
-            .map_or(JsonValue::Null, |text| JsonValue::String(text.to_owned())),
-    );
-    keywords.insert(String::from("tags"), tags_json(write.tags));
-    keywords
-}
-
-fn rotate_keywords(rotation: &SecretRotation<'_, StoredKeyMap>) -> JsonObject {
-    let mut keywords = JsonObject::new();
-    keywords.insert(
-        String::from("current_secret_name"),
-        JsonValue::String(rotation.current_secret_name.to_owned()),
-    );
-    keywords.insert(
-        String::from("new_secret_name"),
-        JsonValue::String(rotation.new_secret_name.to_owned()),
-    );
-    keywords.insert(
-        String::from("new_secret_value"),
-        JsonValue::String(rotation.new_secret_value.expose_secret().to_owned()),
-    );
-    keywords.insert(
-        String::from("optional_params"),
-        stored_params(rotation.options.optional_params),
-    );
-    keywords
 }
 
 fn decode_secret(answer: JsonValue) -> Result<Option<SecretString>, CustomSecretError> {
@@ -314,4 +235,5 @@ impl StoredKeyWriter for PythonSecretManager {
     }
 }
 
+mod keywords;
 mod tests;
