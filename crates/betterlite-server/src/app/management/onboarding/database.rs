@@ -29,6 +29,7 @@ use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionErro
 use betterlite_server_management::ui_sessions::ports::SessionEviction;
 use betterlite_server_management::ui_sessions::postgres::PostgresUiSessions;
 use betterlite_server_management::ui_sessions::revoke::Revocation;
+use betterlite_server_management::user_invitation::InvitationRecord;
 use betterlite_server_management::user_update::error::UserUpdateError;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
@@ -44,7 +45,6 @@ use crate::key_persistence::input::GenerateKeyInput;
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
-use crate::user_invitation::InvitationRecord;
 
 pub(super) struct Database {
     server: Arc<ServerState>,
