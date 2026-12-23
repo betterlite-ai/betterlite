@@ -13,7 +13,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio_postgres::error::DbError as DriverDbError;
 
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 pub(super) const DB_UNAVAILABLE: &str = "the gateway activity database is unavailable";
 const CACHED_PLAN_MESSAGE: &str = "cached plan must not change result type";

@@ -17,7 +17,7 @@ use self::scheduled::{QueueError, non_streaming, report};
 use self::stream::streamed;
 use super::Caller;
 use super::state::InvitationRouteState;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 const BODY_LIMIT: usize = TransportLimits::DEFAULT.body_bytes;
 

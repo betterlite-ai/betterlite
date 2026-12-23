@@ -59,6 +59,7 @@ fn rotating_secret_lookup(reader: Arc<RotatingSecretReader>) -> SecretLookup {
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     };
     secret_lookup(Some(manager))
 }

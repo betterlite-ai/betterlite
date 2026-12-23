@@ -3,10 +3,10 @@ use axum::http::header::InvalidHeaderValue;
 use axum::response::{IntoResponse, Response};
 use rand::rngs::SysError;
 
+use crate::error_body::unauthenticated;
 use crate::health_access_and_connections::connection_error::{Rejection, RejectionDetail};
 use crate::health_access_and_connections::visibility::{CallerError, LookupFailure};
 use crate::health_cycle::error::HealthCycleError;
-use crate::tracing_routes::router::unauthenticated;
 
 // Every failure the three routes raise: an HTTPException's status and detail dict, or a re-raised internal error
 #[derive(Debug, thiserror::Error)]

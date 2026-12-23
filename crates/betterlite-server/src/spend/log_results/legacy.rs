@@ -14,10 +14,10 @@ use super::rows::spend_log_rows_query;
 use super::summary::pad_summary;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::spend::log_payload::daily_summary::{
     SummaryFilters, SummaryValue, daily_summary_items, daily_summary_sql,
 };
-use crate::tracing_routes::router::unauthenticated;
 
 enum SpendLogsReply {
     Rows(CappedRows),
