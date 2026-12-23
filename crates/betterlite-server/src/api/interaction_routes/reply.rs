@@ -11,6 +11,7 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_http::interactions::streaming::AsyncStreamingConfig;
 use betterlite_interactions::types::json::Object as InteractionObject;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::studio_interactions::config::GoogleInteractionsConfig;
 use futures_util::{StreamExt as _, stream};
@@ -18,6 +19,7 @@ use serde::Serialize;
 
 use super::VERSION;
 use super::calls::Failure;
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::realtime_routes::RealtimeFailure;
 use crate::api::response_tail::{header_cost, header_input};
 use crate::api::vector_store_routes::projection::wire_text;
@@ -33,21 +35,38 @@ use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::sse_error_frames::exception_detail_parts;
 use crate::state::ServerState;
 
+mod tests;
+
 pub(super) struct Answer {
     response: Response,
     hidden: Object,
 }
 
 impl Answer {
-    pub(super) fn json<T>(value: &T, hidden: &InteractionObject) -> Result<Self, Failure>
+    pub(super) fn json<T>(
+        value: &T,
+        params: &InteractionObject,
+        model: Option<(&str, &JsonObject)>,
+    ) -> Result<Self, Failure>
     where
         T: Serialize,
     {
         let mut body: Object = serde_json::from_value(serde_json::to_value(value)?)?;
         body.remove("_hidden_params");
+        let hidden = serde_json::from_value(serde_json::to_value(params)?)?;
+        if let Some((name, kwargs)) = model {
+            let mut data = Object::new();
+            let metadata = ["metadata", "litellm_metadata"]
+                .into_iter()
+                .filter_map(|key| kwargs.get_key_value(key));
+            for (key, bucket) in metadata {
+                data.insert(key.clone(), serde_json::to_value(bucket)?);
+            }
+            override_model(&mut body, &hidden, &data, Some(name));
+        }
         Ok(Self {
             response: Json(body).into_response(),
-            hidden: serde_json::from_value(serde_json::to_value(hidden)?)?,
+            hidden,
         })
     }
 

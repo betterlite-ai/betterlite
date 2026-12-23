@@ -225,19 +225,32 @@ async fn create_forwards_body(#[case] path: &str) {
 }
 
 #[rstest]
-#[case::alias(CREATE, "alias")]
+#[case::alias(CREATE, "alias", "alias")]
 #[case::raw(
     r#"{"model":"gemini-2.5-flash","input":"hello","metadata":{"_complexity_router_return_raw_model_name":true}}"#,
+    "alias",
+    "provider"
+)]
+#[case::router(CREATE, "team-model-router", "provider")]
+#[case::underscore(CREATE, "team_model_router", "provider")]
+#[case::empty(CREATE, "", "provider")]
+#[case::raw_litellm(
+    r#"{"model":"gemini-2.5-flash","input":"hello","litellm_metadata":{"_complexity_router_return_raw_model_name":true}}"#,
+    "alias",
     "provider"
 )]
 #[tokio::test]
-async fn create_response_model(#[case] body: &'static str, #[case] expected: &str) {
+async fn create_response_model(
+    #[case] body: &'static str,
+    #[case] alias: &str,
+    #[case] expected: &str,
+) {
     let (app, mock) = App::upstream("200 OK", RESULT);
     let mut call = request(Method::POST, "/interactions", body);
     let markers = Markers {
         normalized: false,
         resolved: false,
-        client_model: Some("alias".to_owned()),
+        client_model: Some(alias.to_owned()),
     };
     call.extensions_mut().insert(markers);
     let response = app.router.oneshot(call).await.unwrap();

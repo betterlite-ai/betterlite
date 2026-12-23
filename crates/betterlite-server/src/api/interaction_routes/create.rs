@@ -32,7 +32,6 @@ use super::Routes;
 use super::calls::{Configs, Failure, decode};
 use super::polls::Registry;
 use super::reply::Answer;
-use crate::stream_chunks::restamp::should_return_raw_model_name;
 
 #[derive(Deserialize)]
 struct Creation {
@@ -128,15 +127,12 @@ where
         },
     };
     match Box::pin(acreate(deps, configs, &NativeOnly, (), &request)).await? {
-        CreateAnswer::Complete(mut response) => {
-            let visible = client_model.filter(|_| !should_return_raw_model_name(request.kwargs));
-            if let Some(name) = visible {
-                response.model = Some(name.to_owned());
-            }
+        CreateAnswer::Complete(response) => {
             if let Some(id) = &response.id {
                 routes.track(id, registry);
             }
-            Answer::json(response.as_ref(), &response.hidden_params)
+            let model = client_model.map(|name| (name, request.kwargs));
+            Answer::json(response.as_ref(), &response.hidden_params, model)
         }
         CreateAnswer::Native(stream) => Answer::stream(stream),
         CreateAnswer::Bridge(_) => Err(Failure::Bridge),

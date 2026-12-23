@@ -142,7 +142,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
                 redactor: deps.redactor,
             };
             let result = aget(configs, retrieval, &request).await.map_err(Box::new)?;
-            return Answer::json(&result, &result.hidden_params);
+            return Answer::json(&result, &result.hidden_params, None);
         }
         let request = InteractionLifecycleRequest {
             interaction_id,
@@ -156,7 +156,7 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
             return self.delete(configs, deps, &request).await;
         }
         let result = acancel(configs, deps, &request).await.map_err(Box::new)?;
-        Answer::json(&result, &result.hidden_params)
+        Answer::json(&result, &result.hidden_params, None)
     }
 
     async fn delete(
@@ -179,6 +179,6 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
         let result = adelete(configs, deps, request, settlement)
             .await
             .map_err(Box::new)?;
-        Answer::json(&result, &result.hidden_params)
+        Answer::json(&result, &result.hidden_params, None)
     }
 }
