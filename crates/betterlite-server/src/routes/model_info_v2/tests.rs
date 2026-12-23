@@ -13,11 +13,16 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
 };
@@ -25,6 +30,7 @@ use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_server_management::model_info_v2::pipeline::Effects as _;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
@@ -707,4 +713,58 @@ fn model_info_and_tool_policy_read_the_installed_manager() {
     );
     let _routes = tool_policy::routes(&state);
     assert!(recorder.0.lock().unwrap().iter().any(|key| key == "WRITER"));
+}
+
+fn first_row() -> JsonObject {
+    object(vec![
+        ("model_name", text("first")),
+        (
+            "litellm_params",
+            Json::Object(object(vec![("model", text("openai/gpt-4o"))])),
+        ),
+        (
+            "model_info",
+            Json::Object(object(vec![("id", text("id-first"))])),
+        ),
+    ])
+}
+
+fn install_live_router(state: &ServerState, limit: &Json) {
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries[0]
+        .model_info
+        .insert("max_input_tokens".to_owned(), limit.clone());
+    let lookups = SelfHostedLookups {
+        client: state.shared.client.clone(),
+        credentials: SelfHostedCredentials::from_config(&state.config),
+    };
+    let live = ProxyRouter::build_live(parts, lookups).expect("the live router builds");
+    assert!(state.shared.router.install(live));
+}
+
+// The request view reads the router handle on each enrichment after it was built, so the live router's metadata answers.
+#[tokio::test]
+async fn live_router_model_info_answers_enrichment() {
+    let state = state_of(NO_DB_CONFIG);
+    let world = Arc::new(World::new(&state));
+    let view = RequestWorld {
+        world: Arc::clone(&world),
+        tasks: TaskTracker::new(),
+        agents: None,
+    };
+    let row = first_row();
+    let before = view
+        .enrich(row.clone(), false)
+        .await
+        .expect("enriched before install");
+    let limit = Json::Number(Number::from(4096_u64));
+    let before_model_info = object_field(&before, "model_info");
+    assert_ne!(before_model_info.get("max_input_tokens"), Some(&limit));
+    install_live_router(&state, &limit);
+    let after = view
+        .enrich(row, false)
+        .await
+        .expect("enriched after install");
+    let after_model_info = object_field(&after, "model_info");
+    assert_eq!(after_model_info.get("max_input_tokens"), Some(&limit));
 }

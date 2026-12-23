@@ -3,6 +3,8 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
 use betterlite_models::entry::ModelFields;
 use betterlite_models::fireworks_catalog_metadata::{
     Catalog as FireworksCatalog, MODEL_COST_KEY_PREFIX,
@@ -11,7 +13,9 @@ use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCac
 use betterlite_models::full_model_metadata::record::ModelInfoHandle;
 use betterlite_models::full_model_metadata::{FullMetadataSources, HelperSources, get_model_info};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
+use betterlite_models::model_metadata_resolution::dynamic::{
+    DynamicMetadataSource, NoDynamicMetadata,
+};
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_metadata_resolution::{MetadataEnvironment, MetadataRequest};
@@ -21,7 +25,9 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
-use betterlite_router::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
+use betterlite_router::deployment_model_info::metadata::{
+    ModelMetadataSource, RouterMetadata as InstalledRouterMetadata,
+};
 use futures_util::FutureExt as _;
 
 use super::parameters::OpenAiParameters;
@@ -29,19 +35,40 @@ use super::router::ProxyRouter;
 
 mod tests;
 
+// The self-hosted servers a live router asks for dynamic model info, and the credentials they read.
+#[derive(Clone, Debug)]
+pub struct SelfHostedLookups {
+    pub client: ProxiedClient,
+    pub credentials: SelfHostedCredentials,
+}
+// Whether a router reads self-hosted metadata or only its cost map.
+#[derive(Debug)]
+pub enum RouterMetadata {
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    SelfHosted(Box<SelfHostedLookups>),
+    CostMapOnly,
+}
+// The tables one model info read borrows: the cost map, the resolver and the Hugging Face port.
+struct ModelInfoTables<'call, 'resolution> {
+    cost_map: &'call ModelCostMap,
+    resolution: &'call ResolutionContext<'resolution>,
+    hf: &'call HfConfigClient<NoHfConfig>,
+}
 // litellm.get_model_info for the deployments being built, over the bundled cost map a request would read.
 pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
     pub(super) cache: &'call ModelInfoCache,
+    pub(super) metadata_caches: &'call MetadataCaches,
+    pub(super) metadata: &'call RouterMetadata,
 }
 
 impl ModelInfoLookup for RouterModelInfo<'_, '_> {
     async fn get_model_info(
         &self,
         model: &str,
-        _model_cost: &JsonObject,
+        model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         let request = MetadataRequest {
@@ -50,13 +77,36 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
             api_base: None,
             api_key: None,
         };
-        full_model_info(self.cost_map, self.resolution, self.hf, &request, keys).await
+        let tables = ModelInfoTables {
+            cost_map: self.cost_map,
+            resolution: self.resolution,
+            hf: self.hf,
+        };
+        // registration reads keep their own empty caches; each registration clears the router's read caches
+        let caches = MetadataCaches {
+            full: ModelInfoCache::new(0),
+            helper: ModelInfoCache::new(0),
+        };
+        match self.metadata {
+            RouterMetadata::SelfHosted(lookups) => {
+                let dynamic = SelfHostedMetadata {
+                    client: &lookups.client,
+                    credentials: &lookups.credentials,
+                    known: model_cost,
+                };
+                full_model_info(&tables, &dynamic, &request, keys, &caches).await
+            }
+            RouterMetadata::CostMapOnly => {
+                full_model_info(&tables, &NoDynamicMetadata, &request, keys, &caches).await
+            }
+        }
     }
 
-    // registration calls this after every deployment; the read above caches nothing, so no pre-build record survives it
-    #[cfg_attr(test, mutants::skip)]
+    // registration calls this after every deployment so no record looked up before it is served after
     fn clear_caches(&self) {
         self.cache.cache_clear();
+        self.metadata_caches.full.cache_clear();
+        self.metadata_caches.helper.cache_clear();
     }
 }
 
@@ -90,8 +140,8 @@ impl<'router> InstalledRouter<'router> {
     pub fn metadata<'read, 'catalog>(
         &'read self,
         catalog: &'read CatalogSnapshot<'catalog>,
-    ) -> RouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
-        RouterMetadata {
+    ) -> InstalledRouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
+        InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
             registry: &self.registry,
@@ -148,28 +198,46 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    full_model_info(&router.cost_map, &resolution, &router.hf, &request, keys).await
+    let tables = ModelInfoTables {
+        cost_map: &router.cost_map,
+        resolution: &resolution,
+        hf: &router.hf,
+    };
+    let caches = &router.metadata_caches;
+    match &router.metadata {
+        RouterMetadata::SelfHosted(lookups) => {
+            let dynamic = SelfHostedMetadata {
+                client: &lookups.client,
+                credentials: &lookups.credentials,
+                known: &router.cost_map.entries,
+            };
+            full_model_info(&tables, &dynamic, &request, keys, caches).await
+        }
+        RouterMetadata::CostMapOnly => {
+            full_model_info(&tables, &NoDynamicMetadata, &request, keys, caches).await
+        }
+    }
 }
 
 // B2225's get_model_info: the parameters, the helper metadata and the provider overlay as one record.
-async fn full_model_info(
-    cost_map: &ModelCostMap,
-    resolution: &ResolutionContext<'_>,
-    hf: &HfConfigClient<NoHfConfig>,
+async fn full_model_info<Source: DynamicMetadataSource>(
+    tables: &ModelInfoTables<'_, '_>,
+    dynamic: &Source,
     request: &MetadataRequest<'_>,
     keys: &mut ModelCostKeys,
+    caches: &MetadataCaches,
 ) -> Option<JsonObject> {
-    let environment = model_metadata_environment(cost_map, resolution);
+    let environment = model_metadata_environment(tables.cost_map, tables.resolution);
     let helper = HelperSources {
         environment: &environment,
-        dynamic: &NoDynamicMetadata,
-        hf,
+        dynamic,
+        hf: tables.hf,
     };
-    let fireworks = fireworks_catalog(cost_map, request.custom_llm_provider, request.model);
+    let fireworks = fireworks_catalog(tables.cost_map, request.custom_llm_provider, request.model);
     let generation = keys.generation;
     let parameters = OpenAiParameters {
-        resolution,
-        cost_map,
+        resolution: tables.resolution,
+        cost_map: tables.cost_map,
     };
     let sources = FullMetadataSources {
         helper,
@@ -179,12 +247,7 @@ async fn full_model_info(
         },
         parameters: &parameters,
     };
-    // MetadataCaches owns its caches, so a disabled cache stands in for the router's and serves no pre-build record
-    let caches = MetadataCaches {
-        full: ModelInfoCache::new(0),
-        helper: ModelInfoCache::new(0),
-    };
-    get_model_info(request, &sources, keys, &caches)
+    get_model_info(request, &sources, keys, caches)
         .await
         .ok()
         .as_ref()

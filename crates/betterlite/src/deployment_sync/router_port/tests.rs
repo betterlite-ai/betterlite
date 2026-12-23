@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -26,19 +27,22 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
+use serde_json::value::RawValue;
 use tokio::sync::Mutex;
 
-use super::catalog::LiveRuntime;
+use super::catalog::{LiveLookup, LiveRuntime};
 use super::{HandleRouter, split_deployment};
 use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
 use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
+use crate::lifespan::router_boot::tests::support::test_client;
 
 fn deployment(model_name: &str, id: &str) -> JsonObject {
     let mut litellm_params = JsonObject::new();
@@ -76,11 +80,16 @@ fn router_with_environment(
 ) -> (Arc<RouterHandle>, HandleRouter) {
     let handle = Arc::new(RouterHandle::new(None));
     let environment = Arc::new(Mutex::new(variables));
+    let lookups = SelfHostedLookups {
+        client: test_client(),
+        credentials: SelfHostedCredentials::default(),
+    };
     let port = HandleRouter::new(
         Arc::clone(&handle),
         environment,
         SecretLookup::environment_only(),
         TimeZoneDatabase::from_env(),
+        lookups,
     );
     (handle, port)
 }
@@ -752,4 +761,48 @@ async fn routing_group_updates_invalidate_the_model_group_info_cache() {
     apply_ok(&port, &[("routing_groups", "[]")]);
     assert!(group_info_present(&installed, &info));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+fn seed_read_caches(router: &ProxyRouter) {
+    let record =
+        RawValue::from_string(r#"{"key":"probe"}"#.to_owned()).expect("the probe record parses");
+    router.model_info_cache.remember("probe", None, &record);
+    router.metadata_caches.full.remember("probe", None, &record);
+    router
+        .metadata_caches
+        .helper
+        .remember("probe", None, &record);
+}
+
+fn read_cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
+    (
+        router.model_info_cache.cache_info().currsize,
+        router.metadata_caches.full.cache_info().currsize,
+        router.metadata_caches.helper.cache_info().currsize,
+    )
+}
+
+#[test]
+fn live_lookup_clears_the_router_read_caches() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    let installed = handle.get().expect("the router is installed");
+    seed_read_caches(&installed);
+    assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
+    let lookup = LiveLookup {
+        router: installed.as_ref(),
+    };
+    lookup.clear_caches();
+    assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
+}
+
+#[test]
+fn settings_update_clears_the_router_read_caches() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    let installed = handle.get().expect("the router is installed");
+    seed_read_caches(&installed);
+    assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
+    apply_ok(&port, &[("routing_groups", "[]")]);
+    assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
 }

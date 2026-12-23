@@ -43,6 +43,7 @@ use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailR
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
@@ -52,6 +53,7 @@ use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server::proxy_logging::state::ProxyLogging;
@@ -130,6 +132,7 @@ use crate::deployment_sync::ports::{ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
 use crate::job_scheduler::{BoxFuture, JobFn, SystemClock as JobSystemClock};
 use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::router_boot::tests::support::test_client;
 
 const CONFIG_FILE: &str = "config.yaml";
 const RELOADED_CONFIG: &str = "general_settings:\n  disable_spend_logs: true\n";
@@ -302,6 +305,7 @@ struct Base {
     python_hooks: Arc<PythonHooks>,
     logging: Arc<ProxyLogging>,
     pass_through: Arc<PassThroughState>,
+    lookups: SelfHostedLookups,
 }
 
 struct Registries {
@@ -334,6 +338,7 @@ impl World {
             config_params: &self.config_params,
             object_sync: &self.object_sync,
             router: &self.registries.router,
+            lookups: &self.base.lookups,
             callbacks: &self.registries.callbacks,
             credentials: &self.registries.credentials,
             auth_cache: &self.registries.auth_cache,
@@ -416,6 +421,10 @@ fn base() -> Base {
         python_hooks: Arc::new(PythonHooks::new(None)),
         logging: test_proxy_logging().unwrap().logging,
         pass_through: pass_through_state(),
+        lookups: SelfHostedLookups {
+            client: test_client(),
+            credentials: SelfHostedCredentials::default(),
+        },
     }
 }
 

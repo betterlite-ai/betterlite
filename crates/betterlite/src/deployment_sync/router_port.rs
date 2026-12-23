@@ -7,6 +7,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -27,6 +28,7 @@ pub struct HandleRouter {
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
     timezones: TimeZoneDatabase,
+    lookups: SelfHostedLookups,
 }
 
 impl HandleRouter {
@@ -36,12 +38,14 @@ impl HandleRouter {
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
         secrets: SecretLookup,
         timezones: TimeZoneDatabase,
+        lookups: SelfHostedLookups,
     ) -> Self {
         Self {
             handle,
             environment,
             secrets,
             timezones,
+            lookups,
         }
     }
 
@@ -78,7 +82,7 @@ impl DeploymentRouter for HandleRouter {
 
     fn build(&self, build: RouterBuild) {
         let Some(environment) = self.environment_snapshot(format_args!("build router")) else { return };
-        build::build_router(&self.handle, build, &environment, &self.secrets);
+        build::build_router(&self.handle, build, &environment, &self.secrets, &self.lookups);
     }
 
     fn set_search_tools(&self, tools: Vec<ConfigSearchTool>) {
@@ -152,4 +156,6 @@ pub(super) fn invalidate_router_caches(router: &ProxyRouter) {
     router.group_info.clear();
     router.access_groups.clear();
     router.model_info_cache.cache_clear();
+    router.metadata_caches.full.cache_clear();
+    router.metadata_caches.helper.cache_clear();
 }

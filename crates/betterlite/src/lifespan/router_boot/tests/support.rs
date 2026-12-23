@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use betterlite_cache::disk::Clock;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
@@ -317,6 +319,12 @@ pub(crate) fn refused_port() -> RefusedPort {
     RefusedPort::bind().expect("a refused port")
 }
 
+pub(crate) fn test_client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+        .expect("the proxy policy resolves");
+    ProxiedClient::outbound(&Arc::new(policy)).expect("the outbound client builds")
+}
+
 pub(crate) fn redis_params(port: u16, password: Option<&str>) -> ConfigValue {
     let mut entries = vec![
         ("type", text("redis")),
@@ -359,6 +367,7 @@ pub(crate) struct BootEnv {
     pub(crate) usage: Option<Arc<RedisCache>>,
     pub(crate) clock: Clock,
     pub(crate) timezones: TimeZoneDatabase,
+    pub(crate) client: ProxiedClient,
 }
 
 impl BootEnv {
@@ -372,6 +381,7 @@ impl BootEnv {
             usage: None,
             clock: cache_clock(),
             timezones: TimeZoneDatabase::from_env(),
+            client: test_client(),
         }
     }
 
@@ -418,6 +428,7 @@ impl BootEnv {
             secrets: &self.secrets,
             environment: &self.environment,
             timezones: &self.timezones,
+            client: &self.client,
             cache,
             handle: self.router.as_ref(),
             plugins,

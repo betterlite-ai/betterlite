@@ -45,8 +45,8 @@ impl CostMapFetcher for NoFetch {
     }
 }
 
-struct LiveLookup<'router> {
-    router: &'router ProxyRouter,
+pub(super) struct LiveLookup<'router> {
+    pub(super) router: &'router ProxyRouter,
 }
 
 #[rustfmt::skip]
@@ -55,10 +55,11 @@ impl ModelInfoLookup for LiveLookup<'_> {
         RouterModelMetadata { router: self.router }.get_model_info(model, keys).await.ok().flatten()
     }
 
-    // the proxy's reads never fill this cache, so its clear changes no answer a request can observe
-    #[cfg_attr(test, mutants::skip)]
+    // every registration clears the read caches LiteLLM invalidates, so a record looked up before it is asked again
     fn clear_caches(&self) {
         self.router.model_info_cache.cache_clear();
+        self.router.metadata_caches.full.cache_clear();
+        self.router.metadata_caches.helper.cache_clear();
     }
 }
 

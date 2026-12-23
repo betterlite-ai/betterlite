@@ -78,6 +78,7 @@ pub(super) async fn load(
         secrets: shared.secrets.as_ref(),
         environment: &runner.inputs.environment,
         timezones: &timezones,
+        client: &startup.resolved.chat.client,
         cache: &cache,
         handle: shared.router.as_ref(),
         plugins,

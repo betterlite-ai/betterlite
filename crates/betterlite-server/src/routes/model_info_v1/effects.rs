@@ -88,6 +88,7 @@ impl Effects for World {
         };
         let source = RouterPorts {
             router: Arc::clone(router),
+            live_router: Arc::clone(&self.live_router),
         };
         let enriched = {
             let registry = router

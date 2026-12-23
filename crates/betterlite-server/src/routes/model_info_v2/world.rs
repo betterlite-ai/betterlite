@@ -21,6 +21,7 @@ use crate::cache_settings_read::route::stored_cipher;
 use crate::db_row_decrypt::warnings::Warnings;
 use crate::model_team_scope::lookup::Decryption;
 use crate::model_team_scope::postgres::PostgresScopeReads;
+use crate::proxy_router::handle::RouterHandle;
 use crate::routes::model_info_shared::{build_router, lay_over};
 use crate::state::ServerState;
 
@@ -29,6 +30,7 @@ use super::overlay::PendingConfigOverlay;
 // Everything GET /v2/model/info answers from: the mounted router, its rows' decryption inputs and the config reload port.
 pub(super) struct World {
     pub(super) router: Option<Arc<ProxyRouter>>,
+    pub(super) live_router: Arc<RouterHandle>,
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) availability: Availability,
     pub(super) cipher: Arc<DbCipher>,
@@ -42,6 +44,7 @@ impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
             router: build_router(&state.config, lay_over, &state.shared),
+            live_router: Arc::clone(&state.shared.router),
             store: cli_writer_store(state),
             availability: Availability::default(),
             cipher: stored_cipher(state.config.general_settings.cipher.clone()),

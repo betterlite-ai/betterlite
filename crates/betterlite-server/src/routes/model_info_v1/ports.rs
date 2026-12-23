@@ -9,16 +9,21 @@ use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as 
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 
 use crate::model_info_search::enrich::{ModelInfoCatalog, RouterSource};
+use crate::proxy_router::handle::RouterHandle;
 
 // B10260's adapter carries an out-of-scope expect(dead_code) that a production use would leave unfulfilled.
 pub(super) struct RouterPorts {
     pub(super) router: Arc<ProxyRouter>,
+    pub(super) live_router: Arc<RouterHandle>,
 }
 
 #[async_trait]
 impl ModelInfoCatalog for RouterPorts {
     async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
-        self.router.model_info(model, provider)
+        let Some(live) = self.live_router.get() else {
+            return self.router.model_info(model, provider);
+        };
+        live.model_info(model, provider)
     }
 }
 
