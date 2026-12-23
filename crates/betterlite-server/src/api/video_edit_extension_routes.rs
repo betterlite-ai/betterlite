@@ -11,6 +11,7 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::proxy_logging::state::route_hooks::{during_call_hook, post_call_success_hook};
+use crate::proxy_router::ServingRouter;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 use axum::{
@@ -49,7 +50,7 @@ mod tests;
 pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pub(crate) standby: Option<Arc<ProxyRouter>>,
+    pub(crate) serving: ServingRouter,
     pub(crate) router: Option<Arc<dyn VideoRouterCalls>>,
 }
 
@@ -79,12 +80,7 @@ async fn handle(
         Ok(view) => view,
         Err(error) => return error.into_response(),
     };
-    let catalog = routes
-        .server
-        .shared
-        .router
-        .get()
-        .or_else(|| routes.standby.clone());
+    let catalog = routes.serving.current().await;
     let call = Call {
         routes: &routes,
         key: &caller.key,
