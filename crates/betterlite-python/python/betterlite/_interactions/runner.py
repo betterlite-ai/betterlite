@@ -2,21 +2,14 @@ import asyncio
 import json
 from collections.abc import Awaitable, Mapping
 from threading import Lock
-from types import ModuleType
 from typing import Final, Protocol, TypeAlias, runtime_checkable
 
 from pydantic import JsonValue
 
 import betterlite
 from betterlite._completion.errors import raise_native_error
-from betterlite._endpoints import (
-    CallPayload,
-    CallValue,
-    proxy_headers,
-    read_settings,
-    to_call_payload,
-)
-from betterlite._endpoints.payload import LOGGER_FN, REFUSED
+from betterlite._endpoints import CallPayload, CallValue, proxy_headers, read_settings
+from betterlite._endpoints.payload import LOGGER_FN, REFUSED, to_call_payload
 from betterlite._interactions.stream import InteractionsStream
 from betterlite._native import (
     NativeInteractionsError,
@@ -27,6 +20,13 @@ from betterlite.types.utils.base import ResponseObject
 
 Created: TypeAlias = ResponseObject | InteractionsStream
 Headers: TypeAlias = Mapping[str, str] | None
+
+
+# The package declares the Vertex target even when the caller hasn't set credentials.
+class _VertexTarget(Protocol):
+    vertex_project: str | None
+    vertex_location: str | None
+
 
 # Keep a single poll registry even when concurrent callers first use the same settings.
 _SESSIONS: Final[dict[str, NativeInteractionsSession]] = {}
@@ -48,11 +48,11 @@ def session(settings: str) -> NativeInteractionsSession:
 
 
 @runtime_checkable
-class VertexSettings(Protocol):
+class VertexSettings(_VertexTarget, Protocol):
     vertex_credentials: JsonValue
 
 
-def current_settings(source: ModuleType | VertexSettings = betterlite) -> dict[str, JsonValue]:
+def current_settings(source: _VertexTarget = betterlite) -> dict[str, JsonValue]:
     names = ("api_key", "api_base", "vertex_project", "vertex_location")
     match source:
         case VertexSettings() as module:
@@ -63,7 +63,7 @@ def current_settings(source: ModuleType | VertexSettings = betterlite) -> dict[s
                 settings = read_settings(names)
                 settings["vertex_credentials"] = module.vertex_credentials
                 return settings
-        case ModuleType():
+        case object():
             return read_settings(names)
 
 
