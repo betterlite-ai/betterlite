@@ -16,7 +16,6 @@ use betterlite_http::interactions::base::Logging;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_interactions::completion::{BillingError, InteractionLoggingState};
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
@@ -88,13 +87,14 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
                     });
                 self.create(data, handles, &configs).await
             }
-            Operation::Get => self.retrieve(decode(data)?, &mut logging, &configs).await,
-            Operation::Delete => {
-                self.lifecycle(decode(data)?, &mut logging, &configs, true)
-                    .await
-            }
-            Operation::Cancel => {
-                self.lifecycle(decode(data)?, &mut logging, &configs, false)
+            Operation::Get | Operation::Delete | Operation::Cancel => {
+                let deps = InteractionLifecycleDeps {
+                    clients: self.clients(),
+                    http: &mut Logging::default(),
+                    logging: &mut logging,
+                    redactor: &self.server.executor.redactor,
+                };
+                self.dispatch_item(operation, decode(data)?, deps, &configs)
                     .await
             }
         }
@@ -107,69 +107,70 @@ impl<Release: ReservationRelease + Clone + 'static> Routes<Release> {
         )
     }
 
-    async fn retrieve(
+    async fn dispatch_item(
         &self,
+        operation: Operation,
         item: Item,
-        logging: &mut LoggingState,
+        mut deps: InteractionLifecycleDeps<'_>,
         configs: &Configs,
     ) -> Result<Answer, Failure> {
-        let request = InteractionGetRequest {
-            interaction_id: &item.interaction_id,
-            custom_llm_provider: Some(&item.custom_llm_provider),
-            extra_headers: item.extra_headers.unwrap_or_default(),
-            timeout: item.timeout.map(Duration::try_from_secs_f64).transpose()?,
-            kwargs: &item.kwargs,
+        let interaction_id = item.interaction_id.as_str();
+        let custom_llm_provider = Some(item.custom_llm_provider.as_str());
+        let extra_headers = item.extra_headers.unwrap_or_default();
+        let timeout = item.timeout.map(Duration::try_from_secs_f64).transpose()?;
+        let kwargs = &item.kwargs;
+        if let Operation::Get = operation {
+            let request = InteractionGetRequest {
+                interaction_id,
+                custom_llm_provider,
+                extra_headers,
+                timeout,
+                kwargs,
+            };
+            let retrieval = InteractionGetDeps {
+                clients: &mut deps.clients,
+                http: deps.http,
+                logging: deps.logging,
+                redactor: deps.redactor,
+            };
+            let result = aget(configs, retrieval, &request).await.map_err(Box::new)?;
+            return Answer::json(&result, &result.hidden_params);
+        }
+        let request = InteractionLifecycleRequest {
+            interaction_id,
+            custom_llm_provider,
+            extra_headers,
+            timeout,
+            kwargs,
+            request_timeout: self.server.config.sections.routing_timeouts.global,
         };
-        let deps = InteractionGetDeps {
-            clients: &mut self.clients(),
-            http: &mut Logging::default(),
-            logging,
-            redactor: &self.server.executor.redactor,
-        };
-        let result = aget(configs, deps, &request).await.map_err(Box::new)?;
+        if let Operation::Delete = operation {
+            return self.delete(configs, deps, &request).await;
+        }
+        let result = acancel(configs, deps, &request).await.map_err(Box::new)?;
         Answer::json(&result, &result.hidden_params)
     }
 
-    async fn lifecycle(
+    async fn delete(
         &self,
-        item: Item,
-        logging: &mut LoggingState,
         configs: &Configs,
-        delete: bool,
+        deps: InteractionLifecycleDeps<'_>,
+        request: &InteractionLifecycleRequest<'_>,
     ) -> Result<Answer, Failure> {
-        let request = InteractionLifecycleRequest {
-            interaction_id: &item.interaction_id,
-            custom_llm_provider: Some(&item.custom_llm_provider),
-            extra_headers: item.extra_headers.unwrap_or_default(),
-            timeout: item.timeout.map(Duration::try_from_secs_f64).transpose()?,
-            request_timeout: self.server.config.sections.routing_timeouts.global,
-            kwargs: &item.kwargs,
+        let registry = self
+            .polls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(request.interaction_id)
+            .cloned()
+            .unwrap_or_default();
+        let settlement = BackgroundSettlement {
+            registry: registry.as_ref(),
+            fetch: self.fetch(configs),
         };
-        let deps = InteractionLifecycleDeps {
-            clients: self.clients(),
-            http: &mut Logging::default(),
-            logging,
-            redactor: &self.server.executor.redactor,
-        };
-        if delete {
-            let registry = self
-                .polls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&item.interaction_id)
-                .cloned()
-                .unwrap_or_default();
-            let settlement = BackgroundSettlement {
-                registry: registry.as_ref(),
-                fetch: self.fetch(configs),
-            };
-            let result = adelete(configs, deps, &request, settlement)
-                .await
-                .map_err(Box::new)?;
-            Answer::json(&result, &result.hidden_params)
-        } else {
-            let result = acancel(configs, deps, &request).await.map_err(Box::new)?;
-            Answer::json(&result, &result.hidden_params)
-        }
+        let result = adelete(configs, deps, request, settlement)
+            .await
+            .map_err(Box::new)?;
+        Answer::json(&result, &result.hidden_params)
     }
 }
