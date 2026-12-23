@@ -63,8 +63,11 @@ impl SupportedParameterSource for RouterParameters<'_, '_> {
         let parameters = match provider {
             Some(ProviderIdentity::Known(ProviderId::Ollama)) => Some(OLLAMA_PARAMS),
             Some(ProviderIdentity::Known(ProviderId::OllamaChat)) => Some(OLLAMA_CHAT_PARAMS),
-            Some(ProviderIdentity::Anyscale | ProviderIdentity::Custom(_))
-            | Some(ProviderIdentity::Known(_))
+            Some(
+                ProviderIdentity::Anyscale
+                | ProviderIdentity::Custom(_)
+                | ProviderIdentity::Known(_),
+            )
             | None => {
                 let openai = OpenAiParameters {
                     resolution: self.resolution,
