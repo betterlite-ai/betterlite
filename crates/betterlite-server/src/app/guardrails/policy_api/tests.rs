@@ -27,6 +27,7 @@ use tower::ServiceExt as _;
 
 use super::{GuardrailRouteState, mount};
 use crate::app::guardrails::policy_mount;
+use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -181,6 +182,13 @@ struct Enriched {
     competitor_variations: BTreeMap<String, Vec<String>>,
 }
 
+#[test]
+fn admission_requires_a_known_path() {
+    admit("/policy/info/sample", "GET").unwrap();
+    admit("/policy/other", "POST").unwrap_err();
+    admit("/policy/info/sample/extra", "GET").unwrap_err();
+}
+
 #[tokio::test]
 async fn no_router_still_mounts() {
     let state = server("", BTreeMap::new());
@@ -267,6 +275,11 @@ router_settings: {{num_retries: 0}}
 "
     );
     let environment = BTreeMap::from([
+        // A call that ignores the deployment must also stay on the local fixture.
+        (
+            "OPENAI_BASE_URL".to_owned(),
+            format!("http://{address}/wrong"),
+        ),
         ("MAX_COMPETITOR_NAMES".to_owned(), "1".to_owned()),
         ("COMPETITOR_LLM_TEMPERATURE".to_owned(), "0.7".to_owned()),
     ]);
