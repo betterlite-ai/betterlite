@@ -142,16 +142,13 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
-    let client = memory_client()?;
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
+    let client = ProxiedClient::outbound(&Arc::new(policy))?;
     let proxy_logging = Arc::new(memory_logging(&auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
     let jwt_signer = Arc::new(JwtSignerSlot::new());
     let guards = offline::guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)
         .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
-    let cache_writes = CacheWriteTracker {
-        tasks: TaskTracker::new(),
-        cancellation: CancellationToken::new(),
-    };
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
@@ -170,13 +167,15 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
         prometheus_registry,
         in_flight,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
-        cache_writes: Arc::new(cache_writes),
+        cache_writes: memory_cache_writes(),
     })
 }
 
-fn memory_client() -> Result<ProxiedClient, InMemoryError> {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
-    Ok(ProxiedClient::outbound(&Arc::new(policy))?)
+fn memory_cache_writes() -> Arc<CacheWriteTracker> {
+    Arc::new(CacheWriteTracker {
+        tasks: TaskTracker::new(),
+        cancellation: CancellationToken::new(),
+    })
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach

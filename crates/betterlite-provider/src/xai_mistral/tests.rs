@@ -592,13 +592,8 @@ fn shared_environment(
 
 fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let (config, client, catalog) = shared_environment(BTreeMap::new());
-    let runtime = AnthropicRuntime::new(
-        &config,
-        &client,
-        catalog,
-        Arc::new(beta_config(&config, &client)),
-    )
-    .unwrap();
+    let beta = Arc::new(beta_config(&config, &client));
+    let runtime = AnthropicRuntime::new(&config, &client, catalog, beta).unwrap();
     let mut deployment = listed("xai/responses/grok");
     deployment.anthropic = Some(Arc::new(runtime));
     deployment.api_base = format!("http://{address}/v1");

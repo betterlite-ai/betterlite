@@ -252,7 +252,7 @@ fn fetcher(
     client: &ProxiedClient,
 ) -> Result<Fetcher<SystemResolver>, RuntimeError> {
     let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    let fetcher = Fetcher::new(
+    Ok(Fetcher::new(
         client.clone(),
         user_urls(config),
         max_download_size_mb,
@@ -261,8 +261,7 @@ fn fetcher(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
         }),
-    )?;
-    Ok(fetcher)
+    )?)
 }
 
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {
