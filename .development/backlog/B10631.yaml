@@ -1,0 +1,13 @@
+id: B10631
+milestone: M6 guardrails
+title: Policy enrichment reaches the configured router deployment through the production competitor client
+status: todo
+depends_on: [B9321, B9946]
+file: tasks/B10631-policy-enrich-deployment.yaml
+covers: []
+parent: B079
+split_from: B9321
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
