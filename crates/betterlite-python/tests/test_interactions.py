@@ -123,13 +123,13 @@ async def run_async(url: str) -> None:
         api.delete("i1", adelete_interaction=True, **args),
     ):
         match pending:
-            case ResponseObject() | InteractionsStream():
-                raise AssertionError("expected a coroutine")
             case Awaitable():
                 # Keep the result type before iscoroutine narrows its argument.
                 returned = pending
                 assert inspect.iscoroutine(pending)
                 assert dumped(await returned)["id"] == "i1"
+            case object():
+                raise AssertionError("expected a coroutine")
 
 
 def test_async_coroutine() -> None:
