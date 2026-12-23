@@ -12,7 +12,7 @@ description: >-
 
   Server group. In crates/betterlite-server/src/state/shared.rs, beside B8610's SharedRedis, add `#[derive(Clone)] pub
   struct SharedConfigSync { pub pass_through: Arc<PassThroughState>, pub config_overlay: Arc<dyn ConfigOverlayPort>,
-  pub runtime_overrides: Arc<RuntimeOverrides> }`. PassThroughState is `betterlite_server::server_registries::PassThroughState`
+  pub runtime_overrides: Arc<RuntimeOverrides> }`. PassThroughState is `betterlite_server_ops::server_registries::PassThroughState`
   (B8614: the credential router, the Vertex token cache and the route table LiteLLM keeps at module level),
   ConfigOverlayPort is betterlite-server-ops `config_overlay_port::ConfigOverlayPort` (B8379's reload and pass-through
   serve) and RuntimeOverrides is `config_overlay_port::runtime_overrides::RuntimeOverrides` (B10289). The overlay state
@@ -64,7 +64,7 @@ scope:
     - crates/betterlite-server/src/server/inputs.rs
     - crates/betterlite-server/src/server/inputs/**
     - crates/betterlite-server/src/server/shared_state.rs
-    - crates/betterlite-server/src/server_registries/tests.rs
+    - crates/betterlite-server-ops/src/server_registries/tests.rs
     - crates/betterlite-server/src/routes/model_info_v2.rs
     - crates/betterlite-server/src/routes/model_info_v2/world.rs
     - crates/betterlite-server/src/routes/model_info_v2/overlay.rs
@@ -111,7 +111,7 @@ checks:
       run: grep -q 'model_info_v2' crates/betterlite-server-ops/src/settings_api/overlay/error.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^settings_api::/)'
     - id: server-regression
       why: the new member, the moved executor or the overlay swap broke the inputs, registry, model info, shared state or hand-off tests
-      run: grep -q 'pub struct SharedConfigSync' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/) | test(/^server_registries::/) | test(/^routes::model_info_v2::/) | test(/^state::shared::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/)'
+      run: grep -q 'pub struct SharedConfigSync' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^server::inputs::/) | test(/^server_registries::/) | test(/^routes::model_info_v2::/) | test(/^state::shared::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/)'
 oracle_cases:
   - tools/oracle/cases/management/model-info-v2/v2-info-page.yaml
   - tools/oracle/cases/management/model-info-v2/v2-team-scope.yaml
@@ -123,7 +123,7 @@ out_of_scope:
   - "The overlay's live ProxyConfigState (live_config) and the ProxySettingsStore: B10314."
   - "B8640's own PassThroughState in app/pass_through/routes/deps.rs, built per mount from ServerState: B8640."
 pitfalls:
-  - "Three types are named PassThroughState: the group holds betterlite_server::server_registries::PassThroughState, not passthrough_route_factory::state::PassThroughState (a request extension) nor B8640's app/pass_through/routes/deps.rs one."
+  - "Three types are named PassThroughState: the group holds betterlite_server_ops::server_registries::PassThroughState, not passthrough_route_factory::state::PassThroughState (a request extension) nor B8640's app/pass_through/routes/deps.rs one."
   - "OverlayState and DbObjectSync live in the betterlite binary crate, and betterlite-server naming them or a wrapper of them would be a crate cycle, so they stay in Started."
   - "A five-line struct literal in outputs(), in_memory() or the Shared builder pushes it past clippy's 40 lines; the Arc clones live in the From impl and offline() for that reason."
   - "routes/model_info_v2.rs, world.rs and tests.rs are in B10360's and B10366's scopes too; change only the overlay lines there so their merges stay trivial."

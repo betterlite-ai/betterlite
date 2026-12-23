@@ -288,6 +288,7 @@ pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
+            writer: None,
         })))),
         oidc_http: Arc::new(Ports(None)),
         azure_tokens: Arc::new(Ports(None)),

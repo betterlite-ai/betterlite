@@ -14,7 +14,6 @@ use betterlite_core::api::video_content_call::{
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
@@ -27,6 +26,7 @@ use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call_step::PreCallOutput;
 use crate::proxy_router::router::ProxyRouter;
+use crate::proxy_router::standby::config_router;
 use crate::state::ServerState;
 
 type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
@@ -37,10 +37,9 @@ fn services(state: &Arc<ServerState>) -> Routes {
     let handle = Arc::clone(&state.shared.router);
     // As in the production pre-call, prefer the live router once startup installs it.
     let standby = if handle.get().is_none() {
-        ProxyRouter::build(RouterParts::from_config(&state.config, false))
+        config_router(state)
             .inspect_err(|error| tracing::warn!(%error, "video router could not load"))
             .ok()
-            .map(Arc::new)
     } else {
         None
     };

@@ -118,8 +118,10 @@ jobs:
                 mutants_key="mutants-pass-$task-$({ printf '%s\n' "$tests"; git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p'; } | sha256sum | cut -c1-64)"
               fi
             fi
-          elif [[ $EVENT == merge_group && (-n $task || $branch == plan/*) ]]; then
-            # the pull request run passed the task's own checks, and edited runs every test of the crates the queued change edits (Max, 11-15)
+          elif [[ $EVENT == merge_group && -n $task ]]; then
+            # the queue runs only the task's own checks, the tests its file names for the change; main's scheduled runs test the rest (Max, 12-22: every test of betterlite-server took 4 builds and up to 2 h a run)
+            parts='["lint","task"]'
+          elif [[ $EVENT == merge_group && $branch == plan/* ]]; then
             # a plan PR's skeleton modules edit betterlite-server, and its 8,264 test-seconds in one tests part outlast the queue's 60 minute check limit (#4071, 12-15)
             parts=$(jq -cn --argjson shards "$EDITED_SHARDS" '["lint"] + [range(1; $shards + 1) | "edited-\(.)"]')
           elif [[ $EVENT == push ]]; then
@@ -232,7 +234,7 @@ jobs:
     runs-on: ubuntu-24.04
     # actions/cache keeps a path outside the workspace relative to it, so the save has to run in the shards' image or their restore lands outside $HOME (11-17)
     container:
-      image: public.ecr.aws/docker/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+      image: mirror.gcr.io/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
     timeout-minutes: 10
     permissions: {}
     steps:

@@ -6,12 +6,14 @@ use std::borrow::Borrow as _;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use http::request::Parts;
 use rstest::rstest;
 
 use self::support::{
@@ -26,8 +28,7 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
-use crate::proxy_router::handle::RouterHandle;
+use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
@@ -54,6 +55,23 @@ async fn run(
             skip_guardrails: false,
         })
         .await
+}
+
+async fn alias_call(
+    step: &Arc<dyn PreCall<UserAPIKeyAuth>>,
+    request: &Parts,
+    caller: &UserAPIKeyAuth,
+) -> Result<PreCallOutput, PreCallError> {
+    step.pre_call(PreCallInput {
+        data: data(ALIAS_BODY),
+        request,
+        key: caller,
+        route_type: RouteType::Completion,
+        version: None,
+        model: None,
+        skip_guardrails: false,
+    })
+    .await
 }
 
 // PreCallOutput has no Debug, so a refusal is read with a pattern instead of expect_err
@@ -111,7 +129,11 @@ async fn access_group_alias_allowed(#[case] live: bool) {
         let installed = state
             .shared
             .router
-            .install_from_config(&server_state(GROUPED_SECOND).config, false)
+            .install_from_config(
+                &server_state(GROUPED_SECOND).config,
+                false,
+                RouterConstruction::default(),
+            )
             .expect("the live router installs");
         assert!(installed, "the grouped router replaces the empty handle");
     }
@@ -122,6 +144,38 @@ async fn access_group_alias_allowed(#[case] live: bool) {
         .await
         .expect("the key's access group holds the alias target");
     assert_eq!(model(&output.data), Some("second"));
+}
+
+#[tokio::test]
+async fn step_reads_a_router_installed_after_it_was_built() {
+    let state = server_state(TWO_MODELS);
+    let step = pre_call_step(&state);
+    let caller = key(
+        r#"{"api_key":"key-1","models":["beta"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
+    );
+    let request = parts();
+    let Err(denied) = alias_call(&step, &request, &caller).await else {
+        panic!("the alias target is outside the key's models");
+    };
+    let PreCallFailure::Proxy(exception) = &denied.failure else {
+        panic!("the denial is a proxy exception: {denied:?}");
+    };
+    assert_eq!(exception.code, "403");
+    assert_eq!(model(&denied.data), Some("alias"));
+    let installed = state
+        .shared
+        .router
+        .install_from_config(
+            &server_state(GROUPED_SECOND).config,
+            false,
+            RouterConstruction::default(),
+        )
+        .expect("the live router installs");
+    assert!(installed, "the grouped router replaces the empty handle");
+    let second = alias_call(&step, &request, &caller)
+        .await
+        .expect("the key's access group holds the alias target");
+    assert_eq!(model(&second.data), Some("second"));
 }
 
 #[rstest]
@@ -212,17 +266,17 @@ async fn stream_usage_follows_config(#[case] setting: &str, #[case] expected: Op
 #[test]
 fn stream_check_needs_router() {
     let state = server_state(TWO_MODELS);
-    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .expect("the config router builds");
-    let standby = StreamOptions {
-        handle: Arc::new(RouterHandle::new(None)),
-        standby: Some(Arc::new(built)),
+    let built = ProxyRouter::build(RouterParts::from_config(
+        &state.config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .expect("the config router builds");
+    let configured = StreamOptions {
+        router: Some(Arc::new(built)),
     };
-    assert!(standby.supports("openai/up-first"));
-    let empty = StreamOptions {
-        handle: Arc::new(RouterHandle::new(None)),
-        standby: None,
-    };
+    assert!(configured.supports("openai/up-first"));
+    let empty = StreamOptions { router: None };
     assert!(!empty.supports("openai/up-first"));
 }
 
@@ -315,8 +369,12 @@ async fn unknown_vector_store_passes() {
 #[test]
 fn router_rows_read_the_router() {
     let state = server_state(GROUPED_SECOND);
-    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .expect("the grouped router builds");
+    let built = ProxyRouter::build(RouterParts::from_config(
+        &state.config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .expect("the grouped router builds");
     let rows = RouterRows {
         router: Some(Arc::new(built)),
     };

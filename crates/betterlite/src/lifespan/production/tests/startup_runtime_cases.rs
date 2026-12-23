@@ -3,6 +3,7 @@ use std::env::current_dir;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
@@ -57,7 +58,7 @@ fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsC
         "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: {model_id}\n"
     );
     let config = load_config(&source, &[]);
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let router = ProxyRouter::build(parts).expect("the health router builds");
     let startup = detached_startup();
     let results = Arc::new(HealthResultsCache::default());

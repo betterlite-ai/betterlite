@@ -8,15 +8,14 @@ use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_http::proxy::ProxiedClient;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -69,6 +68,7 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -224,7 +224,11 @@ model_list:
     .load(&source)
     .unwrap();
     let state = state_for(&config);
-    let installed = state.shared.router.install_from_config(&config, false);
+    let installed =
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default());
     assert!(installed.unwrap());
     let client = state.shared.client.clone();
     let app = routes::router(state, Router::new(), Router::new());
@@ -583,32 +587,6 @@ async fn model_deprecation_paths_pass_the_route_match_stage(#[case] path: &str) 
 #[case::empty_schema("/scim/v2/Schemas/", false)]
 fn scim_route_admission(#[case] path: &str, #[case] expected: bool) {
     assert_eq!(admit(path, "GET").is_ok(), expected);
-}
-
-#[rstest]
-#[case::slash("/a%2Fb", Some("/a/b"))]
-#[case::newline("/a%0Ab", Some("/a\nb"))]
-#[case::unicode("/%C3%A9", Some("/\u{e9}"))]
-#[case::invalid_utf8("/%FF", None)]
-#[case::malformed_escape("/%GG%", Some("/%GG%"))]
-#[case::single_decode("/%252F", Some("/%2F"))]
-fn path_decoder(#[case] encoded: &str, #[case] expected: Option<&str>) {
-    assert_eq!(super::decoded_route_path(encoded).as_deref(), expected);
-}
-
-#[test]
-fn path_decoder_size_limit() {
-    assert!(super::decoded_route_path(&"/".repeat(8_192)).is_some());
-    assert!(super::decoded_route_path(&"/".repeat(8_193)).is_none());
-}
-
-#[rstest]
-fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: PathBuf) {
-    let encoded = fs::read_to_string(path).unwrap();
-    if let Some(decoded) = super::decoded_route_path(&encoded) {
-        assert!(encoded.len() <= 8_192);
-        assert!(decoded.len() <= encoded.len());
-    }
 }
 
 #[rstest]

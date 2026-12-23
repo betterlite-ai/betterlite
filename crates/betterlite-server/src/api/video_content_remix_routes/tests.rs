@@ -12,6 +12,7 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
@@ -68,7 +69,7 @@ where
     .load(yaml)
     .unwrap();
     let state = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     configure(&mut parts);
     assert!(
         state

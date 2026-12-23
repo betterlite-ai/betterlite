@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
+betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-config = { path = "../betterlite-config" }
@@ -39,6 +40,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 betterlite-http = { path = "../betterlite-http" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"
 rstest = "=0.27.0"

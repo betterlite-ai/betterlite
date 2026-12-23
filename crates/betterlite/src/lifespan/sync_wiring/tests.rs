@@ -54,11 +54,9 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks:
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_management::jobs::ptu::PtuRollupRegistration;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -68,12 +66,14 @@ use betterlite_server_ops::cache_settings_update::manager::{
 };
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, MISS_MARKER};
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort as _;
 use betterlite_server_ops::periodic_reloads::sources::{
     BetaHeadersSource, BetaMatrixFuture, CostMapFuture, ModelCostMapSource, ReloadSources,
 };
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
 };

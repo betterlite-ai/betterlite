@@ -77,6 +77,7 @@ pub enum CustomSecretOperation {
     SyncRead,
     AsyncWrite,
     AsyncDelete,
+    AsyncRotate,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -17,6 +17,7 @@ description: 'Compose the implemented complexity classifier outcomes, tier place
   JevClassifierService::classify with the request alone, since B10488 moves the JEV transport into the service.'
 scope:
   paths:
+  - "crates/betterlite-router/src/complexity_sessions/pins.rs"
   - crates/betterlite-router/src/complexity_pipeline.rs
   - crates/betterlite-router/src/complexity_pipeline/**
   - crates/betterlite-server/src/routing/complexity_pipeline.rs

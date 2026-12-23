@@ -36,7 +36,6 @@ betterlite-foundry = { path = "../betterlite-foundry" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-interactions = { path = "../betterlite-interactions" }
-betterlite-lens = { path = "../betterlite-lens" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-mcp = { path = "../betterlite-mcp" }
 betterlite-models = { path = "../betterlite-models" }
@@ -70,21 +69,19 @@ betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-server-spend = { path = "../betterlite-server-spend" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
-betterlite-tracing = { path = "../betterlite-tracing" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
-caseless = "0.2.2"
 chrono = { workspace = true, features = ["clock"] }
 cookie = "0.18.3"
 deadpool-postgres.workspace = true
 fancy-regex = "0.19.2"
 form_urlencoded = "1.2.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
-garde = { version = "0.23.0", default-features = false, features = ["derive", "regex", "rust_decimal"] }
 hex.workspace = true
 http = "1.5.0"
 http-body = "1.1.0"
+httpdate = "1.0.3"
 hyper = { version = "1.12.0", features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
@@ -136,6 +133,7 @@ betterlite-server-base = { path = "../betterlite-server-base", features = ["test
 betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
 betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
 betterlite-server-mcp = { path = "../betterlite-server-mcp", features = ["testing"] }
+betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }

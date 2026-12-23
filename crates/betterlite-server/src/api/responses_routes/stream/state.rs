@@ -11,7 +11,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_router_ports::completion_ports::api_base::VertexHooks;
+use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 use chrono::Utc;
 use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
@@ -31,7 +31,7 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
     let api_base = SharedResponsesApiBase {
         context: ApiBaseContext {
             model_alias_map: &base.aliases,
-            hooks: &VertexHooks,
+            hooks: &VertexApiBaseHooks,
             resolution: &resolution,
         },
     };

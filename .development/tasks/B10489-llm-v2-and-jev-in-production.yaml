@@ -111,8 +111,8 @@ scope:
   - crates/betterlite-server/src/app/inference/router_calls/classifier/**
   - crates/betterlite-server/src/app/inference/router_calls/jev_log.rs
   - crates/betterlite-server/src/app/inference/router_calls/jev_log/**
-  - crates/betterlite-server/src/pass_through_lifecycle/handler/jobs.rs
-  - crates/betterlite-server/src/pass_through_lifecycle/request_prep/logging.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/handler/jobs.rs
+  - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/logging.rs
   - crates/betterlite-server/src/routing/strategy_registration.rs
   - crates/betterlite-server/src/routing/strategy_registration/**
   - tools/oracle/cases/routing/complexity-classifiers/**

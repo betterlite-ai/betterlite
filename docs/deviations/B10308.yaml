@@ -1,0 +1,18 @@
+task: B10308
+deviations:
+  - what: DynamoAI's streaming iterator collects the stream, assembles its output text and runs DynamoAI's post-call moderation check, blocking a flagged stream with a 400 guardrail intervention before forwarding any chunk; LiteLLM's async_post_call_streaming_iterator_hook yields every item without inspecting it.
+    why: The task requires the four streaming iterators included in this held-vendor group to block a flagged stream, so a stream carrying a policy violation fails closed instead of passing through unmoderated.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/dynamoai/dynamoai.py#L447-L462
+  - what: EnkryptAI's streaming iterator collects the stream, assembles its output text and runs the detection request, blocking a flagged stream with a 400 guardrail intervention before forwarding any chunk; LiteLLM's async_post_call_streaming_iterator_hook yields every item without inspecting it.
+    why: The task requires the four streaming iterators included in this held-vendor group to block a flagged stream, so a stream carrying a detected attack fails closed instead of passing through uninspected.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/enkryptai/enkryptai.py#L466-L482
+  - what: Aporia moderation matches the request metadata.guardrails map against the configured guardrail's name and proceeds on any entry that is not literal false; LiteLLM looks the map's enabled names up in the global guardrail_name_config_map against the fixed callback name "aporia" and raises KeyError for an unknown name.
+    why: betterlite guardrails are held per configured name with no global callback registry, so the configured name is the guardrail LiteLLM's callback map entry stands for. A metadata.guardrails list still proceeds to validation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_helpers.py#L26-L67
+  - what: An Aporia validation answer whose HTTP status is not 200 fails the request with GuardrailFailure::Http carrying the upstream status and error text; LiteLLM's make_aporia_api_request ignores any non-200 response and lets the request continue unfiltered.
+    why: Silently allowing a request when the moderation provider errors is fail-open on an availability fault; surfacing the upstream status keeps the request from bypassing the configured guardrail.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/aporia_ai/aporia_ai.py#L119-L140
+  - what: Aporia merges metadata.guardrails extra_body parameters into the /validate body without a premium check, where LiteLLM returns an empty map unless premium_user is true.
+    why: betterlite has no paid tier or premium flag, so every deployment applies the dynamic request body parameters it accepts; this follows the shared guardrail selection behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L1174-L1207
+kept_bugs: []

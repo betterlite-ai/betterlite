@@ -1,12 +1,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
@@ -29,8 +31,18 @@ use betterlite_http::proxy::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use secrecy::SecretString;
 
-use super::{bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient};
+use super::{
+    bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient, services,
+};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
@@ -48,7 +60,7 @@ fn configured(name: &str) -> Arc<ServerState> {
     .load(&source)
     .unwrap();
     let state = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let info = &mut parts.entries.first_mut().unwrap().model_info;
     info.insert("team_id".to_owned(), Json::Text("studio".to_owned()));
     info.insert(
@@ -62,6 +74,57 @@ fn configured(name: &str) -> Arc<ServerState> {
             .install(ProxyRouter::build(parts).unwrap())
     );
     state
+}
+
+#[derive(Default)]
+struct FlagReads(Mutex<Vec<String>>);
+
+impl CustomSecretManager for FlagReads {
+    fn secret_manager_name(&self) -> &'static str {
+        "flag-reads"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        Ok(match secret_name {
+            PTU_COST_ATTRIBUTION_ENV_VAR => Some(SecretString::from("true")),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn installed_router_reads_no_secrets() {
+    let state = configured("cinema");
+    let recorder = Arc::new(FlagReads::default());
+    let manager = Arc::clone(&recorder);
+    *state.shared.secrets.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(manager),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    let _routes = services(&state);
+    let reads = recorder.0.lock().unwrap();
+    assert!(reads.is_empty(), "services read secrets: {reads:?}");
 }
 
 async fn job(name: &str) -> VideoContentRequest {

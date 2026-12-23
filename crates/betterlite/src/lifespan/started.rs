@@ -30,7 +30,6 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -42,6 +41,7 @@ use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -51,6 +51,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -122,6 +123,7 @@ pub struct StopParts {
     pub(crate) jwt_handler: JwtHandler,
     pub(crate) health_cancel: CancellationToken,
     pub(crate) deployment_sync: Option<Arc<DeploymentSync>>,
+    pub(crate) config_workers: Arc<Workers>,
     pub(crate) billing_registry: Option<Arc<ActiveRecorderRegistry>>,
     pub(crate) prometheus_directory: Option<PathBuf>,
     pub(crate) environment: Env,
