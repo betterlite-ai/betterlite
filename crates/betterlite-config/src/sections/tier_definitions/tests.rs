@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::zeroize::Zeroize as _;
 use serde_json::Number;
@@ -151,7 +152,7 @@ fn absent_pools_stay_absent_and_an_explicit_empty_map_is_kept() {
         .unwrap();
     assert_eq!(absent.tier_models, None);
     let empty = only("        tier_models: {}\n", &[]).unwrap().unwrap();
-    assert_eq!(empty.tier_models, Some(BTreeMap::new()));
+    assert_eq!(empty.tier_models, Some(IndexMap::new()));
 }
 
 #[test]
@@ -169,6 +170,32 @@ fn a_null_pool_entry_is_dropped() {
         .unwrap()
         .unwrap();
     assert!(config.tier_models.unwrap().is_empty());
+}
+
+#[test]
+fn tiers_keep_yaml_order() {
+    let keys = "        tiers:
+          REASONING: opus
+          SIMPLE: small
+          MEDIUM: middle
+";
+    let config = only(keys, &[]).unwrap().unwrap();
+    let pools = config.tier_models.unwrap();
+    let order: Vec<&str> = pools.keys().map(String::as_str).collect();
+    assert_eq!(order, ["REASONING", "SIMPLE", "MEDIUM"]);
+}
+
+#[test]
+fn tiers_drop_null_in_yaml_order() {
+    let keys = "        tiers:
+          REASONING: opus
+          MEDIUM: null
+          SIMPLE: small
+";
+    let config = only(keys, &[]).unwrap().unwrap();
+    let pools = config.tier_models.unwrap();
+    let order: Vec<&str> = pools.keys().map(String::as_str).collect();
+    assert_eq!(order, ["REASONING", "SIMPLE"]);
 }
 
 #[test]
