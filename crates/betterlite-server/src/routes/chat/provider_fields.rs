@@ -58,11 +58,11 @@ fn internal_keys() -> BTreeSet<String> {
 }
 
 // Pre-call also carries proxy credentials and logging fields. Only replay prompt and provider inputs.
-pub(super) fn provider_fields(
-    data: &Object,
-    accepted: impl IntoIterator<Item = &'static str>,
-    include: impl Fn(&str) -> bool,
-) -> Object {
+pub(super) fn provider_fields<I, F>(data: &Object, accepted: I, include: F) -> Object
+where
+    I: IntoIterator<Item = &'static str>,
+    F: Fn(&str) -> bool,
+{
     let secrets = data
         .get(TRUSTED_CALLBACK_VARS_FIELD)
         .and_then(JsonValue::as_object);
@@ -86,13 +86,11 @@ pub(super) fn provider_fields(
     fields
 }
 
-// HTTP routes forward hook-added provider fields. Routing uses the step model, while
-// the typed request keeps the original model for the response.
-pub(crate) fn provider_body(
-    client: &Object,
-    data: &Object,
-    accepted: impl IntoIterator<Item = &'static str>,
-) -> Object {
+// Route on the step model and keep the client's model for the response.
+pub(crate) fn provider_body<I>(client: &Object, data: &Object, accepted: I) -> Object
+where
+    I: IntoIterator<Item = &'static str>,
+{
     let mut fields = provider_fields(data, accepted, |key| key != "model");
     if let Some(model) = client.get("model") {
         fields.insert(String::from("model"), model.clone());
