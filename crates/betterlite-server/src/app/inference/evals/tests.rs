@@ -11,6 +11,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::error::ErrorClass;
@@ -299,7 +300,7 @@ fn deployed(address: &str) -> Router {
         server
             .shared
             .router
-            .install_from_config(&server.config, false)
+            .install_from_config(&server.config, false, RouterConstruction::default())
             .unwrap()
     );
     with_key_auth(inference::mount(Router::new(), &server), &server)

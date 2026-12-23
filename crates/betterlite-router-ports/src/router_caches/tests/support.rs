@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_router::cooldown_decisions::failure::{ErrorStatus, FailureClass, FailureFacts};
 use betterlite_router::cooldown_policy::error::CooldownPolicyError;
@@ -43,8 +44,12 @@ pub(super) fn clock() -> Clock {
 
 pub(super) fn router(config: &Config) -> Arc<ProxyRouter> {
     Arc::new(
-        ProxyRouter::build(RouterParts::from_config(config, false))
-            .expect("the fixture router builds"),
+        ProxyRouter::build(RouterParts::from_config(
+            config,
+            false,
+            RouterConstruction::default(),
+        ))
+        .expect("the fixture router builds"),
     )
 }
 

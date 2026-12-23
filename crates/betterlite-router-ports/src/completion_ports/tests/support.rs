@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings as ConfigSettings;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -107,7 +107,7 @@ pub(crate) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     }
 }

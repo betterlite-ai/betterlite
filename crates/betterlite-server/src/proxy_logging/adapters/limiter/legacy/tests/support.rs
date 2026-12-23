@@ -8,6 +8,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
@@ -435,7 +436,7 @@ pub(super) fn install_default_router(handle: &RouterHandle) -> bool {
     .load(MODEL_CONFIG)
     .expect("the router config loads");
     handle
-        .install_from_config(&config, false)
+        .install_from_config(&config, false, RouterConstruction::default())
         .expect("the router builds")
 }
 

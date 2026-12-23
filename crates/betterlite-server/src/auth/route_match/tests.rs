@@ -8,6 +8,7 @@ use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_http::proxy::ProxiedClient;
 use rstest::rstest;
@@ -222,7 +223,11 @@ model_list:
     .load(&source)
     .unwrap();
     let state = state_for(&config);
-    let installed = state.shared.router.install_from_config(&config, false);
+    let installed =
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default());
     assert!(installed.unwrap());
     let client = state.shared.client.clone();
     let app = routes::router(state, Router::new(), Router::new());

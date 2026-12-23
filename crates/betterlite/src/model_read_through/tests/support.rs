@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
@@ -438,7 +438,7 @@ fn empty_router() -> ProxyRouter {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })
     .expect("an empty router builds")

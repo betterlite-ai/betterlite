@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod custom_manager;
+
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::{Arc, Mutex};

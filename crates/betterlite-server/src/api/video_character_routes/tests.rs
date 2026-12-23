@@ -28,6 +28,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::request_body::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
@@ -675,11 +676,13 @@ fn routing_config() -> Config {
 
 #[tokio::test]
 async fn active_router_takes_priority() {
-    let routes = for_test(Some(RouterParts::from_config(&empty_config(), false)));
+    let construction = RouterConstruction::default();
+    let parts = RouterParts::from_config(&empty_config(), false, construction);
+    let routes = for_test(Some(parts));
     let handle = &routes.server.shared.router;
     assert!(
         handle
-            .install_from_config(&routing_config(), false)
+            .install_from_config(&routing_config(), false, RouterConstruction::default())
             .unwrap()
     );
     let active = routes.catalog().unwrap().unwrap();
@@ -700,7 +703,8 @@ async fn unavailable_standby() {
 async fn catalog_routing() {
     let config = routing_config();
     let server = state_for(&config);
-    let routes = for_test(Some(RouterParts::from_config(&config, false)));
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let routes = for_test(Some(parts));
     let normal = routes.catalog().unwrap().unwrap();
     let repeated = routes.catalog().unwrap().unwrap();
     assert!(Arc::ptr_eq(&normal.router, &repeated.router));
@@ -725,11 +729,9 @@ async fn catalog_routing() {
 async fn specific_and_blocked() {
     let config = routing_config();
     let server = state_for(&config);
-    let mut parts = RouterParts::from_config(&config, false);
-    let normal = for_test(Some(RouterParts::from_config(&config, false)))
-        .catalog()
-        .unwrap()
-        .unwrap();
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let other = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let normal = for_test(Some(other)).catalog().unwrap().unwrap();
     let chosen = normal
         .choose(&server.executor, "openai/sora-2", None, true)
         .unwrap();
@@ -770,7 +772,7 @@ async fn team_catalog() {
     model_info: {id: dep2}",
     )
     .unwrap();
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let info = &mut parts.entries[0].model_info;
     info.insert("team_id".to_owned(), Json::Text("t".to_owned()));
     info.insert(

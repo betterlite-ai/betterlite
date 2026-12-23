@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use betterlite_cache::disk::Clock;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
@@ -330,7 +331,7 @@ pub(crate) fn redis_params(port: u16, password: Option<&str>) -> ConfigValue {
 
 pub(crate) fn existing_router() -> ProxyRouter {
     let config = config_from("{}");
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     ProxyRouter::build(parts).expect("the empty router builds")
 }
 

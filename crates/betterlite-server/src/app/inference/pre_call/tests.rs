@@ -6,6 +6,7 @@ use std::borrow::Borrow as _;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL;
@@ -111,7 +112,11 @@ async fn access_group_alias_allowed(#[case] live: bool) {
         let installed = state
             .shared
             .router
-            .install_from_config(&server_state(GROUPED_SECOND).config, false)
+            .install_from_config(
+                &server_state(GROUPED_SECOND).config,
+                false,
+                RouterConstruction::default(),
+            )
             .expect("the live router installs");
         assert!(installed, "the grouped router replaces the empty handle");
     }
@@ -212,8 +217,12 @@ async fn stream_usage_follows_config(#[case] setting: &str, #[case] expected: Op
 #[test]
 fn stream_check_needs_router() {
     let state = server_state(TWO_MODELS);
-    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .expect("the config router builds");
+    let built = ProxyRouter::build(RouterParts::from_config(
+        &state.config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .expect("the config router builds");
     let standby = StreamOptions {
         handle: Arc::new(RouterHandle::new(None)),
         standby: Some(Arc::new(built)),
@@ -315,8 +324,12 @@ async fn unknown_vector_store_passes() {
 #[test]
 fn router_rows_read_the_router() {
     let state = server_state(GROUPED_SECOND);
-    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .expect("the grouped router builds");
+    let built = ProxyRouter::build(RouterParts::from_config(
+        &state.config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .expect("the grouped router builds");
     let rows = RouterRows {
         router: Some(Arc::new(built)),
     };

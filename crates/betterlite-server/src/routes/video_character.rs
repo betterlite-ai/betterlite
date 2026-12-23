@@ -13,7 +13,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         let job = tasks.spawn_blocking(move || {
             let standby = (server.shared.router.get().is_none()
                 && !server.config.model_list.is_empty())
-            .then(|| build_router(&server.config, |_, _| {}))
+            .then(|| build_router(&server.config, |_, _| {}, &server.shared))
             .flatten();
             Arc::new(Routes {
                 server: Arc::clone(&server),

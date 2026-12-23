@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -90,7 +91,7 @@ pub(crate) fn load_config() -> Config {
 }
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
-    let parts = RouterParts::from_config(config, cache_enabled);
+    let parts = RouterParts::from_config(config, cache_enabled, RouterConstruction::default());
     ProxyRouter::build(parts).expect("the fixture router builds")
 }
 

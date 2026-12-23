@@ -6,7 +6,7 @@ use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
     apply_vendors, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
-    prompt_security, router_kinds, scan_vendors,
+    prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -28,7 +28,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 // Fail at startup for a registered spec without a runtime, before accepting requests.
 macro_rules! vendor_dispatch {
-    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?) => {
+    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?) => {
         pub(super) fn vendor(
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
@@ -36,9 +36,8 @@ macro_rules! vendor_dispatch {
                 HookKind::SemanticGuard(args) => semantic_guard(self, args, base),
                 HookKind::VigilGuard(args) => self.vigil((**args).clone()),
                 HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
-                HookKind::Xecguard(args) => Ok(LiveGuardrail::Xecguard(Box::new(
-                    XecGuardGuard::new(args, &self.xecguard, base.clone(), self.client.client.clone())?,
-                ))),
+                HookKind::Xecguard(args) => XecGuardGuard::new(args, &self.xecguard, base.clone(), self.client.client.clone())
+                    .map(Box::new).map(LiveGuardrail::Xecguard).map_err(ClassBuildError::from),
                 HookKind::Conduct(args) => conduct_not_built(args),
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
@@ -70,20 +69,15 @@ macro_rules! vendor_dispatch {
                 HookKind::MicrosoftPurview(args) => inspect_vendors::purview::build(self, args, base),
                 HookKind::Straiker(args) => inspect_vendors::straiker::build(self, args, base),
                 $(HookKind::$detect(args) => detect_vendors::$module::build(self, args, base),)+
+                $(HookKind::$prompt(args) => prompt_vendors::$prompt_module::build(self, args, base),)+
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
     };
 }
+
 impl ClassPorts {
     vendor_dispatch! {
-        Aim => AIM,
-        Aporia => APORIA,
-        CatoNetworks => CATO_NETWORKS,
-        Dynamoai => DYNAMOAI,
-        Enkryptai => ENKRYPTAI,
-        Javelin => JAVELIN,
-
         CustomCode => CUSTOM_CODE,
 
         McpEndUserPermission => MCP_END_USER_PERMISSION,
@@ -93,7 +87,13 @@ impl ClassPorts {
         Noma => noma,
         Pangea => pangea,
         GuardrailsAi => guardrails_ai,
-        Repelloai => repello,
+        Repelloai => repello;
+        Aim => aim,
+        Aporia => aporia,
+        CatoNetworks => cato,
+        Dynamoai => dynamoai,
+        Enkryptai => enkryptai,
+        Javelin => javelin,
     }
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {

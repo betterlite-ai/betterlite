@@ -86,7 +86,6 @@ struct Runtime<'deps> {
     events: SupervisedRotationEvents<'deps>,
     reads: PostgresKeyLimitReads,
 }
-
 // One regeneration as regenerate_key_fn runs it, with every production collaborator behind the flow's ports.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn regenerate(
@@ -101,6 +100,7 @@ pub(super) async fn regenerate(
         store: collabs.database.as_deref(),
         cipher: &cipher,
         environment: &state.shared.environment,
+        secrets: &state.shared.secrets,
         tasks: call.tasks,
     };
     let master_key = state

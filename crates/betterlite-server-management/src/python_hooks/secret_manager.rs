@@ -23,6 +23,7 @@ use super::deadline::HOOK_DEADLINE;
 use super::{HooksError, HooksRuntime, PythonHooks, StartClaim};
 
 mod calls;
+mod stored_keys;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PythonManagerRuntimeError {

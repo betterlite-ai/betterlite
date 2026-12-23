@@ -2,6 +2,7 @@ use std::fs::{create_dir_all, write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -39,7 +40,10 @@ struct RotatingSecretReader {
 }
 
 impl SyncSecretReader for RotatingSecretReader {
-    fn sync_read_secret(&self, _secret_name: &str) -> Option<SecretString> {
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            return None;
+        }
         let value = match self.reads.fetch_add(1, Ordering::Relaxed) {
             0 => "first-credential",
             _ => "second-credential",
