@@ -10,7 +10,7 @@ use betterlite_db::spend_partitions::calendar::UtcPartitionClock;
 use betterlite_db::spend_partitions::manager::SpendPartitionManager;
 use betterlite_db::spend_retention::runner::clock::SystemCleanupClock;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::router::SelfHostedLookups;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use jiff::tz::TimeZoneDatabase;

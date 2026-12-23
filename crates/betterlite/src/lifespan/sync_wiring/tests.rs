@@ -53,7 +53,7 @@ use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::router::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server::proxy_logging::state::ProxyLogging;

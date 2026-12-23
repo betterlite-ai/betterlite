@@ -18,10 +18,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use super::{RouterModelInfo, RouterModelInfoLookup as _, SelfHostedLookups};
-use crate::proxy_router::construction::fireworks_catalog;
+use super::{RouterModelInfo, RouterModelInfoLookup as _, fireworks_catalog};
 use crate::proxy_router::parts::RouterParts;
-use crate::proxy_router::router::ProxyRouter;
+use crate::proxy_router::router::{ProxyRouter, SelfHostedLookups};
 
 const MAP: &str = r#"{
   "fireworks_ai/accounts/fireworks/models/some-model": {"litellm_provider": "fireworks_ai"},

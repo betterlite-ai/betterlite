@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -6,16 +7,19 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use betterlite_config::types::RouterSettings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_core::cost::completion::lookup::{CatalogLookup as ModelCostLookup, NoHfConfig};
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_metadata_resolution::MetadataRequest;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
+use betterlite_router::deployment_model_info::metadata::ModelMetadataSource;
 use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
@@ -24,29 +28,41 @@ use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use serde_json::value::RawValue;
 
-use super::build::{
-    hf_client, inferred_names, log_initialized_models, model_cost_lookup, routing_group_index,
-    seeded_registry,
-};
-use super::construction::build_catalog;
+use super::build::{hf_client, inferred_names, log_initialized_models};
+use super::construction::{BundledTables, CatalogIndexes, build_catalog};
 use super::error::ProxyRouterError;
-use super::model_info::{RouterMetadata, RouterModelInfo, SelfHostedLookups};
+use super::model_info::{
+    LiveCostEntries, ModelInfoTables, RouterModelInfo, RouterModelInfoLookup, RouterModelMetadata,
+    model_info_from_tables,
+};
 use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-// The live cost entries after an in-place registration, replacing the built map's entries for reads.
-pub type LiveCostEntries = RwLock<Option<Arc<IndexMap<String, Box<RawValue>>>>>;
 
 // A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
 const GROUP_INFO_CAPACITY: i64 = 64;
 
 // The same size for the resolved model info behind cached_deployment_model_info, its own lru in LiteLLM.
 const MODEL_INFO_CAPACITY: i64 = 64;
+
+// The self-hosted servers a live router asks for dynamic model info, and the credentials they read.
+#[derive(Clone, Debug)]
+pub struct SelfHostedLookups {
+    pub client: ProxiedClient,
+    pub credentials: SelfHostedCredentials,
+}
+// Whether a router reads self-hosted metadata or only its cost map.
+#[derive(Debug)]
+pub enum RouterMetadata {
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    SelfHosted(Box<SelfHostedLookups>),
+    CostMapOnly,
+}
 
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
@@ -160,19 +176,16 @@ impl ProxyRouter {
 
     #[must_use]
     pub fn redis_cache(&self) -> Option<Arc<RedisCache>> {
-        let redis = self.redis.read().unwrap_or_else(PoisonError::into_inner);
-        let client = redis.clone();
-        drop(redis);
-        client
+        self.redis
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     // The deployments of one consistent moment; a writer swaps in the next catalog and keeps this one readable.
     #[must_use]
     pub fn catalog_snapshot(&self) -> Arc<DeploymentCatalog> {
-        let held = self.catalog.read().unwrap_or_else(PoisonError::into_inner);
-        let snapshot = Arc::clone(&held);
-        drop(held);
-        snapshot
+        Arc::clone(&self.catalog.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     // CatalogQueries over the snapshot and the router's live lookup handles.
@@ -224,45 +237,58 @@ impl ProxyRouter {
     }
 }
 
-// The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
-struct BundledTables {
-    bytes: Vec<u8>,
-    cost_map: ModelCostMap,
-    lookup: Arc<ModelCostLookup>,
-    registry: ModelRegistry,
-}
+// The router's ModelMetadataSource over the live and bundled cost entries.
+impl ModelMetadataSource for RouterModelMetadata<'_> {
+    type Error = Infallible;
 
-impl BundledTables {
-    fn load(entries: &[ModelEntry]) -> Result<Self, ProxyRouterError> {
-        let bytes = (BundledCatalog::default().asset)()?;
-        let cost_map = ModelCostMap::parse(&bytes)?;
-        // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, entries)?);
-        let registry = seeded_registry(&bytes)?;
-        Ok(Self {
-            bytes,
-            cost_map,
-            lookup,
-            registry,
-        })
+    async fn get_model_info(
+        &self,
+        model: &str,
+        keys: &mut ModelCostKeys,
+    ) -> Result<Option<JsonObject>, Infallible> {
+        Ok(router_model_info(self.router, model, None, keys).await)
     }
 }
 
-// The catalog's routing groups and discovery slots, computed from its named deployments.
-struct CatalogIndexes {
-    routing_groups: RoutingGroupIndex,
-    discovery: DiscoveryCache,
+impl RouterModelInfoLookup for ProxyRouter {
+    // litellm.get_model_info: the full record, or none where LiteLLM raises because the model is not mapped
+    fn model_info(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<JsonObject> {
+        let mut keys = ModelCostKeys::default();
+        router_model_info(self, model, custom_llm_provider, &mut keys)
+            .now_or_never()
+            .flatten()
+    }
 }
 
-impl CatalogIndexes {
-    fn new(parts: &RouterParts, catalog: &DeploymentCatalog) -> Result<Self, ProxyRouterError> {
-        // LiteLLM's known_model_names holds the deployments it created, not every config entry
-        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
-        Ok(Self {
-            routing_groups: routing_group_index(parts, &known)?,
-            discovery: DiscoveryCache::for_deployments(catalog.models.len()),
-        })
-    }
+// The one full read under both calls: the request over the router's resolver, cost map and HTTP client.
+async fn router_model_info(
+    router: &ProxyRouter,
+    model: &str,
+    custom_llm_provider: Option<&str>,
+    keys: &mut ModelCostKeys,
+) -> Option<JsonObject> {
+    let resolution = router.lookup.resolution();
+    let request = MetadataRequest {
+        model,
+        custom_llm_provider,
+        api_base: None,
+        api_key: None,
+    };
+    let snapshot = router
+        .live_cost
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let static_cost = snapshot.as_deref().unwrap_or(&router.cost_map.entries);
+    let tables = ModelInfoTables {
+        cost_map: &router.cost_map,
+        model_cost: static_cost,
+        resolution: &resolution,
+        hf: &router.hf,
+        metadata: &router.metadata,
+        known: static_cost,
+    };
+    model_info_from_tables(&tables, &request, keys, &router.metadata_caches).await
 }
 
 impl fmt::Debug for ProxyRouter {

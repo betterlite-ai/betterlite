@@ -34,10 +34,8 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
-use betterlite_router_ports::proxy_router::model_info::{
-    RouterModelInfoLookup as _, SelfHostedLookups,
-};
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use betterlite_router_ports::proxy_router::router::{ProxyRouter, SelfHostedLookups};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
