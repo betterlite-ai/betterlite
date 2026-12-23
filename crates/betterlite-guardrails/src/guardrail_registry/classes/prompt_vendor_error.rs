@@ -51,7 +51,6 @@ impl PromptVendorError {
             | Self::Cato(_)
             | Self::DynamoAi(_)
             | Self::EnkryptAi(_)
-            | Self::Javelin(_)
             | Self::Timeout(_, _)
             | Self::MissingApiKey { .. }
             | Self::InvalidParam(_, _) => true,

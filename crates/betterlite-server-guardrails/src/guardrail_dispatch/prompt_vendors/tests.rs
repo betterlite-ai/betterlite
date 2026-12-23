@@ -5,6 +5,7 @@ mod aporia;
 mod cato;
 mod dynamoai;
 mod enkryptai;
+mod enkryptai_config;
 mod fixtures;
 mod javelin;
 mod startup;

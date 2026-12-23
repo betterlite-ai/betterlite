@@ -92,6 +92,7 @@ fn texts_along(items: &[GuardrailValue], path: &[&str]) -> Vec<String> {
     texts
 }
 
+#[must_use]
 pub fn message_texts(data: &Data) -> Vec<String> {
     let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
         return Vec::new();
@@ -112,13 +113,15 @@ fn choice_texts(response: &GuardrailValue) -> Vec<String> {
         .collect()
 }
 
+#[must_use]
 pub fn stream_texts(chunks: &[StreamItem]) -> Vec<String> {
     let parsed: Vec<Chunk> = chunks
         .iter()
         .filter_map(|item| match item {
-            StreamItem::Json(value) => serde_json::to_value(value)
-                .ok()
-                .and_then(|encoded| serde_json::from_value::<Chunk>(encoded).ok()),
+            StreamItem::Json(value) => {
+                let encoded = serde_json::to_value(value).ok()?;
+                serde_json::from_value::<Chunk>(encoded).ok()
+            }
             StreamItem::Bytes(bytes) => serde_json::from_slice::<Chunk>(bytes).ok(),
         })
         .collect();

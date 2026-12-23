@@ -206,15 +206,16 @@ async fn enkryptai_hooks_pre_call_and_moderation_inspect_message_texts() {
         r#"{"messages":[{"role":"user","content":"hello"},{"role":"user","content":7}]}"#,
     )
     .unwrap();
-    let texts = hooks::message_texts(&data);
-    hooks::inspect_for_event(&guardrail, &mut data, PreCall, texts, false)
+    let request_texts = hooks::message_texts(&data);
+    hooks::inspect_for_event(&guardrail, &mut data, PreCall, request_texts, false)
         .await
         .unwrap();
-    let texts = hooks::message_texts(&data);
-    let error = hooks::inspect_for_event(&guardrail, &mut data, DuringCall, texts, false)
-        .await
-        .unwrap_err();
-    assert!(raised_message(error).contains("PROMPT_INJECTION"));
+    let moderation_texts = hooks::message_texts(&data);
+    let moderation_error =
+        hooks::inspect_for_event(&guardrail, &mut data, DuringCall, moderation_texts, false)
+            .await
+            .unwrap_err();
+    assert!(raised_message(moderation_error).contains("PROMPT_INJECTION"));
     let captured = state.captured.lock().unwrap().clone();
     assert_eq!(captured.len(), 2);
     assert_eq!(payload(&captured[0]).text, "hello");
@@ -222,12 +223,10 @@ async fn enkryptai_hooks_pre_call_and_moderation_inspect_message_texts() {
 }
 
 #[tokio::test]
-async fn enkryptai_hooks_post_call_and_stream_inspect_assistant_text() {
+async fn enkryptai_hooks_post_call_inspects_assistant_text() {
     let bodies = [
         r#"{"summary":{},"details":{}}"#,
         r#"{"summary":{"jailbreak":1},"details":{"jailbreak":{"score":0.9}}}"#,
-        r#"{"summary":{},"details":{}}"#,
-        r#"{"summary":{"bias":1},"details":{"bias":{"bias_detected":true}}}"#,
     ];
     let (base, state, _server) = serve(Vec::from(bodies.map(ok_reply))).await;
     let guardrail = guardrail(&base);
@@ -236,10 +235,24 @@ async fn enkryptai_hooks_post_call_and_stream_inspect_assistant_text() {
     hooks::async_post_call_success_hook(&guardrail, &mut BTreeMap::new(), &response)
         .await
         .unwrap();
-    let error = hooks::async_post_call_success_hook(&guardrail, &mut BTreeMap::new(), &response)
-        .await
-        .unwrap_err();
-    assert!(raised_message(error).contains("JAILBREAK"));
+    let post_call_error =
+        hooks::async_post_call_success_hook(&guardrail, &mut BTreeMap::new(), &response)
+            .await
+            .unwrap_err();
+    assert!(raised_message(post_call_error).contains("JAILBREAK"));
+    let captured = state.captured.lock().unwrap().clone();
+    let texts: Vec<String> = captured.iter().map(|item| payload(item).text).collect();
+    assert_eq!(texts.join(","), "there,there");
+}
+
+#[tokio::test]
+async fn enkryptai_hooks_stream_inspects_assistant_text() {
+    let bodies = [
+        r#"{"summary":{},"details":{}}"#,
+        r#"{"summary":{"bias":1},"details":{"bias":{"bias_detected":true}}}"#,
+    ];
+    let (base, state, _server) = serve(Vec::from(bodies.map(ok_reply))).await;
+    let guardrail = guardrail(&base);
     let chunks = [
         StreamItem::Json(parse_value(r#"{"choices":[{"delta":{"content":"he"}}]}"#)),
         StreamItem::Json(parse_value(r#"{"choices":[{"delta":{"content":"llo"}}]}"#)),
@@ -253,7 +266,7 @@ async fn enkryptai_hooks_post_call_and_stream_inspect_assistant_text() {
     )
     .await
     .unwrap();
-    let error = hooks::inspect_for_event(
+    let stream_error = hooks::inspect_for_event(
         &guardrail,
         &mut BTreeMap::new(),
         PostCall,
@@ -262,10 +275,10 @@ async fn enkryptai_hooks_post_call_and_stream_inspect_assistant_text() {
     )
     .await
     .unwrap_err();
-    assert!(raised_message(error).contains("BIAS"));
+    assert!(raised_message(stream_error).contains("BIAS"));
     let captured = state.captured.lock().unwrap().clone();
     let texts: Vec<String> = captured.iter().map(|item| payload(item).text).collect();
-    assert_eq!(texts.join(","), "there,there,hello,hello");
+    assert_eq!(texts.join(","), "hello,hello");
 }
 
 #[tokio::test]
