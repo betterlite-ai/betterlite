@@ -1,8 +1,6 @@
 use betterlite_pyhost::callable_handle::CallableHandle;
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
-use betterlite_secret_managers::custom_interface::{
-    CustomOperationFailure, CustomSecretError, CustomSecretOperation,
-};
+use betterlite_secret_managers::custom_interface::{CustomSecretError, CustomSecretOperation};
 use betterlite_secret_managers::secret_contracts::options::{
     DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
 };
@@ -13,37 +11,10 @@ use pyo3::Bound;
 use pyo3::types::PyAnyMethods as _;
 use secrecy::SecretString;
 
+use self::answer_errors::invalid_answer;
 use self::keywords::{named_keywords, rotate_keywords, write_keywords};
 use super::PythonSecretManager;
 use super::calls::{call_error, operation_failure};
-
-fn invalid_answer(
-    operation: CustomSecretOperation,
-    method: &str,
-    answer: &JsonValue,
-    expected: &str,
-) -> CustomSecretError {
-    let type_name = if answer.is_null() {
-        "NoneType"
-    } else if answer.is_boolean() {
-        "bool"
-    } else if answer.is_string() {
-        "str"
-    } else if answer.is_array() {
-        "list"
-    } else if answer.is_object() {
-        "dict"
-    } else if answer.is_i64() || answer.is_u64() {
-        "int"
-    } else {
-        "float"
-    };
-    CustomSecretError::Operation(CustomOperationFailure {
-        operation,
-        exception_type: String::from("TypeError"),
-        message: format!("{method} returned {type_name}, expected {expected}"),
-    })
-}
 
 async fn call_custom_method(
     manager: &PythonSecretManager,
@@ -92,10 +63,14 @@ fn map_answer(
     method: &str,
     answer: JsonValue,
 ) -> Result<StoredKeyMap, CustomSecretError> {
-    if let JsonValue::Object(map) = answer {
-        return Ok(map);
+    match answer {
+        JsonValue::Object(map) => Ok(map),
+        other @ (JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_)) => Err(invalid_answer(operation, method, &other, "dict")),
     }
-    Err(invalid_answer(operation, method, &answer, "dict"))
 }
 
 enum Call<'borrowed> {
@@ -180,5 +155,6 @@ impl StoredKeyWriter for PythonSecretManager {
     }
 }
 
+mod answer_errors;
 mod keywords;
 mod tests;
