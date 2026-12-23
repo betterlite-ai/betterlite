@@ -24,6 +24,7 @@ use self::slots::{HookSlot, ListKey, LoadedCallback, LoadedHook};
 pub mod bucket_fetcher;
 pub mod callbacks;
 pub mod deadline;
+pub mod interpreter;
 pub mod load;
 pub mod secret_manager;
 pub mod slots;
@@ -137,6 +138,12 @@ impl PythonHooks {
             host: runtime.host.clone(),
             tracker: Arc::clone(&runtime.tracker),
         })
+    }
+
+    // ast-grep-ignore: no-one-line-functions - the task names PythonHooks::host for the custom code interpreter
+    pub async fn host(&self) -> Result<PythonHost, HooksError> {
+        let runtime = self.inner.get_or_try_init(|| self.start_runtime()).await?;
+        Ok(runtime.host.clone())
     }
 
     pub async fn load_callback(
