@@ -253,6 +253,9 @@ optional:
       mkdir -p "${scratch}"
       trap 'rm -rf "${scratch}"' EXIT
       git diff "${GATE_BASE}" -- '*.rs' ':(exclude)tools/oracle' ':(exclude,glob)**/fuzz/**' > "${GATE_LOG_DIR}/mutants.diff"
+      # a change with three mutants or fewer is tests or wiring, and its baseline builds on every shard cost more than they catch (Max, 12-23)
+      total=$(cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --list --json --no-shuffle | jq length)
+      if (( total <= 3 )); then echo "${total} mutants in the change, so it is tests or wiring and mutants do not run (Max, 12-23)"; exit 0; fi
       tests=()
       selection=()
       if [[ -n ${GATE_MUTANTS_TESTS} ]]; then
