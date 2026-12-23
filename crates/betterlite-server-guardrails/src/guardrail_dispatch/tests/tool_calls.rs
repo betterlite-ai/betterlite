@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::slice;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -164,7 +165,7 @@ async fn tool_call_view_semantic_guard_reads_each_keys_own_view() {
     assert_eq!(outcome.unwrap(), PreCallOutcome::Unchanged);
     assert_eq!(
         spy.keys.lock().unwrap().as_slice(),
-        std::slice::from_ref(&hashed_a)
+        slice::from_ref(&hashed_a)
     );
     live.pre_call(&key_b, &mut data, "aresponses")
         .await
