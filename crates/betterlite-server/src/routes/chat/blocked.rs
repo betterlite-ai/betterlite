@@ -187,7 +187,9 @@ fn streamed(
     });
     match frames {
         Ok(body) => {
-            let event_stream = [(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"))];
+            // StreamingResponse adds the charset to its media type, as stream_headers does for the relayed stream
+            let media_type = HeaderValue::from_static("text/event-stream; charset=utf-8");
+            let event_stream = [(CONTENT_TYPE, media_type)];
             (block.stream_status, event_stream, body).into_response()
         }
         Err(error) => internal_failure(&error.to_string(), call, None),

@@ -7,11 +7,10 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use serde_json::json;
 
 use super::EMBEDDING_ANSWER;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 
 const EMBEDDING_MODEL: &str = "openai/text-embedding-3-small";
 

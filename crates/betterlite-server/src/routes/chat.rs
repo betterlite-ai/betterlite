@@ -151,7 +151,7 @@ fn parsed_request(body: &[u8], call: &mut CallContext<'_>) -> Result<ChatRequest
 
 async fn chat_completion(
     State(state): State<ChatRouteState>,
-    path_model: Option<Path<String>>,
+    model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
     parts: Parts,
     body: Bytes,
@@ -164,8 +164,9 @@ async fn chat_completion(
         started: Instant::now(),
         errors: &state.errors,
     };
-    let path_model = path_model.map(|Path(model)| model);
-    if let (Some(server), Some(data)) = (caller.server.clone(), request_data(&body)) {
+    let path_model = model_in_path.map(|Path(model)| model);
+    let step_inputs = (caller.server.clone(), request_data(&body));
+    if let (Some(server), Some(data)) = step_inputs {
         let request = StepRequest {
             server,
             parts,

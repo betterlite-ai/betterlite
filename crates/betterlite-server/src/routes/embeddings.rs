@@ -94,7 +94,7 @@ fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure 
 
 async fn embeddings(
     State(state): State<EmbeddingState>,
-    path_model: Option<Path<String>>,
+    model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
     parts: Parts,
     body: Bytes,
@@ -102,8 +102,9 @@ async fn embeddings(
     let started = Instant::now();
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
-    let path_model = path_model.map(|Path(model)| model);
-    if let (Some(server), Some(data)) = (caller.server.clone(), request_data(&body)) {
+    let path_model = model_in_path.map(|Path(model)| model);
+    let step_inputs = (caller.server.clone(), request_data(&body));
+    if let (Some(server), Some(data)) = step_inputs {
         let request = StepRequest {
             server,
             parts: &parts,

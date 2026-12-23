@@ -82,5 +82,5 @@ async fn routed_completion(
             data: output.data,
         }),
     };
-    execute(state, parsed, &deployment, call).await
+    Box::pin(execute(state, parsed, &deployment, call)).await
 }

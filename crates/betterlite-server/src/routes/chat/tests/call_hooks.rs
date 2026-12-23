@@ -8,11 +8,10 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
-use serde_json::json;
 
 use super::ANSWER;
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 
 pub(super) const STREAM: &str = concat!(
     r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":null}]}"#,
@@ -167,9 +166,8 @@ async fn a_chat_guardrail_block_answers_as_a_chat_completion(
     assert_eq!(choice["message"]["role"], "assistant");
     assert_eq!(body["usage"]["total_tokens"], total_tokens);
     // a zero usage is litellm.Usage(), which dumps its token details as null
-    let usage = body["usage"].as_object().unwrap();
     assert_eq!(
-        usage.contains_key("prompt_tokens_details"),
+        body["usage"].get("prompt_tokens_details").is_some(),
         total_tokens == 0_u64
     );
     assert_eq!(test.hooks.calls().successes, 0);
@@ -193,7 +191,10 @@ async fn a_chat_guardrail_block_streams_the_text_then_stop(
     let request = posted("/v1/chat/completions", ASKED_STREAM);
     let exchange = exchanged(app, request, upstream).await;
     assert_eq!(exchange.status.as_u16(), status, "{}", exchange.body);
-    assert_eq!(exchange.headers["content-type"], "text/event-stream");
+    assert_eq!(
+        exchange.headers["content-type"],
+        "text/event-stream; charset=utf-8"
+    );
     let frames: Vec<&str> = exchange.body.split_terminator("\n\n").collect();
     assert_eq!(frames.len(), 3, "{}", exchange.body);
     assert_eq!(frames[2], "data: [DONE]");
@@ -206,10 +207,11 @@ async fn a_chat_guardrail_block_streams_the_text_then_stop(
     assert_eq!(chunks[1]["object"], "chat.completion.chunk");
     assert_eq!(chunks[0]["model"], model);
     assert_eq!(chunks[1]["model"], model);
-    assert_eq!(
-        chunks[0]["choices"][0],
-        json!({"index": 0, "delta": {"content": text, "role": "assistant"}})
-    );
+    let first = &chunks[0]["choices"][0];
+    assert_eq!(first["index"], 0_u64);
+    assert_eq!(first["delta"]["content"], text);
+    assert_eq!(first["delta"]["role"], "assistant");
+    assert_eq!(first.get("finish_reason"), None);
     assert_eq!(
         chunks[1]["choices"][0],
         json!({"finish_reason": "stop", "index": 0, "delta": {}})

@@ -11,13 +11,12 @@ use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit}
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
-use serde_json::json;
 
 use super::{ANSWER, STREAM};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::pre_call::failure::PreCallFailure;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 use crate::routes::completions::error::internal_failure;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";

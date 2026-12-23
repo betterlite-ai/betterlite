@@ -29,7 +29,7 @@ struct SeenSuccesses {
 
 #[async_trait]
 impl CallbackLogger for SeenSuccesses {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "seen_successes"
     }
 

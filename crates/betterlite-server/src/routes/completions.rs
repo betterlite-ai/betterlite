@@ -153,7 +153,7 @@ impl TextCompletionCall for CompletionCalls {
 
 async fn completions(
     State(mut state): State<CompletionState>,
-    path_model: Option<Path<String>>,
+    model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
     parts: Parts,
     body: Bytes,
@@ -162,7 +162,7 @@ async fn completions(
     let started = Instant::now();
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
-    let path_model = path_model.map(|Path(model)| model);
+    let path_model = model_in_path.map(|Path(model)| model);
     // the step runs where the server put itself on the request; a route test without it stays bare
     let stepped = caller
         .server
@@ -192,7 +192,7 @@ async fn completions(
         include_call_id: state.include_call_id,
         stepped: None,
     };
-    execute(&state, request, &deployment, call).await
+    Box::pin(execute(&state, request, &deployment, call)).await
 }
 
 async fn execute(
@@ -228,7 +228,7 @@ async fn execute(
     if let Some(model) = asked_model {
         result.response.model = Some(model);
     }
-    completion_answer(result, endpoint, deployment, call).await
+    Box::pin(completion_answer(result, endpoint, deployment, call)).await
 }
 
 // one dispatch context per request: a call id, a clock and no deadline until the request sets one

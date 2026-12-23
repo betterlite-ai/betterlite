@@ -150,19 +150,7 @@ pub(crate) async fn chat_stream(
     let request_data = serde_json::to_vec(&input.caller.data)
         .and_then(|encoded| serde_json::from_slice(&encoded))
         .map_err(|source| ChatStreamError::RequestData { source })?;
-    let logged = match input.caller.logging.as_ref() {
-        Some(state) => {
-            let wiring = Slot::wiring(&server).map_err(|source| ChatStreamError::Wiring {
-                source: Box::new(source),
-            })?;
-            Some(LoggedRequest {
-                state: Arc::clone(state),
-                parking: None,
-                success: Arc::clone(&wiring.success),
-            })
-        }
-        None => None,
-    };
+    let logged = logged_request(&server, input.caller.logging.as_ref())?;
     let tracker = server.shared.http.tracker.clone();
     let logging = Arc::new(ChatRequestLogging {
         logged,
@@ -187,6 +175,24 @@ pub(crate) async fn chat_stream(
         request_data,
         request: Some(parts),
         responses_stream_errors: false,
+    }))
+}
+
+// the pre-call's logging object with the success handler the end of the stream logs on; a route without the step logs nothing
+fn logged_request(
+    server: &Arc<ServerState>,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
+) -> Result<Option<LoggedRequest>, ChatStreamError> {
+    let Some(state) = logging else {
+        return Ok(None);
+    };
+    let wiring = Slot::wiring(server).map_err(|source| ChatStreamError::Wiring {
+        source: Box::new(source),
+    })?;
+    Ok(Some(LoggedRequest {
+        state: Arc::clone(state),
+        parking: None,
+        success: Arc::clone(&wiring.success),
     }))
 }
 

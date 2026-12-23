@@ -5,10 +5,9 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use serde_json::json;
 
 use super::ANSWER;
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 use crate::routes::chat::stepped::intake_view;
 
 #[tokio::test]
@@ -72,7 +71,7 @@ fn the_intake_view_reads_the_edge_overrides_from_the_step_data() {
     let data = serde_json::from_value(json!({
         "model": "routed",
         "organization": "org-step",
-        "timeout": 8.5,
+        "timeout": 8.5
     }))
     .unwrap();
     let view = intake_view(&data).unwrap();

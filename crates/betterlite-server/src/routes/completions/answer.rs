@@ -22,7 +22,7 @@ pub(super) async fn completion_answer(
     call: RouteCall<'_>,
 ) -> Response {
     let include = call.include_call_id;
-    let (upstream, body) = match encoded(&result, &endpoint, &call) {
+    let (upstream, body) = match encoded(&result, endpoint, &call) {
         Ok(encoded) => encoded,
         Err(response) => return *response,
     };
@@ -53,7 +53,7 @@ pub(super) async fn completion_answer(
 // the body as its endpoint writes it; the handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*
 fn encoded(
     result: &TextCompletionResult,
-    endpoint: &CompletionEndpoint,
+    endpoint: CompletionEndpoint,
     call: &RouteCall<'_>,
 ) -> Result<(HeaderMap, Vec<u8>), Box<Response>> {
     let include = call.include_call_id;
