@@ -110,7 +110,7 @@ impl CustomSecretManager for FlagReads {
 }
 
 #[test]
-fn installed_router_reads_only_the_pre_call_flag() {
+fn installed_router_reads_no_secrets() {
     let state = configured("cinema");
     let recorder = Arc::new(FlagReads::default());
     let manager = Arc::clone(&recorder);
@@ -124,11 +124,7 @@ fn installed_router_reads_only_the_pre_call_flag() {
     }));
     let _routes = services(&state);
     let reads = recorder.0.lock().unwrap();
-    let flag_reads = reads
-        .iter()
-        .filter(|name| name.as_str() == PTU_COST_ATTRIBUTION_ENV_VAR)
-        .count();
-    assert_eq!(flag_reads, 1);
+    assert!(reads.is_empty(), "services read secrets: {reads:?}");
 }
 
 async fn job(name: &str) -> VideoContentRequest {
