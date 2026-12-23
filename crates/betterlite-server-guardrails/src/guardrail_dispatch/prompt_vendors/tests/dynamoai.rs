@@ -340,7 +340,7 @@ async fn prompt_dynamoai_build_omits_empty_environment_fields() {
 
 #[tokio::test]
 async fn prompt_dynamoai_build_maps_startup_errors() {
-    let (missing, _) = try_live(
+    let missing = try_live(
         ports(),
         "dynamo-missing",
         r#"{"guardrail":"dynamoai","mode":["pre_call"],"default_on":true}"#,
@@ -357,7 +357,7 @@ async fn prompt_dynamoai_build_maps_startup_errors() {
         })
     ));
     assert!(error.skips_startup());
-    let (bad, _) = try_live(
+    let bad = try_live(
         ports(),
         "dynamo-timeout",
         r#"{"guardrail":"dynamoai","mode":["pre_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9","timeout":-1}"#,

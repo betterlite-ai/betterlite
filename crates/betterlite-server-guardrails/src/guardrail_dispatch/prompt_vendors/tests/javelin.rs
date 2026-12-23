@@ -15,7 +15,7 @@ const JAVELIN_DEFAULT_BLOCK: &str =
     r#"{"assessments":[{"prompt_injection":{"request_reject":true}}]}"#;
 
 async fn build_error(id: &str, config: &str) -> ClassBuildError {
-    let (result, _) = try_live(ports(), id, config).await;
+    let result = try_live(ports(), id, config).await;
     let Err(error) = result else {
         panic!("expected the guardrail build to fail");
     };

@@ -3,11 +3,13 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use secrecy::SecretString;
 
@@ -15,7 +17,7 @@ pub(super) use crate::guardrail_dispatch::tests::test_ports::ports;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::ports::ClassPorts;
-use crate::guardrail_dispatch::tests::{install, runtime};
+use crate::guardrail_dispatch::tests::{row, runtime};
 
 struct MapSecrets(BTreeMap<String, String>);
 
@@ -51,9 +53,17 @@ pub(super) async fn try_live(
     settings: ClassPorts,
     id: &str,
     params: &str,
-) -> (Result<LiveGuardrail, ClassBuildError>, GuardrailBase) {
+) -> Result<(LiveGuardrail, GuardrailBase), ClassBuildError> {
     let (held, store) = runtime(settings);
-    install(&held, id, params).await;
+    let installed = held
+        .handler()
+        .write()
+        .await
+        .initialize_guardrail(row(id, params), GuardrailDefinitionLocation::Config);
+    match installed {
+        Err(RegistryError::Class(error)) => return Err(*error),
+        other => other.unwrap(),
+    };
     let callback = {
         let handler = held.handler().read().await;
         held.registry()
@@ -61,8 +71,8 @@ pub(super) async fn try_live(
             .unwrap()
     };
     let base = callback.base.clone();
-    let live = LiveGuardrail::build(&callback, &store.ports);
-    (live, base)
+    let live = LiveGuardrail::build(&callback, &store.ports)?;
+    Ok((live, base))
 }
 
 pub(super) async fn live_with(
@@ -70,8 +80,7 @@ pub(super) async fn live_with(
     id: &str,
     params: &str,
 ) -> (LiveGuardrail, GuardrailBase) {
-    let (live, base) = try_live(settings, id, params).await;
-    (live.unwrap(), base)
+    try_live(settings, id, params).await.unwrap()
 }
 
 pub(super) async fn live_vendor(id: &str, params: &str) -> (LiveGuardrail, GuardrailBase) {

@@ -330,7 +330,7 @@ async fn prompt_cato_build_reads_environment_fallback_and_trims_base() {
 
 #[tokio::test]
 async fn prompt_cato_build_maps_startup_errors() {
-    let (missing, _) = try_live(
+    let missing = try_live(
         ports(),
         "cato-missing",
         r#"{"guardrail":"cato_networks","mode":["pre_call"],"default_on":true}"#,
@@ -344,7 +344,7 @@ async fn prompt_cato_build_maps_startup_errors() {
         ClassBuildError::PromptVendor(PromptVendorError::Cato(CatoError::MissingApiKey))
     ));
     assert!(!error.skips_startup());
-    let (bad, _) = try_live(
+    let bad = try_live(
         ports(),
         "cato-timeout",
         r#"{"guardrail":"cato_networks","mode":["pre_call"],"default_on":true,"api_key":"k","timeout":-1}"#,

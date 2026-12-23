@@ -345,7 +345,7 @@ async fn prompt_aim_build_reads_environment_fallback() {
 
 #[tokio::test]
 async fn prompt_aim_build_maps_startup_errors() {
-    let (missing, _) = try_live(
+    let missing = try_live(
         ports(),
         "aim-missing",
         r#"{"guardrail":"aim","mode":["pre_call"],"default_on":true}"#,
@@ -359,7 +359,7 @@ async fn prompt_aim_build_maps_startup_errors() {
         ClassBuildError::PromptVendor(PromptVendorError::Aim(AimError::MissingSecrets))
     ));
     assert!(!error.skips_startup());
-    let (bad, _) = try_live(
+    let bad = try_live(
         ports(),
         "aim-timeout",
         r#"{"guardrail":"aim","mode":["pre_call"],"default_on":true,"api_key":"k","timeout":-1}"#,

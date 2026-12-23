@@ -352,7 +352,7 @@ async fn prompt_enkryptai_build_reads_environment_fallback() {
 
 #[tokio::test]
 async fn prompt_enkryptai_build_maps_startup_errors() {
-    let (missing, _) = try_live(
+    let missing = try_live(
         ports(),
         "enkrypt-missing",
         r#"{"guardrail":"enkryptai","mode":["pre_call"],"default_on":true}"#,
@@ -369,7 +369,7 @@ async fn prompt_enkryptai_build_maps_startup_errors() {
         })
     ));
     assert!(error.skips_startup());
-    let (bad, _) = try_live(
+    let bad = try_live(
         ports(),
         "enkrypt-timeout",
         r#"{"guardrail":"enkryptai","mode":["pre_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9","timeout":-1}"#,

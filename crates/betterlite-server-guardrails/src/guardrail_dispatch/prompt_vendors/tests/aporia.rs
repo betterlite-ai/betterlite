@@ -242,7 +242,7 @@ async fn prompt_aporia_build_reads_environment_fallback() {
 
 #[tokio::test]
 async fn prompt_aporia_build_requires_environment_settings() {
-    let (missing_key, _) = try_live(
+    let missing_key = try_live(
         ports(),
         "aporia-missing-key",
         r#"{"guardrail":"aporia","mode":["during_call"],"default_on":true}"#,
@@ -260,7 +260,7 @@ async fn prompt_aporia_build_requires_environment_settings() {
         ))
     ));
     assert!(!error.skips_startup());
-    let (missing_base, _) = try_live(
+    let missing_base = try_live(
         ports(),
         "aporia-missing-base",
         r#"{"guardrail":"aporia","mode":["during_call"],"default_on":true,"api_key":"k"}"#,
@@ -282,7 +282,7 @@ async fn prompt_aporia_build_requires_environment_settings() {
 
 #[tokio::test]
 async fn prompt_aporia_build_rejects_bad_timeout() {
-    let (bad, _) = try_live(
+    let bad = try_live(
         ports(),
         "aporia-timeout",
         r#"{"guardrail":"aporia","mode":["during_call"],"default_on":true,"api_key":"k","api_base":"http://127.0.0.1:9","timeout":-1}"#,
