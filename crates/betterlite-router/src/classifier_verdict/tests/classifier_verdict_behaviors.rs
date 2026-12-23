@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
@@ -346,7 +347,7 @@ fn a_reply_maps_display_labels_and_defined_names() {
 fn the_non_reasoning_tier_resolves_only_when_enabled() {
     let enabled = TierSet {
         definitions: None,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: true,
         fallback: None,

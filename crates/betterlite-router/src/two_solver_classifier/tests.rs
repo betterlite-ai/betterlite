@@ -148,7 +148,7 @@ fn pool(names: &[&str]) -> TierPool {
 }
 
 fn tier_set(simple: &[&str], capable: &[&str], extra: Option<(&str, &[&str])>) -> TierSet {
-    let mut pools = BTreeMap::new();
+    let mut pools = IndexMap::new();
     pools.insert("SIMPLE".to_owned(), pool(simple));
     pools.insert("REASONING".to_owned(), pool(capable));
     if let Some((name, models)) = extra {
@@ -932,7 +932,7 @@ async fn solver_call_configured_tiers() {
     let checked = config.validate().unwrap();
     let tiers = TierSet {
         definitions: None,
-        pools: BTreeMap::from([
+        pools: IndexMap::from([
             ("MEDIUM".to_owned(), pool(&["medium-model"])),
             ("COMPLEX".to_owned(), pool(&["complex-model"])),
         ]),
