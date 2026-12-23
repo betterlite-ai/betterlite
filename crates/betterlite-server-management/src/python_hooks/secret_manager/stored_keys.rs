@@ -24,22 +24,19 @@ fn invalid_answer(
     answer: &JsonValue,
     expected: &str,
 ) -> CustomSecretError {
-    let type_name = if answer.is_boolean() {
-        "bool"
-    } else if answer.is_string() {
-        "str"
-    } else if answer.is_array() {
-        "list"
-    } else if answer.is_object() {
-        "dict"
-    } else if let Some(number) = answer.as_number() {
-        if number.is_i64() || number.is_u64() {
-            "int"
-        } else {
-            "float"
+    let type_name = match answer {
+        JsonValue::Null => "NoneType",
+        JsonValue::Bool(_) => "bool",
+        JsonValue::Number(number) => {
+            if number.is_i64() || number.is_u64() {
+                "int"
+            } else {
+                "float"
+            }
         }
-    } else {
-        "NoneType"
+        JsonValue::String(_) => "str",
+        JsonValue::Array(_) => "list",
+        JsonValue::Object(_) => "dict",
     };
     CustomSecretError::Operation(CustomOperationFailure {
         operation,
