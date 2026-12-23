@@ -20,8 +20,7 @@ pub async fn async_pre_call_hook(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
 ) -> Result<(), GuardrailFailure> {
-    let texts = message_texts(data);
-    inspect_for_event(guardrail, data, PreCall, texts, false).await
+    inspect_for_event(guardrail, data, PreCall, message_texts(data), false).await
 }
 
 // LiteLLM's async_moderation_hook: inspect the request alongside the model call
@@ -29,8 +28,7 @@ pub async fn async_moderation_hook(
     guardrail: &EnkryptAiGuardrail,
     data: &mut Data,
 ) -> Result<(), GuardrailFailure> {
-    let texts = message_texts(data);
-    inspect_for_event(guardrail, data, DuringCall, texts, false).await
+    inspect_for_event(guardrail, data, DuringCall, message_texts(data), false).await
 }
 
 async fn inspect_for_event(
@@ -88,8 +86,7 @@ pub async fn async_streaming_iterator(
     data: &mut Data,
     chunks: &[StreamItem],
 ) -> Result<(), GuardrailFailure> {
-    let texts = stream_texts(chunks);
-    inspect_for_event(guardrail, data, PostCall, texts, true).await
+    inspect_for_event(guardrail, data, PostCall, stream_texts(chunks), true).await
 }
 
 async fn inspect_texts(
