@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -966,7 +967,12 @@ async fn in_flight_read_does_not_seed_caches_after_the_snapshot_swap() {
     let mut reads = JoinSet::new();
     let reading = Arc::clone(&installed);
     reads.spawn(async move { reading.model_info("ollama/test-runtime", None) });
-    received.notified().await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), received.notified())
+            .await
+            .is_ok(),
+        "the in-flight model info read reaches Ollama"
+    );
     assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
     release.notify_one();
     let stale = reads
