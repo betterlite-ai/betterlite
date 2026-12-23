@@ -87,8 +87,10 @@ async def run_async(url: str) -> None:
     expected = await ASYNC.acreate(agent="research", input="Hi", **args)
     assert dumped(created) == expected.model_dump()
     assert dumped(await api.aget("i1", **args)) == (await ASYNC.aget("i1", **args)).model_dump()
-    assert dumped(await api.acancel("i1", **args)) == (await ASYNC.acancel("i1", **args)).model_dump()
-    assert dumped(await api.adelete("i1", **args)) == (await ASYNC.adelete("i1", **args)).model_dump()
+    expected = await ASYNC.acancel("i1", **args)
+    assert dumped(await api.acancel("i1", **args)) == expected.model_dump()
+    expected = await ASYNC.adelete("i1", **args)
+    assert dumped(await api.adelete("i1", **args)) == expected.model_dump()
     for pending in (
         api.create(MODEL, input="Hi", acreate_interaction=True, **args),
         api.get("i1", aget_interaction=True, **args),
@@ -143,7 +145,7 @@ def test_stream() -> None:
 def test_error_and_client() -> None:
     with Server() as server, pytest.raises(BadRequestError) as raised:
         api.create(MODEL, input="Hi", api_key="bad-key", api_base=server.url)
-    assert type(raised.value.__cause__) is NativeInteractionsError
+    assert NativeInteractionsError is type(raised.value.__cause__)
     with pytest.raises(UnsupportedCallArgument):
         api.get("i1", client="custom")
     with pytest.raises(UnsupportedCallArgument):

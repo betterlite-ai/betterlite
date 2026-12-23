@@ -4438,6 +4438,7 @@ dependencies = [
  "betterlite-guardrails",
  "betterlite-http",
  "betterlite-http-fixture",
+ "betterlite-interactions",
  "betterlite-logging",
  "betterlite-mcp",
  "betterlite-models",
