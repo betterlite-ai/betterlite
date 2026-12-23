@@ -2,9 +2,10 @@ use std::convert::Infallible;
 
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::model_metadata_resolution::ResolutionContext;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve};
+use betterlite_models::resolution::{
+    ProviderIdentity, ResolutionContext, ResolutionRequest, resolve,
+};
 
 use crate::proxy_router::parameters::OpenAiParameters;
 
