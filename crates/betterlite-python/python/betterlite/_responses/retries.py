@@ -31,9 +31,9 @@ class AsyncRetryCall(Protocol):
 
 # tenacity's stop_after_attempt(n) stops after n attempts and still makes the first one
 def attempts_for(num_retries: CallValue) -> int:
+    if num_retries is None:
+        return DEFAULT_RETRIES
     match num_retries:
-        case None:
-            return DEFAULT_RETRIES
         case int() as count:
             return max(count, 1)
         case object():
@@ -64,13 +64,14 @@ def responses_with_retries(
     **kwargs: CallValue,
 ) -> ResponsesAnswer | Awaitable[ResponsesAnswer]:
     attempts, exponential = retry_options(kwargs)
-    match kwargs.pop("original_function", None):
-        case None:
-            function: RetryCall = partial(responses)
-        case RetryCall() as original:
-            function = original
-        case object():
-            raise TypeError("original_function must be callable")
+    function: RetryCall = partial(responses)
+    original = kwargs.pop("original_function", None)
+    if original is not None:
+        match original:
+            case RetryCall() as callback:
+                function = callback
+            case object():
+                raise TypeError("original_function must be callable")
     for attempt in range(1, attempts):
         try:
             return function(*args, **kwargs)
@@ -85,13 +86,14 @@ async def aresponses_with_retries(
     **kwargs: CallValue,
 ) -> ResponsesAnswer:
     attempts, exponential = retry_options(kwargs)
-    match kwargs.pop("original_function", None):
-        case None:
-            function: AsyncRetryCall = partial(aresponses)
-        case AsyncRetryCall() as original:
-            function = original
-        case object():
-            raise TypeError("original_function must be callable")
+    function: AsyncRetryCall = partial(aresponses)
+    original = kwargs.pop("original_function", None)
+    if original is not None:
+        match original:
+            case AsyncRetryCall() as callback:
+                function = callback
+            case object():
+                raise TypeError("original_function must be callable")
     remaining = attempts - 1
     while remaining > 0:
         try:

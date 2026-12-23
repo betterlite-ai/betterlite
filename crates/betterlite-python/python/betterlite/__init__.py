@@ -1,8 +1,8 @@
+import builtins as _builtins
 import importlib as _importlib
 import inspect as _inspect
 import sys as _sys
 import types as _types
-from functools import cache as _cache
 
 from typing_extensions import override as _override
 
@@ -114,17 +114,18 @@ _RESPONSE_CALLS = frozenset({
 })
 
 
-@_cache
-def _response_functions() -> dict[str, _types.FunctionType]:
-    main = _importlib.import_module("betterlite.responses.main")
-    return dict(_inspect.getmembers(main, _inspect.isfunction))
-
-
 class _Package(_types.ModuleType):
-    _create_response: _types.FunctionType | None = None
+    _calls: dict[str, _types.FunctionType] | None = None
+
+    @property
+    def _response_functions(self) -> dict[str, _types.FunctionType]:
+        if self._calls is None:
+            main = _importlib.import_module("betterlite.responses.main")
+            self._calls = dict(_inspect.getmembers(main, _inspect.isfunction))
+        return self._calls
 
     @_override
-    def __dir__(self) -> list[str]:
+    def __dir__(self) -> _builtins.list[str]:
         names = set(super().__dir__())
         return sorted(names | _FAMILIES | _RESPONSE_CALLS | {"responses"})
 
@@ -133,20 +134,18 @@ class _Package(_types.ModuleType):
         if name in _FAMILIES:
             return _importlib.import_module(f"betterlite.{name}")
         if name in _RESPONSE_CALLS:
-            return _response_functions()[name]
+            return self._response_functions[name]
         raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
 
     @property
     def responses(self) -> _types.FunctionType:
-        if self._create_response is None:
-            return _response_functions()["responses"]
-        return self._create_response
+        return self._response_functions["responses"]
 
     @responses.setter
     def responses(self, value: _types.ModuleType | _types.FunctionType) -> None:
         # Import machinery assigns the submodule here even when responses.main is imported first.
         if not _inspect.ismodule(value):
-            self._create_response = value
+            self._response_functions["responses"] = value
 
 
 _sys.modules[__name__].__class__ = _Package

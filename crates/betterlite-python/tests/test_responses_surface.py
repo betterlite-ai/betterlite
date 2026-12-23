@@ -61,7 +61,7 @@ def parameters(package: ModuleType, path: str) -> list[inspect.Parameter]:
     assert name in functions, f"Missing function {module.__name__}.{name}"
     signature = inspect.signature(functions[name])
     return [
-        parameter.replace(annotation=inspect.Parameter.empty)
+        parameter.replace(annotation=None)
         for parameter in signature.parameters.values()
     ]
 
