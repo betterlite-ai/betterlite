@@ -420,9 +420,9 @@ impl LiveCostMap for NoLive {
 }
 
 #[derive(Default)]
-pub(crate) struct NoCatalog;
+pub(crate) struct NoLoadedCatalog;
 
-impl LoadedCatalog for NoCatalog {
+impl LoadedCatalog for NoLoadedCatalog {
     fn entry(&self, _key: &str) -> Option<JsonObject> {
         None
     }
