@@ -64,6 +64,7 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let router = ProxyRouter::build(RouterParts {
             entries: input.model_list.clone(),
+            generated_ids: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,

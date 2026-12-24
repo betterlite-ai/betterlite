@@ -37,6 +37,7 @@ pub(super) fn build_router(
     let construction = RouterConstruction::read(secrets, environment);
     let parts = RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,

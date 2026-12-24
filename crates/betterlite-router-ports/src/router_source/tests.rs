@@ -16,6 +16,7 @@ fn empty_router() -> Arc<ProxyRouter> {
     Arc::new(
         ProxyRouter::build(RouterParts {
             entries: Vec::new(),
+            generated_ids: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,
