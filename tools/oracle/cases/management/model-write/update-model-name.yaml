@@ -7,6 +7,11 @@ upstream: []
 database:
   seed:
     dashboard: {logs: []}
+    users: [{user_id: operator}]
+    teams: [{team_id: red, models: [original]}]
+    memberships: [{team_id: red, user_id: operator}]
+    keys: [{token: sk-model-operator, user_id: operator, team_id: red, role: proxy_admin}]
+    access_groups: [{access_group_id: model-grant, access_group_name: grant, access_model_names: [original]}]
 steps:
   - request:
       method: POST
@@ -28,7 +33,7 @@ steps:
       path: /model/update
       headers:
         content-type: application/json
-        authorization: Bearer oracle-master
+        authorization: Bearer sk-model-operator
       body: {model_name: renamed, model_info: {id: saved}, litellm_params: {}}
     compare:
       headers: [content-type, location, set-cookie]
@@ -43,7 +48,7 @@ steps:
       path: /model/delete
       headers:
         content-type: application/json
-        authorization: Bearer oracle-master
+        authorization: Bearer sk-model-operator
       body: {id: saved}
     compare:
       headers: [content-type, location, set-cookie]
