@@ -58,7 +58,7 @@ steps:
       method: POST
       path: /guardrails
       headers: *admin
-      body: {guardrail: {guardrail_name: proxy-tools, litellm_params: {guardrail: tool_permission, mode: pre_call, default_on: false, rules: [], default_action: allow, on_disallowed_action: block}, guardrail_info: {}}}
+      body: {guardrail: {guardrail_name: proxy-tools, litellm_params: {guardrail: tool_permission, mode: pre_call, default_on: false, rules: [{id: allow-search, tool_name: "^search_", decision: allow}], default_action: allow, on_disallowed_action: block}, guardrail_info: {}}}
     compare:
       headers: [content-type]
       headers_present: []

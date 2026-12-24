@@ -16,7 +16,7 @@ steps:
       method: POST
       path: /guardrails
       headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
-      body: {guardrail: {guardrail_name: short-lived, litellm_params: {guardrail: tool_permission, mode: pre_call, default_on: false, rules: [], default_action: deny, on_disallowed_action: block}, guardrail_info: {}}}
+      body: {guardrail: {guardrail_name: short-lived, litellm_params: {guardrail: tool_permission, mode: pre_call, default_on: false, rules: [{id: deny-delete, tool_name: "^delete_", decision: deny}], default_action: deny, on_disallowed_action: block}, guardrail_info: {}}}
     captures: [{name: gone, source: {body: {pointer: /guardrail_id}}}]
     compare:
       headers: [content-type]
