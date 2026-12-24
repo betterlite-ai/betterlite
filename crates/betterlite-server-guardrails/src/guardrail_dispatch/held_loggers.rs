@@ -100,11 +100,15 @@ struct HeldGuardrailLogger<T> {
 
 impl<T: BaseTranslation + Send + Sync + 'static> HeldGuardrailLogger<T> {
     async fn hooked(&self, call: LoggingHookCall<'_>) -> Result<(), GuardrailFailure> {
-        let logged: Object = convert(&*call.kwargs)?;
-        let logged_result: GuardrailValue = convert(&*call.result)?;
+        let LoggingHookCall {
+            kwargs: logged_kwargs,
+            result: logged_value,
+            call_type,
+        } = call;
+        let logged: Object = convert(&*logged_kwargs)?;
+        let logged_result: GuardrailValue = convert(&*logged_value)?;
         let mut kwargs = logged.clone();
         let mut result = logged_result.clone();
-        let call_type = call.call_type;
         // a class that overrides async_logging_hook runs it, and every other one runs CustomGuardrail's logging_only scan
         let live = self.callback.live.as_ref();
         let own_hook = match live {
@@ -126,11 +130,11 @@ impl<T: BaseTranslation + Send + Sync + 'static> HeldGuardrailLogger<T> {
         // only what the hook changed goes back, so every other logged value keeps the shape the pipeline gave it
         for (key, value) in &kwargs {
             if logged.get(key) != Some(value) {
-                call.kwargs.insert(key.clone(), convert(value)?);
+                logged_kwargs.insert(key.clone(), convert(value)?);
             }
         }
         if result != logged_result {
-            *call.result = convert(&result)?;
+            *logged_value = convert(&result)?;
         }
         Ok(())
     }
