@@ -123,8 +123,8 @@ fn cached_routing(
         server: Arc::clone(state),
     };
     let executor = Arc::clone(&state.executor);
-    let dispatch = Arc::clone(dispatch);
-    standalone_routing("anthropic_messages", executor, dispatch, Some(cache))
+    let shared = Arc::clone(dispatch);
+    standalone_routing("anthropic_messages", executor, shared, Some(cache))
 }
 
 type DispatchSlot = Arc<Mutex<Option<Weak<dyn MessagesDispatch>>>>;
