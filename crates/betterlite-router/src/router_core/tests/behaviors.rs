@@ -621,12 +621,26 @@ pub(super) async fn rpm_skipped_by_the_strategy() {
 
 // the counts are read for the model group the route resolved
 pub(super) async fn rpm_reads_the_resolved_group() {
-    let mut usage = rpm_usage(false);
-    usage.group = String::from("another-group");
-    let result = rpm_route(&FULL, &counted_setup(), true, &usage)
+    let rpm = [("rpm", number(2))];
+    let fixture = Fixture::aliased(
+        vec![deployment("gpt-4o", "local-full", &rpm)],
+        &[("gpt", "gpt-4o")],
+        &[],
+    );
+    let mut setup = RequestSetup::new("gpt");
+    setup.facts.messages = Some(Vec::new());
+    let checks = Checked {
+        limits: &NoLimits,
+        params: &Providers::Unknown,
+        pre_call: true,
+    };
+    let error = run_checked(&fixture, &setup, &rpm_usage(false), &checks)
         .await
-        .unwrap();
-    assert!(FULL.contains(&picked(&result)));
+        .unwrap_err();
+    let RoutingError::Eligibility(EligibilityError::RateLimited(limited)) = error else {
+        panic!("the counts of the resolved group are at the limit, got {error:?}");
+    };
+    assert_eq!(limited.model, "gpt-4o");
 }
 
 // every deployment fit the window but sat at its rpm, so the rate limit error comes ahead of the context window one

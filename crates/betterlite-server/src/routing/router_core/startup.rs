@@ -26,6 +26,7 @@ use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
 use super::RouterServices;
+use super::rpm::windows::CacheWindows;
 use crate::routing::model_rate_limits::{self, ModelRateLimitStores};
 use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
@@ -53,7 +54,11 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
     )?);
     let inputs = prompt_affinity_inputs(state, Arc::clone(&counter))?;
     let started = RouterServices::from_config(&state.config, inputs)?;
-    let services = started.with_model_rate_limits(model_rate_limits_check(state, counter));
+    let services = started
+        .with_model_rate_limits(model_rate_limits_check(state, counter))
+        .with_usage_windows(Arc::new(CacheWindows {
+            cache: Arc::clone(&state.shared.cache),
+        }));
     let Some(runtime) = &state.token_limits else {
         return Ok(services);
     };

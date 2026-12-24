@@ -5,6 +5,7 @@ use std::ptr::from_ref;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
@@ -34,7 +35,9 @@ use betterlite_router::routing_value_store::{
     RouteIncrement, RouteKey, RouteValue, RoutingValueStore, StoreRead,
 };
 use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use betterlite_router::usage_routing::window::window_keys;
 use betterlite_tokenizer::reservation::RequestBody;
+use chrono::Utc;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -589,6 +592,42 @@ async fn the_route_services_read_the_runtimes_request_counter() {
     let without_runtime = startup_services(&state).unwrap();
     assert_eq!(
         without_runtime.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+#[tokio::test]
+async fn the_route_services_read_the_group_window_from_the_router_cache() {
+    let state = state_with("model_list: []\n", &BTreeMap::new());
+    let now = Utc::now();
+    let window = Json::Object(IndexMap::from([(
+        "dep-a".to_owned(),
+        Json::Number(Number::from(4)),
+    )]));
+    let next = now
+        .checked_add_signed(chrono::TimeDelta::minutes(1))
+        .unwrap();
+    for minute in [now, next] {
+        let (_tokens, key) = window_keys("g", minute);
+        state
+            .shared
+            .cache
+            .set_cache(&key, &window, CacheOptions::default());
+    }
+    let services = startup_services(&state).unwrap();
+    assert_eq!(
+        services.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 4
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-b", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+    assert_eq!(
+        services.rpm_counts("dep-a", "other"),
         RpmUsage::Counted(RpmCounts::default())
     );
 }
