@@ -21,7 +21,7 @@ import {
 const PASSWORD = "Scoped-Browser-2026!";
 const SCOPED_TEAM = "Scoped Team";
 const OTHER_TEAM = "Other Team";
-const TEAM_ADMIN = "team-admin@example.com";
+const TEAM_ADMIN = "team-lead@example.com";
 const UNRELATED = "unrelated@example.com";
 const VIEWER = "viewer@example.com";
 
@@ -33,12 +33,14 @@ const invitationOf = (email: string): Invitation => {
   return invitation;
 };
 
-// The landing page may have cached a team list, so a reload makes Teams fetch the one this role receives.
+// A reload makes Teams fetch the list this role receives, and resending it proves sessionHeaders authenticates.
 const openTeams = async (page: Page): Promise<void> => {
   await openPageNamed(page, "Teams");
   const listed = nextCall(page, "GET", "/v2/team/list");
   await page.reload();
-  await succeeded(listed);
+  const fetched = await succeeded(listed);
+  const resent = await page.request.get(fetched.url(), { headers: await sessionHeaders(page) });
+  expect(resent.status(), "the same session key reads the team list").toBe(200);
 };
 
 test.describe.configure({ mode: "serial", timeout: 300_000 });
@@ -72,7 +74,7 @@ test("a team admin sees only its team and the proxy refuses its update of anothe
   await expect(page.getByTestId("create-team-button")).toHaveCount(0);
   await openTeam(page, SCOPED_TEAM);
   await page.getByRole("tab", { name: "Members", exact: true }).click();
-  await expect(page.getByRole("row").filter({ hasText: TEAM_ADMIN })).toContainText("admin");
+  await expect(page.getByRole("row").filter({ hasText: TEAM_ADMIN })).toContainText(/admin/i);
   const refused = await page.request.post(proxyPath("/team/update"), {
     headers: await sessionHeaders(page),
     data: { team_id: prepared.otherTeamId, team_alias: "Taken Over" },

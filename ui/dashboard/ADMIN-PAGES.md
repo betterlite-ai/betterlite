@@ -10,12 +10,12 @@ Each page's exact requests are compared with LiteLLM in the oracle cases listed 
 | --- | --- | --- |
 | Virtual Keys | `/key/list`, `/key/generate`, `/key/info`, `/key/update`, `/key/block`, `/key/unblock`, `/key/{key}/reset_spend`, `/key/{key}/regenerate`, `/key/delete`, `/key/list?status=deleted` | `tools/oracle/cases/ui/keys` |
 | Teams | `/v2/team/list`, `/team/new`, `/team/info`, `/team/update`, `/team/member_add`, `/team/member_update`, `/team/member_delete`, paged `/team/list` for the CSV export, `/team/delete`, `/v2/team/list?status=deleted` | `tools/oracle/cases/ui/teams` |
-| Internal Users | `/user/list` with and without `search`, `/user/available_roles`, `/user/new`, `/invitation/new`, `/v2/user/info`, `/user/update`, `/user/delete`, `/user/filter/ui` from the member dialog | `tools/oracle/cases/ui/users` (B9732) |
+| Internal Users | `/user/list` with and without `search`, `/user/available_roles`, `/user/new`, `/invitation/new`, `/v2/user/info`, `/user/update`, `/user/delete`, `/user/filter/ui` from the member dialog | none on main yet: B9732 adds `tools/oracle/cases/ui/users` |
 | Organizations | `/organization/list`, `/organization/new`, `/organization/info`, `PATCH /v2/organization/{id}`, `DELETE /organization/delete` | `tools/oracle/cases/ui/organizations` |
 | Access Groups | `GET` and `POST /v1/access_group`, `GET`, `PUT` and `DELETE /v1/access_group/{id}` | `tools/oracle/cases/ui/access-projects` |
 | Projects | `/project/list`, `/project/info` | `tools/oracle/cases/ui/access-projects` |
 
-The shared selectors these forms read (team, organization, model and access-group pickers, and `/sso/get/ui_settings` for the invitation link) are B9735's cases.
+The shared selectors these forms read (team, organization, model and access-group pickers, and `/sso/get/ui_settings` for the invitation link) get their cases from B9735, which is not on main yet.
 
 ## Browser tests
 
