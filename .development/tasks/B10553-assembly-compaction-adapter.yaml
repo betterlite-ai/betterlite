@@ -112,6 +112,8 @@ description: >-
   and the parent request is never sent.
 scope:
   paths:
+  - "crates/betterlite-sdk/src/router_batch_create/tests.rs"
+  - "crates/betterlite-sdk/src/router_batch_create.rs"
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   - crates/betterlite-router-ports/src/completion_ports.rs
