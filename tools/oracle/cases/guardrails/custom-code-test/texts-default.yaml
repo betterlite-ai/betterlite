@@ -1,0 +1,19 @@
+name: guardrails-custom-code-texts-default
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-custom-code-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/test_custom_code
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    custom_code: |
+      def apply_guardrail(inputs, request_data, input_type):
+          return {"action": "allow", "texts": inputs["texts"], "model": request_data["model"]}
+    test_input: {}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

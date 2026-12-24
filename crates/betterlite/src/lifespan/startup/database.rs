@@ -8,6 +8,7 @@ use tokio_util::task::TaskTracker;
 use super::first::First;
 use super::shared::Shared;
 use super::{DATABASE_URL, Runner, migrations};
+use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::ports::DatabaseSetupInputs;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -28,6 +29,16 @@ pub(super) async fn close_opened(opened: OpenDatabase) {
     lifecycle.stop().await;
     running.shutdown().await;
     drop(handle);
+}
+
+// the reader slot fills right after the store slot, so the guardrail rows never see a reader without its writer
+fn fill_slots(first: &First, handle: &DatabaseHandle) {
+    if first.store_slot.set(Arc::clone(&handle.store)).is_err() {
+        tracing::warn!("the database store slot was already filled");
+    }
+    if first.reader_slot.set(Arc::clone(&handle.reader)).is_err() {
+        tracing::warn!("the database reader slot was already filled");
+    }
 }
 
 // _setup_prisma_client: the store slot fills right after the open, before migrations read the database and the agents load_config filled
@@ -55,13 +66,7 @@ pub(super) async fn open(
     let Some(database) = opened.as_ref() else {
         return Ok(());
     };
-    if first
-        .store_slot
-        .set(Arc::clone(&database.handle.store))
-        .is_err()
-    {
-        tracing::warn!("the database store slot was already filled");
-    }
+    fill_slots(first, &database.handle);
     inputs
         .startup
         .migrations(&database.handle, &inputs.config)
