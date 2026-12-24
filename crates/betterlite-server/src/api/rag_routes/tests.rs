@@ -20,27 +20,36 @@ use betterlite_core::rag::upload_security::EICAR_TEST_SIGNATURE;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_rag::bedrock_ingestion::client::clock::SystemClock;
 use betterlite_rag::rag_ingest_entry::entry::IngestCall;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
+use futures_util::StreamExt as _;
 use rstest::rstest;
 use tower::ServiceExt as _;
 use tracing::Level;
+use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::fmt;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 use super::services::{Calls, Persistence};
+use super::stream::source;
 use super::{RagRoutes, StoreAccess, routes};
 use crate::api::vector_file_routes::tests::support::{
     NoCache, NoRows, World, context, json, locked, object, store,
 };
 use crate::rag_ingest_store::entry::{IngestedFile, UploadedFileInfo};
-use crate::rag_ingest_store::store::SaveCall;
+use crate::rag_ingest_store::rows::{
+    NewVectorStoreRow, RowError, StoredVectorStore, VectorStoreRows,
+};
+use crate::rag_ingest_store::store::{RagIngestStore, SaveCall};
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::state_for;
 use crate::sse_data_generator::types::{CleanupOutcome, StreamCleanup};
+use crate::stream_chunks::StreamItem;
 
+const SETTINGS: &str = "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 1";
 const INGEST: &str = "/rag/ingest";
 const QUERY: &str = "/rag/query";
 const SOURCE: &str =
@@ -157,10 +166,15 @@ impl Persistence for Script {
 }
 
 fn app(script: &Arc<Script>, database: bool) -> Router {
+    let save = database.then(|| -> Arc<dyn Persistence> { Arc::<Script>::clone(script) });
+    with_store(script, save, SETTINGS)
+}
+
+fn with_store(script: &Arc<Script>, save: Option<Arc<dyn Persistence>>, settings: &str) -> Router {
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
-    let config = loader.load("general_settings:\n  master_key: sk-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 1").unwrap();
+    let config = loader.load(settings).unwrap();
     let server = state_for(&config);
     let mut registry = VectorStoreRegistry::default();
     registry.add_store(store(REGISTERED));
@@ -168,7 +182,7 @@ fn app(script: &Arc<Script>, database: bool) -> Router {
         server: Arc::clone(&server),
         version: String::from("v-test"),
         calls: Arc::<Script>::clone(script),
-        save: database.then(|| -> Arc<dyn Persistence> { Arc::<Script>::clone(script) }),
+        save,
         stores: StoreAccess {
             registry: Some(Arc::new(registry)),
             database: false,
@@ -438,6 +452,7 @@ const ANSWER: &str = r#"{"id":"answer","choices":[]}"#;
 
 #[tokio::test]
 async fn query_store_merge() {
+    let (output, guard) = capture();
     let script = Arc::new(Script::default());
     let body = r#"{"model":"m","messages":[{"content":"hi"}],"retrieval_config":{"vector_store_id":"docs","region":"caller","custom_llm_provider":"other","top_k":5},"rerank":{"enabled":true}}"#;
     check(
@@ -446,6 +461,11 @@ async fn query_store_merge() {
         ANSWER,
     )
     .await;
+    drop(guard);
+    let logs = String::from_utf8(locked(&output.0).clone()).unwrap();
+    assert!(
+        logs.contains("RAG Query - model: m, vector_store_id: docs, custom_llm_provider: openai")
+    );
     let calls = locked(&script.queries);
     let input = calls.first().unwrap();
     let expected = object(
@@ -477,6 +497,14 @@ async fn query_success_headers() {
     headers(&check(response, StatusCode::OK, ANSWER).await);
     let calls = locked(&script.queries);
     let input = calls.first().unwrap();
+    let metadata = input
+        .extras
+        .get("metadata")
+        .or_else(|| input.extras.get("litellm_metadata"))
+        .unwrap();
+    let fields = serde_json::to_value(metadata).unwrap();
+    assert_eq!(fields.get("user_api_key_user_id").unwrap(), "user");
+    assert_eq!(fields.get("user_api_key_team_id").unwrap(), "team");
     assert_eq!(input.model, "m");
     assert_eq!(input.messages, json(r#"[{"content":"hi"}]"#));
     assert!(!input.stream);
@@ -592,10 +620,7 @@ impl io::Write for Logs {
     }
 }
 
-#[tokio::test]
-async fn ingest_log_privacy() {
-    let script = Arc::new(Script::default());
-    let router = app(&script, false);
+fn capture() -> (Logs, DefaultGuard) {
     let output = Logs::default();
     let writer = output.clone();
     let guard = fmt()
@@ -603,6 +628,14 @@ async fn ingest_log_privacy() {
         .with_ansi(false)
         .with_max_level(Level::DEBUG)
         .set_default();
+    (output, guard)
+}
+
+#[tokio::test]
+async fn ingest_log_privacy() {
+    let script = Arc::new(Script::default());
+    let router = app(&script, false);
+    let (output, guard) = capture();
     let body = r#"{"file_id":"input","ingest_options":{"name":"visible","vector_store":{"vector_store_id":"docs","custom_llm_provider":"caller","password":"private-value"}}}"#;
     let response = send(&router, INGEST, body, Some(ADMIN)).await;
     drop(guard);
@@ -639,10 +672,10 @@ async fn ingest_multipart_scan() {
     let script = Arc::new(Script::default());
     let router = app(&script, true);
     let signature = std::str::from_utf8(EICAR_TEST_SIGNATURE).unwrap();
-    error(
+    check(
         upload(&router, signature).await,
         StatusCode::BAD_REQUEST,
-        "Uploaded file was flagged by malware scanning (EICAR-STANDARD-ANTIVIRUS-TEST-FILE).",
+        r#"{"detail":{"error":"Uploaded file was flagged by malware scanning (EICAR-STANDARD-ANTIVIRUS-TEST-FILE).","reason":"malware_detected"}}"#,
     )
     .await;
     assert!(locked(&script.inputs).is_empty());
@@ -651,4 +684,102 @@ async fn ingest_multipart_scan() {
     let file = saves.first().unwrap().upload.as_ref().unwrap();
     assert_eq!(file.size, 5);
     assert_eq!(file.content_type, "text/plain");
+}
+
+#[derive(Default)]
+struct BrokenRows(Mutex<Vec<String>>);
+
+#[async_trait]
+impl VectorStoreRows for BrokenRows {
+    async fn find(&self, id: &str) -> Result<Option<StoredVectorStore>, RowError> {
+        locked(&self.0).push(id.to_owned());
+        Err(RowError::MetadataShape)
+    }
+
+    async fn create(&self, _row: NewVectorStoreRow) -> Result<(), RowError> {
+        Err(RowError::MetadataShape)
+    }
+
+    async fn replace_metadata(&self, _id: &str, _metadata: String) -> Result<(), RowError> {
+        Err(RowError::MetadataShape)
+    }
+}
+
+#[tokio::test]
+async fn ingest_survives_database_failure() {
+    let script = Arc::new(Script::default());
+    let rows = Arc::new(BrokenRows::default());
+    let store = RagIngestStore {
+        rows: Arc::<BrokenRows>::clone(&rows),
+        clock: Arc::new(SystemClock),
+    };
+    let router = with_store(&script, Some(Arc::new(store)), SETTINGS);
+    check(
+        send(&router, INGEST, SOURCE, Some(ADMIN)).await,
+        StatusCode::OK,
+        COMPLETED,
+    )
+    .await;
+    assert_eq!(locked(&rows.0).as_slice(), ["external"]);
+}
+
+#[tokio::test]
+async fn ingest_nested_store_is_not_target() {
+    let script = Arc::new(Script::default());
+    let body = r#"{"file_id":"input","ingest_options":{"vector_store":{"vector_store_id":"external","custom_metadata":{"vector_store_id":"docs"}}}}"#;
+    let router = app(&script, true);
+    check(
+        send(&router, INGEST, body, Some(ADMIN)).await,
+        StatusCode::OK,
+        COMPLETED,
+    )
+    .await;
+    assert!(!locked(&script.saves).first().unwrap().managed);
+    let inputs = locked(&script.inputs);
+    let record = inputs
+        .first()
+        .unwrap()
+        .options
+        .vector_store
+        .as_ref()
+        .unwrap();
+    assert!(record.contains_key("custom_metadata"));
+    assert!(!record.contains_key("api_key"));
+}
+
+#[tokio::test]
+async fn query_buffered_stream() {
+    let body = format!(r#"[{{"id":"delta","_hidden_params":{HIDDEN}}},null]"#);
+    let answer = QueryAnswer::ResponsesStream(json(&body));
+    let mut buffered = source(answer).unwrap();
+    assert_eq!(buffered.hidden, object(HIDDEN));
+    let first = buffered.items.next().await.unwrap().unwrap();
+    let StreamItem::Chunk(chunk) = first else {
+        panic!("missing completion chunk");
+    };
+    assert!(!chunk.body.contains_key("_hidden_params"));
+    assert_eq!(chunk.body.get("id").unwrap(), &json(r#""delta""#));
+    let failure = buffered.items.next().await.unwrap().unwrap_err();
+    assert_eq!(failure.message, "Expected an object in the query stream");
+}
+
+#[tokio::test]
+async fn request_size_setting() {
+    let script = Arc::new(Script::default());
+    let router = with_store(
+        &script,
+        None,
+        "general_settings:\n  master_key: sk-master\n  max_request_size_mb: 0.0009765625",
+    );
+    let accepted = format!("{QUESTION:1024}");
+    check(
+        send(&router, QUERY, &accepted, Some(ADMIN)).await,
+        StatusCode::OK,
+        ANSWER,
+    )
+    .await;
+    let rejected = format!("{QUESTION:1025}");
+    let response = send(&router, QUERY, &rejected, Some(ADMIN)).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(locked(&script.queries).len(), 1);
 }

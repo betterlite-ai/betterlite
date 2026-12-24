@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_with::{DefaultOnNull, serde_as};
 use thiserror::Error;
 
-use super::{Handled, RagRoutes, caller, invalid, rejection, stream};
+use super::{RagRoutes, caller, failed, rejection, stream};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_search_routes::{registry::registration, selection_error};
 use crate::custom_headers::custom_headers;
@@ -57,7 +57,7 @@ impl RagRoutes {
         intake: IntakeCaller,
         parts: Parts,
         bytes: &[u8],
-    ) -> Handled<Response> {
+    ) -> Result<Response, Box<Response>> {
         let key = caller(&parts)?;
         let data = JsonValue::Object(self.body(&parts, bytes)?.into_iter().collect());
         let request = self.request(&data, &key, &intake).await?;
@@ -89,7 +89,7 @@ impl RagRoutes {
         let open = async move { produce.await.map_err(QueryError::sse) };
         open_sse_before_first_byte(open, interval, "text/event-stream", None)
             .await
-            .map_err(|error| stream_error(&error))
+            .map_err(|error| stream::error_response(&error))
     }
 
     fn interval(&self, request: &QueryRequest, data: &JsonValue) -> Option<PingSetting> {
@@ -112,10 +112,11 @@ impl RagRoutes {
         data: &JsonValue,
         key: &UserAPIKeyAuth,
         intake: &IntakeCaller,
-    ) -> Handled<QueryRequest> {
+    ) -> Result<QueryRequest, Box<Response>> {
         let retrieval = validate(data)?;
         let resolved = self.authorize(retrieval, key).await?;
-        let question: Question = serde_json::from_value(data.clone()).map_err(invalid)?;
+        let question: Question = serde_json::from_value(data.clone())
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
         let id = retrieval
             .get("vector_store_id")
             .and_then(JsonValue::as_str)
@@ -125,22 +126,14 @@ impl RagRoutes {
             .get(id)
             .map(registration)
             .transpose()
-            .map_err(|error| rejection(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .map_err(|error| failed("Query", error))?
             .unwrap_or_default();
-        let params: JsonObject =
-            serde_json::from_value(JsonValue::Object(store)).map_err(invalid)?;
+        let params: JsonObject = serde_json::from_value(JsonValue::Object(store))
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
         let mut config = question.retrieval_config;
         config.extend(params.clone());
-        let extras = self.prepare(intake, key)?;
-        let provider = if let Some(Json::Text(name)) = config.get("custom_llm_provider") {
-            name.as_str()
-        } else {
-            "None"
-        };
-        tracing::debug!(
-            "RAG Query - model: {}, vector_store_id: {id}, custom_llm_provider: {provider}",
-            question.model
-        );
+        let extras = self.prepare("Query", intake, key)?;
+        log_query(&question.model, id, &config);
         Ok(QueryRequest {
             model: question.model,
             messages: question.messages,
@@ -213,31 +206,38 @@ impl RagRoutes {
     }
 }
 
-fn stream_error(error: &SseFailure) -> Box<Response> {
-    let code = error
-        .status_code
-        .and_then(|code| StatusCode::from_u16(code).ok())
-        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let text = error
-        .detail
-        .as_deref()
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default();
-    rejection(code, text.to_owned())
+fn log_query(model: &str, id: &str, config: &JsonObject) {
+    let provider = if let Some(Json::Text(name)) = config.get("custom_llm_provider") {
+        name.as_str()
+    } else {
+        "None"
+    };
+    tracing::debug!(
+        "RAG Query - model: {model}, vector_store_id: {id}, custom_llm_provider: {provider}"
+    );
 }
 
-fn validate(data: &JsonValue) -> Handled<&JsonValue> {
+fn validate(data: &JsonValue) -> Result<&JsonValue, Box<Response>> {
     for field in ["model", "messages", "retrieval_config"] {
         if !is_truthy(data.get(field)) {
-            return Err(invalid(format!("{field} is required")));
+            return Err(rejection(
+                StatusCode::BAD_REQUEST,
+                format!("{field} is required"),
+            ));
         }
     }
     let retrieval = data.get("retrieval_config").unwrap_or(&JsonValue::Null);
-    let config = retrieval
-        .as_object()
-        .ok_or_else(|| invalid("retrieval_config must be an object"))?;
+    let config = retrieval.as_object().ok_or_else(|| {
+        rejection(
+            StatusCode::BAD_REQUEST,
+            "retrieval_config must be an object",
+        )
+    })?;
     if !config.contains_key("vector_store_id") {
-        return Err(invalid("retrieval_config must contain 'vector_store_id'"));
+        return Err(rejection(
+            StatusCode::BAD_REQUEST,
+            "retrieval_config must contain 'vector_store_id'",
+        ));
     }
     if let Some(response) = selection_error(config, "retrieval_config") {
         return Err(Box::new(response));
@@ -271,7 +271,7 @@ impl QueryError {
             .and_then(|code| StatusCode::from_u16(code).ok())
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         tracing::error!("RAG Query failed: {self}");
-        rejection(status, self.to_string())
+        rejection(status, self)
     }
 
     fn sse(self) -> SseFailure {

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
+use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
@@ -9,13 +11,14 @@ use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::rag_query_call::pipeline::QueryAnswer;
 use futures_util::{StreamExt as _, stream};
 
-use super::RagRoutes;
+use super::{RagRoutes, rejection};
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::SelectDataGenerator;
 use crate::first_byte_sse::StreamedResponse;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure, StreamSource,
 };
+use crate::sse_error_frames::SseFailure;
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 pub(super) async fn generate(
@@ -72,14 +75,12 @@ pub(super) fn source(answer: QueryAnswer) -> Result<StreamSource, serde_json::Er
             }
             .boxed()
         }
-        QueryAnswer::ChatStream(chat) => buffered(chat.model_response),
-        QueryAnswer::ResponsesStream(body) => buffered(body),
-        QueryAnswer::Response(mut body) => {
-            if let Some(Json::Object(params)) = body.fields.shift_remove("_hidden_params") {
-                hidden = params;
-            }
-            buffered(serde_json::from_value(serde_json::to_value(body)?)?)
-        }
+        QueryAnswer::ChatStream(chat) => buffered(chat.model_response, &mut hidden),
+        QueryAnswer::ResponsesStream(body) => buffered(body, &mut hidden),
+        QueryAnswer::Response(body) => buffered(
+            serde_json::from_value(serde_json::to_value(body)?)?,
+            &mut hidden,
+        ),
     };
     Ok(StreamSource {
         items,
@@ -88,12 +89,17 @@ pub(super) fn source(answer: QueryAnswer) -> Result<StreamSource, serde_json::Er
     })
 }
 
-fn buffered(body: Json) -> ItemStream {
+fn buffered(body: Json, hidden: &mut JsonObject) -> ItemStream {
     let values = if let Json::List(chunks) = body {
         chunks
     } else {
         vec![body]
     };
+    if let Some(Json::Object(first)) = values.first()
+        && let Some(Json::Object(params)) = first.get("_hidden_params")
+    {
+        hidden.clone_from(params);
+    }
     stream::iter(values.into_iter().map(item)).boxed()
 }
 
@@ -126,4 +132,17 @@ fn failure(message: String, status_code: Option<u16>) -> StreamFailure {
         body: None,
         kind: FailureKind::Other,
     }
+}
+
+pub(super) fn error_response(error: &SseFailure) -> Box<Response> {
+    let code = error
+        .status_code
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let text = error
+        .detail
+        .as_deref()
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    rejection(code, text)
 }

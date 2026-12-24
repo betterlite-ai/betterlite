@@ -1,24 +1,23 @@
 use std::collections::BTreeMap;
 
-use axum::http::{StatusCode, request::Parts};
+use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::budget_primitives::carried::carried_metadata;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{JsonObject as BodyFields, RequestBodyInput};
 use betterlite_core::api::request_intake::input::{IntakePrincipal, RequestIntakeInput};
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 
-use super::{Handled, RagRoutes, rejection};
+use super::{RagRoutes, failed};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_intake::request::request_facts;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::request_body::read_request_body;
 
 impl RagRoutes {
-    pub(super) fn body(&self, parts: &Parts, bytes: &[u8]) -> Handled<BodyFields> {
+    pub(super) fn body(&self, parts: &Parts, bytes: &[u8]) -> Result<BodyFields, Box<Response>> {
         let input = RequestBodyInput {
             method: parts.method.to_string(),
             route_path: parts.uri.path().to_owned(),
@@ -38,7 +37,7 @@ impl RagRoutes {
         read_request_body(
             &input,
             &self.server.config.sections.request_body,
-            &ApiLimits::default(),
+            &self.limits(),
         )
         .map(|result| result.body)
         .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
@@ -46,16 +45,17 @@ impl RagRoutes {
 
     pub(super) fn prepare(
         &self,
+        operation: &str,
         caller: &IntakeCaller,
         key: &UserAPIKeyAuth,
-    ) -> Handled<JsonObject> {
+    ) -> Result<JsonObject, Box<Response>> {
         let facts = request_facts(caller, &JsonObject::new());
         let client = ClientAddress {
             forwarded_for: facts.headers.get("x-forwarded-for").cloned(),
             client_host: facts.client_host.clone(),
         };
-        let principal = principal(key).map_err(internal)?;
-        let budget = carried_metadata(key).map_err(internal)?;
+        let principal = principal(key).map_err(|error| failed(operation, error))?;
+        let budget = carried_metadata(key).map_err(|error| failed(operation, error))?;
         let input = RequestIntakeInput {
             request: facts,
             principal: principal.clone(),
@@ -64,7 +64,7 @@ impl RagRoutes {
                 .into_iter()
                 .map(|(name, raw)| serde_json::from_str(raw.get()).map(|value| (name, value)))
                 .collect::<Result<_, _>>()
-                .map_err(internal)?,
+                .map_err(|error| failed(operation, error))?,
             data: JsonObject::new(),
         };
         let intake =
@@ -92,10 +92,4 @@ fn principal(key: &UserAPIKeyAuth) -> Result<IntakePrincipal, serde_json::Error>
     let mut principal: IntakePrincipal = serde_json::from_value(serde_json::to_value(fields)?)?;
     principal.via_virtual_key = true;
     Ok(principal)
-}
-
-fn internal<E: ToString>(error: E) -> Box<Response> {
-    let text = error.to_string();
-    tracing::error!("RAG request setup failed: {text}");
-    rejection(StatusCode::INTERNAL_SERVER_ERROR, text)
 }

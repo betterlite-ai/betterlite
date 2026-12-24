@@ -13,6 +13,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_input_content::is_truthy;
+use betterlite_core::rag::ingest_request::error::IngestRequestError;
 use betterlite_core::rag::ingest_request::{
     IngestBody, IngestRequest, ParsedIngestRequest, parse_rag_ingest_request,
 };
@@ -20,14 +21,18 @@ use betterlite_core::rag::ingestion::upload::FileData;
 use betterlite_core::rag::store_authorization::options::{
     ingest_provider_error, merge_ingest_options,
 };
-use betterlite_core::rag::upload_security::{EicarTestMalwareScanner, MAX_UPLOAD_SIZE_BYTES};
+use betterlite_core::rag::upload_security::{
+    EicarTestMalwareScanner, MAX_UPLOAD_SIZE_BYTES, RejectionReason,
+};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::error::class_message;
 use betterlite_models::decisions::Json as Value;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_rag::rag_ingest_entry::entry::IngestCall;
+use serde::Serialize;
 
-use super::{Handled, RagRoutes, caller, invalid, rejection};
+use super::{RagRoutes, caller, failed, rejection};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_boundaries::redaction::redact_litellm_params;
 use crate::api::vector_search_routes::registry::registration;
@@ -54,7 +59,7 @@ pub(super) async fn rag_ingest(
 }
 
 impl RagRoutes {
-    fn decode(&self, parts: &Parts, bytes: &[u8]) -> Handled<ParsedIngestRequest> {
+    fn decode(&self, parts: &Parts, bytes: &[u8]) -> Result<ParsedIngestRequest, Box<Response>> {
         let content = parts
             .headers
             .get(header::CONTENT_TYPE)
@@ -64,8 +69,8 @@ impl RagRoutes {
         let form;
         let json;
         let body = if content.contains("multipart/form-data") {
-            form = decode_request_form(bytes, content.as_bytes(), &ApiLimits::default())
-                .map_err(invalid)?;
+            form = decode_request_form(bytes, content.as_bytes(), &self.limits())
+                .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
             IngestBody::Multipart(&form)
         } else {
             json = self.body(parts, bytes)?;
@@ -80,23 +85,50 @@ impl RagRoutes {
             &EicarTestMalwareScanner,
             self.server.executor.next_id,
         )
-        .map_err(invalid)
+        .map_err(parse_error)
     }
 
-    async fn merge(&self, options: &mut Object, key: &UserAPIKeyAuth) -> Handled<bool> {
+    async fn merge(
+        &self,
+        options: &mut Object,
+        key: &UserAPIKeyAuth,
+    ) -> Result<bool, Box<Response>> {
         let record = options
             .get("vector_store")
             .and_then(JsonValue::as_object)
-            .ok_or_else(|| invalid("ingest_options.vector_store must be an object"))?;
+            .ok_or_else(|| {
+                rejection(
+                    StatusCode::BAD_REQUEST,
+                    "ingest_options.vector_store must be an object",
+                )
+            })?;
         let id = record.get("vector_store_id");
         if key_identity(key).user_role == Some(UserRole::InternalUserViewer) && !is_truthy(id) {
-            return Err(rejection(StatusCode::FORBIDDEN, VIEW_ONLY.to_owned()));
+            return Err(rejection(StatusCode::FORBIDDEN, VIEW_ONLY));
         }
         let resolved = self
             .authorize(&JsonValue::Object(options.clone()), key)
             .await?;
+        self.check_store(record)?;
+        let managed = id
+            .and_then(JsonValue::as_str)
+            .and_then(|name| resolved.as_ref().get(name));
+        let merged = merge_ingest_options(record, managed, registration)
+            .map_err(|error| failed("Ingest", error))?;
+        if let Some(message) = ingest_provider_error(merged.as_ref()) {
+            return Err(rejection(StatusCode::BAD_REQUEST, message));
+        }
+        options.insert(
+            "vector_store".to_owned(),
+            JsonValue::Object(merged.as_ref().clone()),
+        );
+        Ok(managed.is_some())
+    }
+
+    fn check_store(&self, record: &Object) -> Result<(), Box<Response>> {
         let slot = &self.server.request_body_safety;
-        let body = serde_json::from_value(JsonValue::Object(record.clone())).map_err(invalid)?;
+        let body = serde_json::from_value(JsonValue::Object(record.clone()))
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
         is_request_body_safe(&RequestBodySafety {
             body: &body,
             model: "",
@@ -106,19 +138,7 @@ impl RagRoutes {
             max_fallbacks: slot.settings.max_fallbacks,
             allow_client_side_credentials: slot.settings.allow_client_side_credentials,
         })
-        .map_err(invalid)?;
-        let managed = id
-            .and_then(JsonValue::as_str)
-            .and_then(|name| resolved.as_ref().get(name));
-        let merged = merge_ingest_options(record, managed, registration).map_err(failed)?;
-        if let Some(message) = ingest_provider_error(merged.as_ref()) {
-            return Err(invalid(message));
-        }
-        options.insert(
-            "vector_store".to_owned(),
-            JsonValue::Object(merged.as_ref().clone()),
-        );
-        Ok(managed.is_some())
+        .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))
     }
 
     async fn ingest(
@@ -126,12 +146,12 @@ impl RagRoutes {
         parsed: ParsedIngestRequest,
         key: &UserAPIKeyAuth,
         intake: &IntakeCaller,
-    ) -> Handled<Response> {
+    ) -> Result<Response, Box<Response>> {
         let mut options: Object = parsed.ingest_options.into_iter().collect();
-        let original: JsonObject =
-            serde_json::from_value(JsonValue::Object(options.clone())).map_err(invalid)?;
+        let original: JsonObject = serde_json::from_value(JsonValue::Object(options.clone()))
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
         let managed = self.merge(&mut options, key).await?;
-        let data = self.prepare(intake, key)?;
+        let data = self.prepare("Ingest", intake, key)?;
         let mut call = ingest_call(&original, options, parsed.file_id, parsed.file_url.clone())?;
         call.file_data = parsed.file.map(|doc| FileData {
             filename: doc.safe_filename,
@@ -147,7 +167,7 @@ impl RagRoutes {
             .calls
             .ingest(call, data)
             .await
-            .map_err(|error| failed(class_message(&error)))?;
+            .map_err(|error| failed("Ingest", class_message(&error)))?;
         let ingested = IngestedFile {
             file_id: response.file_id.clone(),
             vector_store_id: response.vector_store_id.clone(),
@@ -182,7 +202,7 @@ fn ingest_call(
     mut options: Object,
     file_id: Option<String>,
     file_url: Option<String>,
-) -> Handled<IngestCall> {
+) -> Result<IngestCall, Box<Response>> {
     let provider = options
         .get("vector_store")
         .and_then(|store| store.get("custom_llm_provider"))
@@ -194,9 +214,10 @@ fn ingest_call(
     );
     // The database consumes this field. The ingestion SDK accepts only the pipeline settings.
     options.remove("litellm_vector_store_params");
-    let bytes = serde_json::to_vec(&options).map_err(failed)?;
+    let bytes = serde_json::to_vec(&options).map_err(|error| failed("Ingest", error))?;
     Ok(IngestCall {
-        options: serde_json::from_slice(&bytes).map_err(invalid)?,
+        options: serde_json::from_slice(&bytes)
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?,
         file_data: None,
         file: None,
         file_id,
@@ -205,8 +226,30 @@ fn ingest_call(
     })
 }
 
-fn failed<E: ToString>(error: E) -> Box<Response> {
-    let text = error.to_string();
-    tracing::error!("RAG Ingest failed: {text}");
-    rejection(StatusCode::INTERNAL_SERVER_ERROR, text)
+#[derive(Serialize)]
+struct UploadError {
+    error: String,
+    reason: &'static str,
+}
+
+fn parse_error(error: IngestRequestError) -> Box<Response> {
+    let IngestRequestError::UploadRejected { upload } = error else {
+        return rejection(StatusCode::BAD_REQUEST, error);
+    };
+    let reason = match upload.reason {
+        RejectionReason::EmptyFile => "empty_file",
+        RejectionReason::FileTooLarge => "file_too_large",
+        RejectionReason::ArchiveNotAllowed => "archive_not_allowed",
+        RejectionReason::ExecutableNotAllowed => "executable_not_allowed",
+        RejectionReason::UnsupportedFormat => "unsupported_format",
+        RejectionReason::MalwareDetected => "malware_detected",
+        RejectionReason::MalwareScanError => "malware_scan_error",
+    };
+    let body = DetailBody {
+        detail: UploadError {
+            error: upload.message,
+            reason,
+        },
+    };
+    Box::new((StatusCode::BAD_REQUEST, Json(body)).into_response())
 }

@@ -32,6 +32,7 @@ use self::services::{Calls, Persistence};
 use crate::api::vector_management_read::caller::CallerView;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
+use crate::middleware::request_size_limit::SizeLimitLayer;
 use crate::sse_data_generator::types::StreamCleanup;
 use crate::state::ServerState;
 
@@ -55,18 +56,17 @@ pub struct StoreAccess {
 }
 
 pub fn routes(state: RagRoutes) -> Router {
+    let limits = state.limits();
     Router::new()
         .route("/rag/ingest", post(ingest::rag_ingest))
         .route("/v1/rag/ingest", post(ingest::rag_ingest))
         .route("/rag/query", post(query::rag_query))
         .route("/v1/rag/query", post(query::rag_query))
-        .layer(DefaultBodyLimit::max(ApiLimits::default().max_json_bytes))
+        .layer(DefaultBodyLimit::max(limits.max_json_bytes))
         .with_state(Arc::new(state))
 }
 
-type Handled<T> = Result<T, Box<Response>>;
-
-fn caller(parts: &Parts) -> Handled<UserAPIKeyAuth> {
+fn caller(parts: &Parts) -> Result<UserAPIKeyAuth, Box<Response>> {
     if let Some(key) = parts.extensions.get::<UserAPIKeyAuth>() {
         return Ok(key.clone());
     }
@@ -80,11 +80,20 @@ fn caller(parts: &Parts) -> Handled<UserAPIKeyAuth> {
 }
 
 impl RagRoutes {
+    fn limits(&self) -> ApiLimits {
+        let settings = &self.server.config.sections.request_size_limit;
+        let mut limits = ApiLimits::default();
+        if let Some(size) = SizeLimitLayer::from_settings(settings) {
+            limits.max_json_bytes = usize::try_from(size.max_bytes).unwrap_or(usize::MAX);
+        }
+        limits
+    }
+
     async fn authorize(
         &self,
         payload: &JsonValue,
         key: &UserAPIKeyAuth,
-    ) -> Handled<AuthorizedStores> {
+    ) -> Result<AuthorizedStores, Box<Response>> {
         let stores = &self.stores;
         let lookup = ManagedStoreLookup {
             registry: stores.registry.as_deref(),
@@ -116,18 +125,17 @@ struct Detail {
     error: String,
 }
 
-fn rejection(status: StatusCode, error: String) -> Box<Response> {
-    let body = DetailBody {
-        detail: Detail { error },
-    };
-    Box::new((status, Json(body)).into_response())
-}
-
-fn invalid<E: ToString>(error: E) -> Box<Response> {
+fn rejection<E: ToString>(status: StatusCode, error: E) -> Box<Response> {
     let body = DetailBody {
         detail: Detail {
             error: error.to_string(),
         },
     };
-    Box::new((StatusCode::BAD_REQUEST, Json(body)).into_response())
+    Box::new((status, Json(body)).into_response())
+}
+
+fn failed<E: ToString>(operation: &str, error: E) -> Box<Response> {
+    let text = error.to_string();
+    tracing::error!("RAG {operation} failed: {text}");
+    rejection(StatusCode::INTERNAL_SERVER_ERROR, text)
 }
