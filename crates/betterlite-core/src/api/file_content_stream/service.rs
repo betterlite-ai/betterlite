@@ -135,7 +135,10 @@ where
         selection: &Selection,
         client: Option<SuppliedSdk>,
         trusted: Option<&TrustedCredentials>,
-    ) -> Reply<ContentTarget<'call, Dispatch::Config, Dispatch::Client>, Dispatch> {
+    ) -> Reply<ContentTarget<'call, Dispatch::Config, Dispatch::Client>, Dispatch>
+    where
+        Dispatch::Client: 'call,
+    {
         let name = selection.provider.as_deref().unwrap_or_default();
         match name {
             compatible if COMPATIBLE_PROVIDERS.contains(&compatible) => Ok(

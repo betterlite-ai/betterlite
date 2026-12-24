@@ -216,7 +216,7 @@ where
 }
 
 // The two names retrieve answers before it asks for a provider config, and that list falls back to after one
-async fn named_target<'call, Config, Client>(
+async fn named_target<'call, Config, Client: 'call>(
     plan: &'call Plan<'_>,
     provider: &str,
     secrets: &LiveSecrets,
