@@ -121,7 +121,7 @@ where
             return Err(RetryError::Provider(Box::new(first)));
         };
         self.after_failure(&first);
-        let mut latest = first;
+        let mut latest = Box::new(first);
         let mut availability = schedule.availability;
         // each wait precedes the attempt it delays, so LiteLLM's last sleep, which nothing follows, never runs
         for attempted in 1..=schedule.num_retries {
@@ -129,20 +129,20 @@ where
                 .backoff(&latest, attempted, schedule.num_retries, &availability)
                 .await?;
             if waited == Backoff::OutOfTime {
-                return Err(RetryError::Provider(Box::new(latest)));
+                return Err(RetryError::Provider(latest));
             }
             self.trail.attempted_retries = attempted;
             latest = match self.attempt().await? {
                 Answer::Committed(response) => return Ok(response),
-                Answer::Failed(failure) => failure,
+                Answer::Failed(failure) => Box::new(failure),
             };
             self.after_failure(&latest);
             let Some(refreshed) = self.recheck(&latest, &schedule).await? else {
-                return Err(RetryError::Provider(Box::new(latest)));
+                return Err(RetryError::Provider(latest));
             };
             availability = refreshed;
         }
-        Err(exhausted(latest, schedule.num_retries))
+        Err(exhausted(*latest, schedule.num_retries))
     }
 
     // the mock switch's rate limit fails the first attempt before any provider call
