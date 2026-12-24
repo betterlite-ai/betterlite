@@ -40,10 +40,8 @@ fn whole_seconds(seconds: &Json) -> Result<Number, BatchCreateRouteError> {
     let whole = match seconds {
         Json::Bool(flag) => Some(i64::from(*flag)),
         Json::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .and_then(|value| format!("{:.0}", value.trunc()).parse().ok())
+            let finite = number.as_f64().filter(|value| value.is_finite())?;
+            format!("{:.0}", finite.trunc()).parse().ok()
         }),
         Json::Text(text) => text.trim().parse().ok(),
         Json::Null | Json::List(_) | Json::Object(_) => None,

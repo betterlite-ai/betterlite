@@ -86,9 +86,9 @@ pub fn plan(input: BatchCreateRouteInput) -> Result<BatchCreateRouteResult, Batc
         .as_deref()
         .and_then(|id| Some((id.to_owned(), decode_model_from_file_id(id)?)));
     let plan = match (embedded, router_model) {
-        (Some((input_file_id, model)), _) => BatchCreatePlan::EmbeddedModel {
+        (Some((file_id, model)), _) => BatchCreatePlan::EmbeddedModel {
             model,
-            input_file_id,
+            input_file_id: file_id,
         },
         (None, Some(model)) => BatchCreatePlan::Router { model },
         (None, None) => file_or_model_plan(&data, input_file_id, hints, requested),
@@ -118,16 +118,16 @@ fn file_or_model_plan(
         hints.query_model,
         hints.header_model,
     ];
-    let model = given.into_iter().flatten().find(|model| !model.is_empty());
-    match model {
-        Some(model) => BatchCreatePlan::Model { model },
-        None => BatchCreatePlan::Provider {
+    let found = given.into_iter().flatten().find(|model| !model.is_empty());
+    found.map_or_else(
+        || BatchCreatePlan::Provider {
             provider: requested
                 .clone()
                 .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
             requested,
         },
-    }
+        |model| BatchCreatePlan::Model { model },
+    )
 }
 
 // the managed branch expects exactly one model in the unified id
