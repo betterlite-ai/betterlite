@@ -270,7 +270,7 @@ async fn auth_model_lists_follows_a_swapped_cost_map() {
         .valid_models(Some("openai"), None)
         .expect("openai is a known provider");
     assert_eq!(before, ["first-listed-model"]);
-    slot.providers.model_cost.store(snapshot_over(
+    slot.sets.model_cost.store(snapshot_over(
         r#"{"second-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#,
     ));
     let after = slot

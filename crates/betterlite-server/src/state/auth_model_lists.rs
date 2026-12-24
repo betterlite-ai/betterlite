@@ -26,14 +26,21 @@ mod tests;
 
 pub struct Slot {
     pub(crate) service: ListingService,
+    // the one models_by_provider of the process, which the model_info_v1 listing reads too
+    pub(crate) sets: Arc<ProviderSets>,
     providers: CatalogModels,
 }
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
+        let sets = Arc::new(ProviderSets {
+            model_cost: Arc::clone(&shared.model_cost),
+            listings: CatalogDerived::default(),
+        });
         Self {
             service: ListingService::from_config(config),
-            providers: CatalogModels::from_config(config, shared),
+            providers: CatalogModels::from_config(config, shared, Arc::clone(&sets)),
+            sets,
         }
     }
 
@@ -47,25 +54,29 @@ impl Slot {
 }
 
 // what one listing reads: add_known_models grows the sets on each swap, and the ollama names come from the map itself
-struct ProviderListings {
+pub(crate) struct ProviderListings {
     sets: ProviderModelSets,
-    models_by_provider: BTreeMap<ProviderId, Vec<String>>,
+    pub(crate) models_by_provider: BTreeMap<ProviderId, Vec<String>>,
     ollama: Vec<String>,
 }
 
+// the store and the listings grown over each snapshot it held; a reader loads once and calls grown_listings through get
+pub(crate) struct ProviderSets {
+    pub(crate) model_cost: Arc<CatalogStore>,
+    pub(crate) listings: CatalogDerived<ProviderListings>,
+}
+
 struct CatalogModels {
-    model_cost: Arc<CatalogStore>,
-    listings: CatalogDerived<ProviderListings>,
+    sets: Arc<ProviderSets>,
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,
     check_provider_endpoint: bool,
     endpoint: ProviderEndpointListing,
 }
 impl CatalogModels {
-    fn from_config(config: &Config, shared: &Shared) -> Self {
+    fn from_config(config: &Config, shared: &Shared, sets: Arc<ProviderSets>) -> Self {
         Self {
-            model_cost: Arc::clone(&shared.model_cost),
-            listings: CatalogDerived::default(),
+            sets,
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
@@ -75,23 +86,15 @@ impl CatalogModels {
 }
 
 // LiteLLM's adopt_model_cost_map calls add_known_models over the sets it already has, so a swap never drops a model
-fn grown_listings(
+pub(crate) fn grown_listings(
     snapshot: &CatalogSnapshot,
     previous: Option<&ProviderListings>,
 ) -> ProviderListings {
     let mut sets = previous.map_or_else(ProviderModelSets::default, |kept| kept.sets.clone());
     sets.add_known_models(&snapshot.catalog);
-    let models_by_provider = sets
-        .models_by_provider
-        .iter()
-        .filter_map(|(name, models)| {
-            let provider = name.parse::<ProviderId>().ok()?;
-            Some((provider, models.iter().cloned().collect()))
-        })
-        .collect();
     ProviderListings {
+        models_by_provider: sets.by_provider_id(),
         sets,
-        models_by_provider,
         ollama: ollama_catalog(&snapshot.catalog),
     }
 }
@@ -102,8 +105,8 @@ impl ProviderModels for CatalogModels {
         provider: Option<&str>,
         parameters: Option<&ModelParameters>,
     ) -> Option<Vec<String>> {
-        let snapshot = self.model_cost.load();
-        let listings = self.listings.get(&snapshot, grown_listings);
+        let snapshot = self.sets.model_cost.load();
+        let listings = self.sets.listings.get(&snapshot, grown_listings);
         if let Some(requested) = provider
             && !listings
                 .models_by_provider

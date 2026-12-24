@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod cost_ports;
+mod model_cost;
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
@@ -43,9 +44,10 @@ use betterlite_logging::passthrough_stream_logging::router::AnthropicFrameProbe 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::source::CatalogStore;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -78,6 +80,7 @@ use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
+use crate::pass_through_logging::provider_dispatch::dispatcher::NormalizedPassthroughPayload;
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
@@ -365,7 +368,7 @@ fn run_settings() -> RunSettings {
 struct Fixtures {
     client: ProxiedClient,
     aws: AwsCredentialChain,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     cost_service: CostService<ProviderFormulas>,
     engine: Engine,
     collected: CollectedCounter,
@@ -383,8 +386,7 @@ fn fixtures() -> Fixtures {
         Arc::new(SecretLookup::environment_only()),
     )
     .expect("the credential chain builds");
-    let mut bundled = BundledCatalog::default();
-    let catalog: Arc<ModelCatalog> = bundled.get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let asset = (BundledCatalog::default().asset)().expect("the bundled catalog asset loads");
     let cost_service = service_from(&asset).expect("the cost service builds");
     let collected = CollectedCounter::bundled().expect("the bundled tokenizer loads");
@@ -407,7 +409,7 @@ fn fixtures() -> Fixtures {
     Fixtures {
         client,
         aws,
-        catalog,
+        model_cost,
         cost_service,
         engine,
         collected,
@@ -425,7 +427,7 @@ fn base() -> RuntimeInputs {
         cost_service: Arc::new(fixtures.cost_service),
         billing_counter: Arc::new(CountingBilling(AtomicUsize::new(0))),
         relay_counter: Arc::new(CountingRelay(AtomicUsize::new(0))),
-        catalog: fixtures.catalog,
+        model_cost: fixtures.model_cost,
         payload_builder: Arc::clone(&fixtures.payload_builder),
         success: fixtures.success,
         stream_assembler: Arc::clone(&fixtures.assembler),
@@ -506,25 +508,25 @@ fn branch_route(branch: ProviderBranch) -> (&'static str, Option<&'static str>) 
     }
 }
 
-// One representative response through the runtime's own handler table, so a fake branch cannot pass.
-async fn dispatch_once(
+// One response through the runtime's own handler table, so a fake branch cannot pass; the text is both bodies.
+async fn dispatch(
     runtime: &PassThroughRuntime,
-    branch: ProviderBranch,
-) -> Result<(), ProviderLogError> {
-    let (url_route, provider) = branch_route(branch);
+    (url_route, provider): (&str, Option<&str>),
+    text: &str,
+) -> Result<NormalizedPassthroughPayload, ProviderLogError> {
     let object = logging_object();
     let mut call_log = empty_logging_state();
     let headers = HeaderMap::new();
     let request_url = Url::parse("https://example.invalid/").expect("a valid request URL");
-    let body: JsonMap = serde_json::from_str("{\"model\":\"gpt-4o\"}").expect("a JSON object");
-    let outcome = runtime
+    let body: JsonMap = serde_json::from_str(text).expect("a JSON object");
+    runtime
         .dispatcher
         .normalize_llm_passthrough_logging_payload(ProviderLogInput {
             logging_obj: object.as_ref(),
             response: UpstreamResponseView {
                 status_code: StatusCode::OK,
                 response_headers: &headers,
-                body: UpstreamBodyText::Read("{\"model\":\"gpt-4o\"}".to_owned()),
+                body: UpstreamBodyText::Read(text.to_owned()),
             },
             request_method: "POST",
             request_url: &request_url,
@@ -540,8 +542,7 @@ async fn dispatch_once(
             custom_llm_provider: provider,
             kwargs: PassThroughLoggingKwargs::default(),
         })
-        .await;
-    outcome.map(|_payload| ())
+        .await
 }
 
 fn check_tinyfish_marker(runtime: &PassThroughRuntime) {
@@ -644,7 +645,7 @@ async fn runtime_provider_graph(#[case] branch: ProviderBranch, #[case] name: &s
     ));
     let binder: Arc<dyn ReservationBinder> = runtime.binder(None);
     assert_eq!(Arc::strong_count(&binder), 1);
-    let outcome = dispatch_once(&runtime, branch).await;
+    let outcome = dispatch(&runtime, branch_route(branch), "{\"model\":\"gpt-4o\"}").await;
     assert!(
         !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
         "the {name} branch reaches its production handler"

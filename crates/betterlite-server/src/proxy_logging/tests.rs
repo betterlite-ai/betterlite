@@ -683,7 +683,11 @@ fn prometheus_logger() -> PrometheusHooks {
     PrometheusHooks::new(
         collectors,
         settings,
-        PrometheusHookPorts::default(),
+        PrometheusHookPorts {
+            router_usage: None,
+            requested_models: None,
+            model_cost: Arc::new(CatalogStore::bundled()),
+        },
         budget,
         port,
     )

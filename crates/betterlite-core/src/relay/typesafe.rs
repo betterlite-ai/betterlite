@@ -11,6 +11,7 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -59,18 +60,19 @@ pub struct TypesafePassthroughInput<'call> {
 
 pub struct TypesafePassthroughLogger {
     payload_builder: Arc<dyn StandardPayloadBuilder>,
-    catalog: Arc<ModelCatalog>,
+    // the token rates come from the map the store holds when each call is priced
+    model_cost: Arc<CatalogStore>,
 }
 
 impl TypesafePassthroughLogger {
     #[must_use]
     pub fn new(
         payload_builder: Arc<dyn StandardPayloadBuilder>,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
     ) -> Self {
         Self {
             payload_builder,
-            catalog,
+            model_cost,
         }
     }
 
@@ -124,7 +126,8 @@ impl TypesafePassthroughLogger {
             response.model.as_deref(),
             requested_model,
         );
-        let (input_rate, output_rate) = token_rates(&self.catalog, &keys);
+        let snapshot = self.model_cost.load();
+        let (input_rate, output_rate) = token_rates(&snapshot.catalog, &keys);
         token_cost(
             usage.input_tokens,
             usage.output_tokens,

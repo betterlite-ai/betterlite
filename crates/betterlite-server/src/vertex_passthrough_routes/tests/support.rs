@@ -17,6 +17,7 @@ use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -335,6 +336,7 @@ pub(crate) struct Fakes {
     pub(crate) credentials: Arc<FakeCredentials>,
     pub(crate) lookup: Arc<FakeLookup>,
     pub(crate) relay: Arc<FakeRelay>,
+    pub(crate) model_cost: Arc<CatalogStore>,
 }
 
 impl Fakes {
@@ -361,6 +363,7 @@ impl Fakes {
                 failure: Mutex::new(None),
                 seen: Mutex::new(Vec::new()),
             }),
+            model_cost: Arc::default(),
             events,
         }
     }
@@ -387,7 +390,10 @@ impl Fakes {
             credentials: credential_lookup,
             deployment_lookup,
             relay: relay_port,
-            resolution: VertexResolution::default(),
+            resolution: VertexResolution {
+                model_cost: Arc::clone(&self.model_cost),
+                ..VertexResolution::default()
+            },
             auth: VertexAuthParts {
                 clock: Arc::new(SystemClock),
                 executor: Arc::new(FakeExecutor),

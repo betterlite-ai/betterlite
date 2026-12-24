@@ -8,8 +8,11 @@ use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_model_sets::ProviderModelSets;
 use serde_json::Number;
 
 use super::error::{MODEL_LIST_MISSING, ModelInfoError, ROUTER_MISSING};
@@ -315,15 +318,24 @@ fn loaded() -> Loaded {
     }
 }
 
+// the provider sets a server keeps after loading the bundled cost map
+fn bundled_sets() -> BTreeMap<ProviderId, Vec<String>> {
+    let mut sets = ProviderModelSets::default();
+    sets.add_known_models(&BundledCatalog::default().get());
+    sets.by_provider_id()
+}
+
 fn request_of<'caller>(
     caller: &'caller UserAPIKeyAuth,
     query: &'caller Query,
     settings: Settings,
+    provider_models: &'caller BTreeMap<ProviderId, Vec<String>>,
 ) -> Request<'caller> {
     Request {
         caller,
         query,
         settings,
+        provider_models,
     }
 }
 
@@ -334,7 +346,8 @@ async fn listing_with(
     settings: Settings,
     effects: &FakeEffects,
 ) -> JsonObject {
-    let request = request_of(caller, query, settings);
+    let sets = bundled_sets();
+    let request = request_of(caller, query, settings, &sets);
     list(loaded(), models, Vec::new(), &request, effects)
         .await
         .unwrap()
@@ -525,7 +538,8 @@ fn internal_name_first() {
 async fn model_list_missing() {
     let caller = key(&[], &[], None);
     let query = Query::default();
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let error = list(
         Loaded::default(),
         Vec::new(),
@@ -546,7 +560,8 @@ async fn model_list_missing() {
 async fn router_missing() {
     let caller = key(&[], &[], None);
     let query = Query::default();
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let error = list(
         Loaded {
             model_list: true,
@@ -567,7 +582,8 @@ async fn router_missing() {
 
 async fn assert_database_required(query: Query) {
     let caller = key(&[], &[], None);
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let error = list(
         loaded(),
         vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())],
@@ -614,7 +630,8 @@ async fn database_required_for_team_options() {
 async fn id_not_found() {
     let caller = key(&[], &[], None);
     let query = Query::default();
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let error = by_id(loaded(), None, "missing-id", &request, &FakeEffects::new())
         .await
         .unwrap_err();
@@ -634,7 +651,8 @@ async fn id_hidden_by_callbacks() {
     effects.row_hidden = true;
     let caller = key(&[], &[], None);
     let query = Query::default();
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let error = by_id(
         loaded(),
         Some(row("first", "a", model_params("openai/gpt-4o"), Vec::new())),
@@ -664,7 +682,8 @@ async fn id_skips_health_and_discoverability() {
         team_id: None,
         healthy_only: true,
     };
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let response = by_id(loaded(), Some(hidden_row), "a", &request, &effects)
         .await
         .unwrap();
@@ -677,7 +696,8 @@ async fn aliases_keep_order() {
     let alias = row("alias", "a", model_params("openai/gpt-4o"), Vec::new());
     let caller = key(&[], &[], None);
     let query = Query::default();
-    let request = request_of(&caller, &query, Settings::default());
+    let sets = bundled_sets();
+    let request = request_of(&caller, &query, Settings::default(), &sets);
     let response = list(
         loaded(),
         vec![model],
@@ -874,10 +894,61 @@ fn proxy_names_skip_team_rows_and_keep_order() {
 
 #[test]
 fn valid_models_knows_only_bundled_providers() {
-    let providers = CatalogProviders::bundled();
+    let sets = bundled_sets();
+    let providers = CatalogProviders::over(&sets);
     let openai = providers.valid_models(Some("openai"), None).unwrap();
     assert!(openai.iter().any(|model| model == "gpt-4o"));
     assert_eq!(providers.valid_models(Some("nope"), None), None);
+}
+
+fn openai_map(model: &str) -> ModelCatalog {
+    let json = format!(r#"{{"{model}": {{"litellm_provider": "openai", "mode": "chat"}}}}"#);
+    ModelCatalog::parse(json.as_bytes(), UnknownFields::Reject).unwrap()
+}
+
+async fn wildcard_names(provider_models: &BTreeMap<ProviderId, Vec<String>>) -> Vec<String> {
+    let models = vec![row("openai/*", "w", model_params("openai/*"), Vec::new())];
+    let caller = key(&[], &[], None);
+    let query = Query::default();
+    let request = request_of(&caller, &query, Settings::default(), provider_models);
+    let response = list(loaded(), models, Vec::new(), &request, &FakeEffects::new())
+        .await
+        .unwrap();
+    names(&response)
+}
+
+// the sets the server grows on a swap reach the listing: a model only the new map lists expands, and the old one stays
+#[tokio::test]
+async fn model_info_v1_follows_a_swapped_cost_map() {
+    let mut sets = ProviderModelSets::default();
+    sets.add_known_models(&openai_map("first-listed-model"));
+    let before = wildcard_names(&sets.by_provider_id()).await;
+    assert!(
+        before
+            .iter()
+            .any(|name| name.ends_with("first-listed-model")),
+        "{before:?}"
+    );
+    assert!(
+        !before
+            .iter()
+            .any(|name| name.ends_with("second-listed-model")),
+        "{before:?}"
+    );
+    sets.add_known_models(&openai_map("second-listed-model"));
+    let after = wildcard_names(&sets.by_provider_id()).await;
+    assert!(
+        after
+            .iter()
+            .any(|name| name.ends_with("second-listed-model")),
+        "{after:?}"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|name| name.ends_with("first-listed-model")),
+        "{after:?}"
+    );
 }
 
 #[test]

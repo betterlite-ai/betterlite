@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
@@ -41,6 +42,8 @@ pub struct Request<'caller> {
     pub caller: &'caller UserAPIKeyAuth,
     pub query: &'caller Query,
     pub settings: Settings,
+    // litellm.models_by_provider as the server keeps it for its auth model lists, grown over every cost map it loaded
+    pub provider_models: &'caller BTreeMap<ProviderId, Vec<String>>,
 }
 
 // The collaborators outside the pipeline's own selection order; each is its owner's behavior, injected so tests and the helper can stand in.
@@ -134,7 +137,7 @@ pub async fn list(
     require_database(request.query, effects)?;
     let mut all_models = rows;
     all_models.extend(aliases);
-    let (allowed, expanded) = visible_models(&all_models, request.caller, request.settings)?;
+    let (allowed, expanded) = visible_models(&all_models, request)?;
     let mut models = filter_allowed_rows(expanded, allowed.as_ref());
     models = effects.without_foreign_byok(models, request.caller).await?;
     if effects.database_connected() {
