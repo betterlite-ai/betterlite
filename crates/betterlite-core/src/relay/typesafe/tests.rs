@@ -127,7 +127,7 @@ fn payload_builder() -> Arc<dyn StandardPayloadBuilder> {
         redactor: Arc::new(Redactor::new(16).expect("a valid redactor")),
         normalizer: Arc::new(Normalizer::new().expect("a valid normalizer")),
         truncator: Base64Truncator::new(0).expect("a valid truncator"),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
     }))
 }
 

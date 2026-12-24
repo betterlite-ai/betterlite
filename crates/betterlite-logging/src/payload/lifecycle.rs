@@ -100,7 +100,7 @@ impl LoggingLifecycle {
             clock: self.success_clock.as_ref(),
             excluded_fields: &self.excluded_fields,
             known_callback: self.known_callback.as_ref(),
-            privacy: self.payload.privacy,
+            privacy: self.payload.privacy.current(),
             cost: self.cost.clone(),
         };
         dispatch_success_handlers(&handler, state, correlation, request).await;
@@ -140,7 +140,7 @@ impl LoggingLifecycle {
             counters,
             excluded_fields: &self.excluded_fields,
             stamp,
-            privacy: self.payload.privacy,
+            privacy: self.payload.privacy.current(),
         };
         dispatch_failure_handlers(call, report, callbacks, &deps, prefer_async).await;
     }

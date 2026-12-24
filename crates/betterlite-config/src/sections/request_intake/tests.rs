@@ -183,3 +183,53 @@ litellm_settings: {forward_llm_provider_auth_headers: false, overwrite_user_with
         }
     }
 }
+
+mod stored_flag {
+    use std::collections::BTreeMap;
+
+    use rstest::rstest;
+
+    use crate::loader::ConfigError;
+    use crate::sections::request_intake::parse_turn_off_message_logging;
+    use crate::sections::settings::JsonValue;
+
+    fn lookup() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("FLAG".to_owned(), "true".to_owned()),
+            ("EMPTY".to_owned(), String::new()),
+        ])
+    }
+
+    #[rstest]
+    #[case::literal_true("true", true)]
+    #[case::literal_false("false", false)]
+    #[case::environment_reference(r#""os.environ/FLAG""#, true)]
+    #[case::empty_environment(r#""os.environ/EMPTY""#, false)]
+    #[case::null_reads_as_unset("null", false)]
+    fn a_stored_flag_reads_like_the_config_flag(#[case] stored: &str, #[case] expected: bool) {
+        let value: JsonValue = serde_json::from_str(stored).unwrap();
+        assert_eq!(
+            parse_turn_off_message_logging(&value, &lookup()).unwrap(),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::number("1")]
+    #[case::object(r#"{"nested": "value"}"#)]
+    fn a_stored_value_of_another_type_names_the_setting(#[case] stored: &str) {
+        let value: JsonValue = serde_json::from_str(stored).unwrap();
+        let error = parse_turn_off_message_logging(&value, &lookup()).unwrap_err();
+        assert!(matches!(
+            error,
+            ConfigError::InvalidScalar { path, .. } if path == "litellm_settings.turn_off_message_logging"
+        ));
+    }
+
+    #[test]
+    fn a_stored_plain_string_is_not_a_flag() {
+        let value: JsonValue = serde_json::from_str(r#""yes""#).unwrap();
+        let error = parse_turn_off_message_logging(&value, &lookup()).unwrap_err();
+        assert!(matches!(error, ConfigError::Environment { .. }));
+    }
+}

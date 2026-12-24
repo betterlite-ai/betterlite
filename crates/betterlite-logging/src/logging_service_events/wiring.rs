@@ -58,7 +58,7 @@ impl LoggingWiring {
         };
         // the registry is filled before the one Arc is made, so the handler's lookups never race a write
         let shared_registry = Arc::new(inputs.registry);
-        let privacy = inputs.success.payload.privacy;
+        let privacy = Arc::clone(&inputs.success.payload.privacy);
         let payload_builder: Arc<dyn StandardPayloadBuilder> =
             Arc::new(PayloadBuilder::new(inputs.success.payload));
         let success_handler = Arc::new(OwnedSuccessHandler {

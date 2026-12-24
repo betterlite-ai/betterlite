@@ -398,7 +398,7 @@ fn fixtures() -> Fixtures {
         clock: Arc::new(FixedClock),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
         cost: None,
     });
     let worker =

@@ -12,6 +12,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use jiff::tz::TimeZoneDatabase;
 use tokio::runtime::Builder;
 
@@ -59,6 +60,7 @@ pub fn service_from(model_cost: &[u8]) -> Result<CostService<ProviderFormulas>, 
         &AdjustmentSettings::default(),
         Policies::native(),
         TimeZoneDatabase::from_env(),
+        Arc::new(RuntimeOverrides::default()),
     )?)
 }
 

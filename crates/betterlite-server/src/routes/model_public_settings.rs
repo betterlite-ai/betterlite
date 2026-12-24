@@ -8,6 +8,7 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -16,12 +17,12 @@ use betterlite_server_management::model_public_settings::request::{
     UpdatePublicModelGroupsRequest, UpdateUsefulLinksRequest,
 };
 use betterlite_server_management::model_public_settings::service::{
-    Caller, Memory, ModelPublicSettings,
+    Caller, ModelPublicSettings, PublicSettingsCell,
 };
 use betterlite_server_management::model_public_settings::store::{
     DatabaseSettingsStore, DisconnectedStore, SettingsStore,
 };
-use indexmap::IndexMap;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
@@ -57,13 +58,19 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(build(state))
 }
 
-// The typed litellm_settings the config crate resolved seeds litellm.public_model_groups and the DB flag
+// The proxy's override store is the one litellm.public_model_groups cell: /model_group/info and the database sync read and write it too
+struct OverrideCell(Arc<RuntimeOverrides>);
+
+impl PublicSettingsCell for OverrideCell {
+    fn set(&self, key: &'static str, value: JsonValue) {
+        self.0.set(key, value);
+    }
+}
+
+// The typed litellm_settings the config crate resolved give the DB flag; the stored rows and this route write the shared cell
 fn build(state: &Arc<ServerState>) -> Arc<ModelPublicSettings> {
     let settings = &state.config.sections.model_public_settings;
-    let initial = Memory {
-        public_model_groups: settings.public_model_groups.clone(),
-        useful_links: IndexMap::new(),
-    };
+    let cell = OverrideCell(Arc::clone(&state.shared.config_sync.runtime_overrides));
     let store: Arc<dyn SettingsStore> = match cli_writer_store(state) {
         Some(store) => Arc::new(DatabaseSettingsStore {
             store,
@@ -73,7 +80,7 @@ fn build(state: &Arc<ServerState>) -> Arc<ModelPublicSettings> {
     };
     Arc::new(ModelPublicSettings::new(
         store,
-        initial,
+        Arc::new(cell),
         settings.store_model_in_db,
     ))
 }

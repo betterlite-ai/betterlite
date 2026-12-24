@@ -34,10 +34,14 @@ use betterlite_provider::pricing::grounding::{
     GroundingFormulas, GroundingPricing, ProviderFormulas,
 };
 use betterlite_provider::pricing::image::ProviderImagePricing;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
+use self::adjustments::Adjustments;
+
+pub(crate) mod adjustments;
 pub mod calculation;
 pub mod response;
 mod tests;
@@ -84,6 +88,8 @@ pub struct CostService<Formulas, Client = ProxiedClient> {
     pub(crate) database: TimeZoneDatabase,
     pub(crate) discount: BTreeMap<String, AdjustmentEntry>,
     pub(crate) margin: BTreeMap<String, AdjustmentEntry>,
+    // the running proxy's litellm_settings rows, which replace the two maps per charge
+    pub(crate) overrides: Arc<RuntimeOverrides>,
 }
 
 // One charge to price: the call's inputs and the token counter of its model.
@@ -92,13 +98,14 @@ pub struct Call<'call, 'args> {
     pub counter: &'call dyn BillingTokenCounter,
 }
 
-// What one call borrows besides the service: the image and grounding formulas that read the call's moment and model.
-struct Bound<'bound, Formulas> {
-    image: SyncImage<'bound, ProviderImagePricing<'bound>>,
-    tools: GroundingPricing<'bound, Formulas>,
-    resolution: ResolutionContext<'bound>,
+// What one call borrows besides the service: the image and grounding formulas that read the call's moment and model, and the adjustments in force for it.
+pub(crate) struct Bound<'bound, Formulas> {
+    pub(crate) image: SyncImage<'bound, ProviderImagePricing<'bound>>,
+    pub(crate) tools: GroundingPricing<'bound, Formulas>,
+    pub(crate) resolution: ResolutionContext<'bound>,
     full: response::FullPrices<'bound>,
     tool_source: RecordedSource<'bound, CatalogLookup>,
+    pub(crate) adjustments: Adjustments,
 }
 
 impl<Formulas, Client> CostService<Formulas, Client>
@@ -111,6 +118,7 @@ where
         adjustments: &AdjustmentSettings,
         policies: Policies<Formulas>,
         database: TimeZoneDatabase,
+        overrides: Arc<RuntimeOverrides>,
     ) -> Result<Self, CostServiceError> {
         let mut models = ProviderModelSets::default();
         models.add_known_models(lookup.resolution().catalog);
@@ -124,6 +132,7 @@ where
             database,
             discount: adjustments.cost_discount_config.clone(),
             margin: adjustments.cost_margin_config.clone(),
+            overrides,
         })
     }
 
@@ -164,8 +173,8 @@ where
                 database: &self.database,
                 replicate_models: &self.models,
                 replicate_price: REPLICATE_PRICE_PER_SECOND,
-                discount: &self.discount,
-                margin: &self.margin,
+                discount: &bound.adjustments.discount,
+                margin: &bound.adjustments.margin,
             },
             catalog: &self.lookup,
             inference: &self.lookup,
@@ -180,7 +189,7 @@ where
         }
     }
 
-    fn bound_at<'call>(
+    pub(crate) fn bound_at<'call>(
         &'call self,
         model_key: Option<&'call str>,
         moment: DateTime<Utc>,
@@ -207,6 +216,7 @@ where
                 source: &self.lookup,
                 reads,
             },
+            adjustments: self.adjustments(),
         }
     }
 

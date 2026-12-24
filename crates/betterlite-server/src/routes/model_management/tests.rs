@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::agent_access::error::AgentAccessError;
@@ -11,6 +12,7 @@ use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
@@ -110,18 +112,36 @@ fn row_name(row: &Json) -> String {
     name.clone()
 }
 
-fn names(body: &Json) -> Vec<String> {
+fn rows(body: &Json) -> &[Json] {
     let Json::Object(fields) = body else {
         panic!("body object");
     };
     let Some(Json::List(rows)) = fields.get("data") else {
         panic!("data list");
     };
-    rows.iter().map(row_name).collect()
+    rows
+}
+
+fn names(body: &Json) -> Vec<String> {
+    rows(body).iter().map(row_name).collect()
+}
+
+// the groups _get_model_group_info marks is_public_model_group
+fn public_names(body: &Json) -> Vec<String> {
+    let mut public = Vec::new();
+    for row in rows(body) {
+        let Json::Object(fields) = row else {
+            panic!("row object");
+        };
+        if fields.get("is_public_model_group") == Some(&Json::Bool(true)) {
+            public.push(row_name(row));
+        }
+    }
+    public
 }
 
 async fn call_with_agents(
-    state: &Arc<ServerState>,
+    app: &Router,
     caller: Option<&AuthContext>,
     uri: &str,
     agents: Option<AgentModelRows>,
@@ -136,7 +156,7 @@ async fn call_with_agents(
     if let Some(sources) = agents {
         request.extensions_mut().insert(sources);
     }
-    let response = routes(state).oneshot(request).await.expect("response");
+    let response = app.clone().oneshot(request).await.expect("response");
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -147,9 +167,10 @@ async fn call_with_agents(
 #[tokio::test]
 async fn agent_rows_append_after_the_model_group_filter() {
     let state = state_of();
+    let app = routes(&state);
     let master = master_caller();
     let (status, body) = call_with_agents(
-        &state,
+        &app,
         Some(&master),
         "/model_group/info?model_group=first",
         Some(agent_sources(false)),
@@ -158,7 +179,7 @@ async fn agent_rows_append_after_the_model_group_filter() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(names(&body), vec!["first", "a2a/planner"]);
     let (missing_status, missing_body) = call_with_agents(
-        &state,
+        &app,
         Some(&master),
         "/model_group/info?model_group=missing",
         Some(agent_sources(false)),
@@ -167,7 +188,7 @@ async fn agent_rows_append_after_the_model_group_filter() {
     assert_eq!(missing_status, StatusCode::OK);
     assert_eq!(names(&missing_body), vec!["a2a/planner"]);
     let (failed_status, failed_body) = call_with_agents(
-        &state,
+        &app,
         Some(&master),
         "/model_group/info?model_group=first",
         Some(agent_sources(true)),
@@ -175,4 +196,25 @@ async fn agent_rows_append_after_the_model_group_filter() {
     .await;
     assert_eq!(failed_status, StatusCode::OK);
     assert_eq!(names(&failed_body), vec!["first"]);
+}
+
+#[tokio::test]
+async fn db_override_public_model_groups() {
+    let state = state_of();
+    let app = routes(&state);
+    let master = master_caller();
+    let (_status, configured) =
+        call_with_agents(&app, Some(&master), "/model_group/info", None).await;
+    assert!(public_names(&configured).is_empty());
+    state.shared.config_sync.runtime_overrides.set(
+        "public_model_groups",
+        JsonValue::Array(vec![JsonValue::String("second".to_owned())]),
+    );
+    let (status, stored) = call_with_agents(&app, Some(&master), "/model_group/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        public_names(&stored),
+        vec!["second"],
+        "the next request reads the stored list over the config one"
+    );
 }

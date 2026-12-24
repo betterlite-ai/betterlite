@@ -12,13 +12,17 @@ use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server_management::model_public_settings::service::{Memory, ModelPublicSettings};
+use betterlite_server_management::model_public_settings::service::ModelPublicSettings;
 use betterlite_server_management::model_public_settings::store::{SettingsStore, StoreError};
+use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::{MAKE_PUBLIC_PATH, Operation, handle, routes};
+use super::{MAKE_PUBLIC_PATH, Operation, OverrideCell, handle, routes};
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::routes::model_management::routes as group_routes;
 use crate::routes::tests::{empty_config, state_for};
 
 #[derive(Default)]
@@ -69,7 +73,7 @@ fn caller(user_id: &str, role: UserRole) -> AuthContext {
 fn service(store: Arc<Store>, store_model_in_db: bool) -> Arc<ModelPublicSettings> {
     Arc::new(ModelPublicSettings::new(
         store,
-        Memory::default(),
+        Arc::new(OverrideCell(Arc::default())),
         store_model_in_db,
     ))
 }
@@ -243,5 +247,71 @@ async fn useful_links_failure_keeps_the_public_groups_text() {
     assert_eq!(
         &*body_of(response).await,
         br#"{"error":{"message":"Error updating public model groups: the stored litellm_settings are not an object","type":"internal_server_error","param":null,"code":"500"}}"#
+    );
+}
+
+const GROUPS_CONFIG: &str = "
+model_list:
+  - model_name: first
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: second
+    litellm_params: {model: openai/gpt-4o-mini}
+";
+
+#[derive(Deserialize)]
+struct GroupInfo {
+    data: Vec<GroupRow>,
+}
+
+#[derive(Deserialize)]
+struct GroupRow {
+    model_group: String,
+    is_public_model_group: bool,
+}
+
+#[tokio::test]
+async fn db_override_public_model_groups_make_public() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(GROUPS_CONFIG)
+    .expect("the config loads");
+    let state = state_for(&config);
+    let overrides = Arc::clone(&state.shared.config_sync.runtime_overrides);
+    let settings = Arc::new(ModelPublicSettings::new(
+        Arc::new(Store::default()),
+        Arc::new(OverrideCell(overrides)),
+        true,
+    ));
+    let group_info = group_routes(&state);
+    let published = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
+        br#"{"model_groups":["second"]}"#,
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::OK);
+    let mut request = Request::builder()
+        .uri("/model_group/info")
+        .body(Body::empty())
+        .expect("the request builds");
+    request.extensions_mut().insert(master_caller());
+    let listed = group_info
+        .oneshot(request)
+        .await
+        .expect("the route answers");
+    assert_eq!(listed.status(), StatusCode::OK);
+    let body: GroupInfo = serde_json::from_slice(&body_of(listed).await).expect("a group list");
+    let public: Vec<&str> = body
+        .data
+        .iter()
+        .filter(|row| row.is_public_model_group)
+        .map(|row| row.model_group.as_str())
+        .collect();
+    assert_eq!(
+        public,
+        vec!["second"],
+        "the next /model_group/info shows what make_public wrote"
     );
 }

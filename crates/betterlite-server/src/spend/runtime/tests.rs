@@ -56,6 +56,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use chrono::{NaiveDateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -936,10 +937,12 @@ async fn runtime_pricing_builds_from_the_cost_recipe() {
     let http = ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client");
     let environment = BTreeMap::new();
     let catalog = BundledCatalog::default().get();
+    let overrides = Arc::new(RuntimeOverrides::default());
     let inputs = CostInputs {
         environment: &environment,
         bundled_catalog: &catalog,
         http: &http,
+        overrides: &overrides,
     };
     let service = build_cost_service(&config, inputs, TimeZoneDatabase::none())
         .expect("the cost service builds");

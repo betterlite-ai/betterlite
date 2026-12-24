@@ -206,7 +206,7 @@ impl Fixture {
                 clock,
                 excluded_fields: Vec::new(),
                 known_callback: Arc::new(|_name: &str| false),
-                privacy: Settings::default(),
+                privacy: Arc::new(Settings::default()),
                 cost: None,
             },
             calls,

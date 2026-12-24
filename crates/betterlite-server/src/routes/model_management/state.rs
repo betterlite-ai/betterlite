@@ -8,6 +8,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
@@ -21,6 +22,8 @@ pub(crate) struct RouteState {
     pub(crate) model_list_empty: bool,
     pub(crate) catalog: Arc<ModelCatalog>,
     pub(crate) public_model_groups: Option<Vec<String>>,
+    // a stored litellm_settings row or a make_public call wins over the config list on the next request
+    pub(crate) overrides: Arc<RuntimeOverrides>,
     pub(crate) infer_model_from_keys: bool,
     pub(crate) filters: ListingFilters,
     pub(crate) internal_to_public: BTreeMap<String, String>,
@@ -46,6 +49,7 @@ impl RouteState {
             model_list_empty: state.config.model_list.is_empty(),
             catalog: Arc::clone(&state.shared.bundled_catalog),
             public_model_groups: settings.public_model_groups.clone(),
+            overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
             infer_model_from_keys: settings.infer_model_from_keys,
             filters,
             internal_to_public,

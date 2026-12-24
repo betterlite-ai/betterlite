@@ -11,13 +11,23 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::{fs, path::PathBuf};
 
 use super::callbacks::{SpanScope, TrustedCallbacks, callback_metadata, validate_environment};
 use super::internal::{Forwarding, Origin, Session, call_category, forward, is_unbilled};
 use super::request::{Decision, PrivacyRequest, decide_request};
 use super::snapshot::redact_user_api_key_info;
-use super::{CallbackMetadataError, PrivacyContext};
+use super::{CallbackMetadataError, PrivacyContext, PrivacySource};
+use crate::logging_metadata::base64::Base64Truncator;
+use crate::logging_service_events::clock::SystemClock;
+use crate::logging_streams::assembler::ChatStreamAssembler;
+use crate::logging_success::handler::SuccessHandler;
+use crate::logging_success::owned::OwnedSuccessHandler;
+use crate::payload::builder::{PayloadBuilder, PayloadBuilderConfig};
+use crate::payload::deps::{PayloadSettings, PayloadSources};
+use crate::registry::CallbackRegistry;
+use betterlite_error::normalize::Normalizer;
 use betterlite_privacy_openai::{Payload, SnapshotError};
 
 #[rstest]
@@ -710,5 +720,75 @@ fn test_typed_metadata(_input: &str, _expected: &str) {
         serde_json::to_string(&request.messages)
             .unwrap()
             .contains("private")
+    );
+}
+
+// a stored row flips the flag between two events, the way the server's live source answers it
+struct SwitchedPrivacy(Mutex<Settings>);
+
+impl PrivacySource for SwitchedPrivacy {
+    fn current(&self) -> Settings {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn owned_handler(privacy: Arc<dyn PrivacySource>) -> OwnedSuccessHandler {
+    let payload_builder = PayloadBuilder::new(PayloadBuilderConfig {
+        sources: Arc::new(PayloadSources::default()),
+        settings: PayloadSettings::default(),
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+        normalizer: Arc::new(Normalizer::new().unwrap()),
+        truncator: Base64Truncator::new(0).unwrap(),
+        privacy: Arc::clone(&privacy),
+    });
+    OwnedSuccessHandler {
+        registry: Arc::new(CallbackRegistry::new(4)),
+        payload_builder: Arc::new(payload_builder),
+        stream_assembler: Arc::new(ChatStreamAssembler),
+        clock: Arc::new(SystemClock),
+        excluded_fields: Vec::new(),
+        known_callback: Arc::new(|_name: &str| false),
+        privacy,
+        cost: None,
+    }
+}
+
+#[test]
+fn privacy_source_fixed_settings_answer_themselves_on_every_event() {
+    let configured = Settings {
+        turn_off_message_logging: true,
+        redact_user_api_key_info: false,
+    };
+    let handler = owned_handler(Arc::new(configured));
+    assert_eq!(SuccessHandler::from(&handler).privacy, configured);
+    assert_eq!(
+        SuccessHandler::from(&handler).privacy,
+        configured,
+        "a config-only setup logs every event with its startup flags"
+    );
+    assert_eq!(
+        PrivacySource::current(&Settings::default()),
+        Settings::default()
+    );
+}
+
+#[test]
+fn privacy_source_that_changes_reaches_the_next_event() {
+    let switched = Arc::new(SwitchedPrivacy(Mutex::new(Settings::default())));
+    let handler = owned_handler(Arc::<SwitchedPrivacy>::clone(&switched));
+    assert!(
+        !SuccessHandler::from(&handler)
+            .privacy
+            .turn_off_message_logging
+    );
+    *switched.0.lock().unwrap() = Settings {
+        turn_off_message_logging: true,
+        redact_user_api_key_info: false,
+    };
+    assert!(
+        SuccessHandler::from(&handler)
+            .privacy
+            .turn_off_message_logging,
+        "the handler reads the source once per event, not once at startup"
     );
 }

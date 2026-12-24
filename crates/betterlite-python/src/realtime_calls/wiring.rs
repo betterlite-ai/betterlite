@@ -134,7 +134,7 @@ pub(crate) fn lifecycle(
         normalizer: Arc::new(Normalizer::new().map_err(SessionError::Normalizer)?),
         truncator: Base64Truncator::new(usize::try_from(base64_limit).unwrap_or_default())
             .map_err(SessionError::Truncator)?,
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
     });
     Ok(Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry,

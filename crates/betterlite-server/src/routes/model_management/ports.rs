@@ -8,6 +8,7 @@ use betterlite_auth::auth_model_lists::wildcard::{
     DeploymentLookup, ExpansionContext, WildcardError,
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::model_management::public_model_groups;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -38,8 +39,13 @@ pub(crate) struct RoutePorts<'state> {
 
 #[async_trait]
 impl GroupInfoPorts for RoutePorts<'_> {
+    // _get_model_group_info reads litellm.public_model_groups per request
     fn public_model_groups(&self) -> Option<Vec<String>> {
-        self.state.public_model_groups.clone()
+        self.state.overrides.current(
+            "public_model_groups",
+            &self.state.public_model_groups,
+            |value| public_model_groups(Some(value)),
+        )
     }
 
     fn internal_to_public(&self) -> BTreeMap<String, String> {
