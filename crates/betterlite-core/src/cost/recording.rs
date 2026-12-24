@@ -163,11 +163,11 @@ fn parse<'request>(
             Parsed::View(view::typed_body(kind, body).map(Some))
         }
         RecordResponse::Typed {
-            response,
+            response: typed,
             background,
         } => {
             request.background = background;
-            Parsed::View(Ok(Some(ResponseView::Typed(response))))
+            Parsed::View(Ok(Some(ResponseView::Typed(typed))))
         }
         RecordResponse::Event(event) => Parsed::View(view::event_view(event)),
         RecordResponse::Json(body) => {
