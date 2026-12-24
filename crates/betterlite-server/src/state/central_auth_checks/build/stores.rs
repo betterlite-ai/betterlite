@@ -12,8 +12,7 @@ use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTa
 use betterlite_auth::auth_read::table::ReadContext;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::task::TaskTracker;
 
 use super::{CACHE_MAX_SIZE_PER_ITEM_KIB, GatewayCache, tracker};
@@ -51,17 +50,19 @@ const fn dual_settings() -> DualCacheSettings {
     }
 }
 
+// get_object_permission's ObjectPermissionRepository: use_writer is check_db_only, so the writer side never reads the replica
 pub(crate) fn permission_store(
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     settings: &ResolverSettings,
     tasks: &TaskTracker,
+    use_writer: bool,
 ) -> BoundedPermissionStore<PermissionTable> {
     BoundedPermissionStore {
         table: Arc::new(PermissionTable {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
-            availability: Arc::new(Availability::default()),
-            use_writer: false,
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
+            use_writer,
         }),
         context: ReadContext {
             default_deadline_seconds: settings.deadline_seconds,
@@ -74,7 +75,7 @@ pub(crate) fn permission_store(
 // The org port's lookup over the same optional database and gateway cache as the team lookup.
 pub(super) fn org_lookup(
     state: &Arc<ServerState>,
-    store: Option<&Arc<PostgresStore>>,
+    store: Option<&RoutedStores>,
     cache: &Arc<GatewayCache>,
     deadline_seconds: f64,
     tasks: &TaskTracker,
@@ -83,11 +84,11 @@ pub(super) fn org_lookup(
         cache: Arc::clone(cache),
     });
     Arc::new(OrgLookup {
-        store: store.map(|writer| -> Arc<dyn OrgStore> {
+        store: store.map(|stores| -> Arc<dyn OrgStore> {
             Arc::new(DatabaseOrgStore {
-                reader: writer.as_ref().clone(),
-                writer: writer.as_ref().clone(),
-                availability: Arc::new(Availability::default()),
+                reader: stores.reader.as_ref().clone(),
+                writer: stores.writer.as_ref().clone(),
+                availability: Arc::clone(&stores.availability),
                 default_deadline_seconds: deadline_seconds,
                 tracker: Arc::new(tracker()),
                 tasks: tasks.clone(),

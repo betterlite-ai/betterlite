@@ -44,6 +44,21 @@ class Outcome(Strict):
     cancelled: bool = False
 
 
+Leg = Literal["acompletion", "aresponses"]
+
+
+class RouterFacts(Strict):
+    leg: Leg
+    stream: bool
+    timeout: str
+    num_retries: int
+    disable_fallbacks: bool
+    max_tokens: int | None = None
+    max_output_tokens: int | None = None
+    reasoning_effort: str | None = None
+    keys: list[str]
+
+
 class CallOut(Strict):
     model: str
     origin: str | None = None
@@ -51,11 +66,24 @@ class CallOut(Strict):
     logging_off: bool | None = None
     masked: JsonValue = None
     user_parts: list[str] = Field(default_factory=list)
+    router: RouterFacts
 
 
 class Output(Strict):
     outcomes: list[Outcome]
     calls: list[CallOut]
+
+
+class RouterArgs(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
+
+    stream: bool
+    timeout: float
+    num_retries: int
+    disable_fallbacks: bool
+    max_tokens: int | None = None
+    max_output_tokens: int | None = None
+    reasoning_effort: str | None = None
 
 
 class CallArgs(BaseModel):
@@ -129,7 +157,22 @@ def call_parts(args: CallArgs) -> list[str]:
     return input_part_kinds(args.input_items) if args.input_items else part_kinds(args.messages)
 
 
-def call_out(args: CallArgs) -> CallOut:
+def router_facts(leg: Leg, kwargs: dict[str, object]) -> RouterFacts:
+    args = RouterArgs.model_validate(kwargs)
+    return RouterFacts(
+        leg=leg,
+        stream=args.stream,
+        timeout=f"{args.timeout:.3f}",
+        num_retries=args.num_retries,
+        disable_fallbacks=args.disable_fallbacks,
+        max_tokens=args.max_tokens,
+        max_output_tokens=args.max_output_tokens,
+        reasoning_effort=args.reasoning_effort,
+        keys=sorted(kwargs),
+    )
+
+
+def call_out(args: CallArgs, router: RouterFacts) -> CallOut:
     return CallOut(
         model=args.model,
         origin=text_field(args.metadata, "internal_call_origin"),
@@ -137,6 +180,7 @@ def call_out(args: CallArgs) -> CallOut:
         logging_off=args.turn_off_message_logging,
         masked=args.proxy_server_request.get("originating_request_masked"),
         user_parts=call_parts(args),
+        router=router,
     )
 
 
@@ -146,9 +190,9 @@ class ScriptedProvider:
         self.calls: list[CallOut] = []
         self.release: asyncio.Event = asyncio.Event()
 
-    async def answer(self, kwargs: object) -> FakeResponse:
+    async def answer(self, leg: Leg, kwargs: dict[str, object]) -> FakeResponse:
         args = CallArgs.model_validate(kwargs)
-        self.calls.append(call_out(args))
+        self.calls.append(call_out(args, router_facts(leg, kwargs)))
         if not self.replies:
             raise ValueError("the scripted classifier has no reply left")
         reply = self.replies.pop(0)
@@ -162,10 +206,10 @@ class ScriptedProvider:
         return FakeResponse(f'{{"tier": "{reply.tier}"}}', cost)
 
     async def acompletion(self, **kwargs: object) -> FakeResponse:
-        return await self.answer(kwargs)
+        return await self.answer("acompletion", kwargs)
 
     async def aresponses(self, **kwargs: object) -> FakeResponse:
-        return await self.answer(kwargs)
+        return await self.answer("aresponses", kwargs)
 
 
 class ProbeRouter(ComplexityRouter):

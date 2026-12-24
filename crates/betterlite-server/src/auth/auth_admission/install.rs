@@ -28,7 +28,6 @@ use tokio_util::task::TaskTracker;
 
 use super::names::ProductionNames;
 use super::rule::AuthAdmissionRule;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageInput};
 use crate::auth::auth_context_sources::rewrite::{Markers, RawBodyAvailable, RewriteRule};
@@ -40,6 +39,7 @@ use crate::auth::query_json;
 use crate::key_headers::headers_json;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
+use crate::state::shared::routed_stores;
 
 pub(crate) struct AdmissionFacts<'request> {
     pub(crate) token: &'request UserAPIKeyAuth,
@@ -114,7 +114,7 @@ fn rule_setup(
         state
             .virtual_key_auth
             .central_ports
-            .install(&state, || cli_writer_store(&state), &tasks)
+            .install(&state, || routed_stores(&state), &tasks)
     else {
         // a cache the ports need could not be built: refuse rather than skip admission
         return Err(StageFailure::Unhandled);

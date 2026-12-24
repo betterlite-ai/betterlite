@@ -10,7 +10,7 @@ use betterlite_auth::central_auth_checks::input::{
 use betterlite_auth::reservation_request::ports::ReservationCounterSource;
 use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::task::TaskTracker;
 
 use self::build::build;
@@ -74,7 +74,7 @@ pub(crate) struct PortsInstall {
 }
 
 impl PortsInstall {
-    // the store is resolved only inside the one-time build, since cli_writer_store opens a new pool on every call
+    // the stores are resolved only inside the one-time build, since routed_stores' cli_writer_store fallback opens a new pool on every call
     pub(crate) fn install<Store>(
         &self,
         state: &Arc<ServerState>,
@@ -82,7 +82,7 @@ impl PortsInstall {
         tasks: &TaskTracker,
     ) -> Option<Arc<CentralPorts>>
     where
-        Store: FnOnce() -> Option<Arc<PostgresStore>>,
+        Store: FnOnce() -> Option<RoutedStores>,
     {
         let mut installed = self
             .installed

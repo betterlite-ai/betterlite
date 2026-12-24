@@ -1,0 +1,58 @@
+# Per-million prices typed in Advanced Settings are divided by 1e6, a blank cache read price copies the already divided input price, a blank cache write price is left out, and the LiteLLM Params JSON is spread into litellm_params; the stored row reads back decrypted through /v2/model/info.
+name: ui-model-forms-create-priced-and-read-back
+# The config deployment keeps the router's model list non-empty, so /v2/model/info reaches the id lookup instead of answering an empty page.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: forms-existing
+      litellm_params: {model: openai/forms-existing-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {id: forms-existing-id}
+# The Model Info JSON keeps the new deployment inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # input 2.5 and output 10 per million, cache read left blank, rpm from the LiteLLM Params box
+  - request:
+      method: POST
+      path: /model/new
+      headers: &admin {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model_name: forms-priced
+        litellm_params:
+          model: forms-priced-upstream
+          custom_llm_provider: openai
+          api_key: sk-forms-provider
+          input_cost_per_token: 0.0000025
+          output_cost_per_token: 0.00001
+          cache_read_input_token_cost: 0.0000025
+          rpm: 7
+        model_info: {mode: chat, supported_environments: [staging]}
+    captures: [{name: priced, source: {body: {pointer: /model_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  # the row reads back with every price in per-token units and the api key decrypted
+  - request:
+      method: GET
+      path: "/v2/model/info?modelId={{capture:priced:query}}"
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}
