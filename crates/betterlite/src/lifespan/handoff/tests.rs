@@ -134,16 +134,17 @@ async fn handoff_live_secrets_share_the_lookup() {
     assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
     assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
-    let router = started
+    let router_secrets = started
         .config_sync
         .shared
         .pass_through
         .credentials
         .read()
-        .unwrap();
-    assert!(Arc::ptr_eq(&router.secrets.lookup, &live.lookup));
-    assert!(Arc::ptr_eq(&router.secrets.environment, &live.environment));
-    drop(router);
+        .unwrap()
+        .secrets
+        .clone();
+    assert!(Arc::ptr_eq(&router_secrets.lookup, &live.lookup));
+    assert!(Arc::ptr_eq(&router_secrets.environment, &live.environment));
     drop(outputs);
     handoff.stop().await;
 }
