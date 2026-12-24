@@ -77,10 +77,10 @@ where
                 message: source.to_string(),
             })?,
     };
-    let headers = headers(operation, &runway, api_key.as_ref())?;
+    let headers = submission_headers(operation, &runway, api_key.as_ref())?;
     let request = submission(operation, &runway, &resolved.api_base, headers.clone())?;
     let deadline = request.deadline;
-    let submission = transport::buffered(transport::send(deps.transport, request).await?).await?;
+    let created = transport::buffered(transport::send(deps.transport, request).await?).await?;
     RunwaySpeechTransform {
         transport: deps.transport,
         clock: &MonotonicClock {
@@ -90,7 +90,7 @@ where
         limits: ApiLimits::default(),
         deadline,
     }
-    .transform(&submission, &flatten_headers(&headers))
+    .transform(&created, &flatten_headers(&headers))
     .await
     .map_err(|source| failure(&source))
 }
@@ -124,7 +124,10 @@ fn submission(
 async fn settings<T>(
     operation: &SpeechOperation<'_>,
     deps: &ProviderSpeechOperations<'_, T>,
-) -> Result<RunwaySettings, SpeechCallError> {
+) -> Result<RunwaySettings, SpeechCallError>
+where
+    T: Sync,
+{
     let mut answers = BTreeMap::new();
     for name in IMPORT_VARIABLES {
         if let Some(value) = deps.environment.get(name) {
@@ -211,7 +214,7 @@ async fn resolve(
 }
 
 // validate_environment over a copy of the caller's extra_headers, then the handler lays those back over it
-fn headers(
+fn submission_headers(
     operation: &SpeechOperation<'_>,
     runway: &RunwaySettings,
     api_key: Option<&SecretString>,
