@@ -7,7 +7,6 @@ use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::central_auth_checks::input::{
     CounterBatch, EndUserIdResolution, PreAuthMetadata,
 };
-use betterlite_auth::reservation_request::ports::ReservationCounterSource;
 use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -47,8 +46,6 @@ pub struct CentralPorts {
     pub counters: Arc<dyn CounterBatch>,
     // the rule common_checks and the key model check carry, over the member rows source; without a store its memberships stay unset
     pub member_checks: Arc<TeamBudgetRule>,
-    // B3002's counter list over the cache the checks above write, so the reservation reads the rows this request cached
-    pub reservation_counters: Arc<dyn ReservationCounterSource>,
     // every request-independent collaborator common_checks reads, built once over the shared rows and caches
     pub collaborators: Arc<CheckCollaborators>,
 }

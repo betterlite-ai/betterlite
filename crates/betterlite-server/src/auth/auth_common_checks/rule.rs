@@ -15,7 +15,6 @@ use betterlite_auth::auth_pricing::catalog::PricingCatalog;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
-use betterlite_auth::reservation_request::ports::ReservationCounterSource;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
@@ -57,8 +56,6 @@ pub struct CommonChecksRule {
     pub team_org: Option<Arc<dyn TeamOrganizationPort>>,
     pub resources: Option<Arc<dyn ResourceGrantPort>>,
     pub registry: Arc<AgentRegistry>,
-    // the central ports' counter list the handoff's reservation reads; none reserves nothing
-    pub reservation_counters: Option<Arc<dyn ReservationCounterSource>>,
 }
 
 // the token never reaches the debug line, only which rows the rule carries
