@@ -1,0 +1,198 @@
+use std::sync::{Arc, RwLock as StdRwLock};
+
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
+use betterlite_config::sso_identity_bridge::load_bridge_settings;
+use betterlite_config::tls::Verification;
+use betterlite_config::types::Config;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::fetch::UserUrlFetcher;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_mcp::dcr_hydration::DcrHydration;
+use betterlite_mcp::discovery_slots::DiscoverySlots;
+use betterlite_mcp::discovery_slots::clock::TokioClock;
+use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
+use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
+use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
+use betterlite_mcp::registry::tool_owner::ToolOwners;
+use betterlite_mcp::registry_reload::WarnedIds;
+use betterlite_mcp::registry_reload::ports::SharedToolOwners;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_mcp::tool_registry::registry::ToolRegistry;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_secrets::secret_codec::OsNonces;
+use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
+use betterlite_server_management::sso_identity_bridge::provider::{
+    // ast-grep-ignore: no-long-names
+    id_jag_assertion_capture_gap_at_startup as id_jag_gap,
+};
+use betterlite_server_mcp::mcp::upstream_discovery::Lists;
+use tokio::sync::RwLock as AsyncRwLock;
+use tokio_util::task::TaskTracker;
+
+use super::McpRegistryInputs;
+use super::error::McpRegistryError;
+use super::ports::{
+    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
+    RegistryToolSink,
+};
+use crate::cache_settings_read::route::stored_cipher;
+
+// RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
+pub(super) struct Collaborators {
+    pub(super) cipher: Arc<DbCipher>,
+    pub(super) fetcher: HttpMetadataFetcher,
+    pub(super) discovery: DiscoverySettings,
+    pub(super) stdio: ConfigStdioPolicy,
+    pub(super) rows: DbServerRows,
+    pub(super) sink: RegistryToolSink,
+    pub(super) invalidator: DiscoveryInvalidator,
+    pub(super) dcr: DcrHydration<DbClientStore>,
+    pub(super) tasks: TaskTracker,
+    pub(super) spec_fetcher: UserUrlFetcher<SystemResolver>,
+    pub(super) client: Arc<ProxiedClient>,
+    pub(super) warned_shadowed: WarnedIds,
+    pub(super) warned_capturing: WarnedIds,
+    pub(super) id_jag_gap: Option<String>,
+}
+
+// the values both the registry's readers and its collaborators hold
+pub(super) struct Readers {
+    pub(super) servers: SharedRegistry,
+    pub(super) slots: Arc<McpSlots>,
+    pub(super) lists: Arc<Lists>,
+    pub(super) tools: Arc<ToolRegistry>,
+    pub(super) owners: SharedToolOwners,
+    pub(super) oauth_metadata: OAuthMetadataCache,
+}
+
+pub(super) fn readers(
+    config: &Config,
+    fetcher: &HttpMetadataFetcher,
+    discovery: &DiscoverySettings,
+    tasks: &TaskTracker,
+) -> Result<Readers, McpRegistryError> {
+    let servers: SharedRegistry = Arc::new(AsyncRwLock::new(ServerRegistry::new(
+        registry_settings(config),
+        Vec::new(),
+        Vec::new(),
+    )));
+    let slots = Arc::new(DiscoverySlots::new(
+        Arc::clone(&servers),
+        fetcher.clone(),
+        TokioClock,
+        discovery.clone(),
+        tasks.clone(),
+    ));
+    let lists = Lists::new(&config.sections.mcp_discovery, Arc::new(TokioClock))?;
+    Ok(Readers {
+        servers,
+        slots,
+        lists: Arc::new(lists),
+        tools: Arc::new(ToolRegistry::default()),
+        owners: Arc::new(StdRwLock::new(ToolOwners::default())),
+        oauth_metadata: OAuthMetadataCache::default(),
+    })
+}
+
+pub(super) fn collaborators<L>(
+    inputs: McpRegistryInputs<'_, L>,
+    fetcher: HttpMetadataFetcher,
+    discovery: DiscoverySettings,
+    readers: &Readers,
+) -> Collaborators
+where
+    L: EnvironmentLookup,
+{
+    let config = inputs.config;
+    let cipher = stored_cipher(config.general_settings.cipher.clone());
+    Collaborators {
+        cipher: Arc::clone(&cipher),
+        fetcher,
+        discovery,
+        stdio: config.sections.mcp_env_values.stdio.clone(),
+        rows: DbServerRows {
+            db: inputs.db.clone(),
+            cipher,
+        },
+        sink: RegistryToolSink {
+            tools: Arc::clone(&readers.tools),
+            owners: Arc::clone(&readers.owners),
+            transport: Arc::new(ProxiedTransport(Arc::clone(&inputs.http))),
+        },
+        invalidator: DiscoveryInvalidator {
+            lists: Arc::clone(&readers.lists),
+            oauth_metadata: readers.oauth_metadata.clone(),
+        },
+        dcr: dcr_hydration(config, inputs.db),
+        tasks: inputs.tasks,
+        spec_fetcher: spec_fetcher(config),
+        client: inputs.http,
+        warned_shadowed: WarnedIds::default(),
+        warned_capturing: WarnedIds::default(),
+        id_jag_gap: id_jag_gap(&load_bridge_settings(inputs.environment)),
+    }
+}
+
+// DcrHydration owns its cipher, so it gets its own copy of the stored cipher settings
+fn dcr_hydration(config: &Config, db: Option<Arc<PostgresStore>>) -> DcrHydration<DbClientStore> {
+    DcrHydration {
+        store: DbClientStore { db },
+        cipher: DbCipher {
+            settings: config.general_settings.cipher.clone(),
+            nonces: OsNonces,
+            diagnostics: TracingDiagnostics,
+        },
+    }
+}
+
+fn spec_fetcher(config: &Config) -> UserUrlFetcher<SystemResolver> {
+    let policy = &config.sections.user_url_policy;
+    UserUrlFetcher {
+        validator: UrlValidator::new(
+            SystemResolver,
+            &policy.user_url_allowed_hosts,
+            &Verification::Enabled,
+        ),
+        validation: policy.user_url_validation,
+    }
+}
+
+fn registry_settings(config: &Config) -> RegistrySettings {
+    let public = &config.sections.public_discovery;
+    let internal_ip_ranges = match config
+        .document
+        .general_settings
+        .get("mcp_internal_ip_ranges")
+    {
+        Some(ConfigValue::List(items)) => Some(
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    ConfigValue::Text(text) => Some(text.clone()),
+                    ConfigValue::Null
+                    | ConfigValue::Bool(_)
+                    | ConfigValue::Number(_)
+                    | ConfigValue::List(_)
+                    | ConfigValue::Object(_) => None,
+                })
+                .collect(),
+        ),
+        Some(_) | None => None,
+    };
+    RegistrySettings {
+        public_mcp_servers: public.public_mcp_servers.clone().unwrap_or_default(),
+        public_hub_strict: public.public_mcp_hub_strict,
+        internal_ip_ranges,
+    }
+}
+
+pub(super) fn prefix_policy(config: &Config) -> PrefixPolicy {
+    PrefixPolicy {
+        separator: config.sections.mcp_env_values.prefix_separator.clone(),
+        short_prefix_enabled: config.sections.mcp_gateway_env.short_tool_prefix,
+    }
+}

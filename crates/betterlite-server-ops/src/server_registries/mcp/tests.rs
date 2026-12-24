@@ -1,0 +1,238 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode as AxumStatus;
+use axum::routing::get;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_core::api::mcp_client_resources::types::Prompt;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_mcp::config_loader::ports::InstructionsCache;
+use betterlite_mcp::oauth_discovery::fetch::MetadataFetcher as _;
+use betterlite_mcp::oauth_metadata_cache::CacheKey;
+use betterlite_mcp::registry_reload::ports::{
+    CacheInvalidator as _, ServerRows as _, ToolListError, ToolLister as _,
+};
+use betterlite_mcp::server_build::Decryptor as _;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
+use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
+use betterlite_server_mcp::mcp::upstream_discovery::DiscoveryError;
+use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
+use secrecy::SecretString;
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
+
+use super::ports::{BoxedToolLister, DbServerRows, HttpMetadataFetcher, ListedTools};
+use super::{McpRegistry, McpRegistryInputs};
+
+#[derive(Default)]
+struct CountingInstructions {
+    clears: AtomicUsize,
+}
+
+impl InstructionsCache for CountingInstructions {
+    fn clear(&self) {
+        self.clears.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct EmptyLister;
+
+impl BoxedToolLister for EmptyLister {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+fn config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .unwrap()
+}
+
+fn client() -> Arc<ProxiedClient> {
+    let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    Arc::new(ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap())
+}
+
+fn cipher() -> DbCipher {
+    StoredCipher {
+        settings: CipherSettings {
+            signing_key: Some(SecretString::from("test-salt")),
+            algorithm: Algorithm::XSalsa20Poly1305,
+        },
+        nonces: OsNonces,
+        diagnostics: TracingDiagnostics,
+    }
+}
+
+fn registry(config: &Config) -> McpRegistry {
+    McpRegistry::new(McpRegistryInputs {
+        config,
+        db: None,
+        http: client(),
+        environment: &BTreeMap::new(),
+        tasks: TaskTracker::new(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn mcp_config_load_and_reload_share_the_readers_registry() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    let instructions = Arc::new(CountingInstructions::default());
+    let installed: Arc<dyn InstructionsCache> = Arc::clone(&instructions);
+    assert!(registry.instructions.cache.set(installed).is_ok());
+    let servers = json!({"github": {"url": "https://mcp.example.com/mcp", "transport": "http"}});
+    let aliases = json!({"gh": "github"});
+    registry
+        .load_servers_from_config(&servers, Some(&aliases))
+        .await
+        .unwrap();
+    registry.reload_servers_from_database().await.unwrap();
+    let held = registry.servers.read().await;
+    let names: Vec<&str> = held
+        .get_registry()
+        .iter()
+        .map(|server| server.fields.name.as_str())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(instructions.clears.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn mcp_config_load_refuses_a_list_for_the_servers_mapping() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    let error = registry
+        .load_servers_from_config(&json!(["github"]), None)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("mcp_servers must be a mapping"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_server_rows_read_nothing_without_a_database() {
+    let rows = DbServerRows {
+        db: None,
+        cipher: Arc::new(cipher()),
+    };
+    assert!(rows.find_active().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_invalidator_drops_one_server_from_every_cache() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    let fetches = Arc::new(AtomicUsize::new(0));
+    list_prompts(&registry, "srv-1", &fetches).await;
+    list_prompts(&registry, "srv-2", &fetches).await;
+    list_prompts(&registry, "srv-1", &fetches).await;
+    assert_eq!(fetches.load(Ordering::SeqCst), 2, "the repeat is cached");
+    let key = CacheKey {
+        server_id: "srv-1".to_owned(),
+        resource_url: "https://mcp.example.com/mcp".to_owned(),
+    };
+    let slot = registry.oauth_metadata.enter_fetch(&key).await;
+    registry.parts.invalidator.invalidate_server("srv-1");
+    drop(slot);
+    assert_eq!(registry.oauth_metadata.generation("srv-1"), 1);
+    list_prompts(&registry, "srv-1", &fetches).await;
+    list_prompts(&registry, "srv-2", &fetches).await;
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        3,
+        "only srv-1 is fetched again"
+    );
+}
+
+async fn list_prompts(registry: &McpRegistry, server_id: &str, fetches: &Arc<AtomicUsize>) {
+    let counter = Arc::clone(fetches);
+    let fetch = async move {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Ok::<Vec<Prompt>, DiscoveryError>(Vec::new())
+    };
+    let key = DiscoveryKey(server_id.to_owned(), None);
+    registry.lists.prompts.get(key, fetch).await.unwrap();
+}
+
+#[tokio::test]
+async fn mcp_fetcher_returns_a_non_2xx_answer_as_a_document() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let application = Router::new().route(
+        "/.well-known/oauth-protected-resource",
+        get(|| async { (AxumStatus::NOT_FOUND, "missing") }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, application).await.unwrap() });
+    let fetcher = HttpMetadataFetcher { client: client() };
+    let url = format!("http://{address}/.well-known/oauth-protected-resource");
+    let headers = [("accept".to_owned(), "application/json".to_owned())];
+    let document = fetcher
+        .get_json(&url, &headers, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(document.status.as_u16(), 404);
+    assert_eq!(document.body, b"missing");
+    server.abort_all();
+}
+
+#[test]
+fn mcp_cipher_decryptor_leaves_plain_text_alone() {
+    assert_eq!(cipher().decrypt("plain-value", "api_key"), "plain-value");
+}
+
+#[test]
+fn mcp_instructions_cell_forwards_clear_only_after_set() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    let instructions = Arc::new(CountingInstructions::default());
+    registry.instructions.clear();
+    assert_eq!(instructions.clears.load(Ordering::SeqCst), 0);
+    let installed: Arc<dyn InstructionsCache> = Arc::clone(&instructions);
+    assert!(registry.instructions.cache.set(installed).is_ok());
+    registry.instructions.clear();
+    assert_eq!(instructions.clears.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    let server: MCPServer = serde_json::from_str(
+        r#"{"server_id":"srv-1","transport":"http","url":"https://mcp.test"}"#,
+    )
+    .unwrap();
+    let missing = registry.lister.list_tools(&server).await.unwrap_err();
+    assert!(matches!(missing, ToolListError::Failed(_)), "{missing}");
+    let installed: Arc<dyn BoxedToolLister> = Arc::new(EmptyLister);
+    assert!(registry.lister.lister.set(installed).is_ok());
+    assert!(
+        registry
+            .lister
+            .list_tools(&server)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

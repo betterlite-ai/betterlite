@@ -40,6 +40,7 @@ betterlite-openapi = { path = "../betterlite-openapi" }
 betterlite-policy = { path = "../betterlite-policy" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture", optional = true }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-provider = { path = "../betterlite-provider" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-rate-limit = { path = "../betterlite-rate-limit" }
