@@ -82,7 +82,7 @@ impl Deployment {
 
 pub(super) struct Resolver<'secrets> {
     pub(super) secrets: &'secrets SecretLookup,
-    pub(super) environment: &'secrets BTreeMap<String, String>,
+    pub(super) references: &'secrets BTreeMap<String, String>,
     pub(super) masker: SensitiveDataMasker,
 }
 
@@ -152,7 +152,7 @@ impl Resolver<'_> {
             ConfigValue::Number(number) => Ok(ResolvedValue::Number(number.clone())),
             ConfigValue::Text(text) => {
                 let sensitive = matches!(context, Context::Secret);
-                raw::resolve_text(text, sensitive, self.secrets, self.environment)
+                raw::resolve_text(text, sensitive, self.secrets, self.references)
             }
             // LiteLLM leaves non-mapping list members untouched, including os.environ/ strings.
             ConfigValue::List(items) => {

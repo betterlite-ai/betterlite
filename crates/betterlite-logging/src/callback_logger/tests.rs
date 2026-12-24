@@ -567,3 +567,16 @@ async fn the_default_mcp_post_call_hook_returns_none() {
     let outcome = logger.async_post_mcp_tool_call_hook(call).await;
     assert!(matches!(outcome, Ok(None)));
 }
+
+#[tokio::test]
+async fn read_back_defaults_answer_nothing() {
+    let logger = BaseLogger {
+        name: "base".to_owned(),
+    };
+    assert!(logger.payload_reader().is_none());
+    let stored = logger
+        .cold_storage_request("2026-01-02/time-03-04-05-000000_req-1.json")
+        .await
+        .unwrap();
+    assert_eq!(stored, None);
+}
