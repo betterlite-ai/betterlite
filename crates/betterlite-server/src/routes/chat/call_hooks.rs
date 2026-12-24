@@ -18,6 +18,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use tokio::sync::OnceCell;
@@ -75,6 +76,8 @@ pub(crate) struct Hooked {
     pub(crate) hooks: RouteHooks,
     pub(crate) data: JsonMap,
     pub(crate) logging: Arc<Mutex<LoggingState>>,
+    // the instant the model call resolved, stamped before a pending during-call hook is awaited
+    pub(crate) answered_at: DateTime<FixedOffset>,
 }
 
 pub(crate) async fn dispatch_call(
@@ -91,7 +94,19 @@ pub(crate) async fn dispatch_call(
     });
     let call = dispatch.execute(operation, &context);
     match hooked {
-        Some(step) => step.hooks.during(&mut step.data, call_id, call).await,
+        Some(Hooked {
+            hooks,
+            data,
+            answered_at,
+            ..
+        }) => {
+            let stamped = async {
+                let answer = call.await;
+                *answered_at = Utc::now().fixed_offset();
+                answer
+            };
+            hooks.during(data, call_id, stamped).await
+        }
         None => call.await.map_err(CallFailure::Call),
     }
 }
@@ -151,6 +166,7 @@ impl RouteHooks {
             hooks: self,
             data: output.data,
             logging: Arc::new(Mutex::new(output.logging)),
+            answered_at: Utc::now().fixed_offset(),
         };
         (id, step)
     }

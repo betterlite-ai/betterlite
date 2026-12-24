@@ -2,6 +2,7 @@
 
 pub(crate) mod guarded;
 pub(crate) mod recording;
+pub(crate) mod scripted;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +17,7 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use chrono::DateTime;
 use indexmap::IndexMap;
@@ -24,6 +26,7 @@ use rust_decimal::Decimal;
 
 use self::guarded::{Listed, guard_post_call, installed_parts};
 use self::recording::{Logged, SeenSuccesses, record_successes};
+use super::write_back::{metadata_snapshot, write_back_edits};
 use super::{FullReply, SuccessExit, cache_hit, chat_reply};
 use crate::proxy_logging::deferred_stream::post_call_guardrails_active;
 use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
@@ -273,7 +276,9 @@ async fn success_log_cache_hit_reaches_the_dispatch() {
 
 #[test]
 fn success_log_chat_reply_is_the_body_as_the_calls_chat_result() {
-    let answered = chat_reply(ANSWER.as_bytes()).unwrap();
+    let at = DateTime::parse_from_rfc3339(ANSWERED).unwrap();
+    let answered = chat_reply(ANSWER.as_bytes(), at).unwrap();
+    assert_eq!(answered.answered_at, at);
     let SuccessResult::Chat(Json::Object(fields)) = answered.result else {
         panic!("the body should be a chat result");
     };
@@ -282,5 +287,74 @@ fn success_log_chat_reply_is_the_body_as_the_calls_chat_result() {
 
 #[test]
 fn success_log_chat_reply_refuses_a_body_that_is_not_json() {
-    assert!(chat_reply(b"not json").is_err());
+    let at = DateTime::parse_from_rfc3339(ANSWERED).unwrap();
+    assert!(chat_reply(b"not json", at).is_err());
+}
+
+fn object(text: &str) -> JsonMap {
+    serde_json::from_str(text).unwrap()
+}
+
+fn logged_metadata(logging: &Mutex<LoggingState>) -> (Option<Json>, Option<Json>) {
+    let state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let top = state.litellm_params.get("metadata").cloned();
+    let call = if let Some(Json::Object(params)) = state.model_call_details.get("litellm_params") {
+        params.get("metadata").cloned()
+    } else {
+        None
+    };
+    (top, call)
+}
+
+#[test]
+fn success_log_snapshot_keeps_only_the_metadata_buckets() {
+    let data = object(r#"{"model":"m","metadata":{"a":1},"litellm_metadata":{"b":2},"user":"u"}"#);
+    let kept = metadata_snapshot(&data);
+    assert_eq!(
+        kept,
+        object(r#"{"metadata":{"a":1},"litellm_metadata":{"b":2}}"#)
+    );
+}
+
+#[test]
+fn success_log_write_back_copies_a_hook_edit_into_both_param_copies() {
+    let logging = logging_state("call-edit");
+    let held: Json = serde_json::from_str(r#"{"user":"alice","key_alias":"k"}"#).unwrap();
+    {
+        let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .litellm_params
+            .insert("metadata".to_owned(), held.clone());
+        let mut call = IndexMap::new();
+        call.insert("metadata".to_owned(), held);
+        state
+            .model_call_details
+            .insert("litellm_params".to_owned(), Json::Object(call));
+    }
+    let before = metadata_snapshot(&object(r#"{"metadata":{"user":"alice"}}"#));
+    let after = object(
+        r#"{"metadata":{"user":"alice","standard_logging_guardrail_information":[{"guardrail_name":"g"}]}}"#,
+    );
+    write_back_edits(&logging, &before, &after);
+    let expected: Json = serde_json::from_str(
+        r#"{"user":"alice","key_alias":"k","standard_logging_guardrail_information":[{"guardrail_name":"g"}]}"#,
+    )
+    .unwrap();
+    let (top, call) = logged_metadata(&logging);
+    assert_eq!(top, Some(expected.clone()));
+    assert_eq!(call, Some(expected));
+}
+
+#[test]
+fn success_log_write_back_leaves_unedited_fields_alone() {
+    let logging = logging_state("call-same");
+    let held: Json = serde_json::from_str(r#"{"user":"bob"}"#).unwrap();
+    logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .litellm_params
+        .insert("metadata".to_owned(), held.clone());
+    let same = object(r#"{"metadata":{"user":"alice"}}"#);
+    write_back_edits(&logging, &metadata_snapshot(&same), &same);
+    assert_eq!(logged_metadata(&logging).0, Some(held));
 }

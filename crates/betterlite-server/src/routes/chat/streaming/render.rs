@@ -106,11 +106,13 @@ async fn stepped_caller(
     headers: &mut HeaderMap,
 ) -> Result<StreamCaller, ChatStreamError> {
     let Stepped {
-        hooked: Hooked {
-            hooks,
-            mut data,
-            logging,
-        },
+        hooked:
+            Hooked {
+                hooks,
+                mut data,
+                logging,
+                ..
+            },
         server,
         parts,
         client_model,

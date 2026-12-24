@@ -26,6 +26,7 @@ pub(crate) struct Logged {
     pub(crate) response: Option<Json>,
     pub(crate) start_time: Decimal,
     pub(crate) end_time: Decimal,
+    pub(crate) guardrails: Vec<String>,
 }
 
 #[derive(Default)]
@@ -58,6 +59,12 @@ impl CallbackLogger for SeenSuccesses {
                 response: payload.response.clone(),
                 start_time: payload.start_time,
                 end_time: payload.end_time,
+                guardrails: payload
+                    .guardrail_information
+                    .iter()
+                    .flatten()
+                    .filter_map(|record| record.guardrail_name.clone().flatten())
+                    .collect(),
             });
         Ok(())
     }

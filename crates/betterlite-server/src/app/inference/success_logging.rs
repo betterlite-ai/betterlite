@@ -1,5 +1,6 @@
 pub(crate) mod dispatch;
 pub(crate) mod tests;
+pub(crate) mod write_back;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,7 +10,7 @@ use betterlite_logging::logging_state::events::claim_async_success_log;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use tokio_util::task::TaskTracker;
 
 use self::dispatch::spawn_success_dispatch;
@@ -33,12 +34,15 @@ pub(crate) struct FullReply {
     pub(crate) answered_at: DateTime<FixedOffset>,
 }
 
-// the result a chat call answered with, as the call's own JSON body
-pub(crate) fn chat_reply(body: &[u8]) -> Result<FullReply, serde_json::Error> {
+// the result a chat call answered with, as the call's own JSON body, and the instant the call resolved
+pub(crate) fn chat_reply(
+    body: &[u8],
+    answered_at: DateTime<FixedOffset>,
+) -> Result<FullReply, serde_json::Error> {
     let result = SuccessResult::Chat(serde_json::from_slice::<Json>(body)?);
     Ok(FullReply {
         result,
-        answered_at: Utc::now().fixed_offset(),
+        answered_at,
     })
 }
 
