@@ -18,7 +18,9 @@ use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
 use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreSettings};
+use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::optional::PreCallError;
+use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::ChatStream;
 use betterlite_sdk::router_completion::ports::{Schedulers as _, StreamWrappers as _};
@@ -120,6 +122,18 @@ fn other_engine_failures_stay_plain() {
     );
     assert_eq!(failed.to_string(), "the check failed");
     assert!(plain(&failed));
+}
+
+#[test]
+fn fallback_context_window_eligibility_keeps_its_class() {
+    let exceeded = ContextWindowExceeded {
+        causes: String::from("Model=openai/gpt-4o, Max Input Tokens=1200, Got=1600"),
+    };
+    let message = format!("litellm._pre_call_checks: {exceeded}");
+    let routing = RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded));
+    let error = fallback_error(FallbackError::Routing(Box::new(routing)));
+    assert_eq!(error.to_string(), message);
+    assert!(matches!(error.class, ErrorClass::ContextWindowExceeded(_)));
 }
 
 // Router.schedule_acompletion: litellm.Timeout(model, llm_provider "openai") once the queue wait runs out

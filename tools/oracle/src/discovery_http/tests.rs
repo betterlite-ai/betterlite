@@ -1,10 +1,8 @@
 #![cfg(test)]
 
 use std::fs;
-use std::iter::Peekable;
 use std::path::Path;
 
-use betterlite_oracle_runner::mock::MAX_BODY;
 use betterlite_postgres_fixture::connection::RandomDatabaseName;
 use betterlite_postgres_fixture::discovery_skills::DiscoverySeed;
 use rstest::rstest;
@@ -17,6 +15,7 @@ use crate::case::{Case, decode_case};
 use crate::cli::Options;
 use crate::http::Response;
 use crate::runner::{DatabaseEnvironment, run_group_with_url};
+use crate::tests::case_corpus::{decode_corpus_case, replay_case_corpus};
 
 mod discovery_capture_contract;
 
@@ -39,10 +38,7 @@ fn http_case(name: &str) -> Case {
 #[case::sequence("sequence", Err(()))]
 #[case::truncated("truncated", Err(()))]
 fn discovery_case_decode(#[case] file: &str, #[case] expected: Result<Option<DiscoverySeed>, ()>) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fuzz/corpus/discovery_case")
-        .join(format!("{file}.yaml"));
-    let decoded = decode_case(&path, &fs::read(&path).unwrap());
+    let decoded = decode_corpus_case("discovery_case", file);
     match expected {
         Ok(seed) => assert_eq!(
             decoded.unwrap().database.unwrap().seed.discovery_skills,
@@ -54,19 +50,7 @@ fn discovery_case_decode(#[case] file: &str, #[case] expected: Result<Option<Dis
 
 #[test]
 fn replays_the_discovery_case_corpus() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/discovery_case");
-    let mut entries = fs::read_dir(root).unwrap().peekable();
-    assert!(entries.peek().is_some());
-    replay(entries);
-}
-
-fn replay(entries: Peekable<fs::ReadDir>) {
-    for entry in entries {
-        let path = entry.unwrap().path();
-        let bytes = fs::read(&path).unwrap();
-        assert!(bytes.len() <= MAX_BODY);
-        let _result = decode_case(&path, &bytes);
-    }
+    replay_case_corpus("discovery_case");
 }
 
 fn run_proxies(names: &[&str]) -> Option<TempDir> {
