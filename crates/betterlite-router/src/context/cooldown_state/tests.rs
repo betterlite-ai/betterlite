@@ -4,11 +4,12 @@ use std::future::ready;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use tokio::task::yield_now;
 
 use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
-use crate::router_core::services::{CoolingDeploymentsFuture, RouteServices};
+use crate::router_core::services::{CoolingDeploymentsFuture, HealthInputsFuture, RouteServices};
 use crate::router_core::tests::support::{
     NoLimits, NoServices, Providers, route_context, route_request,
 };
@@ -35,8 +36,12 @@ impl RouteServices for CoolingServices {
         Box::pin(ready(cooling))
     }
 
-    fn health_inputs(&self) -> HealthInputs {
-        self.health.clone()
+    // the inputs answer after one yield, so the stage only filters on what it awaited
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        Box::pin(async move {
+            yield_now().await;
+            self.health.clone()
+        })
     }
 }
 
@@ -220,4 +225,10 @@ async fn partial_cooling_with_health_routing_and_a_policy_keeps_the_other_deploy
     let cooling = vec![String::from("a")];
     let result = apply_pool(cooling, health_routing(true, &[])).await;
     assert_eq!(kept(&result), vec![String::from("b")]);
+}
+
+#[tokio::test]
+async fn every_candidate_unhealthy_keeps_the_pool() {
+    let result = apply_pool(Vec::new(), unhealthy(&["a", "b"])).await;
+    assert_eq!(kept(&result), vec![String::from("a"), String::from("b")]);
 }

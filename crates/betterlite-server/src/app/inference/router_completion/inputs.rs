@@ -160,10 +160,12 @@ fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortErr
     let Some(runtime) = &state.token_limits else {
         return Ok(started);
     };
-    Ok(started.with_cooldowns(
-        Arc::clone(&runtime.cooldowns),
-        Arc::clone(&state.shared.router),
-    ))
+    Ok(started
+        .with_cooldowns(
+            Arc::clone(&runtime.cooldowns),
+            Arc::clone(&state.shared.router),
+        )
+        .with_health(Arc::clone(&runtime.health), &state.config))
 }
 
 fn fallback_groups(entries: &[FallbackChainEntry]) -> Vec<String> {

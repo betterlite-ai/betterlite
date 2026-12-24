@@ -2,6 +2,7 @@
 
 mod behaviors;
 mod boundaries;
+mod health_store;
 mod store;
 mod support;
 
@@ -53,9 +54,7 @@ fn runtime() -> Runtime {
 #[case::an_explicitly_healthy_state_is_not_unhealthy(
     "an_explicitly_healthy_state_is_not_unhealthy"
 )]
-#[case::the_sync_facade_answers_from_the_shared_snapshot(
-    "the_sync_facade_answers_from_the_shared_snapshot"
-)]
+#[case::unhealthy_reads_the_shared_snapshot_once("unhealthy_reads_the_shared_snapshot_once")]
 #[case::cooling_deployments_leave_the_pool("cooling_deployments_leave_the_pool")]
 #[case::the_health_filter_is_a_no_op_until_it_is_enabled(
     "the_health_filter_is_a_no_op_until_it_is_enabled"

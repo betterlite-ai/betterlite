@@ -3,6 +3,8 @@ use std::time::{Duration, SystemTime};
 
 use betterlite_config::types::Config;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
+use betterlite_router::cooldown_state::health::DeploymentHealthCache;
+use betterlite_router::cooldown_state::health_store::StoreHealth;
 use betterlite_router::io_token_limits::Attempt;
 use betterlite_router::io_token_reservations::counter::DualIoCounter;
 use betterlite_router::io_token_reservations::estimate::TokenizerInputCounter;
@@ -33,6 +35,8 @@ pub enum RuntimeError {
 pub struct Runtime {
     pub counters: Arc<RouterCounters<RoutingStateStore>>,
     pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
+    // Router.health_state_cache: the one snapshot the health loop writes and the routes and listings read
+    pub(crate) health: Arc<DeploymentHealthCache>,
     pub local: Arc<RoutingValueStore>,
     pub io: Arc<DualIoCounter>,
     pub pool: Arc<BoundedPool>,
@@ -52,6 +56,13 @@ impl Runtime {
             counters,
             cooldowns,
         } = RouterCaches::new(config, remote.clone(), wall_clock())?;
+        let health = DeploymentHealthCache::new(
+            config.sections.cooldown_state.staleness_threshold,
+            Arc::new(StoreHealth {
+                store: remote.clone(),
+            }),
+            wall_clock(),
+        );
         let io = DualIoCounter {
             local: local_store(&config.sections.local_ttl_cache, wall_clock())?,
             remote,
@@ -59,6 +70,7 @@ impl Runtime {
         Ok(Self {
             counters,
             cooldowns,
+            health: Arc::new(health),
             local,
             io: Arc::new(io),
             pool: Arc::new(BoundedPool::new(4)),

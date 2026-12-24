@@ -72,13 +72,11 @@ impl DeploymentHealthCache {
     }
 
     // set_deployment_health_states: merge this writer's states into the shared snapshot and prune the expired ones
-    pub fn set_states(&self, states: &HealthSnapshot) -> Result<(), HealthSnapshotError> {
+    pub async fn set_states(&self, states: &HealthSnapshot) -> Result<(), HealthSnapshotError> {
+        let shared = self.shared.read().await;
         let now = (self.clock)();
         let local = self.tier.batch_get(from_ref(&self.key));
-        let existing = self
-            .shared
-            .read_raw()
-            .or_else(|| local.into_iter().next().flatten());
+        let existing = shared.or_else(|| local.into_iter().next().flatten());
         let mut merged = existing.unwrap_or_default();
         for (model_id, state) in states {
             merged.insert(model_id.clone(), state.clone());
@@ -86,9 +84,9 @@ impl DeploymentHealthCache {
         let expiry = self.staleness_threshold.mul_add(STALENESS_MULTIPLIER, 0.0);
         merged.retain(|_model_id, state| state.timestamp.mul_add(-1.0_f64, now) < expiry);
         let ttl = expiry.trunc();
-        let seconds = ttl
-            .to_i64()
-            .ok_or(HealthSnapshotError::Expiry { seconds: expiry })?;
+        if ttl.to_i64().is_none() {
+            return Err(HealthSnapshotError::Expiry { seconds: expiry });
+        }
         let tier = &self.tier;
         let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
         // InMemoryCache.set_cache prunes a TTL that ends exactly now before it writes, so such an expiry is replaced
@@ -106,7 +104,7 @@ impl DeploymentHealthCache {
             },
         );
         drop(state);
-        self.shared.write(&merged, seconds);
+        self.shared.write(&merged, ttl).await;
         Ok(())
     }
 
@@ -129,21 +127,6 @@ impl DeploymentHealthCache {
             self.shared.read().await
         };
         self.unhealthy_from(&local, fetched)
-    }
-
-    // get_unhealthy_deployment_ids: the sync facade, over the memory tier or a raw shared read
-    #[must_use]
-    pub fn unhealthy_now(&self) -> BTreeSet<String> {
-        let snapshot = self.stored_or_raw();
-        let now = (self.clock)();
-        extract_unhealthy(snapshot.as_ref(), now, self.staleness_threshold)
-    }
-
-    // the memory tier's snapshot, else the raw shared one, which lands in memory when it answers
-    fn stored_or_raw(&self) -> Option<HealthSnapshot> {
-        let local = self.tier.batch_get(from_ref(&self.key));
-        let stored = local.into_iter().next().flatten();
-        stored.or_else(|| self.backfilled(self.shared.read_raw()))
     }
 
     // the local tier's absolute expiry for the one snapshot key, the way InMemoryCache.ttl_dict answers it

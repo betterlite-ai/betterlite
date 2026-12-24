@@ -24,6 +24,8 @@ pub const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
 pub type CoolingDeploymentsFuture<'read> =
     Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
 
+pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> + Send + 'read>>;
+
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
     // cooldown_cache.get_min_cooldown, which the no-deployment error reports
@@ -49,8 +51,8 @@ pub trait RouteServices: Send + Sync {
 
     // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy
     #[must_use]
-    fn health_inputs(&self) -> HealthInputs {
-        HealthInputs::NONE
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        Box::pin(ready(HealthInputs::NONE))
     }
 
     // async_callback_filter_deployments: each callback replaces the pool, and its failure stops the route

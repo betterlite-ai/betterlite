@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod health_filter;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -451,7 +453,8 @@ fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>,
     }
     let services = RouterServices::from_config(&loaded, prompt_inputs())
         .unwrap()
-        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle));
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
+        .with_health(Arc::clone(&runtime.health), &loaded);
     (runtime, handle, services)
 }
 

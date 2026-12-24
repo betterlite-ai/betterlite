@@ -132,9 +132,9 @@ impl<'case> Scenario<'case> {
                 output.local_expiries = Some(self.expiries(&step.model_ids)?);
             }
             StepKind::Minimum => self.minimum(step, &mut output).await?,
-            StepKind::SetHealth => output.local_expiry = self.set_health(step)?,
-            StepKind::Health => output.unhealthy = Some(self.health.unhealthy_now()),
-            StepKind::Filter => output.kept = Some(self.filter(step)),
+            StepKind::SetHealth => output.local_expiry = self.set_health(step).await?,
+            StepKind::Health => output.unhealthy = Some(self.health.unhealthy().await),
+            StepKind::Filter => output.kept = Some(self.filter(step).await),
         }
         Ok(output)
     }
@@ -146,10 +146,11 @@ impl<'case> Scenario<'case> {
         Ok(())
     }
 
-    fn set_health(&self, step: &Step) -> Result<Option<String>, ScenarioError> {
+    async fn set_health(&self, step: &Step) -> Result<Option<String>, ScenarioError> {
         let states = snapshot(&step.states);
         self.health
             .set_states(&states)
+            .await
             .map_err(|_error| ScenarioError::HealthState)?;
         Ok(self
             .health
@@ -157,7 +158,8 @@ impl<'case> Scenario<'case> {
             .map(|expiry| format!("{expiry:.6}")))
     }
 
-    fn filter(&self, step: &Step) -> Vec<String> {
+    async fn filter(&self, step: &Step) -> Vec<String> {
+        let unhealthy = self.health.unhealthy().await;
         let scoped = self
             .input
             .health
@@ -171,7 +173,7 @@ impl<'case> Scenario<'case> {
         };
         without_unhealthy(
             self.deployments.clone(),
-            &self.health.unhealthy_now(),
+            &unhealthy,
             routing,
             step.health_check_probe,
         )

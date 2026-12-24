@@ -9,6 +9,8 @@ use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
+use betterlite_router::cooldown_state::filter::HealthInputs;
+use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_affinity::DeploymentAffinity;
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
 use betterlite_router::prompt_affinity::service::{PromptAffinity, SuccessEvent};
@@ -20,7 +22,7 @@ use betterlite_router::router_core::route::{
     ClientAccess, RouteContext, RoutePolicy, RouteRequest,
 };
 use betterlite_router::router_core::services::{
-    CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, RouteServices,
+    CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, HealthInputsFuture, RouteServices,
 };
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -29,11 +31,13 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router_ports::router_caches::reads::CooldownReads;
 use rand::Rng;
 
+use self::health::HealthReads;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs, build};
 use crate::routing::request_scheduler;
 
+mod health;
 pub mod startup;
 mod tests;
 
@@ -53,6 +57,7 @@ pub struct RouterServices {
     request_scheduler: Option<Arc<RequestScheduler>>,
     deployment_affinity: Option<DeploymentAffinity>,
     cooldowns: Option<HandleCooldowns>,
+    health: Option<HealthReads>,
 }
 
 impl RouterServices {
@@ -70,6 +75,7 @@ impl RouterServices {
             request_scheduler: request_scheduler::build(config),
             deployment_affinity: deployment_affinity::from_config(config),
             cooldowns: None,
+            health: None,
         })
     }
 
@@ -96,6 +102,19 @@ impl RouterServices {
         self.cooldowns = Some(HandleCooldowns {
             reads: CooldownReads { service: cooldowns },
             router,
+        });
+        self
+    }
+
+    // Router.__init__ builds one DeploymentHealthCache over the router cache, and the route's health filter reads it under three router settings
+    #[must_use]
+    pub fn with_health(mut self, cache: Arc<DeploymentHealthCache>, config: &Config) -> Self {
+        let sections = &config.sections;
+        self.health = Some(HealthReads {
+            cache,
+            enabled: sections.cooldown_state.enable_health_check_routing,
+            has_allowed_fails_policy: sections.cooldown_decisions.allowed_fails_policy.is_some(),
+            scoped_groups: sections.health_probe_policy.model_groups.clone(),
         });
         self
     }
@@ -143,6 +162,13 @@ impl RouteServices for RouterServices {
             return Box::pin(ready(Vec::<String>::new()));
         };
         cooldowns.reads.cooling(model_ids)
+    }
+
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        let Some(health) = &self.health else {
+            return Box::pin(ready(HealthInputs::NONE));
+        };
+        health.inputs()
     }
 }
 
