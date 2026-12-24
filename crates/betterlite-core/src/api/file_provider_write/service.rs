@@ -216,11 +216,11 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
     }
 
     // get_openai_credentials and get_azure_credentials: the call's value, then the litellm settings, then the environment
-    async fn provider_call<Logger, Client>(
+    async fn provider_call(
         &self,
         source: CredentialSource,
         invocation: Invocation,
-        params: &WriteParams<Logger, Client>,
+        params: &WriteParams<Providers::Logger, Providers::Client>,
     ) -> Result<ProviderCall, LiveChainError> {
         let options = ResourceSdkRequestOptions::from(params);
         let mut call = ProviderCall {

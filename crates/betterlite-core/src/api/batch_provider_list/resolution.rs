@@ -61,64 +61,63 @@ fn azure_params(input: &BatchProviderListInput) -> AzureBatchListParams {
     }
 }
 
-impl BatchProviderList {
-    pub(super) async fn provider_call(
-        &self,
-        input: &BatchProviderListInput,
-        request: &ResourceSdkRequestOptions,
-    ) -> Result<BatchListProviderCall, BatchProviderListError> {
-        let provider = match &input.provider {
-            BatchListProvider::Xai => BatchListProviderCall::Xai(Box::new(XaiBatchListCall {
-                api_base: input.api_base.clone(),
-                api_key: input.api_key.clone(),
-            })),
-            BatchListProvider::Azure => {
-                let chain = self.settings.azure_credentials(request, &self.secrets);
-                let azure = chain.await?;
-                BatchListProviderCall::Azure(Box::new(AzureBatchListCall {
-                    api_base: azure.api_base,
-                    api_key: azure.api_key,
-                    api_version: azure.api_version,
-                    max_retries: input.max_retries,
-                    litellm_params: azure_params(input),
-                }))
-            }
-            BatchListProvider::VertexAi => {
-                let target = self.settings.vertex_target(request, &self.secrets).await?;
-                let credentials = resolve_vertex_credentials(request, input, &self.secrets);
-                BatchListProviderCall::VertexAi(Box::new(VertexBatchListCall {
-                    api_base: input.api_base.clone().unwrap_or_default(),
-                    vertex_project: target.project,
-                    vertex_location: target.location,
-                    vertex_credentials: credentials.await?,
-                    max_retries: input.max_retries,
-                }))
-            }
-            BatchListProvider::OpenAi
-            | BatchListProvider::HostedVllm
-            | BatchListProvider::LitellmProxy => self.openai_call(request, input.max_retries),
-            BatchListProvider::Other(provider) => {
-                return Err(BatchProviderListError::UnsupportedProvider {
-                    provider: provider.clone(),
-                });
-            }
-        };
-        Ok(provider)
-    }
+// the one provider call list_batches makes, with each provider's live fallbacks read through the list's secrets
+pub(super) async fn provider_call(
+    list: &BatchProviderList,
+    input: &BatchProviderListInput,
+    request: &ResourceSdkRequestOptions,
+) -> Result<BatchListProviderCall, BatchProviderListError> {
+    let provider = match &input.provider {
+        BatchListProvider::Xai => BatchListProviderCall::Xai(Box::new(XaiBatchListCall {
+            api_base: input.api_base.clone(),
+            api_key: input.api_key.clone(),
+        })),
+        BatchListProvider::Azure => {
+            let chain = list.settings.azure_credentials(request, &list.secrets);
+            let azure = chain.await?;
+            BatchListProviderCall::Azure(Box::new(AzureBatchListCall {
+                api_base: azure.api_base,
+                api_key: azure.api_key,
+                api_version: azure.api_version,
+                max_retries: input.max_retries,
+                litellm_params: azure_params(input),
+            }))
+        }
+        BatchListProvider::VertexAi => {
+            let target = list.settings.vertex_target(request, &list.secrets).await?;
+            let credentials = resolve_vertex_credentials(request, input, &list.secrets);
+            BatchListProviderCall::VertexAi(Box::new(VertexBatchListCall {
+                api_base: input.api_base.clone().unwrap_or_default(),
+                vertex_project: target.project,
+                vertex_location: target.location,
+                vertex_credentials: credentials.await?,
+                max_retries: input.max_retries,
+            }))
+        }
+        BatchListProvider::OpenAi
+        | BatchListProvider::HostedVllm
+        | BatchListProvider::LitellmProxy => openai_call(list, request, input.max_retries),
+        BatchListProvider::Other(provider) => {
+            return Err(BatchProviderListError::UnsupportedProvider {
+                provider: provider.clone(),
+            });
+        }
+    };
+    Ok(provider)
+}
 
-    fn openai_call(
-        &self,
-        request: &ResourceSdkRequestOptions,
-        max_retries: Option<i64>,
-    ) -> BatchListProviderCall {
-        BatchListProviderCall::OpenAiCompatible(Box::new(OpenAiBatchListCall {
-            api_base: self.settings.openai_base(request),
-            api_key: self.settings.openai_api_key(request).cloned(),
-            organization: self
-                .settings
-                .openai_organization(request)
-                .map(str::to_owned),
-            max_retries,
-        }))
-    }
+fn openai_call(
+    list: &BatchProviderList,
+    request: &ResourceSdkRequestOptions,
+    max_retries: Option<i64>,
+) -> BatchListProviderCall {
+    BatchListProviderCall::OpenAiCompatible(Box::new(OpenAiBatchListCall {
+        api_base: list.settings.openai_base(request),
+        api_key: list.settings.openai_api_key(request).cloned(),
+        organization: list
+            .settings
+            .openai_organization(request)
+            .map(str::to_owned),
+        max_retries,
+    }))
 }

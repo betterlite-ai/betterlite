@@ -42,7 +42,7 @@ where
         match error {
             ReadCallError::InvalidVertexCredentials => Self::InvalidVertexCredentials,
             ReadCallError::Unsupported { provider } => Self::Unsupported { provider },
-            ReadCallError::Secret(error) => Self::Secret(error),
+            ReadCallError::Secret(lookup) => Self::Secret(lookup),
         }
     }
 }

@@ -185,7 +185,7 @@ impl BatchProviderList {
                     limit: input.limit,
                     timeout: resolve_timeout(input, input.provider.supports_httpx_timeout())?,
                 },
-                provider: self.provider_call(input, &request).await?,
+                provider: resolution::provider_call(self, input, &request).await?,
             },
             is_async: input.alist_batches,
         })

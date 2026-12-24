@@ -216,11 +216,14 @@ where
 }
 
 // The two names retrieve answers before it asks for a provider config, and that list falls back to after one
-async fn named_target<'call, Config, Client: 'call>(
+async fn named_target<'call, Config, Client>(
     plan: &'call Plan<'_>,
     provider: &str,
     secrets: &LiveSecrets,
-) -> Result<Option<ReadTarget<'call, Config, Client>>, LiveChainError> {
+) -> Result<Option<ReadTarget<'call, Config, Client>>, LiveChainError>
+where
+    Client: 'call,
+{
     if COMPATIBLE_PROVIDERS.contains(&provider) {
         Ok(Some(ReadTarget::Compatible(plan.compatible())))
     } else if provider == "azure" {

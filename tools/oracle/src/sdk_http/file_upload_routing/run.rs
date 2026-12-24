@@ -37,6 +37,7 @@ use super::catalog::{AllowAll, ClientGetter, MockRouter, NoBalancer, NoProviders
 use super::scan::scan;
 use super::{Call, FileSettingArg, Outcome, Step, StepOutcome, UploadStep};
 use crate::sdk_http::error::SdkHttpError;
+use crate::sdk_http::file_provider_read::case_secrets;
 use crate::sdk_http::file_provider_write::providers::OracleProviders;
 use crate::sdk_http::file_storage_service::backend_deps;
 use crate::sdk_http::result::kinds::SdkResult;
@@ -89,6 +90,7 @@ pub(super) async fn send(
         resolution: &resolution,
         clock: || Utc::now().fixed_offset(),
         call_ids: Uuid::new_v4,
+        secrets: case_secrets(env),
     };
     let files = &loaded.sections.file_upload_routing;
     let router = call
