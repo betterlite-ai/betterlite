@@ -2,6 +2,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::text_completion_policy::prompt;
+use crate::text_completion_transport::error::TransformError;
 
 mod tests;
 
@@ -33,8 +34,9 @@ pub fn transform_completion_request(
     model: &str,
     messages: &[Value],
     optional_params: Map<String, Value>,
-) -> Result<Map<String, Value>, TogetherCompletionError> {
-    let prompt = project_prompt(prompt::transform_prompt(messages)?)?;
+) -> Result<Map<String, Value>, TransformError> {
+    let projected = prompt::transform_prompt(messages).map_err(TogetherCompletionError::from)?;
+    let prompt = project_prompt(projected)?;
     let mut request = Map::new();
     request.insert(String::from("model"), Value::String(model.to_owned()));
     request.insert(String::from("prompt"), prompt);

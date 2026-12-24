@@ -272,7 +272,7 @@ fn resolved_secret_deployment() -> Deployment {
     ]);
     let resolver = Resolver {
         secrets: &secrets,
-        environment: &vars,
+        references: &vars,
         masker: SensitiveDataMasker::default(),
     };
     let entry = resolver

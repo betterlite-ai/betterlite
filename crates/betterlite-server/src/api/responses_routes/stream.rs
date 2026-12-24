@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::answer::AnswerRequest;
+use super::answer::{AnswerRequest, CalledRequest, RequestLog};
 use super::handler::{CreateState, request_tool_calls};
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
@@ -43,8 +43,10 @@ use uuid::Uuid;
 mod cost;
 mod estimate;
 mod state;
+mod success;
 use self::cost::StreamCost;
 use self::state::stream_state;
+use self::success::log_terminal;
 
 use crate::data_generator_select::GeneratorInput;
 use crate::first_byte_sse::ProducedResponse;
@@ -108,13 +110,15 @@ pub(super) async fn answer(
     live: CreateLive,
     state: &CreateState,
     request: &AnswerRequest<'_>,
+    called: &CalledRequest,
 ) -> ProducedResponse {
     let server = Arc::clone(&state.server);
     let context = request.context.cloned();
     let counter = request.counter.cloned();
-    let items = events(live, server, context, counter);
-    let mut request_data: BTreeMap<String, JsonValue> = request
-        .request_data
+    let items = events(live, server, context, counter, called.log.clone());
+    let mut request_data: BTreeMap<String, JsonValue> = called
+        .hooked
+        .data
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
@@ -150,6 +154,7 @@ fn events(
     server: Arc<ServerState>,
     context: Option<AuthContext>,
     counter: Option<Arc<Counter>>,
+    log: RequestLog,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
     let CreateLive { setup, mut source } = live;
     let source_key = context
@@ -158,7 +163,7 @@ fn events(
     let tool_calls = request_tool_calls(&server, source_key);
     let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
-        let mut state = stream_state(&setup);
+        let mut state = stream_state(&setup, server.shared.http.tracker.clone());
         let failure = |message| StreamFailure {
             message, error_type: FailureType::Missing, param: FailureParam::Null,
             status_code: Some(500), code: None, body: None, kind: FailureKind::Other,
@@ -181,7 +186,7 @@ fn events(
                         yield Err(failure(error.to_string()));
                         return;
                     }
-                    cost.stamp(&mut body, &mut state).await;
+                    if let Some(completed) = cost.stamp(&mut body, &mut state).await { log_terminal(&log, &mut state, completed, &server.executor.redactor).await; }
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }
                 Err(error) => { yield Err(failure(error.to_string())); return; }

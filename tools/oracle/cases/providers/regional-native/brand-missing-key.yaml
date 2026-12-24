@@ -1,0 +1,32 @@
+name: regional-native-brand-missing-key
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: platform-embed
+      litellm_params:
+        model: qwen_ai_platform/text-embedding-v4
+      model_info: {id: platform-embed-deployment}
+env:
+  QWEN_AI_PLATFORM_API_BASE: "{{upstream}}/compatible-mode/v1"
+  # the other brand's key: Qianwen reads only QWEN_AI_PLATFORM_API_KEY, then DASHSCOPE_API_KEY
+  QWENCLOUD_API_KEY: qwencloud-key-for-another-brand
+request:
+  method: POST
+  path: /openai/deployments/platform-embed/embeddings
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-brand-missing-key
+  body:
+    model: platform-embed
+    input: Never sent upstream.
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}
