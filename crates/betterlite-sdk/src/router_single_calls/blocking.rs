@@ -79,6 +79,7 @@ fn text_retries(calls: &RouterSingleCalls, request: &RequestMap) -> Result<i64, 
                 },
                 failed_deployment_id: None,
                 retry_skip_deployment_id: None,
+                response_headers: None,
             })))
         },
         Ok,

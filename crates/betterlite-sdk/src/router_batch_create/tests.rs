@@ -382,6 +382,7 @@ impl GenericCallExecutor for Scenario {
                 cause: FailureCause::Class(plain_error("provider refused batch")),
                 failed_deployment_id: Some(String::from("earlier")),
                 retry_skip_deployment_id: None,
+                response_headers: None,
             })));
         }
         Ok(GenericOutcome::Bytes(vec![5, 7]))
