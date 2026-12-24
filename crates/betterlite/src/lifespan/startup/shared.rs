@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
@@ -16,6 +17,7 @@ use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -57,6 +59,7 @@ pub(super) struct Shared {
     pub(super) gateway_requests: Arc<GatewayRequestAccumulator>,
     pub(super) model_reconcile_lock: ModelReconcileLock,
     pub(super) vantage_loggers: Arc<VantageLoggers>,
+    pub(super) tool_calls: Arc<ToolCallStore>,
 }
 
 pub(super) struct Resolved {
@@ -161,5 +164,13 @@ pub(super) fn shared(
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
         model_reconcile_lock: ModelReconcileLock::default(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
+        tool_calls: tool_call_store()?,
     })
+}
+
+// the one store the class ports, Shared and the routes all read
+fn tool_call_store() -> Result<Arc<ToolCallStore>, LifespanError> {
+    ToolCallStore::new(wall_clock())
+        .map(Arc::new)
+        .map_err(|source| LifespanError::ToolCalls { source })
 }

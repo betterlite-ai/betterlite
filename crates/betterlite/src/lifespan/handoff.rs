@@ -3,7 +3,7 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::{SharedModelSync, SharedRedis};
+use betterlite_server::state::shared::SharedModelSync;
 
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -31,11 +31,7 @@ impl Started {
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
-            redis: SharedRedis {
-                factory: Arc::clone(&self.redis_factory),
-                usage: self.usage_redis.clone(),
-                buffer: self.buffer_redis.clone(),
-            },
+            redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
@@ -69,6 +65,7 @@ impl Started {
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
+            tool_calls: Arc::clone(&self.tool_calls),
         }
     }
 }

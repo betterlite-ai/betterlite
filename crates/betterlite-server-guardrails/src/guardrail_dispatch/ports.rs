@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_anthropic::stream_state::state::IdSource;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::invoke_events::ids::IdFunction;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -28,13 +29,17 @@ use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
+pub trait CallerToolCalls: Send + Sync {
+    fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>;
+}
+
 pub struct ClassPortInputs {
     pub client: ProxiedClient,
     pub tls: TlsPolicy,
     pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
     pub embedder: Arc<EmbedderSlot>,
-    pub tool_cache: Arc<DualLocalCache>,
+    pub tool_calls: Arc<dyn CallerToolCalls>,
     pub presidio: presidio_runtime::Settings,
     pub xecguard: xecguard_runtime::Settings,
     pub clock: Arc<dyn InvocationClock>,
@@ -61,7 +66,7 @@ pub struct ClassPorts {
     pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
     pub embedder: Arc<EmbedderSlot>,
-    pub tool_cache: Arc<DualLocalCache>,
+    pub tool_calls: Arc<dyn CallerToolCalls>,
     pub presidio: presidio_runtime::Settings,
     pub xecguard: xecguard_runtime::Settings,
     pub clock: Arc<dyn InvocationClock>,
@@ -95,7 +100,7 @@ impl ClassPortInputs {
             token: self.token,
             secrets: self.secrets,
             embedder: self.embedder,
-            tool_cache: self.tool_cache,
+            tool_calls: self.tool_calls,
             presidio: self.presidio,
             xecguard: self.xecguard,
             clock: self.clock,

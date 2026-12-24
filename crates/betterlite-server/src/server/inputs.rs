@@ -18,6 +18,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
@@ -50,6 +51,16 @@ use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{SharedModelSync, SharedRedis};
+
+impl Clone for SharedRedis {
+    fn clone(&self) -> Self {
+        Self {
+            factory: Arc::clone(&self.factory),
+            usage: self.usage.clone(),
+            buffer: self.buffer.clone(),
+        }
+    }
+}
 
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
@@ -88,6 +99,7 @@ pub struct StartupOutputs {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub tool_calls: Arc<ToolCallStore>,
 }
 
 pub struct ServerInputs {

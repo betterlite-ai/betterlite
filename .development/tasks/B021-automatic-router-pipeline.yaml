@@ -9,7 +9,7 @@ description: 'Compose B362 registry selection and B366 ComplexityDecision with t
   Budget allocation: at most 360 implementation lines, 220 behavior-test lines, 140 Rust/Python adapter
   lines and 80 parser/fuzz/integration lines (800 total); fixture/corpus files use only the existing checks.yaml
   exclusions. Reuse predecessor services instead of copying their algorithms. Function coverage in litellm/router.py:
-  Router.async_pre_routing_hook (L13796-L13980); it calls B336''s reject_recursive_compactor and arm_compaction (router.py L13837-L13860) with the complexity router''s context_compaction, its tier candidates and the parent model, and with no strategy selected it arms with none. Implement these behaviors through the typed Rust services
+  Router.async_pre_routing_hook (L13796-L13980); it calls B336''s reject_recursive_compactor and arm_compaction (router.py L13837-L13860) with the complexity router''s context_compaction, its tier candidates and the parent model, and with no strategy selected it arms with none. The hook arms the routed call''s compaction handle, never a state or an arming table of its own: declare a `CompactionArm` trait in automatic_router_pipeline/ with one async method over the selected strategy''s registered model name (None when no strategy is selected) and the messages, take an `Option<&dyn CompactionArm>` as a hook argument, and call it at those two points; with no arm the hook skips both. The implementations look the name up in B10553''s arming table (crates/betterlite-router/src/router_compaction/armings.rs) and run reject_recursive_compactor and arm_compaction with the entry''s context_compaction, candidates and escalation, so the hook never rebuilds those inputs: B10423 implements it over RouterCompletion''s CallCompaction handle and B9810 over its gateway state. Implement these behaviors through the typed Rust services
   above; synchronous facades and structural accessors reuse the same primitive instead of separate ports. It also owns the classifier audit logging in litellm/litellm_core_utils/classifier_logging.py, moved here from B190: classifier calls log their input and the masked originating request.
   The semantic, quality and adaptive services are B327, B338 and B339; they and B362 and B366 build only in their own modules, and this task wires them in.
   In the server module crates/betterlite-server/src/routing/automatic_router_pipeline, construct the production CacheRoutingHost from the shared router, ProxyLogging''s cache, the limiter and the request context, and inject B3124''s CacheAlternatives through B337''s CachedModelChooser. B337 leaves that construction to the server.'
@@ -47,6 +47,9 @@ dod:
   proof:
   - automatic-router-pipeline-behaviors
   - automatic-router-pipeline-boundaries
+- text: With a fake CompactionArm, a selected strategy arms once with its registered model name and the messages, no selected strategy arms once with None, and no arm runs neither call.
+  proof:
+  - automatic-router-pipeline-behaviors
 - text: Every listed oracle case exercises the production operation and asserts exact selected model/tier,
     provider requests, status, code and state changes; only /error/message may be ignored for betterlite
     wording. Every declared deviation asserts independent exact reference/Rust values through B361.
