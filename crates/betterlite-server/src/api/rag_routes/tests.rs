@@ -663,12 +663,21 @@ async fn ingest_log_privacy() {
     assert!(logs.contains("Skipping database save: prisma_client=false, response=true"));
 }
 
-async fn upload(router: &Router, content: &str) -> Response {
-    let body = format!(
+const MULTIPART: &str = "multipart/form-data; boundary=doc";
+
+fn upload_body(content: &str) -> String {
+    format!(
         "--doc\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{{\"ingest_options\":{{\"vector_store\":{{}}}}}}\r\n--doc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file.txt\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--doc--\r\n"
-    );
+    )
+}
+
+async fn upload(router: &Router, content: &str) -> Response {
+    multipart(router, MULTIPART, upload_body(content)).await
+}
+
+async fn multipart(router: &Router, content_type: &str, body: String) -> Response {
     let request = Request::post("/v1/rag/ingest")
-        .header("content-type", "multipart/form-data; boundary=doc")
+        .header("content-type", content_type)
         .header("authorization", "Bearer sk-master")
         .extension(context(ADMIN))
         .body(Body::from(body))
@@ -789,6 +798,95 @@ async fn request_size_setting() {
     .await;
     let rejected = format!("{QUESTION:1025}");
     let response = send(&router, QUERY, &rejected, Some(ADMIN)).await;
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    oversized(response, rejected.len(), 1024).await;
     assert_eq!(locked(&script.queries).len(), 1);
+}
+
+async fn invalid_body(response: Response, message: &str) {
+    let expected = format!(
+        r#"{{"error":{{"message":"{message}","type":"invalid_request_error","param":"request_body","code":"400"}}}}"#
+    );
+    check(response, StatusCode::BAD_REQUEST, &expected).await;
+}
+
+#[rstest]
+#[case::ingest(INGEST, "{", "the request body is not valid JSON")]
+#[case::query(QUERY, "{", "the request body is not valid JSON")]
+#[case::ingest_array("/v1/rag/ingest", "[]", "the request body must be a JSON object")]
+#[case::query_array("/v1/rag/query", "[]", "the request body must be a JSON object")]
+#[tokio::test]
+async fn invalid_json_envelope(#[case] path: &str, #[case] body: &str, #[case] message: &str) {
+    let script = Arc::new(Script::default());
+    let response = send(&app(&script, true), path, body, Some(ADMIN)).await;
+    invalid_body(response, message).await;
+    assert!(locked(&script.inputs).is_empty());
+    assert!(locked(&script.queries).is_empty());
+}
+
+#[rstest]
+#[case::boundary("multipart/form-data", "undecodable")]
+#[case::name(
+    MULTIPART,
+    "--doc\r\nContent-Disposition: form-data\r\n\r\ntext\r\n--doc--\r\n"
+)]
+#[tokio::test]
+async fn invalid_form_envelope(#[case] content_type: &str, #[case] body: &str) {
+    let script = Arc::new(Script::default());
+    let response = multipart(&app(&script, true), content_type, body.to_owned()).await;
+    invalid_body(response, "the multipart form body was not decoded").await;
+    assert!(locked(&script.inputs).is_empty());
+}
+
+#[rstest]
+#[case::ingest(INGEST, SOURCE)]
+#[case::query(QUERY, QUESTION)]
+#[case::stream("/v1/rag/query", STREAM)]
+#[tokio::test]
+async fn missing_session_failure(#[case] path: &str, #[case] body: &str) {
+    let script = Arc::new(Script::default());
+    let router = with_store(
+        &script,
+        None,
+        "general_settings:\n  master_key: sk-master\n  missing_session_id: reject",
+    );
+    let response = send(&router, path, body, Some(ADMIN)).await;
+    error(
+        response,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Request has no session id. Send an `x-litellm-session-id` header or `metadata.session_id`. Required by `general_settings.missing_session_id: reject`.",
+    ).await;
+    assert!(locked(&script.inputs).is_empty());
+    assert!(locked(&script.queries).is_empty());
+}
+
+async fn oversized(response: Response, observed: usize, limit: usize) {
+    let expected = format!(
+        r#"{{"error":{{"message":"the request JSON body is {observed} bytes; the maximum is {limit}","type":"invalid_request_error","param":"body","code":"request_too_large"}}}}"#
+    );
+    check(response, StatusCode::PAYLOAD_TOO_LARGE, &expected).await;
+}
+
+#[tokio::test]
+async fn multipart_default_limit() {
+    let script = Arc::new(Script::default());
+    let router = app(&script, true);
+    let limit = 0x0100_0000_usize;
+    let body = upload_body(&"x".repeat(limit));
+    let observed = body.len();
+    let response = multipart(&router, MULTIPART, body).await;
+    oversized(response, observed, limit).await;
+    assert!(locked(&script.inputs).is_empty());
+}
+
+#[tokio::test]
+async fn multipart_header_limit() {
+    let script = Arc::new(Script::default());
+    let router = with_store(
+        &script,
+        None,
+        "general_settings:\n  master_key: sk-master\n  max_request_size_mb: 0.0000152587890625",
+    );
+    let response = multipart(&router, MULTIPART, String::new()).await;
+    oversized(response, MULTIPART.len(), 16).await;
+    assert!(locked(&script.inputs).is_empty());
 }
