@@ -115,7 +115,8 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     (client, aws, tls)
 }
 
-fn ports() -> ClassPortInputs {
+// the live map holds the variables, as Started's LiveSecrets holds the environment and the database overlay
+pub(crate) fn class_ports(variables: &BTreeMap<String, String>) -> ClassPortInputs {
     let (client, aws, tls) = outbound();
     let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
     ClassPortInputs {
@@ -124,7 +125,7 @@ fn ports() -> ClassPortInputs {
         token: PreCallToken("test-token".to_owned()),
         secrets: LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+            environment: Arc::new(AsyncMutex::new(variables.clone())),
         },
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
@@ -185,11 +186,14 @@ pub(crate) fn boot_guardrail_config(
     config: &Config,
     variables: &BTreeMap<String, String>,
 ) -> GuardrailBoot {
+    boot_with_ports(config, class_ports(variables))
+}
+
+pub(crate) fn boot_with_ports(config: &Config, class_ports: ClassPortInputs) -> GuardrailBoot {
     let inputs = GuardrailBootInputs {
         config,
-        environment: variables,
         tool_policies: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
-        class_ports: ports(),
+        class_ports,
         jwt_signer: Arc::default(),
         router_present: true,
         store_slot: Arc::new(OnceLock::new()),

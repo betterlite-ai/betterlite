@@ -179,6 +179,7 @@ pub(crate) fn guardrails(
         slot: Arc::clone(jwt_signer),
         registered: Arc::default(),
     };
+    let live_secrets = built.secrets.clone();
     let store = Arc::new(ClassStore::new(built));
     let names = Arc::new(AuthToolNames::new()?);
     let tools = Arc::new(StoreToolPolicies {
@@ -187,8 +188,7 @@ pub(crate) fn guardrails(
     let factories = GuardrailFactories::new(tools, names)
         .with_hooks(hooks)
         .with_classes(Arc::<ClassStore>::clone(&store));
-    let env = Box::new(BTreeMap::<String, String>::new());
-    let handler = InMemoryGuardrailHandler::new(factories, env, settings);
+    let handler = InMemoryGuardrailHandler::new(factories, live_secrets, settings);
     let publish = redis_config_change_publisher(None);
     let rows = DatabaseGuardrailRows::new(Arc::default(), Arc::default(), publish);
     let runtime = Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)));

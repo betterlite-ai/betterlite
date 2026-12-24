@@ -67,8 +67,10 @@ impl LiveGuardrail {
             CallbackSpec::Compression(_) => Ok(Self::Compression),
             CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()).await,
             CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base).await,
-            CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base),
-            CallbackSpec::LakeraV2(args) => builtin_kinds::lakera_v2(ports, args, &callback.base),
+            CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base).await,
+            CallbackSpec::LakeraV2(args) => {
+                builtin_kinds::lakera_v2(ports, args, &callback.base).await
+            }
             CallbackSpec::Bedrock(args) => builtin_kinds::bedrock(ports, args, &callback.base),
         }
     }

@@ -28,6 +28,7 @@ use betterlite_policy::startup::{PolicyInitOptions, PolicyStartupError};
 use betterlite_policy::validation::lookup::GuardrailRegistry as _;
 use betterlite_policy::values::PolicyAttachment;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
 };
@@ -157,7 +158,10 @@ fn guardrail_runtime() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
     let factories = GuardrailFactories::new(policies, Arc::new(AuthToolNames::new().unwrap()));
     let handler = InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         HandlerSettings {
             strict_modes: true,
             global_skip_tool_message: false,
