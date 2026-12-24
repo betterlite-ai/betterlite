@@ -199,14 +199,17 @@ async fn agenerate_content_stream_answers_the_frames() {
     let MessagesOutcome::Stream { source, .. } = outcome else {
         panic!("the router answered no stream");
     };
-    let mut joined = Vec::new();
-    for item in source.items.collect::<Vec<_>>().await {
-        let StreamItem::Bytes(frame) = item.unwrap() else {
-            panic!("a routed frame is not raw bytes");
-        };
-        joined.extend_from_slice(&frame);
-    }
-    assert_eq!(joined, GEMINI_STREAM.as_bytes());
+    let frames: Vec<Bytes> = source
+        .items
+        .map(|item| {
+            let Ok(StreamItem::Bytes(frame)) = item else {
+                panic!("a routed frame is not raw bytes");
+            };
+            frame
+        })
+        .collect()
+        .await;
+    assert_eq!(frames.concat(), GEMINI_STREAM.as_bytes());
     assert!(
         primary
             .finish()
@@ -389,7 +392,7 @@ fn class_failure_reads_the_router_cooldown(
     #[case] class: ErrorClass,
     #[case] cooldown: Option<f64>,
 ) {
-    let failure = class_failure(&class);
+    let failure = call_failure(Err(class_failure(&class)));
     assert_eq!(
         failure.cooldown.map(f64::to_bits),
         cooldown.map(f64::to_bits)
@@ -398,15 +401,21 @@ fn class_failure_reads_the_router_cooldown(
 
 #[test]
 fn class_failure_keeps_the_status_text_and_type() {
-    let failure = class_failure(&api_class(429, Some("rate_limit_error"), COOLDOWN_MESSAGE));
+    let failure = call_failure(Err(class_failure(&api_class(
+        429,
+        Some("rate_limit_error"),
+        COOLDOWN_MESSAGE,
+    ))));
     assert_eq!(failure.status, Some(429));
     assert_eq!(failure.message, COOLDOWN_MESSAGE);
     assert_eq!(failure.error_type.as_deref(), Some("rate_limit_error"));
-    let plain = class_failure(&plain_error("broke"));
+    let plain = call_failure(Err(class_failure(&plain_error("broke"))));
     assert_eq!(plain.status, Some(500));
     assert_eq!(plain.message, "broke");
     assert_eq!(plain.error_type, None);
     assert_eq!(plain.param, None);
+    assert!(plain.headers.is_empty());
+    assert!(plain.cooldown.is_none());
 }
 
 #[rstest]

@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
-
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 
 use crate::messages_call::{CallFailure, MessagesCallError};
@@ -12,13 +11,12 @@ const ROUTER_RATE_LIMIT_TYPES: [&str; 2] = ["rate_limit_error", "all_deployments
 const COOLDOWN_PREFIX: &str = "Try again in ";
 const COOLDOWN_SUFFIX: &str = " seconds.";
 const RATE_LIMIT_STATUS: u16 = 429;
-const INTERNAL_STATUS: u16 = 500;
 
-// The proxy's view of a LiteLLM exception: its status, text, type, param and response headers.
+// The proxy's view of a LiteLLM exception: its status, text, type, param and response headers; a plain error is a 500.
 #[must_use]
-pub fn class_failure(class: &ErrorClass) -> CallFailure {
+pub fn class_failure(class: &ErrorClass) -> MessagesCallError {
     let metadata = class.metadata();
-    CallFailure {
+    MessagesCallError::Call(Box::new(CallFailure {
         status: Some(metadata.status_code),
         message: class_message(class),
         error_type: wire_text(metadata.error_type),
@@ -26,7 +24,7 @@ pub fn class_failure(class: &ErrorClass) -> CallFailure {
         headers: metadata.allowed_response_headers,
         timeout: None,
         cooldown: router_cooldown(class),
-    }
+    }))
 }
 
 fn wire_text(field: WireField) -> Option<String> {
@@ -54,33 +52,21 @@ fn router_cooldown(class: &ErrorClass) -> Option<f64> {
     seconds.parse::<f64>().ok()
 }
 
-#[must_use]
-pub fn internal_failure(message: String) -> MessagesCallError {
-    MessagesCallError::Call(Box::new(CallFailure {
-        status: Some(INTERNAL_STATUS),
-        message,
-        error_type: None,
-        param: None,
-        headers: BTreeMap::new(),
-        timeout: None,
-        cooldown: None,
-    }))
-}
-
 // What the router raised, as the messages steps answer it: a class keeps its status, anything else is a 500.
 #[must_use]
 pub fn generic_failure(error: GenericError) -> MessagesCallError {
     let message = error.to_string();
     let GenericError::Failed(failure) = error else {
-        return internal_failure(message);
+        return class_failure(&plain_error(&message));
     };
     match failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => {
-            MessagesCallError::Call(Box::new(class_failure(&class)))
+        | FailureCause::Hop { class, .. } => class_failure(&class),
+        // a bare Exception on LiteLLM's side, so the proxy answers it as a 500
+        FailureCause::Passthrough(_) | FailureCause::Argument { .. } => {
+            class_failure(&plain_error(&message))
         }
-        FailureCause::Passthrough(_) | FailureCause::Argument { .. } => internal_failure(message),
     }
 }
 

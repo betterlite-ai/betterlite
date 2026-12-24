@@ -94,7 +94,7 @@ impl GoogleSdkCall {
     ) -> Result<MessagesOutcome, MessagesCallError> {
         self.answer(data, logging, entry)
             .await
-            .map_err(|class| MessagesCallError::Call(Box::new(class_failure(&class))))
+            .map_err(|class| class_failure(&class))
     }
 
     // The call with LiteLLM's exception class kept, which the router's retry and cooldown checks read

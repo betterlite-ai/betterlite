@@ -9,13 +9,14 @@ use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use self::failure::{class_failure, generic_failure, internal_failure, stream_failure};
+use self::failure::{class_failure, generic_failure, stream_failure};
 use crate::app::inference::google_sdk_call::converted;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::messages_call::MessagesCallError;
@@ -129,8 +130,7 @@ impl MessagesRouting for RouterRouting {
         data: JsonMap,
         specific_deployment: bool,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut request: RequestMap = converted(data)
-            .map_err(|class| MessagesCallError::Call(Box::new(class_failure(&class))))?;
+        let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if specific_deployment {
             request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
         }
@@ -146,9 +146,9 @@ impl MessagesRouting for RouterRouting {
     async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
         let model = data.get("model").and_then(JsonValue::as_str)?;
         model.starts_with(A2A_PREFIX).then(|| {
-            Err(internal_failure(format!(
+            Err(class_failure(&plain_error(&format!(
                 "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
-            )))
+            ))))
         })
     }
 }
@@ -165,12 +165,13 @@ fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError>
                 ) => HiddenParams::new(),
             };
             Ok(MessagesOutcome::Message {
-                body: json_map(fields)?,
-                hidden: json_map(hidden)?,
+                body: converted(fields).map_err(|class| class_failure(&class))?,
+                hidden: converted(hidden).map_err(|class| class_failure(&class))?,
             })
         }
         GenericOutcome::Stream(source) => {
-            let hidden = json_map(source.hidden_params())?;
+            let hidden =
+                converted(source.hidden_params()).map_err(|class| class_failure(&class))?;
             Ok(MessagesOutcome::Stream {
                 source: SharedSource {
                     items: stream_items(source),
@@ -184,14 +185,10 @@ fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError>
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
         )
         | GenericOutcome::Bytes(_)
-        | GenericOutcome::Http(_) => Err(internal_failure(
-            "the router answered with neither a JSON object nor a stream".to_owned(),
-        )),
+        | GenericOutcome::Http(_) => Err(class_failure(&plain_error(
+            "the router answered with neither a JSON object nor a stream",
+        ))),
     }
-}
-
-fn json_map(fields: HiddenParams) -> Result<JsonMap, MessagesCallError> {
-    converted(fields).map_err(|class| MessagesCallError::Call(Box::new(class_failure(&class))))
 }
 
 // The router stream's chunks as raw bytes; a failed read ends the stream with its text
