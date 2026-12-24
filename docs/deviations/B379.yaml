@@ -1,0 +1,24 @@
+task: B379
+deviations:
+  - what: Preview request bodies above 1048576 bytes fail before JSON decoding.
+    why: The gateway bounds outside input. The reference has no corresponding byte limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L361-L387
+  - what: Capability and tuning allowances are available without a limit or remaining count.
+    why: The proxy has no paid tier. The checks on the caller, team, saved router and model dependencies still apply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_availability.py#L100-L147
+  - what: Saved-router tuning usage reads the persisted startup baseline on demand. A failed read leaves the tuning slot available and unclaimed.
+    why: The startup adapter stores the snapshot in LiteLLM_Config but does not publish it in the server catalog. A later successful read can recover without a restart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_availability.py#L136-L138
+  - what: Both preview endpoints return 401 for a malformed JSON request without a valid key. FastAPI can reject the JSON with 422 first.
+    why: The gateway authenticates the caller before reading either preview body. For authenticated requests body validation still precedes team authorization.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L354-L364
+  - what: The 422 detail list gives the first issue's type, location and message. It omits the submitted input and context. Non-object bodies including JSON null use value_error instead of model_attributes_type. An empty body produces missing.
+    why: The shared server decoder stops at the first serde failure and avoids echoing request data. It preserves missing, string_type and json_invalid issues.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/auto_router_endpoints.py#L31-L50
+  - what: A saved heuristic router with an explicit null keyword_tier_rules leaves heuristic_tuning.used_by_this_router false. LiteLLM fingerprints the supplied null and can mark the router as tuned.
+    why: B8373's startup snapshot requires a list for supplied keyword rules. Availability uses the same normalization so a saved router is compared with its startup baseline consistently.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/auto_router_tuning_baseline.py#L43-L66
+  - what: When database model loading is enabled and startup has not populated the catalog, assembling the routes starts the initial deployment sync. Availability waits up to five seconds for that load and returns 503 if the catalog is still unavailable. Both endpoints use the gateway's 30-second request timeout.
+    why: The proxy normally runs this sync when registering background jobs. Until B10387 wires that registration, the server starts the same operation once for an installed router with a database. Preview requests never initiate a reload.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10745-L10765
+kept_bugs: []

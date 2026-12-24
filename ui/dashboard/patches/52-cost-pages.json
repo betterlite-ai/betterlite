@@ -1,0 +1,19 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/app/(dashboard)/cost-optimization/_components/PromptCompressionTab.tsx",
+      "preimage": "22d768ed04ecd7cea3fc40851466b04fad6078e979dc2ea835646413b2a05acf",
+      "postimage": "c5e637a272efb29fc93f80f6ab88d8f28ce75c9e59bba8318eba1ad88a01180b"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/cloudzero_export_modal.integration.test.tsx",
+      "preimage": "6b55ad93c7c4c1b77f78a46e1d78564d3dae464706a767f3d25ffa5e3dcec0cd",
+      "postimage": "631bba4a283a5f2de600bf22967b576e5de905dd6c3358d38e402bdb13e48eb1"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx",
+      "preimage": "635713a99868407271583323a9aaca2958b2abe2ddd43d7f2ea987160f6ff89f",
+      "postimage": "4021be161edd5f6d9b743aaa049015211c238ba552dd94322bfe03b54ccbdf39"
+    }
+  ]
+}

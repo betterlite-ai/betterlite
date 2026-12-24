@@ -1,0 +1,16 @@
+kind: helper
+name: response-metadata-cache-hit-overhead
+call:
+  b10435:
+    window:
+      start: "2026-01-01T00:00:00.500000+00:00"
+      end: "2026-01-01T00:00:02.250000+00:00"
+      received_at: null
+      windows: null
+      llm_api_duration_ms: 1000.0
+      cache:
+        cache_hit: true
+        cache_duration_ms: 12.3456789
+    stamp: null
+env: {}
+compare: {ignore: []}

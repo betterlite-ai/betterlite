@@ -101,9 +101,9 @@ struct ClientServices {
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
-        let values = memory_values()?;
-        Ok(Self {
+        memory_values().map(|values| Self {
             db: None,
+            routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
             auth_cache: values.auth_cache,
@@ -133,11 +133,11 @@ impl StartupOutputs {
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
+            vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
             shutdown: values.shutdown,
-            environment: Arc::clone(&values.services.live_secrets.environment),
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
         })
@@ -155,6 +155,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
+    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
@@ -173,10 +174,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             tasks: TaskTracker::new(),
             cancellation: CancellationToken::new(),
         }),
-        periodic_reloads: Arc::new(PeriodicReloads::new(
-            &CatalogProvenance::default(),
-            Utc::now(),
-        )),
+        periodic_reloads: Arc::new(reloads),
     })
 }
 
