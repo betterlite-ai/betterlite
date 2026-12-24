@@ -120,7 +120,7 @@ dod:
   - text: The prompt affinity and JEV classifier services keep the store and read the current map.
     proof: [router-holders-follow, router-regression]
 checks:
-  mutants_tests: 'test(/^reload::/) | test(/^proxy_router::/) | test(/^periodic_reloads::/) | test(/^prompt_affinity::/) | test(/^jev_classifier::/) | test(/^routing::/) | test(/^lifespan::router_boot::/) | test(/^deployment_sync::/)'
+  mutants_tests: 'test(/^reload::/) | test(/^proxy_router::/) | test(/^periodic_reloads::/) | test(/^prompt_affinity::/) | test(/^jev_classifier::/) | test(/^routing::/) | test(/^lifespan::router_boot::/) | test(/^deployment_sync::/) | (test(/^(prompt_affinity|jev_classifier)::.*follows_a_swapped_cost_map$/)) | (test(/^proxy_router::/) | test(/^router_source::/)) | (test(/^proxy_router::/) | test(/^routing::/) | test(/^routes::model_info/) | test(/^api::file_content_route::/) | test(/^proxy_logging::/)) | (test(/^lifespan::/) | test(/^deployment_sync::/))'
   optional:
     - mutants
   commands:

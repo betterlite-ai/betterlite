@@ -13,6 +13,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::ErrorObject;
 use betterlite_error::envelope::ErrorResponse;
 use betterlite_error::envelope::WireField;
@@ -28,7 +29,6 @@ use betterlite_guardrails::custom_code_execution::execution::offloop::call_off_l
 use betterlite_guardrails::custom_code_execution::sandbox::DEFAULT_FILENAME;
 use betterlite_guardrails::custom_code_execution::sandbox::compile_sandboxed;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::build_sandbox_globals;
-use serde::Serialize;
 
 use betterlite_server_base::auth_context::AuthContext;
 
@@ -55,11 +55,6 @@ pub struct SandboxedCode {
 #[derive(Clone)]
 struct TestRouteState {
     sandbox: Arc<dyn CodeSandbox>,
-}
-
-#[derive(Serialize)]
-struct AdminDetail {
-    detail: &'static str,
 }
 
 pub fn routes(sandbox: Arc<dyn CodeSandbox>) -> Router {
@@ -103,7 +98,7 @@ fn unauthenticated() -> Response {
 fn forbidden() -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(AdminDetail {
+        Json(DetailBody {
             detail: ADMIN_REQUIRED,
         }),
     )

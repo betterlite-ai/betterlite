@@ -1,24 +1,33 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::fs;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_logging::state::installed_semantic_filter;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
-use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
-use tokio::time::Instant;
+use betterlite_server_ops::hooks::mcp_semantic_filter::{
+    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
+};
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use secrecy::ExposeSecret as _;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::config_boot::test_support::{managed_state, secret_lookup};
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
@@ -27,17 +36,21 @@ use crate::lifespan::ports::{
     AgentGrantMigration, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps,
     StartupSteps,
 };
-use crate::lifespan::startup::{filter, migrations};
+use crate::lifespan::shutdown::{self, ShutdownInputs};
+use crate::lifespan::startup::{self, filter};
 use crate::lifespan::{
-    LifespanInputs, SemanticFilterStartup, StartupHookError, StartupHooks, run_proxy,
+    LifespanInputs, SemanticFilterBoot, SemanticFilterStartup, StartupHookError, StartupHooks,
+    run_proxy,
 };
 
+mod agent_grants;
 mod config_source_cases;
 mod failure_alerts;
 mod fakes;
 pub(super) mod handoff_support;
 mod initialize_cases;
 mod lifecycle_cases;
+mod master_key;
 mod support;
 
 use fakes::{RecordingShutdown, RecordingStartup};
@@ -539,6 +552,118 @@ async fn an_enabled_semantic_filter_without_a_port_is_not_built() {
     ));
 }
 
+// records the embedding model of each index build and refuses it, so no embedder is needed
+#[derive(Default)]
+struct RecordingRuntime(Mutex<Vec<String>>);
+
+#[async_trait]
+impl SemanticFilterRuntime for RecordingRuntime {
+    async fn build_index(
+        &self,
+        settings: &SemanticToolFilterSettings,
+    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(settings.embedding_model.clone());
+        Err(SemanticFilterError::Failed(
+            "no index in this test".to_owned(),
+        ))
+    }
+
+    async fn expand_mcp_tools(
+        &self,
+        tools: &[JsonValue],
+        _user_api_key_dict: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonValue>, SemanticFilterError> {
+        Ok(tools.to_vec())
+    }
+
+    async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
+        names
+    }
+}
+
+fn reference_config(enabled: &str) -> Config {
+    let mut block = ConfigObject::new();
+    block.insert("enabled".to_owned(), ConfigValue::Text(enabled.to_owned()));
+    let model = ConfigValue::Text("os.environ/EMBED_MODEL".to_owned());
+    block.insert("embedding_model".to_owned(), model);
+    filter_block(load_config(BASE_CONFIG), ConfigValue::Object(block))
+}
+
+#[tokio::test]
+async fn an_enabled_environment_reference_reaches_the_port_and_other_text_does_not() {
+    let mut referenced = base_harness();
+    referenced.config = reference_config("os.environ/FILTER_ON");
+    let referenced_log = referenced.log.clone();
+    referenced.filter = Some(FakeFilter {
+        log: referenced_log,
+    });
+    let reached = referenced.run().await;
+    assert!(called(&reached, "semantic_filter enabled=true"));
+    reached.result.unwrap();
+    let mut plain = base_harness();
+    plain.config = reference_config("yes");
+    let plain_log = plain.log.clone();
+    plain.filter = Some(FakeFilter { log: plain_log });
+    let skipped = plain.run().await;
+    let entries = &skipped.entries;
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.starts_with("semantic_filter"))
+    );
+    skipped.result.unwrap();
+}
+
+#[tokio::test]
+async fn the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment() {
+    let mut harness = base_harness();
+    harness.config = reference_config("os.environ/FILTER_ON");
+    harness.environment = BTreeMap::from([
+        ("FILTER_ON".to_owned(), "true".to_owned()),
+        ("EMBED_MODEL".to_owned(), "embed-env".to_owned()),
+    ]);
+    let mut prepared = harness.prepare();
+    let initial = Arc::new(SecretLookup::environment_only());
+    let sources = BlockSources {
+        secrets: Arc::clone(&initial),
+        environment: BTreeMap::new(),
+    };
+    let boot = Arc::new(SemanticFilterBoot {
+        slot: Arc::new(SemanticFilterSlot::default()),
+        sources: RwLock::new(sources),
+    });
+    let port: Arc<dyn SemanticFilterStartup> = Arc::<SemanticFilterBoot>::clone(&boot);
+    prepared.inputs.semantic_filter = Some(port);
+    let runtime = Arc::new(RecordingRuntime::default());
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<RecordingRuntime>::clone(&runtime);
+    prepared.inputs.semantic_filter_router = Some(router);
+    let booted = startup::start(&mut prepared.inputs).await.unwrap();
+    let installed = installed_semantic_filter(&booted.started.proxy_logging);
+    assert!(installed.is_some_and(|slot| Arc::ptr_eq(slot, &boot.slot)));
+    let built = runtime.0.lock().unwrap().clone();
+    assert_eq!(built, ["embed-env"]);
+    let handed = boot.sources.read().unwrap().clone();
+    assert!(!Arc::ptr_eq(&handed.secrets, &initial));
+    let model = handed.environment.get("EMBED_MODEL").map(String::as_str);
+    assert_eq!(model, Some("embed-env"));
+    finish_run(&prepared.recording, Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_port_without_a_slot_leaves_proxy_logging_without_one() {
+    let mut harness = base_harness();
+    harness.config = filter_config(true);
+    let log = harness.log.clone();
+    harness.filter = Some(FakeFilter { log });
+    let mut prepared = harness.prepare();
+    let booted = startup::start(&mut prepared.inputs).await.unwrap();
+    assert!(installed_semantic_filter(&booted.started.proxy_logging).is_none());
+    finish_run(&prepared.recording, Ok(())).await.unwrap();
+}
+
 #[tokio::test]
 async fn usage_redis_supplies_the_transaction_buffer() {
     let mut harness = no_database_harness();
@@ -593,41 +718,6 @@ async fn a_failed_password_migration_is_logged_and_startup_continues() {
             .contains("Password migration skipped: password_migration failed: no accounts table")
     );
     outcome.result.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn agent_grant_migration_retries_three_times_and_stops_when_clean() {
-    let (logs, _guard) = capture_logs();
-    let log = Log::default();
-    let startup = RecordingStartup::new(&log);
-    startup.grants.lock().unwrap().extend([
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 2,
-            missed: 1,
-        }),
-        GrantAnswer::Failed,
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 0,
-        }),
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 9,
-        }),
-    ]);
-    migrations::run(&startup, &support::empty_handle(), support::no_agents()).await;
-    let calls = log
-        .entries()
-        .iter()
-        .filter(|entry| entry.as_str() == "agent_grant_migration")
-        .count();
-    assert_eq!(calls, 3);
-    let contents = logs.contents();
-    assert!(contents.contains("Rewrote 2 object_permission rows from legacy config agent ids"));
-    assert!(contents.contains("attempt 1/3 left 1 rows unmigrated"));
-    assert!(
-        contents.contains("attempt 2/3 failed: agent_grant_migration failed: registry unavailable")
-    );
 }
 
 #[tokio::test]
@@ -725,124 +815,6 @@ async fn an_empty_prometheus_directory_is_ignored() {
     outcome.result.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn agent_grant_migration_waits_five_seconds_between_attempts() {
-    let log = Log::default();
-    let startup = RecordingStartup::new(&log);
-    startup.grants.lock().unwrap().extend([
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 1,
-        }),
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 1,
-        }),
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 1,
-        }),
-    ]);
-    let started = Instant::now();
-    migrations::run(&startup, &support::empty_handle(), support::no_agents()).await;
-    assert_eq!(started.elapsed(), Duration::from_secs(10));
-}
-
-#[tokio::test]
-async fn agent_grant_migration_stops_after_a_clean_first_attempt() {
-    let (logs, _guard) = capture_logs();
-    let harness = database_harness();
-    harness
-        .startup
-        .grants
-        .lock()
-        .unwrap()
-        .push_back(GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 0,
-        }));
-    let outcome = harness.run().await;
-    let calls = outcome
-        .entries
-        .iter()
-        .filter(|entry| entry.as_str() == "agent_grant_migration")
-        .count();
-    assert_eq!(calls, 1);
-    assert!(!logs.contents().contains("Rewrote 0 object_permission rows"));
-    outcome.result.unwrap();
-}
-
-#[tokio::test]
-async fn a_missing_master_key_refuses_startup_with_the_fix_printed() {
-    let outcome = Harness::new("model_list: []\n").run().await;
-    assert!(outcome.stderr.contains("betterlite refused to start"));
-    assert!(
-        outcome
-            .stderr
-            .contains("Neither general_settings.master_key nor the LITELLM_MASTER_KEY")
-    );
-    assert!(!called(&outcome, "step Migrations"));
-    let error = outcome.result.unwrap_err();
-    assert!(matches!(&error, LifespanError::MasterKey(_)));
-}
-
-#[tokio::test]
-async fn the_master_key_can_come_from_the_environment() {
-    let mut harness = Harness::new("model_list: []\n");
-    harness
-        .environment
-        .insert("LITELLM_MASTER_KEY".to_owned(), "sk-env-key".to_owned());
-    let outcome = harness.run().await;
-    assert!(called(&outcome, "serve 127.0.0.1:4000 models=0 azure=None"));
-    outcome.result.unwrap();
-}
-
-#[tokio::test]
-async fn a_boolean_master_key_environment_value_counts_as_unset() {
-    let mut harness = Harness::new("model_list: []\n");
-    harness
-        .environment
-        .insert("LITELLM_MASTER_KEY".to_owned(), "true".to_owned());
-    let outcome = harness.run().await;
-    assert!(outcome.stderr.contains(
-        "Neither general_settings.master_key nor the LITELLM_MASTER_KEY environment variable is set."
-    ));
-    let error = outcome.result.unwrap_err();
-    assert!(matches!(&error, LifespanError::MasterKey(_)));
-}
-
-#[tokio::test]
-async fn the_override_environment_flag_allows_an_unset_master_key() {
-    let (logs, _guard) = capture_logs();
-    let mut harness = Harness::new("model_list: []\n");
-    harness.environment.insert(
-        "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY".to_owned(),
-        "true".to_owned(),
-    );
-    let outcome = harness.run().await;
-    assert!(
-        logs.contents()
-            .contains("Never run this outside local development")
-    );
-    outcome.result.unwrap();
-}
-
-#[tokio::test]
-async fn the_override_setting_allows_an_unset_master_key() {
-    let (logs, _guard) = capture_logs();
-    let mut harness = Harness::new("model_list: []\n");
-    harness.config.document.general_settings.insert(
-        "dangerously_permit_weak_or_unset_master_key".to_owned(),
-        ConfigValue::Bool(true),
-    );
-    let outcome = harness.run().await;
-    assert!(
-        logs.contents()
-            .contains("Never run this outside local development")
-    );
-    outcome.result.unwrap();
-}
-
 #[tokio::test]
 async fn config_file_path_errors_keep_the_config_text_out_of_the_error_and_logs() {
     let secret = "sk-config-secret-must-not-be-logged";
@@ -873,4 +845,47 @@ async fn config_file_path_errors_keep_the_config_text_out_of_the_error_and_logs(
     );
     assert!(!contents.contains(secret), "{contents}");
     assert!(!outcome.stderr.contains(secret), "{}", outcome.stderr);
+}
+
+#[tokio::test]
+async fn startup_reuses_the_load_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_file(
+        &directory,
+        "managed.yaml",
+        "general_settings:\n  master_key: os.environ/LOAD_LOOKUP_SECRET\n",
+    );
+    let mut prepared = base_harness().prepare();
+    prepared
+        .inputs
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path);
+    let lookup = Arc::new(secret_lookup(Some(managed_state(Some("sk-managed")))));
+    let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))
+        .await
+        .unwrap()
+        .started;
+    assert!(Arc::ptr_eq(&started.secrets, &lookup));
+    assert_eq!(
+        prepared
+            .inputs
+            .config
+            .general_settings
+            .master_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned()),
+        Some("sk-managed".to_owned())
+    );
+    assert!(
+        !prepared
+            .inputs
+            .environment
+            .contains_key("LOAD_LOOKUP_SECRET")
+    );
+    let inputs = ShutdownInputs {
+        steps: prepared.inputs.shutdown.as_ref(),
+        python_hooks: prepared.inputs.python_hooks.as_ref(),
+    };
+    let stopped = shutdown::stop(inputs, started).await;
+    finish_run(&prepared.recording, stopped).await.unwrap();
 }

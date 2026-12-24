@@ -5,6 +5,7 @@ use std::panic::Location;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::management_guards::error::ManagementGuardError;
@@ -27,11 +28,6 @@ const BAD_REQUEST_STATUS: u16 = 400;
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorDetail,
 }
 
 pub(crate) fn detail_error(status: StatusCode, message: &str) -> Response {

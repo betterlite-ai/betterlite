@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request};
-use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_core::caching::lookup::json::cache_value_json;
 
 use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
 use crate::debug_routes::cache_memory::{CacheSnapshot, CacheSource};
@@ -60,29 +58,5 @@ impl CacheSource for LiveRouterPorts {
             return CacheSnapshot::default();
         }
         self.counters.in_memory_cache.snapshot()
-    }
-}
-
-impl CacheSource for LocalMemoryOps {
-    fn snapshot(&self) -> CacheSnapshot {
-        let mut snapshot = CacheSnapshot::default();
-        let entries = self.ttl_entries().unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not enumerate the local cache");
-            Vec::new()
-        });
-        for (key, expiry) in entries {
-            match self.get_cache(&key) {
-                Ok(Some(value)) => {
-                    snapshot
-                        .cache_dict
-                        .insert(key.clone(), cache_value_json(&value));
-                    snapshot.ttl_dict.insert(key, expiry);
-                }
-                // A read can expire a key that was present in the TTL list.
-                Ok(None) => {}
-                Err(error) => tracing::warn!(%error, "could not read a local cache entry"),
-            }
-        }
-        snapshot
     }
 }

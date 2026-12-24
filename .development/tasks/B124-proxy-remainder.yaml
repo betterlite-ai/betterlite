@@ -88,6 +88,7 @@ scope:
     - crates/betterlite/src/lifespan/proxy_remainder/**
     - crates/betterlite/Cargo.toml
     - tools/oracle/cases/http/proxy-remainder/**
+    - crates/betterlite-server/src/auth/route_match/operations.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19900-L19921

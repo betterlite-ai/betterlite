@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_anthropic::stream_state::state::IdSource;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::invoke_events::ids::IdFunction;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -10,9 +11,11 @@ use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_guardrails::custom_code::runtime::ModuleHost;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::error::RedactionError;
@@ -22,9 +25,15 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use uuid::Uuid;
 
+use super::decisions::DecisionsSlot;
 use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
+use crate::guardrails::custom_code_test::run::SandboxHost;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
+
+pub trait CallerToolCalls: Send + Sync {
+    fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>;
+}
 
 pub struct ClassPortInputs {
     pub client: ProxiedClient,
@@ -32,12 +41,14 @@ pub struct ClassPortInputs {
     pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
     pub embedder: Arc<EmbedderSlot>,
-    pub tool_cache: Arc<DualLocalCache>,
+    pub tool_calls: Arc<dyn CallerToolCalls>,
     pub presidio: presidio_runtime::Settings,
     pub xecguard: xecguard_runtime::Settings,
     pub clock: Arc<dyn InvocationClock>,
     pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     pub environment: Arc<dyn EnvironmentLookup>,
+    // litellm_settings.api_key and openai_key, the globals OpenAI moderation falls back to
+    pub global_keys: GlobalApiKeys,
     // LITELLM_STRICT_GUARDRAIL_MODES, which the vendor constructors hand to GuardrailBase
     pub strict_modes: bool,
     pub aws: AwsCredentialChain,
@@ -48,6 +59,7 @@ pub struct ClassPortInputs {
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
+    pub custom_code: CustomCodeHosts,
 }
 
 pub struct ClassPorts {
@@ -57,12 +69,14 @@ pub struct ClassPorts {
     pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
     pub embedder: Arc<EmbedderSlot>,
-    pub tool_cache: Arc<DualLocalCache>,
+    pub tool_calls: Arc<dyn CallerToolCalls>,
     pub presidio: presidio_runtime::Settings,
     pub xecguard: xecguard_runtime::Settings,
     pub clock: Arc<dyn InvocationClock>,
     pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     pub environment: Arc<dyn EnvironmentLookup>,
+    // litellm_settings.api_key and openai_key, the globals OpenAI moderation falls back to
+    pub global_keys: GlobalApiKeys,
     // LITELLM_STRICT_GUARDRAIL_MODES, which the vendor constructors hand to GuardrailBase
     pub strict_modes: bool,
     pub aws: AwsCredentialChain,
@@ -73,8 +87,11 @@ pub struct ClassPorts {
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
+    pub custom_code: CustomCodeHosts,
     // the proxy router the judge and the content filter call; B8790 fills it at server start
     pub completion: CompletionSlot,
+    // the proxy router and SDK client the decision model guardrail calls; B10603 fills it at server start
+    pub decisions: Arc<DecisionsSlot>,
 }
 
 impl ClassPortInputs {
@@ -87,12 +104,13 @@ impl ClassPortInputs {
             token: self.token,
             secrets: self.secrets,
             embedder: self.embedder,
-            tool_cache: self.tool_cache,
+            tool_calls: self.tool_calls,
             presidio: self.presidio,
             xecguard: self.xecguard,
             clock: self.clock,
             sink: self.sink,
             environment: self.environment,
+            global_keys: self.global_keys,
             strict_modes: self.strict_modes,
             aws: self.aws,
             vertex: self.vertex,
@@ -101,9 +119,17 @@ impl ClassPortInputs {
             routes: self.routes,
             legacy_guardrails: self.legacy_guardrails,
             add_function_to_prompt: self.add_function_to_prompt,
+            custom_code: self.custom_code,
             completion: CompletionSlot::new(),
+            decisions: Arc::new(DecisionsSlot::new()),
         }
     }
+}
+
+// One Python host behind both, so held custom code guardrails and the test route share its interpreter and compiled policy
+pub struct CustomCodeHosts {
+    pub module: Arc<dyn ModuleHost>,
+    pub sandbox: Arc<dyn SandboxHost>,
 }
 
 pub struct VertexCredentials {

@@ -1,0 +1,94 @@
+kind: probe
+name: routing-baselines-hardest-tier-priciest-reference
+probes:
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+        claude-sonnet-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 3e-06
+          output_cost_per_token: 1.5e-05
+          cache_read_input_token_cost: 3e-07
+          cache_creation_input_token_cost: 3.75e-06
+          prompt_cache_min_tokens: 512
+        claude-cache-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 2e-06
+          output_cost_per_token: 1e-05
+          cache_read_input_token_cost: 5e-06
+          cache_creation_input_token_cost: 6e-05
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      - {model_name: sonnet-group, model: anthropic/claude-sonnet-5, id: sonnet-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      - {model_name: cache-group, model: anthropic/claude-cache-5, id: cache-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      tiers:
+        SIMPLE: [sonnet-group]
+        REASONING: [opus-group, cache-group]
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps: []
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+        claude-sonnet-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 3e-06
+          output_cost_per_token: 1.5e-05
+          cache_read_input_token_cost: 3e-07
+          cache_creation_input_token_cost: 3.75e-06
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      - {model_name: sonnet-group, model: anthropic/claude-sonnet-5, id: sonnet-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      tiers:
+        SIMPLE: [sonnet-group]
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps: []

@@ -9,6 +9,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_context_sources::sso::{SsoConfiguration, has_user_setup_sso};
 use betterlite_auth::oauth_client::error::OAuthErrorResponse;
 use betterlite_config::types::Config;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Serialize;
@@ -68,11 +69,6 @@ struct Readiness {
     message: String,
 }
 
-#[derive(Serialize)]
-struct Unready {
-    detail: Readiness,
-}
-
 pub(super) fn provider(config: &Config) -> Option<LoginProvider> {
     let sources = &config.sections.auth_context_sources;
     select_oauth_provider(
@@ -124,7 +120,7 @@ fn readiness_response(config: &Config, selected: LoginProvider) -> Response {
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(Unready { detail: body }),
+            Json(DetailBody { detail: body }),
         )
             .into_response()
     }

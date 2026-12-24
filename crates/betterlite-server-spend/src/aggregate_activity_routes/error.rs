@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_analytics::canonical_date::{PublicError, PublicFailure, raise_public};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
@@ -145,18 +146,13 @@ where
 pub(super) fn render(error: &RouteError) -> Response {
     (
         error.status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: ErrorText {
                 error: error.message.clone(),
             },
         }),
     )
         .into_response()
-}
-
-#[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorText,
 }
 
 #[derive(Serialize)]

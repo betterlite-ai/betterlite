@@ -1,0 +1,45 @@
+kind: http_scenario
+name: video-content-drops-query
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: oracle-master
+    completion_model: cinema
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: thumbnail
+    request:
+      method: GET
+      path: /videos/video_123/content?variant=thumbnail
+      headers:
+        authorization: Bearer oracle-master
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
+  - name: extra-query
+    request:
+      method: GET
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDo7dmlkZW9faWQ6dmlkZW9fNDU2/content?variant=thumbnail&extra_query=other&other=1
+      headers:
+        authorization: Bearer oracle-master
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: movie
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]

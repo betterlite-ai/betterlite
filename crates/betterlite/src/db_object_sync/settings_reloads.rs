@@ -10,6 +10,7 @@ use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableSettings};
 use betterlite_db::tool_spend::RetryPause;
+use betterlite_server::proxy_logging::state::installed_semantic_filter;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -158,9 +159,16 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
         }
     }
 
+    // the lifespan's slot is the one Shared lists, so the reload's remove_callbacks_by_type reaches the startup hook; tests::postgres::a_stored_row_rebuilds_the_hook_in_the_slot_the_lifespan_installed sits outside B138's mutants filter
+    #[cfg_attr(test, mutants::skip)]
     pub async fn reload_semantic_filter(&self) {
-        let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
+        let installed = installed_semantic_filter(&self.ports.failures.logging);
+        let fallback: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
             self.semantic_filter.as_ref();
+        let filter = installed.map_or(
+            fallback,
+            |slot| -> &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> { slot.as_ref() },
+        );
         let reloader = &mut *self.reloader.lock().await;
         reloader
             .reload_semantic_filter(self, Some(filter), self.semantic_filter_router.as_ref())

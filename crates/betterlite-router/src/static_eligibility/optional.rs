@@ -93,7 +93,7 @@ pub struct PreCallChecks<'check> {
     pub checks: &'check [&'check dyn DeploymentPreCallCheck],
 }
 
-impl PreCallChecks<'_> {
+impl<'check> PreCallChecks<'check> {
     // routing_strategy_checks: every registered check runs in order and the first failure stops the request.
     pub fn run(&self) -> Result<(), PreCallError> {
         self.checks
@@ -105,9 +105,9 @@ impl PreCallChecks<'_> {
     pub fn run_async<'call>(
         &'call self,
         cooldown: &'call dyn SetCooldown,
-        lookup: &'call CatalogLookup<'_>,
+        lookup: &CatalogLookup<'call>,
         cooldown_time: Seconds,
-    ) -> impl Future<Output = Result<(), PreCallError>> + Send + 'call {
+    ) -> impl Future<Output = Result<(), PreCallError>> + Send + use<'call, 'check> {
         let direct = SendLookup {
             catalog: lookup.catalog,
             model_group_alias: lookup.model_group_alias,

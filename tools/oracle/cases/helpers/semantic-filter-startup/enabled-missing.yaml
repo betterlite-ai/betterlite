@@ -1,0 +1,9 @@
+kind: helper
+name: semantic-filter-startup-enabled-missing
+# the gate is enabled alone, so a block of values without it starts nothing
+call:
+  b138:
+    litellm_settings: {mcp_semantic_tool_filter: {embedding_model: embed-small, top_k: 3, similarity_threshold: 0.7}}
+    router: true
+env: {}
+compare: {ignore: []}

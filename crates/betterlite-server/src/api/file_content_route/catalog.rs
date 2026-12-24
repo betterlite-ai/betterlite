@@ -9,6 +9,7 @@ use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
 use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
@@ -37,8 +38,8 @@ pub(crate) struct ConfigCatalog {
 }
 
 impl ConfigCatalog {
-    pub(crate) fn from_config(config: &Config) -> Self {
-        let mut parts = RouterParts::from_config(config, false);
+    pub(crate) fn from_config(config: &Config, construction: RouterConstruction) -> Self {
+        let mut parts = RouterParts::from_config(config, false, construction);
         for (index, entry) in parts.entries.iter_mut().enumerate() {
             if !entry.model_info.contains_key("id") {
                 let id = generate_model_id(&entry.model_name, &entry.litellm_params);

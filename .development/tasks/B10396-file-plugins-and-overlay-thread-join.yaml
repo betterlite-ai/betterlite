@@ -63,6 +63,14 @@ description: >-
   B8675 mounts plugin_routes, and B8675 adds the case for a configured plugin.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/tests/handoff_support.rs"
+    - "crates/betterlite/src/lifespan/sync_wiring/overlay.rs"
+    - "crates/betterlite/src/lifespan/startup.rs"
+    - "crates/betterlite/src/lifespan/config_source.rs"
+    - "crates/betterlite/src/db_config_overlay/source.rs"
+    - "crates/betterlite/src/db_config_overlay/reload.rs"
+    - "crates/betterlite/src/db_config_overlay/port.rs"
+    - "crates/betterlite/src/db_config_overlay/environ.rs"
     - crates/betterlite/src/lifespan/startup/loading.rs
     - crates/betterlite/src/lifespan/startup/handoff.rs
     - crates/betterlite/src/lifespan/startup/runner.rs

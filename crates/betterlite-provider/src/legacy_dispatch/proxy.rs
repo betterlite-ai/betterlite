@@ -83,7 +83,7 @@ fn chat_call(
     let body = transform_request(&deployment.model, messages_json, &optional);
     Ok(Call {
         url: deployment.endpoint.clone(),
-        headers: openai_headers(deployment, stream, Some(&chat.request))?,
+        headers: openai_headers(deployment, Some(&chat.request))?,
         body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
         timeout: deployment.timeout,
         kind: if stream { Kind::Stream } else { Kind::Chat },
@@ -151,7 +151,7 @@ fn embedding_call(
     deployment: &Deployment,
 ) -> Result<Call, OperationError> {
     let fields = embedding_fields(embedding)?;
-    let mut headers = openai_headers(deployment, false, None)?;
+    let mut headers = openai_headers(deployment, None)?;
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Ok(Call {
         url: deployment.endpoint_for("embeddings"),

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
@@ -13,13 +14,14 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
@@ -57,6 +59,7 @@ pub(super) struct Shared {
     pub(super) gateway_requests: Arc<GatewayRequestAccumulator>,
     pub(super) model_reconcile_lock: ModelReconcileLock,
     pub(super) vantage_loggers: Arc<VantageLoggers>,
+    pub(super) tool_calls: Arc<ToolCallStore>,
 }
 
 pub(super) struct Resolved {
@@ -72,11 +75,14 @@ pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
 ) -> Result<Resolved, LifespanError> {
+    let stored = Arc::clone(&runner.secrets);
     let inputs = &mut *runner.inputs;
     let secrets = bootstrap_secrets(
+        stored,
         &inputs.config,
         config_path.map(Path::new),
         &inputs.environment,
+        &inputs.python_hooks,
     )?;
     let environment =
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
@@ -158,5 +164,13 @@ pub(super) fn shared(
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
         model_reconcile_lock: ModelReconcileLock::default(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
+        tool_calls: tool_call_store()?,
     })
+}
+
+// the one store the class ports, Shared and the routes all read
+fn tool_call_store() -> Result<Arc<ToolCallStore>, LifespanError> {
+    ToolCallStore::new(wall_clock())
+        .map(Arc::new)
+        .map_err(|source| LifespanError::ToolCalls { source })
 }

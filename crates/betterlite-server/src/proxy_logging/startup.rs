@@ -47,8 +47,8 @@ pub fn register_callback_loggers(
     Ok(())
 }
 
-// litellm's PROXY_HOOKS in its order; the bool marks a prisma_client argument, and autorouter_baseline_cache returns with B342
-pub const PROXY_HOOKS: [(&str, bool); 8] = [
+// litellm's PROXY_HOOKS in its order; the bool marks a prisma_client argument
+pub const PROXY_HOOKS: [(&str, bool); 9] = [
     ("parallel_request_limiter", false),
     ("cache_control_check", false),
     ("responses_id_security", false),
@@ -57,6 +57,7 @@ pub const PROXY_HOOKS: [(&str, bool); 8] = [
     ("max_budget_per_session_limiter", false),
     ("sensitive_data_routing", false),
     ("prompt_cache_prediction", false),
+    ("autorouter_baseline_cache", true),
 ];
 
 #[derive(Default)]
@@ -173,15 +174,13 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
         let callback = if let Some(callback) = installed {
             callback
         } else {
-            let Some(builtin) = logging
+            let builtin = logging
                 .builtin_hooks
                 .get()
                 .and_then(|hooks| hooks.entries.get(name))
-            else {
-                return Err(RegistryError::UnavailableAdapter {
+                .ok_or_else(|| RegistryError::UnavailableAdapter {
                     name: name.to_owned(),
-                });
-            };
+                })?;
             builtin(&usage_cache)
         };
         logging

@@ -13,27 +13,35 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::guardrail_identity::item::CallbackArgs;
-use betterlite_config::sections::{
-    legacy_guardrails, local_ttl_cache, presidio_runtime, xecguard_runtime,
-};
+use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_runtime};
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
+use betterlite_guardrails::custom_code::runtime::{
+    LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
+};
+use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
+use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
+use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, LegacyPlan};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
+use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
-use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPortInputs, VertexCredentials};
+use betterlite_server_guardrails::guardrail_dispatch::ports::{
+    ClassPortInputs, CustomCodeHosts, VertexCredentials,
+};
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
+use betterlite_server_guardrails::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
 use secrecy::SecretString;
 
@@ -56,18 +64,36 @@ impl GuardrailSecrets for TestSecrets {
     }
 }
 
-fn tool_cache() -> Arc<DualLocalCache> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
-    Arc::new(DualLocalCache::new(
-        None,
-        None,
-        &local_ttl_cache::Settings::default(),
-        Arc::new(|| 0.0_f64),
-        Diagnostics {
-            redactor: Arc::new(redactor),
-            emit: Arc::new(|_event| {}),
-        },
-    ))
+// the boot tests configure no custom code guardrail, so their hosts never start Python
+struct NoPython;
+
+impl ModuleHost for NoPython {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::Runtime(RuntimeFailure {
+            message: "the boot tests start no Python".to_owned(),
+        })))
+    }
+}
+
+impl SandboxHost for NoPython {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::NotCallable))
+    }
+}
+
+fn tool_calls() -> Arc<CallerToolCallStore> {
+    Arc::new(CallerToolCallStore {
+        store: Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).expect("the store builds")),
+        master_key: false,
+    })
 }
 
 fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
@@ -80,29 +106,30 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
         .expect("the proxy policy resolves");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds");
     let secrets = Arc::new(AwsSecrets::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets)
         .expect("the AWS credential chain builds");
-    (client, aws)
+    let tls = TlsPolicy {
+        verification: Verification::Enabled,
+        ca_file: None,
+        certificate: None,
+        http2: false,
+        ecdh_curve: None,
+        user_agent: "betterlite".to_owned(),
+    };
+    (client, aws, tls)
 }
 
 fn ports() -> ClassPortInputs {
-    let (client, aws) = outbound();
+    let (client, aws, tls) = outbound();
     let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
     ClassPortInputs {
         client,
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: "betterlite".to_owned(),
-        },
+        tls,
         token: PreCallToken("test-token".to_owned()),
         secrets: Arc::new(TestSecrets),
         presidio: presidio_runtime::Settings::default(),
@@ -110,9 +137,10 @@ fn ports() -> ClassPortInputs {
         clock: Arc::new(TestClock),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_cache: tool_cache(),
+        tool_calls: tool_calls(),
         usage_cache: usage_cache(),
         environment: Arc::new(BTreeMap::<String, String>::new()),
+        global_keys: GlobalApiKeys::default(),
         strict_modes: false,
         aws,
         vertex: VertexCredentials {
@@ -127,6 +155,10 @@ fn ports() -> ClassPortInputs {
         }),
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
+        custom_code: CustomCodeHosts {
+            module: Arc::new(NoPython),
+            sandbox: Arc::new(NoPython),
+        },
     }
 }
 

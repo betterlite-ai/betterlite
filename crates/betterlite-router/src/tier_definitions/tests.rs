@@ -88,7 +88,7 @@ pub(crate) fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-pub(crate) fn pools(pairs: &[(&str, section::TierPool)]) -> BTreeMap<String, section::TierPool> {
+pub(crate) fn pools(pairs: &[(&str, section::TierPool)]) -> IndexMap<String, section::TierPool> {
     pairs
         .iter()
         .map(|(tier, pool)| ((*tier).to_owned(), pool.clone()))
@@ -122,7 +122,7 @@ pub(crate) fn custom_with(count: usize) -> section::Config {
             description: Some("asks".to_owned()),
         })
         .collect();
-    let mapped: BTreeMap<String, section::TierPool> = names
+    let mapped: IndexMap<String, section::TierPool> = names
         .iter()
         .map(|name| (name.clone(), single(&format!("model-{name}"))))
         .collect();

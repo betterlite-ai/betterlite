@@ -79,7 +79,7 @@ fn import_module<'py>(
     importlib.call_method1("import_module", (module_name,))
 }
 
-fn load_module_file<'py>(
+pub fn load_module_file<'py>(
     py: Python<'py>,
     module_name: &str,
     location: &str,

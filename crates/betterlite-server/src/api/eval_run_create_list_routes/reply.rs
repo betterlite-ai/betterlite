@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::TryFromFloatSecsError;
 
-use axum::response::Response;
+use axum::Json;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::eval_http::error::EvalHttpError;
 use betterlite_core::api::eval_run_create_list::error::{EvalRunCallError, EvalRunFailure};
@@ -16,7 +17,9 @@ use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use super::sdk::Answer;
 use super::{Call, VERSION};
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::eval_call_route::EvalRouteError;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::vector_file_routes::failure::internal_error;
@@ -119,11 +122,26 @@ fn provider_exception(failure: &EvalRunFailure, redactor: &Redactor) -> ProxyExc
 }
 
 impl Call<'_> {
-    pub(super) fn success(&self, prepared: &PreCallOutput, mut response: Response) -> Response {
+    pub(super) fn success(
+        &self,
+        prepared: &PreCallOutput,
+        answer: Answer,
+        client_model: Option<&str>,
+    ) -> Response {
         let Ok((logging, data)) = logging_view(prepared) else {
             return internal_error();
         };
         let hidden = Object::new();
+        let mut response = match answer {
+            Answer::Created(run) => {
+                let Ok(JsonValue::Object(mut body)) = serde_json::to_value(run) else {
+                    return internal_error();
+                };
+                override_model(&mut body, &hidden, &prepared.data, client_model);
+                Json(body).into_response()
+            }
+            Answer::Listed(list) => Json(list).into_response(),
+        };
         let mut input = header_input(
             self.view.headers.clone(),
             Some(&prepared.logging.litellm_call_id),

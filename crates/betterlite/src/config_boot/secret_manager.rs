@@ -3,9 +3,12 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_bedrock::credentials::chain::secret_manager::stored_keys::AwsStoredKeyWriter;
 use betterlite_bedrock::credentials::chain::secret_manager::{kms_client, secret_manager_client};
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::VerifySetting;
+use betterlite_secret_managers::aws::AwsSecretsManager;
 use betterlite_secret_managers::aws::client_init::AwsKeyManagementSettings;
 use betterlite_secret_managers::aws_kms::initialization::validate_environment as validate_aws_kms;
 use betterlite_secret_managers::cyberark::{Clock, CyberArkSecretManager};
@@ -13,17 +16,23 @@ use betterlite_secret_managers::google_kms::initialization::validate_environment
 use betterlite_secret_managers::google_secret_manager::settings::{
     Options as GoogleOptions, Settings as GoogleSecretSettings,
 };
+use betterlite_secret_managers::secret_contracts::stored_keys::StoredKeyWriter;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::aws_http::AwsHttpTransport;
 use betterlite_secret_managers::secret_read_dispatch::conjur_http::ConjurHttpTransport;
 use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
+use betterlite_secret_managers::secret_read_dispatch::protocols::{
+    AwsSecretsManagerClient, SyncSecretReader,
+};
 use betterlite_secret_managers::secret_read_dispatch::reqwest_exchange::ReqwestExchange;
 use betterlite_secret_managers::secret_read_dispatch::vault_http::VaultHttpTransport;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_secret_managers::vault::HashicorpSecretManager;
 use tokio::time::Instant as TokioInstant;
 
+use self::custom::{ConfigFile, custom_client};
 use self::dispatch_params::dispatch_settings;
 use super::error::ConfigBootError;
 
@@ -32,10 +41,13 @@ const AZURE_URI_NOT_SET: &str =
 const AWS_KMS_STEP: &str = "initializing the AWS KMS client";
 const AWS_SECRET_MANAGER_STEP: &str = "initializing the AWS Secrets Manager client";
 
+type SelectedClient = (SecretManagerClient, Option<Arc<dyn StoredKeyWriter>>);
+type SelectedManager = Option<SelectedClient>;
+
 pub fn select_secret_manager(
     key_management_system: Option<&str>,
     key_management_settings: &Settings,
-    config_file_path: Option<&Path>,
+    config_file: Option<ConfigFile<'_>>,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
 ) -> Result<ManagerState, ConfigBootError> {
@@ -43,10 +55,10 @@ pub fn select_secret_manager(
         return Ok(unselected_manager());
     };
     let system = parse_system(name).ok_or(ConfigBootError::InvalidKeyManagementSystem)?;
-    let Some(client) = build_client(
+    let Some((client, writer)) = build_client(
         system,
         key_management_settings,
-        config_file_path,
+        config_file,
         env,
         litellm_ssl_verify,
     )?
@@ -59,6 +71,7 @@ pub fn select_secret_manager(
         system: Some(system),
         access_mode: key_management_settings.access_mode,
         hosted_keys: key_management_settings.hosted_keys.clone(),
+        writer,
     })
 }
 
@@ -84,34 +97,40 @@ const fn unselected_manager() -> ManagerState {
         system: None,
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }
 }
 
 fn build_client(
     system: KeyManagementSystem,
     settings: &Settings,
-    config_file_path: Option<&Path>,
+    config_file: Option<ConfigFile<'_>>,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
-) -> Result<Option<SecretManagerClient>, ConfigBootError> {
+) -> Result<SelectedManager, ConfigBootError> {
     match system {
         KeyManagementSystem::HashicorpVault => {
-            reader_client(ReaderManager::Vault, env, litellm_ssl_verify)
+            reader_client(ReaderManager::Vault, env, litellm_ssl_verify).map(Some)
         }
         // CyberArk resolves its own CYBERARK_SSL_VERIFY, so it takes no litellm setting
-        KeyManagementSystem::Cyberark => reader_client(ReaderManager::Cyberark, env, None),
-        KeyManagementSystem::AzureKeyVault => Ok(azure_client(env)),
+        KeyManagementSystem::Cyberark => {
+            reader_client(ReaderManager::Cyberark, env, None).map(Some)
+        }
+        KeyManagementSystem::AzureKeyVault => Ok(azure_client(env).map(|client| (client, None))),
         KeyManagementSystem::GoogleKms => validated_client(
             validate_google_kms(env),
             "initializing the Google KMS client",
         ),
-        KeyManagementSystem::AwsKms => Ok(Some(aws_kms_client(env)?)),
-        KeyManagementSystem::AwsSecretManager => Ok(Some(aws_secret_client(settings, env)?)),
+        KeyManagementSystem::AwsKms => Ok(Some((aws_kms_client(env)?, None))),
+        KeyManagementSystem::AwsSecretManager => {
+            let (client, writer) = aws_secret_client(settings, env)?;
+            Ok(Some((client, Some(writer))))
+        }
         KeyManagementSystem::GoogleSecretManager => validated_client(
             GoogleSecretSettings::resolve(env, GoogleOptions::default()),
             "initializing the Google Secret Manager client",
         ),
-        KeyManagementSystem::Custom => custom_client(settings, config_file_path),
+        KeyManagementSystem::Custom => custom_client(settings, config_file).map(Some),
         KeyManagementSystem::Local => Err(ConfigBootError::InvalidKeyManagementSystem),
     }
 }
@@ -127,7 +146,7 @@ fn reader_client(
     reader: ReaderManager,
     env: &BTreeMap<String, String>,
     litellm_ssl_verify: Option<&VerifySetting>,
-) -> Result<Option<SecretManagerClient>, ConfigBootError> {
+) -> Result<SelectedClient, ConfigBootError> {
     let clock: Clock = Arc::new(TokioInstant::now);
     let exchange = Arc::new(ReqwestExchange::default());
     match reader {
@@ -136,15 +155,25 @@ fn reader_client(
                 exchange,
                 tls: vault_tls(env, litellm_ssl_verify),
             };
-            let manager = HashicorpSecretManager::new(env, transport, clock)
-                .map_err(|source| step_error("initializing the Vault secret manager", source))?;
-            Ok(Some(SecretManagerClient::Vault(Arc::new(manager))))
+            let manager = Arc::new(
+                HashicorpSecretManager::new(env, transport, clock).map_err(|source| {
+                    step_error("initializing the Vault secret manager", source)
+                })?,
+            );
+            let client: Arc<dyn SyncSecretReader> =
+                Arc::<HashicorpSecretManager<VaultHttpTransport>>::clone(&manager);
+            let writer: Arc<dyn StoredKeyWriter> = manager;
+            Ok((SecretManagerClient::Vault(client), Some(writer)))
         }
         ReaderManager::Cyberark => {
             let transport = ConjurHttpTransport { exchange };
-            let manager = CyberArkSecretManager::new(env, transport, clock)
-                .map_err(|source| step_error("initializing the CyberArk secret manager", source))?;
-            Ok(Some(SecretManagerClient::CyberArk(Arc::new(manager))))
+            let manager = Arc::new(CyberArkSecretManager::new(env, transport, clock).map_err(
+                |source| step_error("initializing the CyberArk secret manager", source),
+            )?);
+            let client: Arc<dyn SyncSecretReader> =
+                Arc::<CyberArkSecretManager<ConjurHttpTransport>>::clone(&manager);
+            let writer: Arc<dyn StoredKeyWriter> = manager;
+            Ok((SecretManagerClient::CyberArk(client), Some(writer)))
         }
     }
 }
@@ -163,12 +192,12 @@ where
 fn validated_client<T, E>(
     validated: Result<T, E>,
     step: &'static str,
-) -> Result<Option<SecretManagerClient>, ConfigBootError>
+) -> Result<SelectedManager, ConfigBootError>
 where
     E: Error + Send + Sync + 'static,
 {
     validated.map_err(|source| step_error(step, source))?;
-    Ok(Some(SecretManagerClient::Uninitialized))
+    Ok(Some((SecretManagerClient::Uninitialized, None)))
 }
 
 // Vault gets the default httpx client, so get_ssl_verify decides: SSL_VERIFY, litellm_settings.ssl_verify, SSL_CERT_FILE
@@ -239,10 +268,15 @@ fn aws_key_management_settings(settings: &Settings) -> AwsKeyManagementSettings 
 fn aws_secret_client(
     settings: &Settings,
     env: &BTreeMap<String, String>,
-) -> Result<SecretManagerClient, ConfigBootError> {
-    let client = secret_manager_client(env, &aws_key_management_settings(settings))
-        .map_err(|source| step_error(AWS_SECRET_MANAGER_STEP, source))?;
-    Ok(SecretManagerClient::AwsSecretManager(Arc::new(client)))
+) -> Result<(SecretManagerClient, Arc<dyn StoredKeyWriter>), ConfigBootError> {
+    let client = Arc::new(
+        secret_manager_client(env, &aws_key_management_settings(settings))
+            .map_err(|source| step_error(AWS_SECRET_MANAGER_STEP, source))?,
+    );
+    let reader: Arc<dyn AwsSecretsManagerClient> =
+        Arc::<AwsSecretsManager<AwsCredentialChain, AwsHttpTransport>>::clone(&client);
+    let writer: Arc<dyn StoredKeyWriter> = Arc::new(AwsStoredKeyWriter(client));
+    Ok((SecretManagerClient::AwsSecretManager(reader), writer))
 }
 
 fn aws_kms_client(env: &BTreeMap<String, String>) -> Result<SecretManagerClient, ConfigBootError> {
@@ -251,18 +285,7 @@ fn aws_kms_client(env: &BTreeMap<String, String>) -> Result<SecretManagerClient,
     Ok(SecretManagerClient::AwsKms(Arc::new(client)))
 }
 
-const fn custom_client(
-    settings: &Settings,
-    config_file_path: Option<&Path>,
-) -> Result<Option<SecretManagerClient>, ConfigBootError> {
-    if config_file_path.is_none() {
-        return Err(ConfigBootError::CustomManagerConfigPath);
-    }
-    if settings.custom_secret_manager.is_none() {
-        return Err(ConfigBootError::CustomManagerField);
-    }
-    Ok(Some(SecretManagerClient::Uninitialized))
-}
+pub mod custom;
 
 mod dispatch_params;
 

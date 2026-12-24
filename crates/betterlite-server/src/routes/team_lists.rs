@@ -10,6 +10,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::team_list_query::TeamListRejectionDetail;
@@ -65,11 +66,6 @@ impl ManagedParams {
             Self::Legacy(_) => no_db(StatusCode::BAD_REQUEST, DB_NOT_CONNECTED),
         }
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

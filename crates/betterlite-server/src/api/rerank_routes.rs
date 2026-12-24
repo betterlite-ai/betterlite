@@ -20,7 +20,6 @@ use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_core::routes::CallType;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_openai::chat::ChatRequest;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_setup;
@@ -30,9 +29,6 @@ use crate::state::ServerState;
 
 use self::direct::DirectRerank;
 use self::failure::RerankFailure;
-
-// LiteLLM's add_litellm_data_to_request fills a chat-shaped request; rerank only reads the resulting data
-const PLACEHOLDER_REQUEST: &str = r#"{"messages": []}"#;
 
 // request_data carries the parsed body into B1103's intake and setup, preserving every unknown field
 pub(crate) trait RerankPreparation: Send + Sync {
@@ -104,11 +100,9 @@ struct ProxyPreparation {
 
 impl RerankPreparation for ProxyPreparation {
     fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, RerankFailure> {
-        let original = serde_json::from_str::<ChatRequest>(PLACEHOLDER_REQUEST)
-            .map_err(|error| RerankFailure::internal(&error))?;
-        let outcome = request_setup::prepare(&self.server, caller, &original, body)
+        let outcome = request_setup::prepare(&self.server, caller, body)
             .map_err(RerankFailure::from_intake)?;
-        Ok(outcome.result.data)
+        Ok(outcome.data)
     }
 }
 

@@ -15,6 +15,7 @@ use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::user_activity::error::UserActivityError;
 use betterlite_server_management::user_activity::get_user_daily_activity;
@@ -226,7 +227,7 @@ fn render(error: &UserActivityError) -> Response {
         StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (
         status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: ErrorText {
                 error: error.to_string(),
             },
@@ -239,22 +240,12 @@ fn render(error: &UserActivityError) -> Response {
 fn validation(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues }),
+        Json(DetailBody { detail: issues }),
     )
         .into_response()
 }
 
 #[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorText,
-}
-
-#[derive(Serialize)]
 struct ErrorText {
     error: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<QueryIssue>,
 }

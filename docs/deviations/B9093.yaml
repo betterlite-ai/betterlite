@@ -1,0 +1,18 @@
+task: B9093
+deviations:
+  - what: Packaged UI files live in ui beside the executable. The executable directory is the packaged logo directory.
+    why: B9091 ships a native sidecar. B9092 ships no logo files.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2129-L2133
+  - what: An explicitly read-only directory stays unchanged even when the gateway runs as root.
+    why: A privileged process can pass the writability check despite the operator having disabled writes on the export.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2307-L2315
+  - what: Static paths over 8192 bytes and paths with parent segments, backslashes or decoded absolute paths are rejected with 404.
+    why: The dashboard uses the gateway's bounded path decoder and rejects ambiguous traversal before filesystem lookup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2359-L2371
+  - what: File ETags encode modification time and size directly. Disjoint ranges return 416 after adjacent and overlapping intervals have been merged.
+    why: The tag is opaque. The private onboarding image handler discards If-Modified-Since and requires a resolved image, so the dashboard checks validators with the same HTTP date bounds and delegates streaming to ServeDir. ServeDir has no multipart framing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2359-L2371
+  - what: Static lookup failures such as symlink loops and device I/O errors return a JSON 404. Permission denial still returns 401.
+    why: A path that cannot be resolved to a readable asset should not trigger an unhandled server error or disclose filesystem details.
+    link: https://github.com/Kludex/starlette/blob/1.9.0/starlette/staticfiles.py#L160-L179
+kept_bugs: []

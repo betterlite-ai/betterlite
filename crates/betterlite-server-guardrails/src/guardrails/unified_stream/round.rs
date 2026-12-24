@@ -241,7 +241,8 @@ fn http_failure(failure: &GuardrailFailure) -> Option<StreamHttpError> {
 }
 
 // LiteLLM reads request_data.get("litellm_logging_obj") and passes it to the translation
-pub(crate) fn request_log_target(
+#[must_use]
+pub fn request_log_target(
     request_data: &BTreeMap<String, GuardrailValue>,
 ) -> Option<GuardrailLogTarget> {
     let GuardrailValue::Object(logging) = request_data.get("litellm_logging_obj")? else {

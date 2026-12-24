@@ -43,11 +43,14 @@ description: >-
   */* on both sides).
 scope:
   paths:
+    - "crates/betterlite-provider/src/compatible_providers/chat.rs"
     - crates/betterlite-provider/src/compatible_providers/wire.rs
     - crates/betterlite-provider/src/compatible_providers/tests.rs
     - crates/betterlite-provider/src/compatible_providers/tests/accept.rs
     - tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept.yaml
     - tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept-experimental.yaml
+    - crates/betterlite-openai/src/text_completion_execution/http.rs
+    - crates/betterlite-openai/src/text_completion_execution/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L714-L722

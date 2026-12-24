@@ -9,6 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_config::credentials::CredentialItem;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::credential::CredentialError;
@@ -333,7 +334,7 @@ fn install_model(state: &ServerState) {
         state
             .shared
             .router
-            .install_from_config(&config, false)
+            .install_from_config(&config, false, RouterConstruction::default())
             .unwrap()
     );
 }
@@ -407,7 +408,7 @@ async fn live_deployment_lookup() {
         state
             .shared
             .router
-            .install_from_config(&config, false)
+            .install_from_config(&config, false, RouterConstruction::default())
             .unwrap()
     );
     let app = routes(&state);

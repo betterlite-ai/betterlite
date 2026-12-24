@@ -22,6 +22,7 @@ const ASYNC_FLAG: &str = "aget_interaction";
 
 pub(crate) struct Prepared {
     pub(crate) provider: String,
+    pub(crate) kind: InteractionsProvider,
     pub(crate) client: ProviderId,
     pub(crate) params: Params,
     pub(crate) api_key: Option<SecretString>,
@@ -55,7 +56,7 @@ where
             redactor,
         )
     })?;
-    let Some(client) = client_for(&provider) else {
+    let Some((kind, client)) = client_for(&provider) else {
         let fault = InteractionGetError::Unsupported {
             provider: provider.clone(),
         };
@@ -70,6 +71,7 @@ where
     })?;
     Ok(Prepared {
         provider,
+        kind,
         client,
         params,
         api_key,
@@ -77,15 +79,14 @@ where
 }
 
 // the config lookup is the support check LiteLLM runs, and its answer keys the async client
-fn client_for(provider: &str) -> Option<ProviderId> {
-    match select_interactions_provider(Some(provider)) {
-        Some(InteractionsProvider::GoogleAiStudio) => Some(ProviderId::Gemini),
-        Some(InteractionsProvider::VertexAi) if provider == "vertex_ai_beta" => {
-            Some(ProviderId::VertexAiBeta)
-        }
-        Some(InteractionsProvider::VertexAi) => Some(ProviderId::VertexAi),
-        None => None,
-    }
+fn client_for(provider: &str) -> Option<(InteractionsProvider, ProviderId)> {
+    let kind = select_interactions_provider(Some(provider))?;
+    let client = match kind {
+        InteractionsProvider::GoogleAiStudio => ProviderId::Gemini,
+        InteractionsProvider::VertexAi if provider == "vertex_ai_beta" => ProviderId::VertexAiBeta,
+        InteractionsProvider::VertexAi => ProviderId::VertexAi,
+    };
+    Some((kind, client))
 }
 
 // LiteLLM's update_from_kwargs call: the call id and the interaction id, then the merged metadata

@@ -1,0 +1,70 @@
+id: B10630
+title: invitation_routes' queue fixture builds its scheduler through betterlite-router-ports, so invitation_routes can leave betterlite-server
+description: >-
+  This prepares the next server split move (.development/decisions/2026-11-29-server-split.md). betterlite-server's
+  lib test build keeps dying on the 16 GB CI runners: on 12-22 the mutants baselines of B941, B342, B3344 and B3345 were
+  killed with oom_kill 1 at peaks of 14.9 to 15.9 GB, so more modules have to leave the crate. server-move.pl's stay
+  check blocks invitation_routes (crates/betterlite-server/src/invitation_routes.rs and its folder, 4,029 lines) on one
+  reference only: line 36 of crates/betterlite-server/src/invitation_routes/tests/support.rs,
+  `use crate::routing::request_scheduler::build;`.
+
+
+  The queue fixture `scheduler()` in that file loads a config from "model_list: []" and calls build(&config). build
+  (crates/betterlite-server/src/routing/request_scheduler.rs) opens a shared Redis store through
+  routing::routing_value_store::shared_store when router_settings names a Redis server, then calls
+  betterlite_router_ports::router_caches::scheduler::request_scheduler(config, shared, wall_clock()). build stays in
+  the server: router_core.rs and app/management/invitations.rs call it, and routing_value_store's shared_store and
+  wall_clock have about 20 callers in the server and in crates/betterlite. The fixture calls request_scheduler
+  directly instead: `request_scheduler(&config, None, Arc::new(|| 0.0_f64)).expect("a scheduler")`, imported with
+  `use betterlite_router_ports::router_caches::scheduler::request_scheduler;`, and the crate::routing import goes.
+  betterlite-server already depends on betterlite-router-ports, so no Cargo.toml changes. No production code changes.
+
+
+  This builds the same scheduler the tests had. The config names no Redis, so build passed no shared store either.
+  Without a shared store the scheduler sets no ttl on its queue entries (local_ttl in
+  crates/betterlite-router/src/request_scheduler/store.rs) and local_store sets default_ttl_seconds to None, so the
+  clock only decides expiries 600 seconds out that no test reaches. router-ports' own router_caches tests build their
+  scheduler with the same None and the same fixed clock. After this lands invitation_routes passes the stay check; when
+  the architect moves it, server-move.pl gives the destination crate a dev-dependency on betterlite-router-ports and
+  adds that crate to router-ports' wrappers list in deny.toml.
+scope:
+  paths:
+  - crates/betterlite-server/src/invitation_routes/tests/support.rs
+  lint_tables: false
+references:
+- why: The split plan; this prep frees invitation_routes for the next move.
+  url: https://github.com/betterlite-ai/betterlite/blob/main/.development/decisions/2026-11-29-server-split.md
+- why: The prep steps that came before, with the re-export rule server-move.pl follows.
+  url: https://github.com/betterlite-ai/betterlite/blob/main/.development/decisions/2026-12-07-server-split-reexports.md
+dod:
+- text: >-
+    invitation_routes names no crate::routing path, so server-move.pl's stay check passes the module, and the
+    invitation_routes tests pass.
+  proof: [module-off-routing]
+- text: >-
+    The queue fixture builds its scheduler with betterlite-router-ports' request_scheduler, not by hand with
+    RequestScheduler::new.
+  proof: [shared-builder]
+checks:
+  optional: []
+  commands:
+  - id: module-off-routing
+    why: invitation_routes still names the server's routing module, or its tests fail.
+    run: test -z "$(grep -rn 'crate::routing' crates/betterlite-server/src/invitation_routes.rs crates/betterlite-server/src/invitation_routes)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^invitation_routes::/)'
+  - id: shared-builder
+    why: The queue fixture does not build its scheduler through router-ports' request_scheduler.
+    run: grep -q '^use betterlite_router_ports::router_caches::scheduler::request_scheduler;' crates/betterlite-server/src/invitation_routes/tests/support.rs && test -z "$(grep -n 'RequestScheduler::new' crates/betterlite-server/src/invitation_routes/tests/support.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^invitation_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "routing::request_scheduler::build and routing::routing_value_store; they stay in the server for router_core.rs, app/management/invitations.rs and their other callers."
+  - "Moving invitation_routes out of betterlite-server; the architect runs server-move.pl after this lands."
+  - "invitation_routes/state.rs and tests/queue.rs; B10320 edits them."
+pitfalls:
+  - "Pass None as the shared store and keep the \"model_list: []\" config, so the fixture opens no Redis store, as build did for that config."
+  - "Do not build the scheduler with RequestScheduler::new and a fixed id source like completion_ports' error tests: that restates request_scheduler's body and gives every queued request in a test the same request id."
+  - "Do not retype wall_clock's SystemTime body in the fixture; the fixed `Arc::new(|| 0.0_f64)` clock is enough, since an entry only expires after the cache's 600 second default and no test runs that long."
+review_level: standard
+budget:
+  max_changed_lines: 40
+  max_new_expects: 0

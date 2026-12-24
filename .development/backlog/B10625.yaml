@@ -1,0 +1,13 @@
+id: B10625
+milestone: R2 bug fixes
+title: The pre-call step, the route builders and the request paths take the server's one Redactor instead of compiling the secret patterns again
+status: todo
+depends_on: [B10366]
+file: tasks/B10625-shared-redactor.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

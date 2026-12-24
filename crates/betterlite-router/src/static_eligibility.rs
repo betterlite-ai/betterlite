@@ -3,6 +3,7 @@ pub mod error;
 pub mod filter;
 pub mod optional;
 pub mod params;
+pub mod region;
 pub mod request;
 pub mod tokens;
 pub mod web_search;

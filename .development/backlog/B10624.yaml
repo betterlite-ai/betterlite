@@ -1,0 +1,13 @@
+id: B10624
+milestone: R2 bug fixes
+title: The route builders share the one ChatCalls the server state builds, and the build-time catalog sites read the server's parsed catalog
+status: todo
+depends_on: []
+file: tasks/B10624-shared-chat-calls.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

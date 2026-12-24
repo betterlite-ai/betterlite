@@ -1,7 +1,6 @@
 use crate::routing::router_weights;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::WritePorts;
@@ -33,14 +32,14 @@ use super::cache::NoCache;
 use super::effects::ProductionEffects;
 use super::errors::exception_failure;
 use crate::cost_estimate_route::deployments::DeploymentSet;
-use crate::key_create::effects::{GeneratedDelivery, SupervisedCreateEvents};
+use crate::key_create::effects::SupervisedCreateEvents;
 use crate::key_create::server::ServerKeyCreateEffects;
 use crate::key_create::service::{CreateRun, create_key};
 use crate::key_create::settings::CreateSettings;
 use crate::key_create_caller::CreateCaller;
-use crate::key_events::types::{GeneratedEvent, KeyEventCaller};
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
+use crate::routes::key_update::events;
 use crate::routes::key_update::support::LoggedFailure;
 use crate::state::ServerState;
 
@@ -197,7 +196,7 @@ fn create_effects<'graph>(
         caller: &locals.caller,
         auth: effects.auth,
         teams: Some(&locals.teams),
-        policy_hook: None,
+        policy_hook: effects.hooks.hooks.policy.as_ref(),
         cipher: effects.cipher,
         clock: persistence.clock,
         persistence,
@@ -213,7 +212,7 @@ fn create_effects<'graph>(
 fn create_events<'graph>(effects: &'graph ProductionEffects<'_>) -> SupervisedCreateEvents<'graph> {
     SupervisedCreateEvents {
         tasks: effects.tasks,
-        delivery: Arc::new(KeyEventLog),
+        delivery: Arc::new(events::configured(effects.server)),
     }
 }
 
@@ -237,20 +236,5 @@ fn create_settings<'settings>(
         minimum_custom_key_length: sections.auth_context_sources.minimum_custom_key_length,
         admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
         alias_rule: sections.key_policy_fields.alias_rule(),
-    }
-}
-
-// async_key_generated_hook is scheduled off the request; the sinks themselves have no port in this tree yet.
-struct KeyEventLog;
-
-#[async_trait]
-impl GeneratedDelivery for KeyEventLog {
-    async fn deliver(
-        self: Arc<Self>,
-        _event: GeneratedEvent,
-        _caller: KeyEventCaller,
-        _changed_by: Option<String>,
-    ) {
-        tracing::debug!("no key event sink is configured for a generated key");
     }
 }

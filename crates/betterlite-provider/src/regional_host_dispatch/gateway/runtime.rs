@@ -33,6 +33,12 @@ const UPLOADER_CAPACITY: usize = 1024;
 
 pub type Uploader = Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReasoningFlags {
+    pub(crate) supports_reasoning: bool,
+    pub(crate) supports_adaptive_thinking: bool,
+}
+
 pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
     pub(crate) gigachat_route: GigachatRoute,
@@ -95,16 +101,21 @@ impl RegionalRuntime {
         })
     }
 
-    // litellm.supports_reasoning(model, provider): the cost map entry's flag, absent when the model is unmapped.
-    pub(crate) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
+    pub(crate) fn reasoning_flags(&self, model: &str, provider: &str) -> ReasoningFlags {
         let query = ModelQuery {
             model,
             provider: Some(provider),
         };
-        let found = find_info(&self.catalog, &BEDROCK_NAMES, &query)
-            .ok()
-            .flatten();
-        found.is_some_and(|info| info.capabilities.supports_reasoning == Some(true))
+        let Ok(Some(info)) = find_info(&self.catalog, &BEDROCK_NAMES, &query) else {
+            return ReasoningFlags::default();
+        };
+        ReasoningFlags {
+            supports_reasoning: info.capabilities.supports_reasoning.unwrap_or_default(),
+            supports_adaptive_thinking: info
+                .capabilities
+                .supports_adaptive_thinking
+                .unwrap_or_default(),
+        }
     }
 
     // The uploader for this deployment, built from the first request's credentials and kept after it.

@@ -21,6 +21,14 @@ use crate::generic_guardrail_contracts::{
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use crate::unified_dispatch::flags::{
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_RELEASE_ON_SCAN,
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY,
+    STREAMING_SAMPLING_RATE,
+};
 
 impl GuardrailContract for CrowdStrikeAidr {
     async fn apply_guardrail(
@@ -54,6 +62,30 @@ impl GuardrailContract for CrowdStrikeAidr {
 
     fn messages_cover_full_request(&self) -> bool {
         self.settings.skip.system || self.settings.skip.tool
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        let streaming = self.settings.streaming;
+        BTreeMap::from([
+            (
+                // ast-grep-ignore: no-long-names
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(streaming.buffer_until_moderated),
+            ),
+            (
+                // ast-grep-ignore: no-long-names
+                STREAMING_BUFFER_RELEASE_ON_SCAN.to_owned(),
+                GuardrailValue::Boolean(streaming.buffer_release_on_scan),
+            ),
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(streaming.end_of_stream_only),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(streaming.sampling_rate),
+            ),
+        ])
     }
 }
 

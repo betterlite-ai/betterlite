@@ -211,6 +211,7 @@ pub(crate) fn manager_secrets(
         system: Some(KeyManagementSystem::Custom),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     };
     let lookup = SecretLookup::environment_only();
     *lookup

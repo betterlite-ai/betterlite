@@ -25,6 +25,7 @@ use self::call::{Operation, Prepared, prepare, resolve_provider};
 use self::error::{InteractionLifecycleError, InteractionLifecycleFailure, failure};
 use self::request::{BackgroundSettlement, InteractionLifecycleRequest};
 use crate::api::agents::item::error::ProviderFailure;
+use crate::api::interactions::utils::selection::InteractionConfigs;
 
 // what one operation writes into: the handler's client cache and pre-call record, B247's logging state, the redactor
 pub struct InteractionLifecycleDeps<'deps> {
@@ -39,7 +40,7 @@ pub struct InteractionLifecycleDeps<'deps> {
 macro_rules! lifecycle_entries {
     (sync $name:ident, $send:ident, $operation:ident, $output:ident) => {
         pub fn $name<Config>(
-            config: &Config,
+            configs: &InteractionConfigs<Config>,
             deps: InteractionLifecycleDeps<'_>,
             request: &InteractionLifecycleRequest<'_>,
         ) -> Result<Config::$output, InteractionLifecycleFailure<Config::Error>>
@@ -54,9 +55,10 @@ macro_rules! lifecycle_entries {
                 redactor,
             } = deps;
             let prepared = prepare(request, Operation::$operation, logging, redactor)?;
+            let chosen = configs.for_provider(prepared.kind);
             let sent = http_request(request, &prepared);
             let mut handler = InteractionsHttpHandler {
-                config,
+                config: chosen.as_ref(),
                 clients,
                 logging: take(http),
                 supplied: None,
@@ -68,7 +70,7 @@ macro_rules! lifecycle_entries {
     };
     (async $name:ident, $send:ident, $operation:ident, $output:ident) => {
         pub async fn $name<Config>(
-            config: &Config,
+            configs: &InteractionConfigs<Config>,
             deps: InteractionLifecycleDeps<'_>,
             request: &InteractionLifecycleRequest<'_>,
         ) -> Result<Config::$output, InteractionLifecycleFailure<Config::Error>>
@@ -83,9 +85,10 @@ macro_rules! lifecycle_entries {
                 redactor,
             } = deps;
             let prepared = prepare(request, Operation::$operation, logging, redactor)?;
+            let chosen = configs.for_provider(prepared.kind);
             let sent = http_request(request, &prepared);
             let mut handler = InteractionsHttpHandler {
-                config,
+                config: chosen.as_ref(),
                 clients,
                 logging: take(http),
                 supplied: None,
@@ -100,7 +103,7 @@ macro_rules! lifecycle_entries {
 lifecycle_entries!(sync delete, delete_interaction, Delete, DeleteOutput);
 
 pub async fn adelete<Config, Host, FetchError>(
-    config: &Config,
+    configs: &InteractionConfigs<Config>,
     deps: InteractionLifecycleDeps<'_>,
     request: &InteractionLifecycleRequest<'_>,
     settlement: BackgroundSettlement<'_, Host, FetchError>,
@@ -132,9 +135,10 @@ where
         )
     })?;
     let prepared = prepare(request, Operation::Delete, logging, redactor)?;
+    let chosen = configs.for_provider(prepared.kind);
     let sent = http_request(request, &prepared);
     let mut handler = InteractionsHttpHandler {
-        config,
+        config: chosen.as_ref(),
         clients,
         logging: take(http),
         supplied: None,

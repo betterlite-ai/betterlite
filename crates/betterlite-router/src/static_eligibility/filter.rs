@@ -7,6 +7,7 @@ use crate::router_predicates::params::ParamSupport;
 use crate::static_eligibility::environment::active_in_environment;
 use crate::static_eligibility::error::EligibilityError;
 use crate::static_eligibility::params::filter_supported_params;
+use crate::static_eligibility::region::filter_region;
 use crate::static_eligibility::request::RequestFacts;
 use crate::static_eligibility::tokens::{
     ContextWindowExceeded, TokenLimits, filter_context_window,
@@ -26,6 +27,9 @@ pub enum Cause {
         model_name: String,
         max_input_tokens: usize,
         input_tokens: usize,
+    },
+    Region {
+        model_name: String,
     },
     UnsupportedParameter {
         model_name: String,
@@ -112,7 +116,7 @@ fn active_candidates(
     Ok(active)
 }
 
-// The context-window and supported-parameter filters, and the context error when together they invalidate every candidate.
+// The context-window, region and supported-parameter filters, and the context error when together they invalidate every candidate.
 fn pre_call_filters(
     model: &str,
     facts: &RequestFacts,
@@ -134,6 +138,7 @@ fn pre_call_filters(
         deployments = window.deployments;
         rejected = window.rejected;
     }
+    deployments = filter_region(deployments, facts, &mut causes);
     let supported = filter_supported_params(
         deployments,
         facts,

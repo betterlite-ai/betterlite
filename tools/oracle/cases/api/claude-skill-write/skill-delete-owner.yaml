@@ -1,0 +1,12 @@
+name: claude-skill-write-skill-delete-owner
+config: "general_settings: {master_key: oracle-skills-db-master}"
+env: {}
+upstream: []
+database:
+  seed: {users: [{user_id: alice}, {user_id: bob}], keys: [{token: sk-alice-token, user_id: alice}, {token: sk-bob-token, user_id: bob}], discovery_skills: catalog}
+request:
+  method: DELETE
+  path: /v1/skills/title?custom_llm_provider=anthropic
+  headers: {authorization: Bearer sk-alice-token, content-type: application/json}
+  body: {skill_id: second, custom_llm_provider: litellm_proxy, metadata: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

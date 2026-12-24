@@ -1,0 +1,13 @@
+id: B10628
+milestone: M8 platform
+title: decoded_route_path moves to betterlite-auth and resolve_model_group_alias to betterlite-router, so pre_call_step can leave betterlite-server
+status: done
+depends_on: []
+file: tasks/B10628-route-path-and-alias-down.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4383

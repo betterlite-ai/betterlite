@@ -1,0 +1,8 @@
+task: B10573
+deviations:
+  - what: >-
+      The Ollama /api/show lookup never sends litellm_settings.openai_key as its bearer. LiteLLM's get_api_key falls back to litellm.openai_key after OLLAMA_API_KEY and litellm.api_key.
+    why: >-
+      A proxy that configured only an OpenAI key would send it to whatever OLLAMA_API_BASE or local server the lookup reaches; B10234 made the same choice for /api/tags.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L55-L70
+kept_bugs: []

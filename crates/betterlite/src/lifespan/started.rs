@@ -13,6 +13,7 @@ use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -30,18 +31,19 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use betterlite_server::state::shared::SharedRedis;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -51,6 +53,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -70,6 +73,7 @@ pub struct Started {
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub proxy_state: Arc<ProxyState>,
     pub database: Option<DatabaseHandle>,
+    pub redis: Arc<SharedRedis>,
     pub redis_factory: Arc<LiveClientFactory>,
     pub usage_redis: Option<Arc<RedisCache>>,
     pub buffer_redis: Option<Arc<RedisCache>>,
@@ -108,6 +112,7 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    pub tool_calls: Arc<ToolCallStore>,
     pub stop: StopParts,
 }
 
@@ -122,6 +127,7 @@ pub struct StopParts {
     pub(crate) jwt_handler: JwtHandler,
     pub(crate) health_cancel: CancellationToken,
     pub(crate) deployment_sync: Option<Arc<DeploymentSync>>,
+    pub(crate) config_workers: Arc<Workers>,
     pub(crate) billing_registry: Option<Arc<ActiveRecorderRegistry>>,
     pub(crate) prometheus_directory: Option<PathBuf>,
     pub(crate) environment: Env,

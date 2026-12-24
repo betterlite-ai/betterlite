@@ -6,17 +6,15 @@ use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
-use betterlite_server_management::key_management::error::CaughtFailure;
-use betterlite_server_management::key_policy_fields::hooks::KeyHooks;
 use betterlite_server_management::python_hooks::PythonHooks;
-use betterlite_server_management::python_hooks::slots::{HookSlot, LoadedHook};
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use betterlite_server_management::team_logging_controls::access::team_access;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 
-use super::support::failure;
+pub(super) use super::hooks::LoadedHooks;
+use super::hooks::load_hooks;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
@@ -28,11 +26,6 @@ pub(super) struct UpdateState {
     pub(super) general: GeneralSettingsMap,
     pub(super) zones: TimeZoneDatabase,
     hooks: OnceCell<Arc<LoadedHooks>>,
-}
-
-pub(super) struct LoadedHooks {
-    pub(super) hooks: KeyHooks,
-    pub(super) error: Option<CaughtFailure>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -74,51 +67,4 @@ impl UpdateState {
                 .await,
         )
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn load_hooks(state: &ServerState, python: &PythonHooks) -> LoadedHooks {
-    let settings = &state.config.sections.key_policy_fields;
-    let update_result = load_slot(
-        python,
-        HookSlot::CustomKeyUpdate,
-        settings.update_hook.as_deref(),
-    )
-    .await;
-    let policy_result = load_slot(
-        python,
-        HookSlot::CustomKeyPolicy,
-        settings.policy_hook.as_deref(),
-    )
-    .await;
-    match (update_result, policy_result) {
-        (Ok(update), Ok(policy)) => LoadedHooks {
-            hooks: KeyHooks {
-                generate: None,
-                update,
-                policy,
-            },
-            error: None,
-        },
-        (Err(error), _) | (_, Err(error)) => LoadedHooks {
-            hooks: KeyHooks::default(),
-            error: Some(error),
-        },
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn load_slot(
-    python: &PythonHooks,
-    slot: HookSlot,
-    value: Option<&str>,
-) -> Result<Option<LoadedHook>, CaughtFailure> {
-    let Some(configured) = value else {
-        return Ok(None);
-    };
-    python
-        .load_hook(slot, configured)
-        .await
-        .map(Some)
-        .map_err(|error| failure(error.to_string()))
 }

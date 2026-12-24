@@ -29,6 +29,7 @@ use super::{
     AppliedGuardrailsHeader, CallbackRegistry, JavelinConfigModel, JavelinEventHook,
     JavelinGuardrail, JavelinGuardrailParams, SUPPORTED_EVENT_HOOKS, initialize_guardrail,
 };
+use crate::hook_initializers::secret_lookup::SecretLookup;
 
 #[test]
 fn javelin_config_model_deserializes_empty_object_with_default_api_version() {
@@ -50,6 +51,18 @@ fn env_with_both(key: &str) -> String {
     }
 }
 
+struct FnSecrets(fn(&str) -> String);
+
+impl SecretLookup for FnSecrets {
+    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
+        let value = (self.0)(name);
+        if value.is_empty() {
+            return None;
+        }
+        Some(SecretString::from(value))
+    }
+}
+
 fn user_message(text: &str) -> Message {
     Message {
         role: "user".to_owned(),
@@ -60,7 +73,12 @@ fn user_message(text: &str) -> Message {
 }
 
 fn javelin(params: JavelinGuardrailParams, client: reqwest::Client) -> JavelinGuardrail {
-    JavelinGuardrail::new(params, empty_env, client, Duration::from_millis(200))
+    JavelinGuardrail::new(
+        params,
+        &FnSecrets(empty_env),
+        client,
+        Duration::from_millis(200),
+    )
 }
 
 #[derive(Default)]
@@ -90,7 +108,7 @@ fn initialization_without_guard_name_raises_error() {
     let mut registry = FakeRegistry::default();
     let error = initialize_guardrail(
         JavelinGuardrailParams::default(),
-        empty_env,
+        &FnSecrets(empty_env),
         reqwest::Client::default(),
         super::DEFAULT_TIMEOUT,
         &mut registry,
@@ -152,7 +170,7 @@ fn constructor_resolves_env_defaults_and_overrides(
 ) {
     let guardrail = JavelinGuardrail::new(
         params,
-        get_secret_str,
+        &FnSecrets(get_secret_str),
         reqwest::Client::default(),
         super::DEFAULT_TIMEOUT,
     );
@@ -635,7 +653,7 @@ async fn registration_adds_guardrail_to_callback_registry(
             config: None,
             application: None,
         },
-        empty_env,
+        &FnSecrets(empty_env),
         reqwest::Client::default(),
         super::DEFAULT_TIMEOUT,
         &mut registry,

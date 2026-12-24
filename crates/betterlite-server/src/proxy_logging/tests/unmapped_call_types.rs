@@ -609,7 +609,7 @@ fn unified_hooks() -> UnifiedProbeHooks {
         passthrough_guardrails_config: None,
     });
     UnifiedGuardrailHooks {
-        registry,
+        registry: Arc::new(registry),
         recorder: MetadataGuardrailRecorder,
         routes: Arc::new(RouteCatalog::parse(CATALOG).expect("the route catalog parses")),
         sink: Arc::new(NoSink),

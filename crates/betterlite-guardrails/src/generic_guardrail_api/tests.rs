@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Bytes;
 use axum::routing::post;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderName};
 use secrecy::SecretString;
@@ -21,12 +23,16 @@ use crate::generic_guardrail_contracts::{
     GenericGuardrailAPISettings, GuardrailExtraValue, GuardrailInputType, GuardrailMessage,
     GuardrailOptions, GuardrailResponseAction, UnreachableFallback,
 };
-use crate::guardrail_base::contract::GuardrailContract as _;
+use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::inputs::GuardrailApiInputs;
 use crate::guardrail_message_scope::Object;
 use crate::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
 use crate::hiddenlayer::evaluation::error::EvaluationError;
 use crate::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
+use crate::third_party_init_a::generic_api::initialize_generic_api;
+use crate::unified_dispatch::flags::{
+    STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE, STREAMING_TRANSFORM_MODE,
+};
 
 const DEFAULT_PATH: &str = "/beta/litellm_basic_guardrail_api";
 
@@ -94,6 +100,93 @@ fn row(content: &str) -> GuardrailMessage {
             GuardrailExtraValue::Text(content.to_owned()),
         )]),
     }
+}
+
+fn guard_from_params(extras: &str) -> GenericApiGuardrail {
+    let body = format!(r#"{{"guardrail": "generic_guardrail_api", "mode": "pre_call"{extras}}}"#);
+    let params = decode_litellm_params(body.as_bytes()).unwrap();
+    let args = initialize_generic_api(&params, Some("generic-guard")).unwrap();
+    let settings = GenericGuardrailAPISettings::from_optional(Some(GuardrailOptions {
+        provider_params: None,
+        unreachable_fallback: None,
+        fail_on_error: None,
+        streaming_end_of_stream_only: args.streaming_end_of_stream_only,
+        streaming_sampling_rate: args.streaming_sampling_rate,
+        streaming_transform_mode: args.streaming_transform_mode,
+    }));
+    GenericApiGuardrail {
+        generic: api(settings, "https://generic.test"),
+        extra_headers: args.extra_headers.unwrap_or_default(),
+        guardrail_name: Some(args.name),
+    }
+}
+
+struct DefaultStreamingContract;
+
+impl GuardrailContract for DefaultStreamingContract {}
+
+#[test]
+fn streaming_attributes_default_is_empty() {
+    assert_eq!(
+        DefaultStreamingContract.streaming_attributes(),
+        BTreeMap::new()
+    );
+}
+
+#[test]
+fn streaming_attributes_defaults() {
+    let guard = guard_from_params("");
+    assert_eq!(
+        guard.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(false),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(5),
+            ),
+            (
+                STREAMING_TRANSFORM_MODE.to_owned(),
+                GuardrailValue::Text("block_only".to_owned()),
+            ),
+        ])
+    );
+}
+
+#[test]
+fn streaming_attributes_configured_when_optional_params_disagree_with_top_level() {
+    let guard = guard_from_params(
+        r#",
+        "api_base": "https://generic.test",
+        "streaming_end_of_stream_only": false,
+        "streaming_sampling_rate": 9,
+        "streaming_transform_mode": "block_only",
+        "optional_params": {
+            "streaming_end_of_stream_only": true,
+            "streaming_sampling_rate": 2,
+            "streaming_transform_mode": "incremental_diff"
+        }
+        "#,
+    );
+    assert_eq!(
+        guard.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(2),
+            ),
+            (
+                STREAMING_TRANSFORM_MODE.to_owned(),
+                GuardrailValue::Text("incremental_diff".to_owned()),
+            ),
+        ])
+    );
 }
 
 #[test]

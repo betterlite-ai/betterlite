@@ -12,12 +12,14 @@ use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::sections::redis_failure_policy::Settings as RedisFailureSettings;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_env::EnvError;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_redact::error::RedactionError;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
@@ -34,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::StartupOutputs;
+use super::model_sync_offline::ModelSyncOfflineError;
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::counter_cache;
@@ -44,7 +47,7 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedRedis};
+use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
 
 type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
 
@@ -62,49 +65,61 @@ pub enum InMemoryError {
     Logging(#[from] ProxyLoggingError),
     #[error("the in-memory guardrails could not be built: {0}")]
     Guardrails(#[source] Box<OfflineError>),
+    #[error(transparent)]
+    ModelSync(#[from] ModelSyncOfflineError),
+    #[error("the in-memory tool call store could not be built")]
+    ToolCalls(#[from] RedactionError),
 }
 
 // what in_memory takes from the cache and logging values start makes
 struct MemoryValues {
     redis: SharedRedis,
+    services: ClientServices,
     auth_cache: MemoryAuthCache,
     spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     router: Arc<RouterHandle>,
     cache: CacheRuntime,
-    secrets: Arc<SecretLookup>,
-    jwt_signer: Arc<JwtSignerSlot>,
-    guards: SharedGuardrails,
-    proxy_logging: Arc<ProxyLogging>,
     prometheus_registry: Arc<CollectorRegistry>,
     in_flight: Arc<InFlightRequests>,
     shutdown: Arc<ShutdownState>,
     cache_writes: Arc<CacheWriteTracker>,
 }
 
+// the values that are built over the one outbound client
+struct ClientServices {
+    model_sync: SharedModelSync,
+    secrets: Arc<SecretLookup>,
+    jwt_signer: Arc<JwtSignerSlot>,
+    guards: SharedGuardrails,
+    policies: Arc<PolicyRuntime>,
+    proxy_logging: Arc<ProxyLogging>,
+    tool_calls: Arc<ToolCallStore>,
+}
+
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
         let values = memory_values()?;
-        let policies = Arc::new(PolicyRuntime::new(Arc::clone(&values.guards.runtime), None));
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
             redis: values.redis,
+            model_sync: values.services.model_sync,
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
-            secrets: values.secrets,
+            secrets: values.services.secrets,
             plugins: Arc::default(),
-            jwt_signer: values.jwt_signer,
-            guardrail_runtime: values.guards.runtime,
-            guardrail_classes: values.guards.classes,
-            router_guardrails: values.guards.router_list,
-            policy_registry: Arc::clone(&policies.policies),
-            attachment_registry: Arc::clone(&policies.attachments),
-            policies,
-            proxy_logging: values.proxy_logging,
+            jwt_signer: values.services.jwt_signer,
+            guardrail_runtime: values.services.guards.runtime,
+            guardrail_classes: values.services.guards.classes,
+            router_guardrails: values.services.guards.router_list,
+            policy_registry: Arc::clone(&values.services.policies.policies),
+            attachment_registry: Arc::clone(&values.services.policies.attachments),
+            policies: values.services.policies,
+            proxy_logging: values.services.proxy_logging,
             router: values.router,
             credentials: Arc::default(),
             periodic_reloads: Arc::new(reloads),
@@ -122,6 +137,7 @@ impl StartupOutputs {
             in_flight: values.in_flight,
             shutdown: values.shutdown,
             environment: Arc::default(),
+            tool_calls: values.services.tool_calls,
         })
     }
 }
@@ -137,36 +153,56 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
-    let client = ProxiedClient::outbound(&Arc::new(policy))?;
-    let proxy_logging = Arc::new(memory_logging(&auth_cache, client.clone())?);
-    let secrets = Arc::new(SecretLookup::environment_only());
-    let jwt_signer = Arc::new(JwtSignerSlot::new());
-    let guards = offline::guardrails(client, &proxy_logging, &secrets, &jwt_signer)
-        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
-    let cache_writes = CacheWriteTracker {
-        tasks: TaskTracker::new(),
-        cancellation: CancellationToken::new(),
-    };
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
             usage: None,
             buffer: None,
         },
+        services: client_services(&auth_cache)?,
         auth_cache,
         spend_counter_cache,
         router,
         cache,
-        guards,
-        jwt_signer,
-        secrets,
-        proxy_logging,
         prometheus_registry,
         in_flight,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
-        cache_writes: Arc::new(cache_writes),
+        cache_writes: Arc::new(CacheWriteTracker {
+            tasks: TaskTracker::new(),
+            cancellation: CancellationToken::new(),
+        }),
     })
+}
+
+fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMemoryError> {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
+    let client = ProxiedClient::outbound(&Arc::new(policy))?;
+    let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
+    let secrets = Arc::new(SecretLookup::environment_only());
+    let jwt_signer = Arc::new(JwtSignerSlot::new());
+    let (tool_calls, guards) =
+        memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
+    Ok(ClientServices {
+        model_sync: SharedModelSync::offline(&client)?,
+        policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
+        secrets,
+        jwt_signer,
+        guards,
+        proxy_logging,
+        tool_calls,
+    })
+}
+
+fn memory_guardrails(
+    client: ProxiedClient,
+    logging: &ProxyLogging,
+    secrets: &Arc<SecretLookup>,
+    jwt_signer: &Arc<JwtSignerSlot>,
+) -> Result<(Arc<ToolCallStore>, SharedGuardrails), InMemoryError> {
+    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
+    let guards = offline::guardrails(client, logging, secrets, jwt_signer, &tool_calls)
+        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    Ok((tool_calls, guards))
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach

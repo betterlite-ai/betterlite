@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
@@ -42,6 +43,7 @@ use tower::ServiceExt as _;
 
 use super::chunks::chat_stream_answer;
 use super::{StreamRoute, StreamUsage, provider_stream, render};
+use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
@@ -80,6 +82,17 @@ fn result(items: Vec<Result<Json, StreamError>>) -> TextStreamResult {
     }
 }
 
+// a bare request's stream: no pre-call step ran, so no hook adds headers
+async fn rendered(answer: TextStreamResult) -> Response {
+    let call = RouteCall {
+        id: "call",
+        started: Instant::now(),
+        include_call_id: false,
+        stepped: None,
+    };
+    render(answer, &deployment(), &call).await
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Scenario {
     NullsDropped,
@@ -110,7 +123,7 @@ async fn nulls_dropped() {
     let answer = result(vec![Ok(chunk(
         r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"text-model","choices":[{"finish_reason":null,"index":0,"text":" Hello","logprobs":null}],"usage":{"completion_tokens":0,"prompt_tokens":0,"total_tokens":0}}"#,
     ))]);
-    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
+    let response = rendered(answer).await;
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -126,14 +139,7 @@ async fn nulls_dropped() {
 }
 
 async fn done_last() {
-    let response = render(
-        result(Vec::new()),
-        &deployment(),
-        "call",
-        Instant::now(),
-        false,
-    )
-    .await;
+    let response = rendered(result(Vec::new())).await;
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -143,7 +149,7 @@ async fn done_last() {
 
 async fn error_truncates() {
     let answer = result(vec![Err(StreamError::MissingChunk)]);
-    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
+    let response = rendered(answer).await;
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -172,7 +178,7 @@ async fn incremental() {
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::from_millis(2),
     };
-    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
+    let response = rendered(answer).await;
     let mut frames = response.into_body().into_data_stream();
     let first_bytes = timeout(Duration::from_secs(1), frames.next())
         .await
@@ -191,14 +197,7 @@ async fn incremental() {
 }
 
 async fn stream_headers() {
-    let response = render(
-        result(Vec::new()),
-        &deployment(),
-        "call",
-        Instant::now(),
-        false,
-    )
-    .await;
+    let response = rendered(result(Vec::new())).await;
     let headers = response.headers();
     assert_eq!(headers["content-type"], "text/event-stream; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-cache");

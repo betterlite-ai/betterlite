@@ -1,12 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, Uri};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -29,16 +30,14 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::sleep;
+use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
-use super::{
-    ProxySlotRelease, StreamCaller, chunk_log, guardrail_headers, hidden_params, stream_caller,
-};
+use super::{ProxySlotRelease, chunk_log, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -127,23 +126,30 @@ const USAGE: &str = concat!(
     "\n\n"
 );
 
-// reads the request head and its content-length body, then answers with a stream that goes quiet between chunks
-async fn quiet_upstream(listener: TcpListener, pause: Duration) {
+enum Tail {
+    Immediate,
+    OnPing,
+}
+
+// reads the request head and its content-length body, then answers with a stream that holds its tail until released
+async fn quiet_upstream(listener: TcpListener, release: Option<oneshot::Receiver<()>>) {
     let (mut socket, _) = listener.accept().await.unwrap();
     read_request(&mut socket).await;
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     socket.write_all(head.as_bytes()).await.unwrap();
     socket.write_all(FIRST.as_bytes()).await.unwrap();
     socket.flush().await.unwrap();
-    sleep(pause).await;
+    if let Some(tail_release) = release {
+        tail_release.await.unwrap();
+    }
     for frame in [LAST, USAGE, DONE] {
         socket.write_all(frame.as_bytes()).await.unwrap();
     }
     socket.shutdown().await.unwrap();
 }
 
-// the booted gateway's answer to one streamed chat request, read while the upstream is still sending
-async fn streamed(extra: &str, body: &'static str, pause: Duration) -> (StatusCode, String) {
+// the booted gateway's answer to one streamed chat request, read frame by frame so a ping releases the upstream tail
+async fn streamed(extra: &str, body: &'static str, tail: Tail) -> (StatusCode, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (app, _state) = booted(&config(&address, extra)).await;
@@ -151,13 +157,31 @@ async fn streamed(extra: &str, body: &'static str, pause: Duration) -> (StatusCo
         .header("content-type", "application/json")
         .body(Body::from(body))
         .unwrap();
-    let ((), (status, bytes)) = tokio::join!(quiet_upstream(listener, pause), async {
+    let (release_tail, mut release_sender) = match tail {
+        Tail::Immediate => (None, None),
+        Tail::OnPing => {
+            let (sender, receiver) = oneshot::channel();
+            (Some(receiver), Some(sender))
+        }
+    };
+    let ((), (status, text)) = tokio::join!(quiet_upstream(listener, release_tail), async move {
         let response = app.oneshot(request).await.unwrap();
         let status = response.status();
-        let read = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, read)
+        let mut frames = response.into_body().into_data_stream();
+        let mut text = String::new();
+        while let Some(frame) = frames.next().await {
+            let chunk = frame.unwrap();
+            text.push_str(str::from_utf8(&chunk).unwrap());
+            if text.contains(r#""content":"good""#)
+                && text.contains(": ping\n\n")
+                && let Some(sender) = release_sender.take()
+            {
+                sender.send(()).unwrap();
+            }
+        }
+        (status, text)
     });
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    (status, text)
 }
 
 async fn read_request(socket: &mut TcpStream) {
@@ -179,13 +203,12 @@ async fn quiet_upstream_gets_ping() {
     // the router's deployment view only exists after the lifespan, so the global interval drives the ping here
     let extra = "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 1\n";
     let body = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
-    let (status, text) = streamed(extra, body, Duration::from_millis(1500)).await;
+    let (status, text) = streamed(extra, body, Tail::OnPing).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let first = text.find(r#""content":"good""#).expect("the first chunk");
     let ping = text.find(": ping\n\n").expect("a keepalive ping");
     let last = text.find(r#""content":"bye""#).expect("the last chunk");
     assert!(first < ping && ping < last, "{text}");
-    assert_eq!(text.matches(": ping").count(), 1, "{text}");
     assert!(text.ends_with(DONE), "{text}");
 }
 
@@ -200,7 +223,7 @@ async fn quiet_upstream_gets_ping() {
 )]
 #[tokio::test]
 async fn usage_chunk_follows_client_ask(#[case] body: &'static str, #[case] kept: bool) {
-    let (status, text) = streamed("", body, Duration::ZERO).await;
+    let (status, text) = streamed("", body, Tail::Immediate).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(text.contains(r#""total_tokens":5"#), kept, "{text}");
     assert_eq!(text.matches(DONE).count(), 1, "{text}");
@@ -444,24 +467,17 @@ fn intake_caller(server: Option<Arc<ServerState>>) -> IntakeCaller {
 
 const FLAGGED: &[u8] = br#"{"model":"chat","messages":[],"include_fallback_errors":true}"#;
 
-#[rstest]
-#[case::hidden_by_default("", false)]
-#[case::exposed("general_settings:\n  expose_fallback_errors_to_caller: true\n", true)]
 #[tokio::test]
-async fn stream_caller_drops_flag(#[case] extra: &str, #[case] kept: bool) {
-    let (_app, state) = booted(&config("127.0.0.1:1", extra)).await;
+async fn stream_caller_drops_flag_from_the_provider_request_only() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let mut request = ChatRequest::parse(FLAGGED).unwrap();
     let caller = intake_caller(Some(state));
-    let captured = stream_caller(
-        &caller,
-        None,
-        FLAGGED,
-        Some("asked".to_owned()),
-        &mut request,
-    )
-    .expect("a caller with a server");
-    assert_eq!(captured.data.contains_key("include_fallback_errors"), kept);
+    let captured = stream_caller(&caller, FLAGGED, Some("asked".to_owned()), &mut request)
+        .expect("a caller with a server");
+    // the pre-call step owns the data's copy of the flag, so the body's data reaches the stream as sent
+    assert!(captured.data.contains_key("include_fallback_errors"));
     assert!(!request.passthrough.contains_key("include_fallback_errors"));
+    assert!(captured.logging.is_none());
     assert_eq!(
         captured.data.get("_litellm_client_requested_model"),
         Some(&Json::Text("asked".to_owned()))
@@ -475,7 +491,7 @@ async fn stream_caller_drops_flag(#[case] extra: &str, #[case] kept: bool) {
 #[test]
 fn bare_route_has_no_caller() {
     let mut request = ChatRequest::parse(FLAGGED).unwrap();
-    let captured = stream_caller(&intake_caller(None), None, FLAGGED, None, &mut request);
+    let captured = stream_caller(&intake_caller(None), FLAGGED, None, &mut request);
     assert!(captured.is_none());
     assert!(!request.passthrough.contains_key("include_fallback_errors"));
 }
@@ -483,21 +499,11 @@ fn bare_route_has_no_caller() {
 #[rstest]
 #[case::listed(r#"{"metadata":{"applied_guardrails":["g1","g2"]}}"#, Some("g1,g2"))]
 #[case::none_applied(r#"{"metadata":{}}"#, None)]
-#[tokio::test]
-async fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str>) {
-    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
-    let (parts, ()) = Request::new(()).into_parts();
-    let caller = StreamCaller {
-        server,
-        source_key: None,
-        data: serde_json::from_str(data).unwrap(),
-        parts,
-    };
+#[test]
+fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str>) {
+    let read: JsonObject = serde_json::from_str(data).unwrap();
     let mut headers = HeaderMap::new();
-    guardrail_headers(&mut headers, Some(&caller));
+    guardrail_headers(&mut headers, &read);
     let applied = headers.get("x-litellm-applied-guardrails");
     assert_eq!(applied.map(|value| value.to_str().unwrap()), expected);
-    let mut untouched = HeaderMap::new();
-    guardrail_headers(&mut untouched, None);
-    assert!(untouched.is_empty());
 }

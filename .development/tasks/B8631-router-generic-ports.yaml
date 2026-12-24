@@ -16,6 +16,7 @@ description: >-
   Tests. router_calls/tests.rs builds a real Router from a two-deployment config.yaml against a local mock upstream, builds RouterCalls, and checks: a generic call through RouterGeneric reaches the upstream and falls back to the second deployment on a 500; the Anthropic messages entry answers a /v1/messages shaped request; a container call type answers UnknownCallType. No route calls RouterCalls in this task, so there are no HTTP oracle cases; the search, decisions and container mounts (B8634, B8635) prove it over HTTP.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/anthropic_messages/gateway.rs"
   - crates/betterlite-server/src/app/inference/router_calls.rs
   - crates/betterlite-server/src/app/inference/router_calls/**
   lint_tables: false

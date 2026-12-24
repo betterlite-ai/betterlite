@@ -1,0 +1,13 @@
+id: B10632
+milestone: M8 platform
+title: RouterGeneric's messages and responses calls arm one compaction handle per call, and a messages summary runs through its own anthropic_messages
+status: todo
+depends_on: [B10553, B8631]
+file: tasks/B10632-router-generic-compaction.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

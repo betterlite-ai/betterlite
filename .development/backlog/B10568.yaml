@@ -1,13 +1,13 @@
 id: B10568
 milestone: M8 platform
 title: The spend storage view can be registered as a config section without changing what any other section loads
-status: todo
+status: done
 depends_on: [B1729, B1714, B753, B10380]
 file: tasks/B10568-spend-storage-view-ready.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4340

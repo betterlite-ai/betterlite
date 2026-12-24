@@ -1,3 +1,5 @@
+use percent_encoding::percent_decode_str;
+
 pub struct ScopeFields<'source> {
     pub path: Option<&'source str>,
     pub app_root_path: Option<&'source str>,
@@ -48,4 +50,14 @@ pub fn is_generate_content_route(route: &str) -> bool {
         return true;
     }
     route.contains("streamGenerateContent")
+}
+
+const MAX_ROUTE_PATH_BYTES: usize = 8_192;
+
+#[must_use]
+pub fn decoded_route_path(path: &str) -> Option<String> {
+    if path.len() > MAX_ROUTE_PATH_BYTES {
+        return None;
+    }
+    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
 }

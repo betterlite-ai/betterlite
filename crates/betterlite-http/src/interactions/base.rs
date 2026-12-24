@@ -4,12 +4,15 @@ use std::io::Error as IoError;
 
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use indexmap::IndexMap;
 use reqwest::header::{InvalidHeaderName, InvalidHeaderValue};
 use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::proxy::limits::{ReadError, TransportLimits};
 use crate::tls::TlsError;
+
+pub mod access;
 
 pub mod clients;
 
@@ -74,6 +77,18 @@ impl Logging {
             api_base: arguments.api_base.to_owned(),
             headers: arguments.headers.clone(),
         });
+    }
+
+    // LiteLLM's Logging.post_call: the raw response text and the arguments the caller attaches
+    pub fn record_post_call(&mut self, original_response: &str, additional_args: Params) {
+        self.model_call_details.insert(
+            "original_response".to_owned(),
+            JsonValue::Text(original_response.to_owned()),
+        );
+        self.model_call_details.insert(
+            "additional_args".to_owned(),
+            JsonValue::Object(IndexMap::from_iter(additional_args)),
+        );
     }
 }
 

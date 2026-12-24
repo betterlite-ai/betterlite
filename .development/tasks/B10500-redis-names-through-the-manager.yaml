@@ -199,7 +199,7 @@ dod:
     proof: [reinit-tests]
 checks:
   optional: [mutants]
-  mutants_tests: 'test(/^redis_connection_settings::/) | test(/^redis_cache::/) | test(/^coord_redis_boot::/) | test(/^coordination_redis_settings::/) | test(/^coordination_redis_routes::/) | test(/^shared_ports::/) | test(/^routing::routing_budgets::/) | test(/^lifespan::router_boot::/) | test(/^lifespan::production::/)'
+  mutants_tests: 'test(/^redis_connection_settings::/) | test(/^redis_cache::/) | test(/^coord_redis_boot::/) | test(/^coordination_redis_settings::/) | test(/^coordination_redis_routes::/) | test(/^shared_ports::/) | test(/^routing::routing_budgets::/) | test(/^lifespan::router_boot::/) | test(/^lifespan::production::/) | (test(/build_from_live_environment_reads_a_late_redis_host$/)) | (test(/reinit_redis_backend_reads_the_live_environment$/) | test(/reinit_environment_fallback_reads_the_live_environment$/)) | (test(/boot_cache_reads_redis_names_through_live_secrets$/))'
   commands:
     - id: secret-reads-tests
       why: the reader is missing, asks for a lazy name the resolve does not reach, or keeps an environment value the consulted manager lacks

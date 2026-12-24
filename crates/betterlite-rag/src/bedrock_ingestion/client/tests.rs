@@ -733,6 +733,7 @@ fn rag_cache(events: Arc<Mutex<Vec<String>>>) -> CredentialCache {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).unwrap()),
             emit: Arc::new(move |event: CacheEvent| {

@@ -1,13 +1,13 @@
 id: B10575
 milestone: M8 platform
 title: /utils/model_info asks Ollama and Lemonade servers through the self-hosted metadata source
-status: todo
+status: done
 depends_on: [B10573]
 file: tasks/B10575-utils-model-info-self-hosted.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4342

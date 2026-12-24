@@ -482,8 +482,13 @@ async fn init_callbacks_registers_the_database_hook_with_a_database() {
     parts.database_present = true;
     let logging = build_with_builtins(parts);
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
-    assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_none());
-    assert_eq!(callbacks::callbacks(&logging).await.len(), 8);
+    assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_some());
+    let listed = callbacks::callbacks(&logging).await;
+    assert_eq!(listed.len(), 9);
+    assert_eq!(
+        listed.last().map(|callback| callback.class_name()),
+        Some("autorouter_baseline_cache")
+    );
 }
 
 #[tokio::test]

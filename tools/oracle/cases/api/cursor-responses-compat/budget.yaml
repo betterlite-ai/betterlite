@@ -1,0 +1,56 @@
+# A key whose model_max_budget caps the requested model at 0 is refused before the provider: no spend is already at the cap.
+name: cursor-budget
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: claude-opus-5
+      litellm_params:
+        model: openai/budget-capped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: budget-owner}]
+steps:
+  # the fixture's key rows carry no model_max_budget, so each proxy mints the capped key itself
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: budget-owner, model_max_budget: {claude-opus-5: {max_budget: 0, budget_duration: 1d}}}
+    captures:
+      - {name: capped-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /cursor/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:capped-key:raw}}
+      body:
+        model: claude-opus-5-thinking-high
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

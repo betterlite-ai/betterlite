@@ -1,13 +1,13 @@
 id: B10584
 milestone: M8 platform
 title: One Gemini and one Vertex interactions config travel as a pair that answers B3499's lookup, and get, delete and cancel pick from it by provider
-status: todo
+status: done
 depends_on: [B3499, B10559, B10582]
 file: tasks/B10584-interaction-config-pair.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4336

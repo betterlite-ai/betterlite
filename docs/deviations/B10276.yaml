@@ -1,0 +1,12 @@
+task: B10276
+deviations:
+  - what: When the pre-call token count is unavailable, betterlite still runs the region filter;
+      LiteLLM returns the deployment list unfiltered from _pre_call_checks.
+    why: The region check runs for every deployment that passed the window filter even when
+      input_token_count is None. LiteLLM checks the count first and returns the whole deployment list
+      from _pre_call_checks when it cannot count, skipping the region check, so a client with
+      allowed_model_region gets the unfiltered pool there. betterlite keeps the region restriction on an
+      uncountable prompt, which is safer than LiteLLM's unfiltered answer. B364.yaml records the same
+      early return for the supported-parameter filter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12510-L12522
+kept_bugs: []

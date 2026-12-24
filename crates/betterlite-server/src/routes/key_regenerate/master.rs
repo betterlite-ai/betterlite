@@ -34,6 +34,7 @@ pub(super) struct RotatingMaster<'deps> {
     pub(super) store: Option<&'deps PostgresStore>,
     pub(super) cipher: &'deps Arc<DbCipher>,
     pub(super) environment: &'deps BTreeMap<String, String>,
+    pub(super) secrets: &'deps Arc<SecretLookup>,
     pub(super) tasks: &'deps TaskTracker,
 }
 
@@ -60,7 +61,6 @@ impl MasterKeyRotation for RotatingMaster<'_> {
         let assertions = PostgresAssertionRows {
             store: store.clone(),
         };
-        let secrets = Arc::new(SecretLookup::environment_only());
         let warnings = Arc::new(Warnings::default());
         let mut runtime = RuntimeEnvironment {
             boot: self.environment.clone(),
@@ -73,7 +73,7 @@ impl MasterKeyRotation for RotatingMaster<'_> {
             assertions: &assertions,
             cipher: self.cipher,
             new_master_key,
-            secrets: &secrets,
+            secrets: self.secrets,
             warnings: &warnings,
             tasks: self.tasks,
             runtime: &mut runtime,

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -12,16 +12,25 @@ use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
 };
 use rstest::rstest;
+use secrecy::SecretString;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -32,6 +41,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
 use crate::routes::tests::state_for;
+use crate::routes::tool_policy;
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -623,4 +633,78 @@ fn decryption_shares_the_request_tracker() {
     let decryption = world.decryption(&tracker);
     tracker.close();
     assert!(decryption.tasks.is_closed());
+}
+
+#[test]
+fn world_reads_the_shared_secret_lookup() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    assert!(Arc::ptr_eq(&world.secrets, &state.shared.secrets));
+}
+
+#[derive(Default)]
+struct RouteManager(Mutex<Vec<String>>);
+
+impl CustomSecretManager for RouteManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "routes"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        Ok(match secret_name {
+            "WRITER" => Some(SecretString::from("postgresql://localhost/db")),
+            PTU_COST_ATTRIBUTION_ENV_VAR => Some(SecretString::from("true")),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn model_info_and_tool_policy_read_the_installed_manager() {
+    let mut config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(CONFIG)
+    .expect("config");
+    config.sections.database_urls.config_url = Some(SecretString::from("os.environ/WRITER"));
+    let state = state_for(&config);
+    let recorder = Arc::new(RouteManager::default());
+    let manager = Arc::clone(&recorder);
+    *state.shared.secrets.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(manager),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    let world = World::new(&state);
+    assert!(!world.rows().is_empty());
+    assert!(
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|key| key == PTU_COST_ATTRIBUTION_ENV_VAR)
+    );
+    let _routes = tool_policy::routes(&state);
+    assert!(recorder.0.lock().unwrap().iter().any(|key| key == "WRITER"));
 }

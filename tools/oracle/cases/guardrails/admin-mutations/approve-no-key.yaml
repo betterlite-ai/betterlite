@@ -1,0 +1,16 @@
+name: guardrails-admin-approve-no-key
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-admin-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/submissions/tools-1/approve
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

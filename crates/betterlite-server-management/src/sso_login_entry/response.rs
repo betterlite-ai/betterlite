@@ -2,17 +2,11 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::oauth_client::error::OAuthErrorResponse;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
-use serde::Serialize;
 
 use crate::saml_entrypoints::error::internal_error;
 use betterlite_server_base::docs_routes::redirect_location;
-
-#[derive(Serialize)]
-struct DetailBody<'detail> {
-    detail: &'detail str,
-}
 
 // HTTPException's {"detail": ...} body under the status the route chose
 #[must_use]

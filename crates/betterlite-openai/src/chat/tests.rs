@@ -229,6 +229,7 @@ fn family_answer(extra: IndexMap<String, Value>, calls: Option<Vec<ToolCall>>) -
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: Some(String::from("stop")),

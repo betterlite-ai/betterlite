@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use thiserror::Error;
 
+use crate::interactions::base::access::{InteractionAccess, ProviderAccess};
 use crate::interactions::base::{
     CallFailure, ClientError, ErrorClasses, Logging, Params, PreCallArguments, RequestFailure,
     RequestHeaders, UpstreamResponse, api_base, handle_error,
@@ -43,6 +44,7 @@ pub struct CompleteUrlRequest<'request> {
     pub agent: Option<&'request str>,
     pub litellm_params: &'request Params,
     pub api_key: Option<&'request SecretString>,
+    pub access: Option<&'request ProviderAccess>,
     pub stream: bool,
 }
 
@@ -67,7 +69,9 @@ pub type CreateResult<C, Stream> = Result<
     CreateInteractionError<<C as ErrorClasses>::Error>,
 >;
 
-pub trait CreateInteractionConfig: SyncStreamingConfig + AsyncStreamingConfig {
+pub trait CreateInteractionConfig:
+    SyncStreamingConfig + AsyncStreamingConfig + InteractionAccess
+{
     type Output;
 
     fn validate_environment(
@@ -114,11 +118,12 @@ pub(crate) fn prepare<C>(
     config: &C,
     logging: &mut Logging,
     request: &CreateInteractionRequest<'_>,
+    access: Option<&ProviderAccess>,
 ) -> Result<PreparedCreate, CreateInteractionError<C::Error>>
 where
     C: CreateInteractionConfig,
 {
-    let (headers, url) = provider_requests(config, request)?;
+    let (headers, url) = provider_requests(config, request, access)?;
     let mut data = config
         .transform_request(&TransformRequest {
             model: request.model,
@@ -146,6 +151,7 @@ where
 fn provider_requests<C>(
     config: &C,
     request: &CreateInteractionRequest<'_>,
+    access: Option<&ProviderAccess>,
 ) -> Result<(RequestHeaders, String), CreateInteractionError<C::Error>>
 where
     C: CreateInteractionConfig,
@@ -156,6 +162,7 @@ where
             model: request.model.unwrap_or_default(),
             litellm_params: Some(request.litellm_params),
             api_key: request.api_key,
+            access,
         })
         .map_err(CreateInteractionError::Provider)?;
     let base = api_base(request.litellm_params).map_err(CreateInteractionError::Parameters)?;
@@ -166,6 +173,7 @@ where
             agent: request.agent,
             litellm_params: request.litellm_params,
             api_key: request.api_key,
+            access,
             stream: request.stream,
         })
         .map_err(CreateInteractionError::Provider)?;

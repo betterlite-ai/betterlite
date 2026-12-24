@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::team_member_delete::error::{
@@ -13,16 +14,6 @@ use crate::error_body::json_error;
 mod tests;
 
 #[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
 }
@@ -30,7 +21,7 @@ struct ErrorDetail {
 pub(super) fn unprocessable(error: &MemberContractError) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: error.to_string(),
         }),
     )

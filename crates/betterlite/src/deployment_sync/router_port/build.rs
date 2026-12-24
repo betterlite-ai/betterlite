@@ -1,9 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::sections::deployment_construction::{
-    LITELLM_ENVIRONMENT_ENV_VAR, Settings as ConstructionSettings,
-};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -37,10 +34,7 @@ pub(super) fn build_router(
         })
         .collect();
     let tools = build.search_tools.unwrap_or_default();
-    let construction = ConstructionSettings {
-        environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-        ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
-    };
+    let construction = RouterConstruction::read(secrets, environment);
     let parts = RouterParts {
         entries,
         settings: RouterSettings::default(),

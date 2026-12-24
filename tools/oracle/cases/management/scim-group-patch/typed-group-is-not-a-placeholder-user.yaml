@@ -1,0 +1,41 @@
+name: scim-group-patch-typed-group-is-not-a-placeholder-user
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-group-patch-nested}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: old}]
+    teams: [{team_id: ops, team_alias: Admins}]
+    memberships: [{team_id: ops, user_id: old}]
+    scim:
+      users:
+        - {user_id: old, teams: [ops]}
+      teams:
+        - team_id: ops
+          created_at: '2025-03-04T05:06:07'
+          updated_at: '2025-03-05T05:06:07'
+          members_with_roles: [{role: user, user_id: old}]
+          metadata: {scim_managed: true, source: directory}
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Groups/ops
+      headers: {authorization: Bearer oracle-group-patch-nested, content-type: application/scim+json}
+      body: {Operations: [{op: add, path: members, value: [{value: nested, type: Group}]}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /meta/lastModified, why: Each gateway timestamps its own write.}]
+  - request:
+      method: GET
+      path: /scim/v2/Users/nested
+      headers: {authorization: Bearer oracle-group-patch-nested, content-type: application/scim+json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message.}]

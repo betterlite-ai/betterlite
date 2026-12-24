@@ -1,0 +1,46 @@
+kind: probe
+name: auto-router-rollups-classifier-cost-coverage
+probes:
+- clock: {unix_millis: 1772323200000, monotonic_millis: 0}
+  samples: []
+  operation:
+    auto_router_rollups:
+      turns:
+        - request_id: turn-0
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          spend: 0.5
+          saved_spend: 0.25
+          metadata:
+            routing_decision: {router_model_name: router, classifier_cost: 0.125, savings_baseline_model: premium}
+            autorouter_savings: 0.25
+            autorouter_savings_estimate: {version: 3, status: estimated}
+        - request_id: turn-1
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {classifier_cost: 0, tier: low}
+            autorouter_savings: 0
+            autorouter_savings_estimate: {version: 1, status: estimated}
+        - request_id: turn-2
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {classifier_cost: null}
+            autorouter_savings: 0.5
+            autorouter_savings_estimate: {version: 3, status: unknown}

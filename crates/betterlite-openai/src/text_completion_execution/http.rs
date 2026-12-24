@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Map, Value};
@@ -118,6 +118,7 @@ impl HttpCompletionSdk {
             AUTHORIZATION,
             header_value("authorization", self.authorization.expose_secret())?,
         );
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(organization) = &self.organization {
             headers.insert(
                 HeaderName::from_static("openai-organization"),

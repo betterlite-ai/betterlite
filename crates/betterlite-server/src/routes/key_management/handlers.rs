@@ -39,6 +39,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
+use crate::routes::key_update::hooks::LoadedHooks;
 
 const NORMAL_FUNCTION: &str = "generate_key_fn";
 const SERVICE_FUNCTION: &str = "generate_service_account_key_fn";
@@ -71,7 +72,16 @@ pub(super) async fn generate(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let settings = route_settings(&state);
+    let hooks = match route_hooks(&state, service).await {
+        Ok(hooks) => hooks,
+        Err(response) => return *response,
+    };
+    let sections = &state.server.config.sections;
+    let settings = KeyManagementSettings {
+        org_admin: sections.org_admin_keys.clone(),
+        key_generation: sections.key_access.key_generation.clone(),
+        hook: hooks.hooks.generate.as_ref(),
+    };
     let call = Call {
         state: &state,
         auth: &auth,
@@ -83,20 +93,44 @@ pub(super) async fn generate(
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let outcome = Box::pin(wrap(
-        &call,
-        if service {
-            SERVICE_FUNCTION
-        } else {
-            NORMAL_FUNCTION
-        },
-        run_flow(&call, data, changed_by.as_deref(), service),
+    respond_generation(&call, &hooks, data, changed_by, service).await
+}
+
+async fn respond_generation(
+    call: &Call<'_>,
+    hooks: &LoadedHooks,
+    data: GenerateKeyRequest,
+    changed_by: Option<String>,
+    service: bool,
+) -> Response {
+    let function_name = if service {
+        SERVICE_FUNCTION
+    } else {
+        NORMAL_FUNCTION
+    };
+    Box::pin(wrap(
+        call,
+        function_name,
+        run_flow(call, hooks, data, changed_by.as_deref(), service),
     ))
-    .await;
-    match outcome {
-        Ok(json) => Json(json).into_response(),
-        Err(error) => render(*error),
-    }
+    .await
+    .map_or_else(|error| render(*error), |json| Json(json).into_response())
+}
+
+async fn route_hooks(
+    state: &KeyManagementState,
+    service: bool,
+) -> Result<Arc<LoadedHooks>, Box<Response>> {
+    let hooks = state.loaded_hooks().await;
+    let Some(error) = hooks.error.as_ref() else {
+        return Ok(hooks);
+    };
+    let route = if service {
+        RouteError::Service(error.clone())
+    } else {
+        RouteError::Normal(caught_proxy(&state.server, error))
+    };
+    Err(Box::new(render(route)))
 }
 
 // B865's wrapper around one handler: no alert, no parent span and no cached key, as both generate routes pass.
@@ -131,11 +165,12 @@ where
 
 async fn run_flow(
     call: &Call<'_>,
+    hooks: &LoadedHooks,
     mut data: GenerateKeyRequest,
     changed_by: Option<&str>,
     service: bool,
 ) -> Result<JsonData, Box<ManagementFailure<RouteError>>> {
-    let effects = ProductionEffects::new(call.state, call.auth, call.principal, call.tasks);
+    let effects = ProductionEffects::new(call.state, hooks, call.auth, call.principal, call.tasks);
     let caller = key_caller(call.auth)
         .map_err(|error| Box::new(failure(call, service, error.to_string())))?;
     let route = RouteCall {
@@ -161,15 +196,6 @@ async fn run_flow(
         .project()
         .map(|projection| JsonData::Object(projection.resolved))
         .map_err(|error| Box::new(failure(call, service, error.to_string())))
-}
-
-fn route_settings(state: &KeyManagementState) -> KeyManagementSettings<'_> {
-    let sections = &state.server.config.sections;
-    KeyManagementSettings {
-        org_admin: sections.org_admin_keys.clone(),
-        key_generation: sections.key_access.key_generation.clone(),
-        hook: None,
-    }
 }
 
 fn team_directory(state: &KeyManagementState) -> Option<TeamRepository<'_>> {

@@ -11,6 +11,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use super::audit::CacheSettingsAudit;
@@ -61,16 +62,6 @@ struct ErrorDetail<'message> {
     error: &'message str,
 }
 
-#[derive(Serialize)]
-struct ObjectDetail<'message> {
-    detail: ErrorDetail<'message>,
-}
-
-#[derive(Serialize)]
-struct TextDetail {
-    detail: String,
-}
-
 async fn update_cache_settings(
     State(state): State<CacheSettingsUpdateState>,
     caller: Option<Extension<AuthContext>>,
@@ -111,7 +102,7 @@ async fn update_cache_settings(
 fn forbidden() -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(TextDetail {
+        Json(DetailBody {
             detail: ADMIN_REQUIRED.to_owned(),
         }),
     )
@@ -121,7 +112,7 @@ fn forbidden() -> Response {
 fn configuration_failure(message: &str) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ObjectDetail {
+        Json(DetailBody {
             detail: ErrorDetail { error: message },
         }),
     )
@@ -133,7 +124,7 @@ fn failure(error: &UpdateError) -> Response {
     tracing::error!("{detail}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(TextDetail { detail }),
+        Json(DetailBody { detail }),
     )
         .into_response()
 }

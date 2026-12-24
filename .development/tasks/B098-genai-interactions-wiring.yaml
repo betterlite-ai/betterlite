@@ -1,26 +1,156 @@
 id: B098
-title: Connect the Responses bridge and prove the GenAI fallbacks over HTTP
+title: Run the interaction routes on the router and the call steps, connect the Responses bridge, and prove both over HTTP
 description: >-
-  B098 is the Google GenAI and Interactions umbrella. Its 28 parts build the GenAI call, the chat adapter, the native
-  interaction calls, the Responses bridge, the managed-agent calls and the three route modules, and B8774 (GenAI, agents) and B10527 (interactions) mount
-  those routes. B9840 builds the streamed interaction logging as part of the production StreamAssembler. Two things are left,
-  and this task does them.
+  B098 is the Google GenAI and Interactions umbrella. Its parts build the GenAI call, the chat adapter, the native
+  interaction calls, the Responses bridge, the managed-agent calls and the three route modules, and B8774 mounts the
+  GenAI and agent routes. B9840 builds the streamed interaction logging as part of the production StreamAssembler.
+  Three things are left, and this task does them: the interaction routes run base_process_llm_request on the call
+  steps and get mounted, the proxy's interaction create reaches the Responses API through the bridge, and the
+  behavior no route case reaches yet gets HTTP cases.
 
 
-  1. The Responses bridge does not call the Responses API yet. B3498 built LiteLLMResponsesInteractionsHandler in
-  crates/betterlite-core/src/api/responses_handler/ but left the call to litellm.responses and litellm.aresponses
-  unresolved (its first deviation), and B3499's create reaches the bridge for every provider without an interactions
-  config (openai, anthropic and the rest). Read both modules first. The bridge's async path calls B932's aresponses in
-  api::responses_create_call and its sync path calls B1078's responses_create in api::responses_create, each with the
-  request B3497's transform builds. Remove whatever stand-in B3498 left (a trait object, a function parameter or an error
-  return) and the place B3499's create passes it along, so nothing above create has to supply a Responses call. If
-  B3498 already calls both functions directly, this part needs no code beyond its tests. Add tests named `wired_*` in
-  api::responses_handler's tests that run the bridge with a mock_response kwarg (B1078's mock path, no HTTP) and check the
-  interaction response carries the mock text, one through the async path and one through the sync path. If the stand-in
-  also reaches B3507's route state or B10527's mount, stop and report it as a blocker with the call chain.
+  LiteLLM's interaction routes (google_endpoints/endpoints.py: create_interaction L220-L303 at POST
+  /v1beta/interactions and /interactions, get_interaction L306-L371 at GET /v1beta/interactions/{interaction_id} and
+  /interactions/{interaction_id}, delete_interaction L374-L439 at DELETE on the same paths, cancel_interaction
+  L442-L507 at POST /v1beta/interactions/{interaction_id}/cancel and /interactions/{interaction_id}/cancel) default
+  custom_llm_provider to gemini and hand their data to base_process_llm_request with route types acreate_interaction,
+  aget_interaction, adelete_interaction and acancel_interaction. With a router, route_request sends all four to
+  `llm_router.<route_type>(**data)` right after the model block check and before it reads the model
+  (route_llm_request.py L546, L600-L606), so no team-model mapping and no not-found check runs for them; without a
+  router it answers ProxyModelNotFoundError naming /interactions unless user_model is set (L717-L725). The Router
+  registers the four through factory_function (router.py L2179-L2197), whose async wrapper sends them to
+  _init_interactions_api_endpoints (L6985-L6995, L7128-L7155): fill custom_llm_provider (gemini by default), clear
+  model when it equals agent, run the generic call with retries and fallbacks over a picked deployment when a model is
+  left, and call the SDK function directly otherwise. betterlite's interaction routes (B3507, api/interaction_routes)
+  run B8801's pre-call step and then call B3499's create, B3495's get and B3500's delete and cancel themselves: B3507
+  names B014's base_process_llm_request for the rest, which was never built (routes/responses_input_tokens/unbuilt.rs
+  says so), so no during-call hook, success status, post-call hook, header hook or _handle_llm_api_exception runs, a
+  model is never routed to its deployment, and B8354's Interactions branch has no executor. This task builds that
+  value the way B10199 built it for the agent routes. Paths without a crate are under crates/betterlite-server/src/.
 
 
-  2. Some behavior a route reaches has no HTTP case. B8774 and B10527 took the cases the three route parts wrote, all on native Gemini
+  Route choice (messages_call/plan.rs and messages_call.rs). Add route_request's interaction list (L600-L605) as a
+  const copied from the pin and `router_before_model: RouteFlag` on MessagesRouteInput, set by route_input when the
+  steps' route type is in it. plan_with_router answers `Router { specific_deployment: false }` right after the blocked
+  check, before B10199's agent check and B10485's no-model check, and call_router hands such a call to route_call
+  without the team-model mapping, since route_request returns at L606 before map_team_model (L638). B10199's
+  skips_model_routing does not fit: it runs the direct dispatch, while an interaction with a model must reach the
+  router's deployment routing.
+
+
+  route_call. Add the four names to B10485's route-type-to-call-type lookup in app/inference/router_routing.rs, each
+  under its own name (router.py L2190-L2197), so route_call sends them to `calls.call_types.call(call_type, data)`,
+  B8354's Interactions branch, with the routing's logging handle.
+
+
+  Calls and executors. Module app::inference::google_interactions (google_interactions.rs, declared by the architect
+  in app/inference.rs; calls.rs, executors.rs, pipeline.rs and tests.rs under it). Move the four SDK calls B3507's
+  handlers make (B3499's acreate with the ReservationRelease port the processor is built with, B3495's aget, B3500's
+  adelete and acancel, with their provider config, HTTP clients and logging) out of api/interaction_routes into
+  `InteractionCalls` in calls.rs, which the route's direct branch and the executors both call, never a copy.
+  executors.rs answers four B10154 executors named acreate_interaction, aget_interaction, adelete_interaction and
+  acancel_interaction, added to the executor list in router_calls.rs inside B10467's split function. Each reads the
+  GenericRequest arguments (the picked deployment's litellm_params merged when B8354's branch ran the generic call,
+  the request data as it came otherwise), makes its call with the GenericRequest's logging handle (B10434's field),
+  answers GenericOutcome::Json with `_hidden_params` after B10435's AttemptMetadata with its call type, the arguments,
+  its own start and end and that handle, and answers a streamed create as GenericOutcome::Stream over its events. A
+  provider failure is GenericError::Failed with FailureCause::Class and the provider's response headers (B10457).
+
+
+  The Responses bridge. B3499's acreate (crates/betterlite-core/src/api/interactions/create.rs L123) takes
+  litellm.aresponses as B3498's AsyncResponsesOperation (crates/betterlite-core/src/api/responses_handler/operation.rs),
+  since B932's aresponses needs create deps an interaction request does not carry, and the route that owns those deps
+  supplies the implementation (B3498's first deviation). The Python binding passes a real one
+  (crates/betterlite-python/src/interactions/bridge.rs L193). The proxy passes `NativeOnly`
+  (api/interaction_routes/create.rs L142-L171), which fails every bridge create with a 400, and answers a streamed
+  bridge create, CreateAnswer::Bridge, with Failure::Bridge (L138). So openai, anthropic and every other provider
+  without an interactions config cannot create an interaction through the proxy, and docs/deviations/B3507.yaml lists
+  that 400 until this task. Give InteractionCalls' create, on the direct branch and in the executor, an
+  AsyncResponsesOperation that awaits B932's aresponses (crates/betterlite-core/src/api/responses_create_call.rs L16)
+  for the deployment the bridge request names (its model, the api_base in its passthrough and ResponsesRequest.api_key),
+  resolved with B9946's per-entry function in server/chat_setup/entry.rs, over the create deps the /v1/responses
+  route's Provider builds (api/responses_routes/provider.rs L108-L195; handler.rs L95-L100 builds it). Reuse that
+  Provider and never write a second set of create deps: make `mod provider` in api/responses_routes.rs, Provider, its
+  fields and invoke pub(crate), make request_tool_calls in api/responses_routes/handler.rs pub(crate), and build the
+  Provider in InteractionCalls with the process's one ChatCalls (the one B9946's ChatTarget calls) and the caller's
+  tool-call view from request_tool_calls. Answer CreateAnswer::Bridge's events the way a native stream is answered. Delete NativeOnly and the Responses bridge row in docs/deviations/B3507.yaml. Core's
+  create keeps its operation parameter, since the Python binding injects its own; when the bridge request lacks a value
+  the Responses call needs, fix it in betterlite-core's api::responses_handler or api::interactions::create.
+
+
+  Processing. B3507's handlers keep their own steps up to the pre-call output and then hand the data to a port,
+  `InteractionProcessing` in api/interaction_routes/processing.rs, held in the route state: `process` answers
+  `Result<Response, LlmApiFailure>` and `handle_exception` takes an LlmApiFailure (B10178's type), the shape B10199
+  gave AgentRequestProcessing; the handler's pre-call failure hands `LlmApiFailure::from` its failure. B3507's tests
+  move to a fake of the port; what they check stays. `InteractionProcessor::new(state: &Arc<ServerState>, calls:
+  &RouterCalls, release)` in pipeline.rs implements it, and this task mounts the routes with it (see Mount). Per call, in LiteLLM's order (common_request_processing.py
+  L2526-L2978):
+  1. `MessagesCallSteps::new(route type name, parts)` with dispatch an `InteractionDirect` over InteractionCalls with
+  this call's logging state, routing B10418's router_routing for the route type over the shared RouterCalls and this
+  request's LoggingHandle when `state.shared.router_views.current()` is Some and None otherwise, read_through the
+  model_read_through slot, config.sections.mock_testing_params, B8800's CliOverrides user_model, and whatever else
+  MessagesCallParts holds by then.
+  2. `proxy_logging.during_call_hook` with CallType::AcreateInteraction beside the create's steps, where the first
+  error ends both (L2600-L2660); create with HookCallType::Known(CallType::AcreateInteraction), get, delete and cancel with HookCallType::Unlisted
+  and their route type names (B10530), as LiteLLM passes them. Then update_request_status(call id, "success").
+  3. A JSON outcome answers through the shared JSON tail B10486 put in api::response_tail (post_call_success_hook, the
+  custom headers with the header cost, finish_body, check_response_size and the response headers hook). A Stream
+  outcome answers through the stream branch B10178's pipeline runs (google_generation/pipeline.rs: the headers hook
+  with no body, the custom headers, B8605's DisconnectCleanup and B8632's generator), with the event framing B3507's
+  streamed create answers today; if that branch is private to google_generation, move it beside the JSON tail and
+  call it from both.
+  4. Every failure from 1 to 3 becomes an LlmApiFailure with the data held at that point, and handle_exception answers
+  it through B10178's handle_llm_api_exception with the key, that data, the call id, the version and the redactor.
+
+
+  Mount. In B8774's google::mount (app/inference/google.rs) merge `api::interaction_routes::routes(..)` once, between
+  the GenAI and agent routers, with the pre-call Arc google::mount already builds and
+  `InteractionProcessor::new(state, &calls, app::spend::budget::interaction_release(&state.shared))`, B8660's port
+  built once from the shared budget so a background interaction releases against the same settlement.
+
+
+  Tests. messages_call::tests::interaction_routes (messages_call/tests/interaction_routes.rs, declared in
+  messages_call/tests.rs) with a fake router: each of the four route types with no model answers Router; a team
+  whose alias maps the model reaches route_call with the request's own model; a blocked model answers Blocked first;
+  with no router and no user_model each answers NotFound naming /interactions or /interactions/{interaction_id};
+  acreate_agent still runs the dispatch and anthropic_messages still answers MissingModel.
+  app::inference::router_routing tests named `interaction_`: route_call for each name reaches the call type table
+  under its own name. app::inference::google_interactions::tests, over a ServerState from a config.yaml whose
+  model_list has gemini-group (`gemini/gemini-2.5-flash`, api_key sk-deployment, api_base on betterlite_http_fixture
+  mock A) and whose environment sets GEMINI_API_KEY to sk-direct and GEMINI_API_BASE to mock B, with B8399's recording
+  ProxyLogging, drive B3507's routes with this processor through tower's oneshot: a create with model gemini-group
+  reaches mock A with sk-deployment; with router_settings num_retries 1 and mock A answering 500 then 200 it answers
+  200 with x-litellm-attempted-retries 1; a create with only an agent, and one whose model equals its agent, reach
+  mock B without a pick; get, delete and cancel by id reach mock B; a create with a model no deployment names answers
+  the router's error and reaches neither mock; a streamed create reaches the client as events; a failing during-call
+  hook on create leaves both mocks without a request; a get records one during-call hook with Unlisted("aget_interaction") and one success
+  status. app::inference::google::tests named `interaction_`: POST /v1beta/interactions and POST /interactions without a
+  key are the auth 401, and the release the processor holds is the one built from the shared budget (a recording
+  settlement in the shared state sees one release call).
+  Tests named `bridge_` in app::inference::google_interactions::tests, over a model_list with an openai/oracle-model
+  deployment whose api_base is a mock OpenAI Responses upstream: a create answers the interaction built from the
+  upstream's response, and a stream=true create answers the bridge's events through interaction.completed.
+
+
+  HTTP cases through the booted proxy, moved here from B8774 with the mount. The eight interaction cases B3507's text
+  describes, written with the mock Gemini upstream it names: tools/oracle/cases/interactions/create-basic.yaml,
+  create-with-body-data.yaml, get-basic.yaml, get-with-path-param.yaml, delete-basic.yaml, delete-with-path-param.yaml,
+  cancel-basic.yaml and cancel-with-path-param.yaml. The Playground's interactions tab sends POST /v1beta/interactions
+  {model, input, stream: true, previous_interaction_id?}: tools/oracle/cases/ui/playground/interactions-two-turns.yaml,
+  two turns where the second carries the first turn's interaction id, against a mock upstream, using B860's Postgres
+  fixture with B9942's bootstrap. Two router cases in tools/oracle/cases/routing/router-interaction-calls/, each with
+  general_settings.master_key, router_settings.retry_after 0 and one gemini/gemini-2.5-flash deployment named
+  gemini-group at api_base {{upstream}}: create-retry.yaml (num_retries 1, upstream 500 then 200; compare status, body
+  and x-litellm-attempted-retries) and create-unknown-model.yaml (a create whose model no deployment names; compare
+  status, error type and code and the upstream request count; ignore the message, with a why). One Vertex case for
+  B10583's Vertex arm, tools/oracle/cases/interactions/vertex-create.yaml: a create on a vertex_ai/gemini-2.5-flash
+  deployment at api_base {{upstream}} with vertex_project oracle-project and the service-account vertex_credentials
+  whose token_uri is {{upstream}}/token that tools/oracle/cases/chat/vertex-gemini/upstream-error.yaml uses; the
+  upstream sees the bearer token at /v1beta1/projects/oracle-project/locations/global/interactions. The get, delete and
+  cancel routes always send gemini (endpoints.py L343), so they get no Vertex case.
+
+
+  Cases for behavior no route case reaches yet. B8774's cases and the interaction cases above all run on native Gemini
   models. The GenAI chat adapter (B3484, B3485, B3486), the Responses bridge (B3497, B3498) and the native interaction
   stream (B3491) were planned with no route and have no booted-proxy case. Write these cases through the booted proxy,
   each with a model_list entry whose api_base is "{{upstream}}" and api_key is oracle-key, the master key oracle-master,
@@ -43,38 +173,77 @@ description: >-
 
   When a case shows a product bug in another task's module, fix it in that module's follow-up, not here. Ignore only
   fields LiteLLM generates per process (ids, created timestamps), each with its reason.
-
-
-  Size: about 30 lines of rewiring, the wired_ tests and the cases on top.
 scope:
   paths:
+    - crates/betterlite-server/src/messages_call.rs
+    - crates/betterlite-server/src/messages_call/plan.rs
+    - crates/betterlite-server/src/messages_call/tests.rs
+    - crates/betterlite-server/src/messages_call/tests/**
+    - crates/betterlite-server/src/app/inference/router_routing.rs
+    - crates/betterlite-server/src/app/inference/router_routing/**
+    - crates/betterlite-server/src/app/inference/router_calls.rs
+    - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+    - crates/betterlite-server/src/app/inference/google_interactions.rs
+    - crates/betterlite-server/src/app/inference/google_interactions/**
+    - crates/betterlite-server/src/app/inference/google.rs
+    - crates/betterlite-server/src/app/inference/google/**
+    - crates/betterlite-server/src/app/inference/google_generation/pipeline.rs
+    - crates/betterlite-server/src/app/inference/google_generation/pipeline/**
+    - crates/betterlite-server/src/api/interaction_routes.rs
+    - crates/betterlite-server/src/api/interaction_routes/**
+    - crates/betterlite-server/src/api/response_tail.rs
+    - crates/betterlite-server/src/api/response_tail/**
+    - crates/betterlite-server/src/api/responses_routes.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/provider/**
     - crates/betterlite-core/src/api/responses_handler.rs
     - crates/betterlite-core/src/api/responses_handler/**
     - crates/betterlite-core/src/api/interactions/create.rs
     - crates/betterlite-core/src/api/interactions/create/**
+    - docs/deviations/B3507.yaml
+    - tools/oracle/cases/interactions/**
+    - tools/oracle/cases/ui/playground/interactions-two-turns.yaml
+    - tools/oracle/cases/routing/router-interaction-calls/**
     - tools/oracle/cases/genai-adapter/**
     - tools/oracle/cases/interactions-bridge/**
     - tools/oracle/cases/interactions-native-stream/**
   lint_tables: false
 references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L220-L507
+    why: The four interaction routes, their paths, the gemini default and the route types.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L546-L606
+    why: The block check, then the interaction route types go to the router before any model check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2179-L2197
+    why: The Router registers the four interaction call types under their own names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7128-L7155
+    why: _init_interactions_api_endpoints, the gemini default, the agent rule and the model routing through a deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2526-L2978
+    why: base_process_llm_request's during-call gather, success status, stream branch and JSON tail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/playground/llm_calls/interactions_api.tsx#L30-L48
+    why: The Playground's interactions URL and body.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L69-L117
     why: Where the native interaction stream decides a chunk is terminal, which the native-stream cases end on.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/litellm_responses_transformation/handler.py#L28-L144
-    why: The bridge; L81-L85 and L119-L124 are the litellm.responses and litellm.aresponses calls part 1 connects.
+    why: The bridge; L81-L85 and L119-L124 are the litellm.responses and litellm.aresponses calls the bridge paragraph connects.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L274-L317
     why: Provider resolution and the bridge choice for providers without an interactions config.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L17-L140
     why: The generateContent and streamGenerateContent routes, both path forms, that the adapter cases call.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L220-L303
-    why: The interaction create route, both path forms, and its gemini default for custom_llm_provider.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/google_genai/main.py#L139-L164
     why: A provider with no GenAI config falls back to the chat adapter.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7128-L7155
-    why: The router defaults interactions to gemini, then routes a model through its deployment.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L291-L311
-    why: provider_for_generic_call, which replaces that default with the deployment's provider prefix.
+    why: provider_for_generic_call, which replaces the gemini default with the deployment's provider prefix.
 dod:
-  - text: The Responses bridge calls B932's aresponses and B1078's responses_create directly, and B3498's and B3499's own tests still pass.
+  - text: The route choice sends the four interaction route types to the router right after the block check without the team-model mapping, and route_call reaches B8354's Interactions branch under each name.
+    proof: [plan-tests, route-call-tests]
+  - text: The router's executor list holds the four interaction executors over the same calls the direct branch makes.
+    proof: [executor-tests]
+  - text: The interaction routes run base_process_llm_request on the call steps; a model reaches its deployment with retries, an agent call goes to the SDK, every call runs the during-call hook (the reads with their Unlisted route type names), and every answer runs the success status, the JSON or stream tail and handle_llm_api_exception.
+    proof: [processing-tests, oracle]
+  - text: The interaction routes are mounted once inside the auth layers with both prefixes, the processor holds the release built from the shared budget, and the interaction cases answer as LiteLLM does over HTTP.
+    proof: [mount-tests, interaction-cases, oracle]
+  - text: The proxy's interaction create reaches B932's aresponses through the bridge for a provider without an interactions config, streamed and not, NativeOnly and its deviation row are gone, and B3498's and B3499's own tests still pass.
     proof: [bridge-wiring]
   - text: Over HTTP, generateContent and streamGenerateContent on a provider without a GenAI config answer through the chat adapter as LiteLLM does.
     proof: [adapter-cases, oracle]
@@ -82,14 +251,38 @@ dod:
     proof: [bridge-cases, oracle]
   - text: Over HTTP, a streamed native Gemini interaction create answers as LiteLLM does.
     proof: [native-stream-cases, oracle]
+  - text: The interaction route, Google mount, Google generation, call steps and router tests still pass.
+    proof: [regressions]
 checks:
   optional: []
   commands:
-    - id: bridge-wiring
-      why: the bridge does not reach the real Responses call, or the rewiring broke the bridge or create tests
+    - id: plan-tests
+      why: An interaction route type is planned past the block check, or gets the team-model mapping.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::tests::interaction_routes::/)'
+    - id: route-call-tests
+      why: route_call sends an interaction route type past B8354's Interactions branch.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::tests::interaction_/)'
+    - id: executor-tests
+      why: The router answers UnknownCallType for an interaction call type, or an executor ignores the picked deployment.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::google_interactions::executors::/)'
+    - id: processing-tests
+      why: An interaction route still calls the SDK outside the call steps, or skips a base_process_llm_request step.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::google_interactions::tests::/)'
+    - id: mount-tests
+      why: The interaction routes are not mounted, are mounted outside the key check, or get another release value.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::google::tests::interaction_/)'
+    - id: interaction-cases
+      why: The interaction or router-interaction cases are missing on this branch.
       run: >-
-        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_handler::.*wired_/)' &&
-        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_handler::/) | test(/^api::interactions::create::/)'
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/interactions)"
+        && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-interaction-calls)"
+    - id: bridge-wiring
+      why: the proxy still answers a bridge create with NativeOnly's 400, or the rewiring broke the bridge or create tests
+      run: >-
+        test -z "$(grep -rn 'NativeOnly' crates/betterlite-server/src)"
+        && test -z "$(grep -n 'until B098 connects the bridge' docs/deviations/B3507.yaml)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::google_interactions::tests::bridge_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_handler::/) | test(/^api::interactions::create::/)'
     - id: adapter-cases
       why: the GenAI chat adapter has no booted-proxy case on this branch
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/genai-adapter)"
@@ -99,7 +292,24 @@ checks:
     - id: native-stream-cases
       why: the native interaction stream has no booted-proxy case on this branch
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/interactions-native-stream)"
+    - id: regressions
+      why: The port change, the moved calls, the route flag, the bridge operation or a moved stream branch broke a neighbor.
+      run: >-
+        test -s crates/betterlite-server/src/app/inference/google_interactions/pipeline.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::interaction_routes::/) | test(/^api::responses_routes::/) | test(/^app::inference::google::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::google_agents::/) | test(/^messages_call::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
 oracle_cases:
+  - tools/oracle/cases/interactions/create-basic.yaml
+  - tools/oracle/cases/interactions/create-with-body-data.yaml
+  - tools/oracle/cases/interactions/get-basic.yaml
+  - tools/oracle/cases/interactions/get-with-path-param.yaml
+  - tools/oracle/cases/interactions/delete-basic.yaml
+  - tools/oracle/cases/interactions/delete-with-path-param.yaml
+  - tools/oracle/cases/interactions/cancel-basic.yaml
+  - tools/oracle/cases/interactions/cancel-with-path-param.yaml
+  - tools/oracle/cases/interactions/vertex-create.yaml
+  - tools/oracle/cases/ui/playground/interactions-two-turns.yaml
+  - tools/oracle/cases/routing/router-interaction-calls/create-retry.yaml
+  - tools/oracle/cases/routing/router-interaction-calls/create-unknown-model.yaml
   - tools/oracle/cases/genai-adapter/generate-content-openai-text.yaml
   - tools/oracle/cases/genai-adapter/generate-content-openai-unversioned-path.yaml
   - tools/oracle/cases/genai-adapter/generate-content-openai-system-instruction.yaml
@@ -119,20 +329,34 @@ oracle_cases:
   - tools/oracle/cases/interactions-native-stream/create-gemini-stream-legacy-status.yaml
 deviations: []
 out_of_scope:
+  - "The interaction routes, their parsing, the gemini default and the pre-call step: B3507. The release port's implementation: B8660. The GenAI and agent mounts and google::mount itself: B8774. HookCallType, which the reads pass as Unlisted: B10530."
+  - "The SDK calls themselves: B3499, B3495 and B3500. The Interactions branch of the call type table: B8354."
+  - "The no-model and with-or-without-model lists and the route_call lookup: B10485. The agent route types' flag: B10199."
+  - "user_config on these routes: B10433 passes its routing into every MessagesCallParts it finds; if this task lands after it, pass user_config_router as the other step routes do."
+  - "The Python binding's own Responses operation (crates/betterlite-python/src/interactions/bridge.rs): B7845, already on main; this task leaves it as it is."
+  - "The sync create's Responses leg (B3499's create with a ResponsesOperation, which would call B1078's responses_create): no caller in the proxy or the Python binding, which both call acreate, so this task wires only the async leg."
   - "litellm/google_genai/Readme.md is documentation; nothing is built from it."
   - "The re-exports in litellm/google_genai/__init__.py, google_genai/adapters/__init__.py, interactions/__init__.py, interactions/agents/__init__.py and interactions/litellm_responses_transformation/__init__.py hold no logic. The Rust modules are declared by the skeleton; the Python package re-exports are B7844 (google_genai) and B7845 (interactions)."
   - "Every function in litellm/proxy/google_endpoints/agents_endpoints.py is B3508's, and B8774 mounts its routes."
   - "Streamed interaction logging (_get_assembled_streaming_response's interaction branch and _assemble_completed_interaction_response, litellm_logging.py L4141-L4171) is B9840's, inside the production StreamAssembler that the server composition root builds once; this task adds no assembler and no wrapper."
   - "The streamed interaction cases check the client's answer only; the usage the success callbacks log for them comes from B9840 and shows once the server's success handlers hold its LoggedStreamAssembler."
   - "The response a generateContent or agenerate_content call logs (_handle_non_streaming_google_genai_generate_content_response_logging, litellm_logging.py L2521-L2525 and L4300-L4320) is B9840's logged-result conversion, and the adapter cases check the client's answer only."
-  - "The bridge's request and response transforms are B3497's, its event synthesis B3498's, the create entry B3499's, and the routes B3506, B3507 and B3508 with the mounts of B8774 and B10527."
+  - "The bridge's request and response transforms are B3497's, its event synthesis B3498's, the create entry B3499's, and the routes B3506, B3507 and B3508, with B8774's mount for the GenAI and agent routes."
   - "Background interaction creates (background=true) get no case here: the cost poll fetches the upstream again after the response, outside one scripted exchange. B3481 and B3496 test the poll and settlement."
 pitfalls:
+  - "_init_interactions_api_endpoints clears model only when agent is set and equals it (router.py L7146-L7147); B8354's branch already does this, so the executors read the arguments as they come and never clear model themselves."
+  - "Get, delete and cancel build their data from the path id and the gemini default only, so they carry no model and always reach the executor directly through B8354's branch; never require a model on them."
+  - "messages_call.rs sits at its 300-line limit; if the new flag does not fit in route_input, move route_input into messages_call/plan.rs rather than packing lines."
+  - "The create's ReservationRelease port must reach InteractionCalls for both the direct branch and the executor, or a background interaction routed to a deployment never releases its budget reservation."
+  - "Get, delete and cancel pass HookCallType::Unlisted with their own names to the during-call hook (B10530); never invent CallType variants for them."
+  - "Each interaction path has a /v1beta and an unversioned form, both from B3507's router; merging only one prefix loses half the cases."
+  - "Build the release from state.shared once in google::mount, not per request, so the background poll releases against the same settlement."
+  - "InteractionCalls keeps the one GoogleInteractionsShared B3507 builds and calls B10583's interaction_configs per call with StreamHandles over the same Arc state and callbacks that call's AsyncInteractionCreateDeps holds, in the direct branch and in each executor; the picked deployment reaches the config only through the merged litellm_params, so never build a config from the deployment."
   - "The interaction create route sets custom_llm_provider to gemini when the body has none, and only the deployment's own provider prefix (openai/oracle-model) replaces it, so a bridge case on a model without a prefix goes to native Gemini instead."
   - "The bridge carries the deployment's api_base and the other extras in the Responses request's passthrough, but since B3499 its key only in ResponsesRequest.api_key, a SecretString kept out of the passthrough; hand that field to the Responses call's typed api_key (ResponsesCreateCall.api_key, the call both aresponses and responses_create take), or the case reaches the real OpenAI host without the deployment's key."
   - "A bridge stream ends with a synthesized step.stop and interaction.completed when the upstream never sends response.completed; the case without that event checks them."
   - "Gemini's interactions URL is {api_base}/v1beta/interactions, with ?alt=sse added on a stream, and it raises before any request when no api_key is set."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0

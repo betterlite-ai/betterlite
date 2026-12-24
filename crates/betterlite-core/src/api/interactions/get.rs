@@ -21,6 +21,7 @@ use secrecy::SecretString;
 use self::call::prepare;
 use self::error::{InteractionGetError, InteractionGetFailureError, failure};
 use crate::api::agents::item::error::ProviderFailure;
+use crate::api::interactions::utils::selection::InteractionConfigs;
 
 // the caller's side of LiteLLM's get and aget, which take the id, the header, deadline and provider overrides
 pub struct InteractionGetRequest<'request> {
@@ -43,7 +44,7 @@ pub struct InteractionGetDeps<'deps> {
 macro_rules! retrieval_entries {
     (sync $method:ident, $send:path) => {
         pub fn $method<Config>(
-            config: &Config,
+            configs: &InteractionConfigs<Config>,
             deps: InteractionGetDeps<'_>,
             request: &InteractionGetRequest<'_>,
         ) -> Result<Config::Output, InteractionGetFailureError<Config::Error>>
@@ -58,6 +59,7 @@ macro_rules! retrieval_entries {
                 redactor,
             } = deps;
             let prepared = prepare(request, logging, redactor)?;
+            let chosen = configs.for_provider(prepared.kind);
             let sent = GetInteractionRequest {
                 interaction_id: request.interaction_id,
                 litellm_params: &prepared.params,
@@ -70,7 +72,7 @@ macro_rules! retrieval_entries {
                     .collect(),
                 timeout: request.timeout,
             };
-            $send(config, clients, http, None, &sent).map_err(|carried| {
+            $send(chosen.as_ref(), clients, http, None, &sent).map_err(|carried| {
                 failure(
                     InteractionGetError::from(carried),
                     Some(prepared.provider.as_str()),
@@ -81,7 +83,7 @@ macro_rules! retrieval_entries {
     };
     (async $method:ident, $send:path) => {
         pub async fn $method<Config>(
-            config: &Config,
+            configs: &InteractionConfigs<Config>,
             deps: InteractionGetDeps<'_>,
             request: &InteractionGetRequest<'_>,
         ) -> Result<Config::Output, InteractionGetFailureError<Config::Error>>
@@ -96,6 +98,7 @@ macro_rules! retrieval_entries {
                 redactor,
             } = deps;
             let prepared = prepare(request, logging, redactor)?;
+            let chosen = configs.for_provider(prepared.kind);
             let sent = GetInteractionRequest {
                 interaction_id: request.interaction_id,
                 litellm_params: &prepared.params,
@@ -108,7 +111,7 @@ macro_rules! retrieval_entries {
                     .collect(),
                 timeout: request.timeout,
             };
-            $send(config, clients, http, None, &sent)
+            $send(chosen.as_ref(), clients, http, None, &sent)
                 .await
                 .map_err(|carried| {
                     failure(

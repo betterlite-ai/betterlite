@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
@@ -26,11 +26,6 @@ impl IntoResponse for UpdatedRow {
 #[derive(Serialize)]
 struct ErrorDetail<'detail> {
     error: &'detail str,
-}
-
-#[derive(Serialize)]
-struct DetailBody<'detail> {
-    detail: ErrorDetail<'detail>,
 }
 
 // HTTPException's {"detail": {"error": ...}} for the database gate, and openai_exception_handler's {"error": exc.to_dict()} for a ProxyException.

@@ -54,25 +54,26 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks:
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_management::jobs::ptu::PtuRollupRegistration;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::cache_settings_update::manager::{
     CacheParams, CacheReinit, CacheReinitError, CacheSettingsManager,
 };
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, MISS_MARKER};
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort as _;
 use betterlite_server_ops::periodic_reloads::sources::{
     BetaHeadersSource, BetaMatrixFuture, CostMapFuture, ModelCostMapSource, ReloadSources,
 };
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
 };
@@ -298,6 +299,7 @@ struct Base {
     values: SyncValues,
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
+    python_hooks: Arc<PythonHooks>,
     logging: Arc<ProxyLogging>,
     pass_through: Arc<PassThroughState>,
 }
@@ -411,6 +413,7 @@ fn base() -> Base {
         values: sync_values(&general, param_cache, clock).unwrap(),
         environment: Arc::new(AsyncMutex::new(environment)),
         secrets: SecretLookup::environment_only(),
+        python_hooks: Arc::new(PythonHooks::new(None)),
         logging: test_proxy_logging().unwrap().logging,
         pass_through: pass_through_state(),
     }
@@ -432,6 +435,7 @@ fn overlay_over(base: &Base) -> OverlayBuild {
         source,
         store_model_in_db: false,
         secrets: &base.secrets,
+        python_hooks: &base.python_hooks,
         sink,
         environment: &base.environment,
         pass_through: &base.pass_through,

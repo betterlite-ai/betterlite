@@ -33,8 +33,8 @@ use serde::Deserialize;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 const DAILY_ACTIVITY_PATH: &str = "/team/daily/activity";
 const SPEND_BY_USER_PATH: &str = "/team/spend/by_user";

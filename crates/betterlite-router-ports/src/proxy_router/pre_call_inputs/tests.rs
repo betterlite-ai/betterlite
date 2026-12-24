@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
@@ -56,7 +57,7 @@ fn build_router(entries: Vec<ModelEntry>) -> ProxyRouter {
     }
     .load("{}")
     .expect("the empty config loads");
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     parts.entries = entries;
     ProxyRouter::build(parts).expect("the router builds")
 }
@@ -235,6 +236,7 @@ fn a_groq_api_base_deployment_resolves_as_openai() {
         system: None,
         tools: Vec::new(),
         response_format: true,
+        allowed_model_region: None,
         target_order: None,
         input_token_count: None,
         compaction_pending: false,

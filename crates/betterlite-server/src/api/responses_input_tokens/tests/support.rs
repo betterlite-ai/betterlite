@@ -16,10 +16,10 @@ use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::JsonObject as RequestBodyJson;
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -77,7 +77,7 @@ pub(super) fn without_cache() -> Harness {
 
 fn harness_with_cache(
     authentication: Authentication,
-    cache: Option<Arc<DualLocalCache>>,
+    cache: Option<Arc<ToolCallStore>>,
 ) -> Harness {
     let (pre_call, compact, counter) = default_ports();
     build(authentication, pre_call, compact, counter, cache)
@@ -100,8 +100,8 @@ pub(super) fn harness_with(
     build(authentication, pre_call, compact, counter, Some(cache()))
 }
 
-fn cache() -> Arc<DualLocalCache> {
-    Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap())
+fn cache() -> Arc<ToolCallStore> {
+    Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap())
 }
 
 fn build(
@@ -109,7 +109,7 @@ fn build(
     pre_call: Arc<FakePreCall>,
     compact: Arc<FakeCompact>,
     counter: Arc<FakeCounter>,
-    cache: Option<Arc<DualLocalCache>>,
+    cache: Option<Arc<ToolCallStore>>,
 ) -> Harness {
     let state = ResponsesInputTokensState {
         limits: ApiLimits::default(),

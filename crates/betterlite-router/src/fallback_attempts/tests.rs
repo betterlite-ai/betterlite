@@ -413,6 +413,7 @@ impl Harness {
                 fallbacks: chains,
                 context_window_fallbacks: Vec::new(),
                 content_policy_fallbacks: Vec::new(),
+                expose_router_debug_in_errors: false,
                 max_fallbacks,
             },
             plan: TimeoutPlan {

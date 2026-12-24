@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::continuation::Continuation;
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
 use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
@@ -48,6 +49,7 @@ pub(super) struct Provider {
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
+    pub(super) tool_calls: Arc<DualLocalCache>,
 }
 
 impl ClientSource for Provider {

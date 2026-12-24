@@ -1,0 +1,22 @@
+name: create-run-malformed-json
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+request:
+  method: POST
+  path: /v1/evals/eval_42/runs?model=judge
+  headers: {authorization: Bearer sk-master}
+  body_kind: bytes
+  body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own parse error for the trailing NUL byte

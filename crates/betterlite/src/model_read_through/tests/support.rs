@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
@@ -27,16 +27,17 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::agents::ProxyDbObjects;
 use betterlite_server_base::registry_read_through::RegistryReadThrough;
 use betterlite_server_base::registry_read_through::resyncs::ModelResync;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -437,7 +438,7 @@ fn empty_router() -> ProxyRouter {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })
     .expect("an empty router builds")
@@ -528,7 +529,7 @@ fn overlay_state() -> OverlayState {
     let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), true);
     OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),

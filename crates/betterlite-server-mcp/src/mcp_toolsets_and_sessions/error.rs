@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolsetStorageError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::auth::object_permission_hydration::record::AuthDecodeError;
 use serde::Serialize;
@@ -107,16 +108,6 @@ enum Detail {
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorDetail,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
 }
 
 #[derive(Serialize)]
@@ -261,7 +252,7 @@ impl IntoResponse for RouteError {
         }
         match self.detail() {
             Detail::Error(detail) => (status, Json(DetailBody { detail })).into_response(),
-            Detail::Issues(issues) => (status, Json(IssuesBody { detail: issues })).into_response(),
+            Detail::Issues(issues) => (status, Json(DetailBody { detail: issues })).into_response(),
             Detail::Validation(error) => error.into_response(),
             Detail::Unavailable => (
                 status,

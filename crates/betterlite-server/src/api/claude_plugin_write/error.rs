@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_core::api::claude_plugin_policy::{ClaudePluginPolicyError, PluginErrorDetail};
 use betterlite_core::api::claude_plugin_write::ClaudePluginWriteFailure;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 use crate::auth::failures::body_too_large_response;
@@ -66,11 +66,6 @@ impl IntoResponse for ClaudePluginWriteError {
             ),
         }
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: PluginErrorDetail,
 }
 
 fn policy_response(error: &ClaudePluginPolicyError) -> Response {

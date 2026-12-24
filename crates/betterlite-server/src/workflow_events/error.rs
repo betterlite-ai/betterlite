@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -46,16 +47,6 @@ pub enum LimitIssue {
     TooSmall,
     #[error("the limit query parameter is above 500")]
     TooLarge,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct LimitBody {
-    detail: [LimitIssueBody; 1],
 }
 
 #[derive(Serialize)]
@@ -128,7 +119,7 @@ impl IntoResponse for EventsError {
                 .into_response(),
             Self::Limit(issue) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(LimitBody {
+                Json(DetailBody {
                     detail: [issue.body()],
                 }),
             )

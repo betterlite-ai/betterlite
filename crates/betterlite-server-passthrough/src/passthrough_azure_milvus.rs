@@ -12,6 +12,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_core::api::request_body::{ErrorFacts, JsonObject};
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
+use betterlite_error::envelope::DetailBody;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Serialize;
@@ -180,11 +181,6 @@ async fn proxy(
 }
 
 #[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: &'body str,
-}
-
-#[derive(Serialize)]
 struct BodyFailure<'body> {
     error: BodyFailureDetail<'body>,
 }
@@ -221,7 +217,7 @@ fn access_response(error: &AccessError) -> Response {
     (
         status,
         Json(DetailBody {
-            detail: &error.detail,
+            detail: error.detail.as_str(),
         }),
     )
         .into_response()

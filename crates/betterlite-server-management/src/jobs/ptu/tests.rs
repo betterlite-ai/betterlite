@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -18,9 +18,16 @@ use betterlite_db::queues::pod_lock::{
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_lookup::ports::OidcRequest;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
@@ -39,6 +46,34 @@ use betterlite_server_guardrails::failure_hook::ports::{
 };
 
 const FLAG: &str = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
+
+struct FlagManager;
+
+impl CustomSecretManager for FlagManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "test"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        if secret_name == FLAG {
+            return Ok(Some(SecretString::from("True")));
+        }
+        Ok(None)
+    }
+}
 
 struct AlwaysAttribution(bool);
 
@@ -230,8 +265,28 @@ async fn the_flag_reads_exactly_true_from_the_configured_environment(
             FLAG.to_owned(),
             value.map(|text| SecretString::from(text.to_owned())),
         )]),
+        secrets: Arc::new(SecretLookup::environment_only()),
     };
     assert_eq!(attribution.enabled().await, expected, "{value:?}");
+}
+
+#[tokio::test]
+async fn environment_attribution_reads_the_flag_through_the_lookup() {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager);
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }))));
+    let attribution = EnvironmentAttribution {
+        configured: BTreeMap::new(),
+        secrets: Arc::new(lookup),
+    };
+    assert!(attribution.enabled().await);
 }
 
 #[test]

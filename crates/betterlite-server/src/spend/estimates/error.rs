@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -45,11 +45,6 @@ pub struct Issue {
     pub kind: &'static str,
     pub loc: Vec<String>,
     pub msg: String,
-}
-
-#[derive(Debug, Serialize)]
-struct DetailBody {
-    detail: Vec<Issue>,
 }
 
 impl IntoResponse for EstimateError {

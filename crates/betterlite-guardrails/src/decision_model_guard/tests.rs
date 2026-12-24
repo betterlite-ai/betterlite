@@ -32,6 +32,7 @@ use crate::guardrail_records::error::GuardrailSpanError;
 use crate::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailSpanSink, GuardrailStatus,
 };
+use crate::unified_dispatch::flags::{STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE};
 
 #[test]
 fn texts_and_unique_assistant_calls() {
@@ -226,6 +227,50 @@ fn inputs(texts: &[&str]) -> GuardrailApiInputs {
         model: Some("original".to_owned()),
         stream_holdback_chars: None,
     }
+}
+
+#[test]
+fn streaming_attributes_defaults() {
+    let (guardrail, _) = guard(JudgeVia::Sdk, UnreachableFallback::FailClosed);
+    assert_eq!(
+        guardrail.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(false),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(5),
+            ),
+        ])
+    );
+}
+
+#[test]
+fn streaming_attributes_configured() {
+    let mut config = args();
+    config.streaming_end_of_stream_only = true;
+    config.streaming_sampling_rate = 2;
+    let trace = Arc::new(Trace::default());
+    let calls = Mock {
+        via: JudgeVia::Sdk,
+        trace: Arc::clone(&trace),
+    };
+    let guardrail = DecisionModelGuardrail::new(config, calls, || UNIX_EPOCH, trace).unwrap();
+    assert_eq!(
+        guardrail.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(true),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(2),
+            ),
+        ])
+    );
 }
 
 #[tokio::test]

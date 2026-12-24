@@ -45,10 +45,10 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body::json_error;
+use crate::error_body::unauthenticated;
 use crate::management_guards::caller::caller_has_admin_view;
 use crate::spend::totals::responses::detail_error;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 pub(crate) const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
 const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";

@@ -1,0 +1,81 @@
+kind: probe
+name: routing-baselines-custom-price-and-base-model
+probes:
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+        claude-sonnet-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 3e-06
+          output_cost_per_token: 1.5e-05
+          cache_read_input_token_cost: 3e-07
+          cache_creation_input_token_cost: 3.75e-06
+          prompt_cache_min_tokens: 512
+        alias-deployment:
+          base_model: claude-opus-5
+          input_cost_per_token: 5e-05
+          output_cost_per_token: 0.00025
+      deployments:
+      - {model_name: alias-group, model: anthropic/claude-alias-5, id: alias-deployment, info_base_model: claude-opus-5, api_key: test-selected, api_base: https://api.anthropic.com}
+      - {model_name: sonnet-group, model: anthropic/claude-sonnet-5, id: sonnet-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      tiers:
+        REASONING: [alias-group, sonnet-group]
+      steps: []
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+        claude-sonnet-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 3e-06
+          output_cost_per_token: 1.5e-05
+          cache_read_input_token_cost: 3e-07
+          cache_creation_input_token_cost: 3.75e-06
+          prompt_cache_min_tokens: 512
+        alias2-deployment:
+          base_model: claude-opus-5
+          input_cost_per_token: 5e-05
+          output_cost_per_token: 0.00025
+      deployments:
+      - {model_name: alias2-group, model: anthropic/claude-alias-5, id: alias2-deployment, base_model: claude-opus-5, api_key: test-selected, api_base: https://api.anthropic.com}
+      - {model_name: sonnet-group, model: anthropic/claude-sonnet-5, id: sonnet-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      tiers:
+        REASONING: [alias2-group, sonnet-group]
+      steps: []

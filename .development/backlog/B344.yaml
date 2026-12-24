@@ -1,7 +1,7 @@
 id: B344
 milestone: M2 routing
 title: Atomic auto-router session rollups
-status: todo
+status: done
 depends_on: [B342, B051, B070, B301]
 file: tasks/B344-auto-router-rollups.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/repositories/autorouter_session_repository.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4405

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
@@ -35,7 +36,7 @@ fn configured() -> ConfigCatalog {
     }
     .load(DEPLOYMENTS)
     .unwrap();
-    ConfigCatalog::from_config(&config)
+    ConfigCatalog::from_config(&config, RouterConstruction::default())
 }
 
 #[test]

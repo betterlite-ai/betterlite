@@ -18,8 +18,8 @@ use jiff::tz::TimeZoneDatabase;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_management::model_group_budget::budget::BudgetClock;
 use betterlite_server_management::model_group_budget::errors::BudgetRouteError;
 use betterlite_server_management::model_group_budget::handlers::{

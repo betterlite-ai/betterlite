@@ -177,11 +177,6 @@ async fn classes_startup_conduct() {
 }
 
 #[tokio::test]
-async fn classes_not_built_custom_code() {
-    classes_startup_failure("custom_code", "custom_code has no runtime").await;
-}
-
-#[tokio::test]
 async fn classes_retry_semantic() {
     let settings = ports();
     let (held, store) = runtime(settings);

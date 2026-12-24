@@ -21,6 +21,7 @@ use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_management_read::query::QueryError;
 use crate::api::vector_store_routes::validate_destination;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -198,6 +199,12 @@ struct Call<'request> {
 }
 
 async fn process(call: &Call<'_>, kind: Operation, data: Object, model: Option<&str>) -> Response {
+    let client_model = call
+        .parts
+        .extensions
+        .get::<Markers>()
+        .and_then(|markers| markers.client_model.as_deref())
+        .or(model);
     let input = PreCallInput {
         data,
         request: call.parts,
@@ -214,7 +221,7 @@ async fn process(call: &Call<'_>, kind: Operation, data: Object, model: Option<&
         }
     };
     match invoke(call, kind, &mut prepared).await {
-        Ok(response) => call.success(&prepared, response),
+        Ok(answer) => call.success(&prepared, answer, client_model),
         Err(error) => call.failure(error, prepared.data).await,
     }
 }
@@ -223,7 +230,7 @@ async fn invoke(
     call: &Call<'_>,
     kind: Operation,
     prepared: &mut PreCallOutput,
-) -> Result<Response, Failure> {
+) -> Result<sdk::Answer, Failure> {
     let service = call
         .state
         .service

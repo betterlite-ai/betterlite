@@ -7,8 +7,8 @@ use rstest::rstest;
 use crate::loader::{ConfigError, ConfigLoader};
 
 use super::{
-    ALIAS_PATTERN_PATH, AliasRule, CONFIGURED_ALIAS_MESSAGE, POLICY_HOOK_PATH, Settings,
-    UPDATE_HOOK_PATH, VALIDATION_PATH,
+    ALIAS_PATTERN_PATH, AliasRule, CONFIGURED_ALIAS_MESSAGE, GENERATE_HOOK_PATH, POLICY_HOOK_PATH,
+    Settings, UPDATE_HOOK_PATH, VALIDATION_PATH,
 };
 
 fn lookup() -> BTreeMap<String, String> {
@@ -263,23 +263,52 @@ fn hook_defaults() {
     let loaded = settings("model_list: []\n");
     assert!(loaded.update_hook.is_none());
     assert!(loaded.policy_hook.is_none());
+    assert!(loaded.generate_hook.is_none());
+}
+
+#[test]
+fn generate_hook_absent_is_none() {
+    let loaded = settings("model_list: []\n");
+    assert!(loaded.generate_hook.is_none());
+}
+
+#[test]
+fn generate_hook_loads_as_text() {
+    let loaded = settings("general_settings:\n  custom_key_generate: hooks.on_generate\n");
+    assert_eq!(loaded.generate_hook.as_deref(), Some("hooks.on_generate"));
+}
+
+#[test]
+fn generate_hook_resolves_environment() {
+    let loaded = load_with(
+        "general_settings:\n  custom_key_generate: os.environ/KEY_GENERATE_HOOK\n",
+        BTreeMap::from([(
+            "KEY_GENERATE_HOOK".to_owned(),
+            "hooks.env_generate".to_owned(),
+        )]),
+    )
+    .expect("the env-backed generate hook loads");
+    assert_eq!(loaded.generate_hook.as_deref(), Some("hooks.env_generate"));
 }
 
 #[test]
 fn null_hooks_are_absent() {
-    let loaded =
-        settings("general_settings:\n  custom_key_update: null\n  custom_key_policy: null\n");
+    let loaded = settings(
+        "general_settings:\n  custom_key_update: null\n  custom_key_policy: null\n  custom_key_generate: null\n",
+    );
     assert!(loaded.update_hook.is_none());
     assert!(loaded.policy_hook.is_none());
+    assert!(loaded.generate_hook.is_none());
 }
 
 #[test]
 fn configured_hooks() {
     let loaded = settings(
-        "general_settings:\n  custom_key_update: hooks.on_update\n  custom_key_policy: hooks.on_policy\n",
+        "general_settings:\n  custom_key_update: hooks.on_update\n  custom_key_policy: hooks.on_policy\n  custom_key_generate: hooks.on_generate\n",
     );
     assert_eq!(loaded.update_hook.as_deref(), Some("hooks.on_update"));
     assert_eq!(loaded.policy_hook.as_deref(), Some("hooks.on_policy"));
+    assert_eq!(loaded.generate_hook.as_deref(), Some("hooks.on_generate"));
 }
 
 #[test]
@@ -287,23 +316,34 @@ fn hooks_are_independent() {
     let loaded = settings("general_settings:\n  custom_key_update: hooks.on_update\n");
     assert_eq!(loaded.update_hook.as_deref(), Some("hooks.on_update"));
     assert!(loaded.policy_hook.is_none());
+    assert!(loaded.generate_hook.is_none());
     let policy = settings("general_settings:\n  custom_key_policy: hooks.on_policy\n");
     assert!(policy.update_hook.is_none());
     assert_eq!(policy.policy_hook.as_deref(), Some("hooks.on_policy"));
+    assert!(policy.generate_hook.is_none());
+    let generate = settings("general_settings:\n  custom_key_generate: hooks.on_generate\n");
+    assert!(generate.update_hook.is_none());
+    assert!(generate.policy_hook.is_none());
+    assert_eq!(generate.generate_hook.as_deref(), Some("hooks.on_generate"));
 }
 
 #[test]
 fn hooks_from_environment() {
     let loaded = load_with(
-        "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n",
+        "general_settings:\n  custom_key_update: os.environ/KEY_UPDATE_HOOK\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n  custom_key_generate: os.environ/KEY_GENERATE_HOOK\n",
         BTreeMap::from([
             ("KEY_UPDATE_HOOK".to_owned(), "hooks.env_update".to_owned()),
             ("KEY_POLICY_HOOK".to_owned(), "hooks.env_policy".to_owned()),
+            (
+                "KEY_GENERATE_HOOK".to_owned(),
+                "hooks.env_generate".to_owned(),
+            ),
         ]),
     )
     .expect("the env-backed hooks load");
     assert_eq!(loaded.update_hook.as_deref(), Some("hooks.env_update"));
     assert_eq!(loaded.policy_hook.as_deref(), Some("hooks.env_policy"));
+    assert_eq!(loaded.generate_hook.as_deref(), Some("hooks.env_generate"));
 }
 
 #[test]
@@ -314,11 +354,18 @@ fn empty_environment_hook_is_unset() {
     )
     .expect("an empty env hook counts as unset");
     assert!(loaded.update_hook.is_none());
+    let generated = load_with(
+        "general_settings:\n  custom_key_generate: os.environ/KEY_GENERATE_HOOK\n",
+        BTreeMap::from([("KEY_GENERATE_HOOK".to_owned(), String::new())]),
+    )
+    .expect("an empty env generate hook counts as unset");
+    assert!(generated.generate_hook.is_none());
 }
 
 #[rstest]
 #[case::update("general_settings:\n  custom_key_update: ''\n", UPDATE_HOOK_PATH)]
 #[case::policy("general_settings:\n  custom_key_policy: ''\n", POLICY_HOOK_PATH)]
+#[case::generate("general_settings:\n  custom_key_generate: ''\n", GENERATE_HOOK_PATH)]
 fn empty_literal_hook_rejected(#[case] source: &str, #[case] path: &str) {
     assert_invalid_hook(load_with(source, lookup()), path);
 }
@@ -333,6 +380,11 @@ fn empty_literal_hook_rejected(#[case] source: &str, #[case] path: &str) {
     "general_settings:\n  custom_key_policy: os.environ/KEY_POLICY_HOOK\n",
     POLICY_HOOK_PATH,
     "KEY_POLICY_HOOK"
+)]
+#[case::generate(
+    "general_settings:\n  custom_key_generate: os.environ/KEY_GENERATE_HOOK\n",
+    GENERATE_HOOK_PATH,
+    "KEY_GENERATE_HOOK"
 )]
 fn missing_hook_environment(#[case] source: &str, #[case] path: &str, #[case] variable: &str) {
     match load_with(source, lookup()) {
@@ -351,6 +403,7 @@ fn missing_hook_environment(#[case] source: &str, #[case] path: &str, #[case] va
 #[case::list("custom_key_policy", "[hooks.on_policy]", POLICY_HOOK_PATH)]
 #[case::map("custom_key_policy", "{name: hooks.on_policy}", POLICY_HOOK_PATH)]
 #[case::update_number("custom_key_update", "42", UPDATE_HOOK_PATH)]
+#[case::generate_number("custom_key_generate", "42", GENERATE_HOOK_PATH)]
 fn nonstring_hook_rejected(#[case] field: &str, #[case] value: &str, #[case] path: &str) {
     let source = format!("general_settings:\n  {field}: {value}\n");
     assert_invalid_hook(load_with(&source, lookup()), path);
@@ -359,6 +412,7 @@ fn nonstring_hook_rejected(#[case] field: &str, #[case] value: &str, #[case] pat
 #[rstest]
 #[case::update("custom_key_update", "litellm_settings.custom_key_update")]
 #[case::policy("custom_key_policy", "litellm_settings.custom_key_policy")]
+#[case::generate("custom_key_generate", "litellm_settings.custom_key_generate")]
 fn misplaced_hook_is_unsupported(#[case] field: &str, #[case] path: &str) {
     let source = format!("litellm_settings:\n  {field}: hooks.run\n");
     match load_with(&source, lookup()) {

@@ -1,0 +1,12 @@
+name: dashboard-static-static-post-405
+config: |
+  model_list: []
+  general_settings: {master_key: oracle-master}
+env:
+  LITELLM_UI_PATH: tools/oracle/fixtures/dashboard-static/ready
+upstream: []
+steps:
+  - request: {method: POST, path: '/ui/login/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: '/_next/app.js', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}

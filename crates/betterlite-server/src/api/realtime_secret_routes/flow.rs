@@ -13,7 +13,6 @@ use betterlite_core::api::realtime_ephemeral_ids::session::{
     DEFAULT_TRANSCRIPTION_MODEL, RealtimeSessionType,
 };
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
 use indexmap::IndexMap;
 
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
@@ -32,8 +31,6 @@ use super::response::{self, UpstreamAnswer};
 use super::state::RouteState;
 use super::transcription;
 use super::wire;
-
-const EMPTY_CHAT: &[u8] = br#"{"messages":[]}"#;
 
 #[derive(Clone, Copy)]
 struct Attempt<'call> {
@@ -209,10 +206,9 @@ fn enrich(
 ) -> Result<JsonObject, Raised> {
     let bytes = serde_json::to_vec(&Json::Object(data.clone()))
         .map_err(|error| Raised::internal(&error))?;
-    let original = ChatRequest::parse(EMPTY_CHAT).map_err(|error| Raised::internal(&error))?;
-    let outcome = request_setup::prepare(&state.server, caller, &original, &bytes)
-        .map_err(wire::intake_raised)?;
-    Ok(outcome.result.data)
+    let outcome =
+        request_setup::prepare(&state.server, caller, &bytes).map_err(wire::intake_raised)?;
+    Ok(outcome.data)
 }
 
 async fn pre_call(

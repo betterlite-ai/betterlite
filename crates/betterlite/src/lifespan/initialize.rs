@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rust_decimal::Decimal;
 
 use super::LifespanInputs;
@@ -73,6 +74,7 @@ impl CliModelConfig {
 pub async fn run(
     inputs: &mut LifespanInputs,
     values: &CliValues,
+    secrets: &SecretLookup,
 ) -> Result<(Option<String>, CliModelConfig), LifespanError> {
     show_banner(inputs.output.as_mut())?;
     if !feedback_suppressed(&inputs.environment)? {
@@ -86,7 +88,7 @@ pub async fn run(
         .apply_verbose_levels(level_plan(values, &inputs.environment));
     let loaded = values.config.as_deref().filter(|text| !text.is_empty());
     if let Some(path) = loaded {
-        inputs.load_config_file(path)?;
+        inputs.load_config_file(path, secrets).await?;
     }
     if let Some(api_version) = values.api_version.clone().filter(|text| !text.is_empty()) {
         inputs

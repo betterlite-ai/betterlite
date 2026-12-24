@@ -1,14 +1,11 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::user_bulk_update::error::BulkError;
 use betterlite_server_management::user_update::error::{UpdateDetail, UserUpdateError};
 use serde::Serialize;
 
-#[derive(Serialize)]
-struct ErrorBody<T> {
-    detail: T,
-}
 #[derive(Serialize)]
 struct Detail {
     error: String,
@@ -28,12 +25,12 @@ pub(super) fn error(error: &BulkError) -> Response {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     match error {
         BulkError::Forbidden(message) => {
-            (status, Json(ErrorBody { detail: message })).into_response()
+            (status, Json(DetailBody { detail: message })).into_response()
         }
         BulkError::HttpError { message, .. } => detail_error(status, message.clone()),
         BulkError::MissingEmail => detail_error(status, error.to_string()),
         BulkError::User(UserUpdateError::Http { detail, .. }) => match detail {
-            UpdateDetail::Text(text) => (status, Json(ErrorBody { detail: text })).into_response(),
+            UpdateDetail::Text(text) => (status, Json(DetailBody { detail: text })).into_response(),
             UpdateDetail::Error(text) => detail_error(status, text.clone()),
         },
         BulkError::Database(_)
@@ -60,7 +57,7 @@ pub(super) fn error(error: &BulkError) -> Response {
 fn detail_error(status: StatusCode, message: String) -> Response {
     (
         status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: Detail { error: message },
         }),
     )

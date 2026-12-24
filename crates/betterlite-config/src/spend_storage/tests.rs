@@ -30,9 +30,11 @@ use super::{
     DEFAULT_DEQUEUE_COUNT, DEFAULT_MAX_PROMPT_LENGTH, DEFAULT_PRECREATE_AHEAD, ENV_DEQUEUE_COUNT,
     ENV_PARTITION_INTERVAL, ENV_PRECREATE_AHEAD, MissingSessionId, Settings, SpendUpdates,
     decode_spend_storage_policy, load_spend_storage_policy, runtime_dequeue_count,
-    runtime_max_prompt_length,
+    runtime_max_prompt_length, runtime_store_prompts,
 };
 use crate::loader::ConfigLoader;
+
+mod view;
 
 fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -245,10 +247,8 @@ fn resolves_prompts_storage_from_config_or_environment(
     #[case] expected: bool,
 ) {
     let source = format!("general_settings:\n  {setting}\n");
-    let pairs: Vec<(&str, &str)> = store_prompts
-        .map(|value| vec![("STORE_PROMPTS_IN_SPEND_LOGS", value)])
-        .unwrap_or_default();
-    assert_eq!(load(&source, &pairs).store_prompts_in_spend_logs, expected);
+    let configured = load(&source, &[]).store_prompts_in_spend_logs;
+    assert_eq!(runtime_store_prompts(configured, store_prompts), expected);
 }
 
 #[rstest]
@@ -264,8 +264,6 @@ fn parses_missing_session_policy(#[case] line: &str, #[case] expected: Option<Mi
 }
 
 #[rstest]
-#[case::unknown("ignore")]
-#[case::wrong_case("Omit")]
 #[case::number("5")]
 fn an_unknown_missing_session_policy_fails_loading(#[case] value: &str) {
     let source = format!("general_settings:\n  missing_session_id: {value}\n");

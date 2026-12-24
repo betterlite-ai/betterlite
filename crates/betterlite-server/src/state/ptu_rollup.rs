@@ -15,11 +15,12 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, _shared: &Shared) -> Self {
+    pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
             schedule: PTU_ROLLUP_SCHEDULE,
             attribution: Arc::new(EnvironmentAttribution {
                 configured: config.environment_variables.clone(),
+                secrets: Arc::clone(&shared.secrets),
             }),
         }
     }

@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_secret_managers::{
     cyberark::error::CyberArkError, secret_read_dispatch::http_transport::HttpError,
 };
@@ -54,10 +55,7 @@ pub(super) enum RouteError {
     #[error("CyberArk database operation failed")]
     Database(#[from] TableError),
 }
-#[derive(Serialize)]
-struct Detail {
-    detail: String,
-}
+
 #[derive(Serialize)]
 struct Internal {
     error: InternalMessage,
@@ -94,7 +92,7 @@ impl IntoResponse for RouteError {
                     .into_response();
             }
         };
-        (status, Json(Detail { detail })).into_response()
+        (status, Json(DetailBody { detail })).into_response()
     }
 }
 fn validation(source: OverrideDecodeError) -> BodyError {

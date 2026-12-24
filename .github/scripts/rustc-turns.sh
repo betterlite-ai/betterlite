@@ -24,11 +24,10 @@ fi
 # the builds that peak over 4 GB at four jobs (11-23), so a 16 GB runner builds one of them at a time; each takes the shared lock first, the same order everywhere
 case ${name}:${kind} in
   betterlite_server:test)
-    # one token beside rustc's own caps it at two codegen workers: at 15.5 GB it still died on the 16 GB runner on 12-05 (run 47502786726), and two jobs instead of four saved up to 0.6 GB on 11-29
+    # an empty jobserver leaves rustc its own token, one codegen worker: with two it still died at 14.7 GB in scheduled run 50750269155 (12-21), and two jobs instead of four saved up to 0.6 GB on 11-29
     jobs=${turns}/betterlite-server-jobs.fifo
     [[ -p ${jobs} ]] || mkfifo "${jobs}" || exit 1
     exec 9<> "${jobs}"
-    printf '+' >&9
     CARGO_MAKEFLAGS="-j2 --jobserver-auth=fifo:${jobs}" exec flock --exclusive "${solo}" "${@}"
     ;;
   # edited shards died with exit 137 compiling betterlite-python beside the other builds in queue runs 50245033019 and 50253453978

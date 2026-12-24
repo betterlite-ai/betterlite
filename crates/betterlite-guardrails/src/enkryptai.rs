@@ -11,6 +11,7 @@ use transport::{Parsed, Response};
 use wire::DetectionResponse;
 
 pub mod error;
+pub mod hooks;
 mod logging;
 mod message;
 pub mod process;
@@ -103,23 +104,33 @@ impl EnkryptAiGuardrail {
         mut logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
         for text in inputs.texts.iter().flatten() {
-            let started = (self.clock)();
-            let response = transport::send(self, text).await;
-            let timing = Timing {
-                started,
-                finished: (self.clock)(),
-            };
-            let detection = self
-                .finish_response(response, request_data, logging_obj.as_deref_mut(), timing)
-                .map_err(|error| self.failure(error))?;
-            if detection.processed.attacks.is_empty() {
-                continue;
-            }
-            let message = message::detected(&detection.processed, &detection.response)
-                .map_err(|source| self.failure(EnkryptAiError::Serialize { source }))?;
-            return Err(self.failure(EnkryptAiError::Detected { message }));
+            self.check_text(text, request_data, logging_obj.as_deref_mut())
+                .await?;
         }
         Ok(inputs)
+    }
+
+    pub(crate) async fn check_text(
+        &self,
+        text: &str,
+        request_data: &mut BTreeMap<String, GuardrailValue>,
+        log_target: Option<&mut GuardrailLogTarget>,
+    ) -> Result<(), GuardrailFailure> {
+        let started = (self.clock)();
+        let response = transport::send(self, text).await;
+        let timing = Timing {
+            started,
+            finished: (self.clock)(),
+        };
+        let detection = self
+            .finish_response(response, request_data, log_target, timing)
+            .map_err(|error| self.failure(error))?;
+        if detection.processed.attacks.is_empty() {
+            return Ok(());
+        }
+        let message = message::detected(&detection.processed, &detection.response)
+            .map_err(|source| self.failure(EnkryptAiError::Serialize { source }))?;
+        Err(self.failure(EnkryptAiError::Detected { message }))
     }
 
     fn finish_response(

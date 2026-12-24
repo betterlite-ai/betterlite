@@ -9,7 +9,7 @@ use betterlite_router::io_token_reservations::counter::{
 };
 use betterlite_router::io_token_reservations::reservation::clear_reservation;
 use betterlite_router::io_token_reservations::usage::{UsageTokens, resolve_reconcile_usage};
-use betterlite_server::routing::routing_value_store::local_store;
+use betterlite_router::routing_value_store::local_store;
 use betterlite_tokenizer::reservation::RequestBody;
 use futures_executor::block_on;
 use serde::{Deserialize, Serialize};

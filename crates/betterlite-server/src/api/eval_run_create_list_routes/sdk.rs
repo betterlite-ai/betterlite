@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use axum::Json;
-use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::skills_evals::EvalsConfigTag;
 use betterlite_core::api::eval_http::exchange::EvalConfig;
@@ -17,6 +15,7 @@ use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Extra;
 use betterlite_openai::evals::openai::OpenAiEvalsConfig;
+use betterlite_openai::evals::types::{ListRunsResponse, Run};
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -29,6 +28,11 @@ use crate::state::ServerState;
 pub(super) type Service = EvalRunCreateList<Configs, ProxiedClient>;
 
 pub(super) struct Configs(OpenAiEvalsConfig);
+
+pub(super) enum Answer {
+    Created(Box<Run>),
+    Listed(Box<ListRunsResponse>),
+}
 
 pub(super) fn service(server: &ServerState) -> Result<Service, RedactionError> {
     let settings = &server.config.sections.resource_sdk_settings;
@@ -88,7 +92,7 @@ async fn dispatch(
     kind: Operation,
     fields: Object,
     log: LogContext<'_, '_>,
-) -> Result<Response, Failure> {
+) -> Result<Answer, Failure> {
     let data = JsonValue::Object(fields);
     match kind {
         Operation::Create => {
@@ -105,7 +109,8 @@ async fn dispatch(
                 custom_llm_provider: run.custom_llm_provider.as_deref(),
                 kwargs: &run.kwargs,
             };
-            Ok(Json(service.acreate_run(request, log).await?).into_response())
+            let created = service.acreate_run(request, log).await?;
+            Ok(Answer::Created(Box::new(created)))
         }
         Operation::List => {
             let list: Listing = serde_path_to_error::deserialize(data)?;
@@ -121,7 +126,8 @@ async fn dispatch(
                 custom_llm_provider: list.custom_llm_provider.as_deref(),
                 kwargs: &list.kwargs,
             };
-            Ok(Json(service.alist_runs(request, log).await?).into_response())
+            let listed = service.alist_runs(request, log).await?;
+            Ok(Answer::Listed(Box::new(listed)))
         }
     }
 }
@@ -132,7 +138,7 @@ pub(super) async fn execute(
     fields: Object,
     logging: &mut LoggingState,
     server: &ServerState,
-) -> Result<Response, Failure> {
+) -> Result<Answer, Failure> {
     let env = PrePostEnv {
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),

@@ -94,7 +94,7 @@ async fn choose_text(
 ) -> Result<Deployment, GenericError> {
     let specific = take_specific(request).map_err(|error| generic_from_router(error, None))?;
     let messages = user_message(prompt);
-    let selection = Selection(model, &messages, specific.as_deref(), request);
+    let selection = Selection(model, &messages, specific.as_deref(), request, None);
     let routing = calls.completion.parts.routing.as_ref();
     Routing::select_sync(routing, &selection)
         .await

@@ -5,20 +5,15 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use serde::Serialize;
 
 use crate::api::responses_input_tokens::ports::{CompactCall, CompactProcessing};
 use crate::pre_call::failure::PreCallFailure;
 
 const NOT_BUILT: &str = "the acompact_responses processor is not built yet";
-
-#[derive(Serialize)]
-struct NotBuiltBody {
-    detail: &'static str,
-}
 
 // B014's base_process_llm_request lands on this port; until then every compact call reports the gap
 pub(super) struct UnbuiltCompact;
@@ -47,7 +42,7 @@ impl CompactProcessing for UnbuiltCompact {
     ) -> Response {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(NotBuiltBody { detail: NOT_BUILT }),
+            Json(DetailBody { detail: NOT_BUILT }),
         )
             .into_response()
     }

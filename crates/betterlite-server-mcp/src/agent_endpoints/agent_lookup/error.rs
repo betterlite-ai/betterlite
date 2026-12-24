@@ -2,7 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::agent_access::error::AgentAccessError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 
 use crate::agent_endpoints::agent_reads::features::AgentFeatureError;
 
@@ -47,7 +47,13 @@ impl IntoResponse for LookupRefusal {
                 (StatusCode::INTERNAL_SERVER_ERROR, detail)
             }
         };
-        (status, Json(DetailBody { detail: &detail })).into_response()
+        (
+            status,
+            Json(DetailBody {
+                detail: detail.as_str(),
+            }),
+        )
+            .into_response()
     }
 }
 
@@ -76,9 +82,4 @@ pub(crate) fn feature_failure(error: AgentFeatureError) -> Response {
         )
             .into_response(),
     }
-}
-
-#[derive(Serialize)]
-pub(super) struct DetailBody<Detail> {
-    pub(super) detail: Detail,
 }

@@ -19,6 +19,7 @@ use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, P
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -354,7 +355,7 @@ fn build_overlay(general: &JsonValue, runtime: Arc<dyn RuntimeSink>) -> OverlayS
         .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(general)));
     OverlayState {
         config: Arc::new(Mutex::new(config)),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),

@@ -1,6 +1,6 @@
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_core::routes::RouteMetadataError;
-use betterlite_redact::error::RedactionError;
+use betterlite_guardrails::primitives::error::PrimitiveError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClassPortsError {
@@ -8,6 +8,6 @@ pub enum ClassPortsError {
     Tls(#[from] TlsPolicyError),
     #[error(transparent)]
     Routes(#[from] RouteMetadataError),
-    #[error("the tool permission cache redactor could not be built")]
-    ToolCache(#[from] RedactionError),
+    #[error(transparent)]
+    Primitives(#[from] PrimitiveError),
 }

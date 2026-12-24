@@ -3,6 +3,7 @@ use std::str;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::error::Category;
@@ -35,16 +36,6 @@ pub enum InputRefusal {
     Unreadable,
 }
 
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
-}
-
-#[derive(Serialize)]
-struct TextBody {
-    detail: &'static str,
-}
-
 impl InputRefusal {
     // The exception class and status FastAPI reports for this failure
     pub(crate) const fn report(&self) -> (&'static str, StatusCode) {
@@ -60,12 +51,12 @@ impl IntoResponse for InputRefusal {
         match self {
             Self::Validation(issues) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(IssuesBody { detail: issues }),
+                Json(DetailBody { detail: issues }),
             )
                 .into_response(),
             Self::Unreadable => (
                 StatusCode::BAD_REQUEST,
-                Json(TextBody {
+                Json(DetailBody {
                     detail: UNREADABLE_BODY,
                 }),
             )

@@ -144,7 +144,7 @@ where
             Self::Session(error) => error.into_response(),
             Self::Flow(error) => (
                 error.status,
-                Json(Detail {
+                Json(DetailBody {
                     detail: error.detail,
                 }),
             )
@@ -173,7 +173,7 @@ where
 pub(crate) fn text_response(message: String) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(Detail {
+        Json(DetailBody {
             detail: JsonValue::Text(message),
         }),
     )
@@ -183,7 +183,7 @@ pub(crate) fn text_response(message: String) -> Response {
 fn rejection_response(error: &'static str, message: String) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(Detail {
+        Json(DetailBody {
             detail: RejectionDetail { error, message },
         }),
     )
@@ -202,7 +202,11 @@ pub(crate) fn missing_query_response(fields: &[&'static str]) -> Response {
             input: NullInput,
         })
         .collect();
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(DetailBody { detail }),
+    )
+        .into_response()
 }
 
 fn server_error<Source>(error: &Source) -> Response
@@ -211,7 +215,7 @@ where
 {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(Detail {
+        Json(DetailBody {
             detail: error.to_string(),
         }),
     )
@@ -232,11 +236,6 @@ pub fn body_failure(error: &RequestBodyError) -> Response {
     };
     let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::BAD_REQUEST);
     (status, Json(body)).into_response()
-}
-
-#[derive(Serialize)]
-pub(crate) struct Detail<T> {
-    pub(crate) detail: T,
 }
 
 #[derive(Serialize)]

@@ -80,7 +80,7 @@ async fn accept_request(listener: TcpListener) -> TcpStream {
         received.push(socket.read_u8().await.unwrap());
     }
     let head = String::from_utf8(received).unwrap();
-    assert!(head.contains("accept: text/event-stream"));
+    assert!(head.contains("accept: application/json"));
     assert!(head.contains("authorization: Bearer k"));
     let length = head
         .lines()

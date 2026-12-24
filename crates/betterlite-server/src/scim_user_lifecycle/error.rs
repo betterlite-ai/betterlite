@@ -5,6 +5,7 @@ use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_config::loader::ConfigError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::user_repository::projection::UserRecordError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::error::ScimKeyBlockError;
 use betterlite_server_management::scim_access_reconciliation::membership::error::ScimRosterSyncError;
 use betterlite_server_management::scim_projections::error::ProjectionError;
@@ -58,11 +59,6 @@ struct Detail {
     error: String,
 }
 
-#[derive(Serialize)]
-struct Refusal {
-    detail: Detail,
-}
-
 impl LifecycleError {
     const fn http_status(&self) -> Option<StatusCode> {
         if let Self::Conflict(_) = self {
@@ -86,7 +82,7 @@ impl LifecycleError {
             if success == StatusCode::CREATED {
                 return (
                     status,
-                    Json(Refusal {
+                    Json(DetailBody {
                         detail: Detail { error: message },
                     }),
                 )

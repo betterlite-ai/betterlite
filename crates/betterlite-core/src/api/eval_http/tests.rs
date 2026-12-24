@@ -490,33 +490,25 @@ async fn wire_failures_are_synthesized_500(#[case] case: WireCase, #[case] messa
     assert_eq!(provider.message, message);
 }
 
-fn query_pairs_of(line: &str) -> Vec<&str> {
-    let target = line.split_whitespace().nth(1).expect("the request target");
-    let (_, query) = target.split_once('?').expect("the target carries a query");
-    query.split('&').collect()
-}
-
-// httpx sends a list as repeated keys and a null as an empty value
+#[rstest]
+#[case::pagination(
+    r#"{"limit":3,"after":"ev_20","before":"ev_30","order":"asc","order_by":"created_at"}"#,
+    "/v1/evals?limit=3&after=ev_20&before=ev_30&order=asc&order_by=created_at"
+)]
+#[case::repeated_and_empty(
+    r#"{"limit":[2,1],"order":"desc","flag":true,"missing":null}"#,
+    "/v1/evals?limit=2&limit=1&order=desc&flag=true&missing="
+)]
 #[tokio::test]
-async fn query_values_render_like_httpx() {
+async fn query_values_render_like_httpx(#[case] fields: &str, #[case] target: &str) {
     let serving = json_server("200 OK", PAGE, Duration::ZERO);
     let mut bench = Bench::new(url(&serving, "/v1/evals"), TransportLimits::DEFAULT);
-    let query = object(r#"{"flag":true,"limit":[1,2],"missing":null,"order":"desc"}"#);
+    let query = object(fields);
     run(&mut bench, Call::List { query })
         .await
         .expect("the list handler answers");
     let request = serving.finish().expect("the fixture finishes");
-    assert!(
-        request.line.starts_with("GET /v1/evals?"),
-        "{}",
-        request.line
-    );
-    let mut pairs = query_pairs_of(&request.line);
-    pairs.sort_unstable();
-    assert_eq!(
-        pairs,
-        vec!["flag=true", "limit=1", "limit=2", "missing=", "order=desc"]
-    );
+    assert_line(&request, "GET", target);
 }
 
 // eval_exchange is the public step B9371 reuses: it takes a body, a query, a timeout and the logged fields

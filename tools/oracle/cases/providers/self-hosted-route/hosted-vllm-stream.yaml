@@ -32,7 +32,7 @@ upstream:
 compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: []
-  upstream_headers: [authorization, content-type]
+  upstream_headers: [authorization, content-type, accept]
   ignore:
     - pointer: /0/id
       why: LiteLLM generates a stream id for each gateway process.

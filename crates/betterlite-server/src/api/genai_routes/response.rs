@@ -4,6 +4,7 @@ use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::genai_chat_output::GenAiOutputError;
+use betterlite_error::envelope::DetailBody;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
@@ -68,11 +69,6 @@ pub(super) fn token_count(response: Option<TokenCountResponse>) -> Response {
 pub(super) struct TokenCountDetails {
     pub(super) total_tokens: i64,
     pub(super) prompt_tokens_details: Vec<PromptTokenDetail>,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: &'static str,
 }
 
 // Starlette's own answer to a path no route matched

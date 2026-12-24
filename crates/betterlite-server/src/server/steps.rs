@@ -22,6 +22,7 @@ use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use crate::proxy_logging::adapters::skills::skills_hook;
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::routing_baselines::AutoRouterBaselineCache;
 use crate::state::shared::Shared;
 use crate::state::{ServerState, audit_sink, logging_wiring};
 
@@ -92,6 +93,7 @@ fn builtin_inputs(config: &Config, state: &Arc<ServerState>) -> BuiltinHookInput
     });
     BuiltinHookInputs {
         prompt_cache_hook: prompt_cache_hook(Arc::clone(&usage_cache)),
+        autorouter_baseline_cache: AutoRouterBaselineCache(Arc::clone(&usage_cache)),
         usage_cache,
         router,
         agents,

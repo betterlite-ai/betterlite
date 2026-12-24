@@ -10,6 +10,7 @@ use axum::routing::get;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::model_group_read::info::get_access_group_info;
 use betterlite_server_management::model_group_read::list::list_access_groups;
 use serde::Serialize;
@@ -46,11 +47,6 @@ struct ErrorDetail<'message> {
     error: &'message str,
 }
 
-#[derive(Serialize)]
-struct ErrorBody<'message> {
-    detail: ErrorDetail<'message>,
-}
-
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let read = Arc::new(GroupReadState {
@@ -84,7 +80,7 @@ async fn info_route(
 fn failure_response(failure: &HttpFailure) -> Response {
     (
         failure.status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: ErrorDetail {
                 error: &failure.message,
             },

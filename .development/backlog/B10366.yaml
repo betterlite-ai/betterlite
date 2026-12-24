@@ -1,13 +1,13 @@
 id: B10366
 milestone: M8 platform
 title: The server's routes, the PTU job and the config router read the one secret lookup Shared carries
-status: todo
+status: done
 depends_on: [B10365, B8610]
 file: tasks/B10366-routes-shared-secret-lookup.yaml
 covers: []
 parent: B8613
 split_from: B10365
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4250

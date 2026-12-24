@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::OracleError;
 use crate::case::Request;
+use crate::discovery_http::archive_body;
 use betterlite_oracle_runner::case::RequestBody;
 use betterlite_oracle_runner::mock::MAX_BODY;
 use betterlite_oracle_runner::multipart_oracle::request::decode_request_body;
@@ -133,6 +134,12 @@ pub(crate) fn parse_body(
         return Ok(Value::Array(
             bytes.iter().map(|byte| Value::from(*byte)).collect(),
         ));
+    }
+    if let Some(archive) = headers
+        .get("content-type")
+        .and_then(|content_type| archive_body(content_type, bytes))
+    {
+        return Ok(archive);
     }
     let text = str::from_utf8(bytes).map_err(OracleError::HttpText)?;
     if headers

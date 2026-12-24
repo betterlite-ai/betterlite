@@ -1,5 +1,6 @@
-use super::provider_exchange;
+use super::{master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::{router, tests::state_for};
 use axum::{
@@ -77,7 +78,7 @@ async fn bridge_shares_the_tool_calls_cache() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(state.shared.tool_calls.get("call_1").is_some());
+    assert!(master_view(&state).get("call_1").is_some());
     upstream.finish().unwrap();
 }
 
@@ -227,6 +228,11 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
     )).unwrap();
     let server = state_for(&config);
+    let tool_calls = caller_tool_calls(
+        &server.shared.tool_calls,
+        server.config.general_settings.master_key.is_some(),
+        None,
+    );
     let deployment = server.executor.deployments.first().unwrap().clone();
     let chat = ChatCalls::new(&server.config, Arc::clone(&server.executor), &server)
         .map(Arc::new)
@@ -236,6 +242,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
             server,
             deployment,
             chat,
+            tool_calls,
         },
         call_id: String::from("recursive-a"),
     }

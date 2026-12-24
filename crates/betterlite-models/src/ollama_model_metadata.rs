@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
 use std::error::Error;
+use std::fmt::{self, Debug, Formatter};
 
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -64,6 +65,11 @@ pub trait OllamaTransport: Send + Sync {
     fn post_show(&self, request: &ShowRequest) -> Result<ShowResponse, Self::Error>;
 }
 
+// LiteLLM's static check reads litellm.model_cost, which holds the bundled catalog and every registered deployment
+pub trait KnownModelNames: Sync {
+    fn contains_ignoring_case(&self, name: &str) -> bool;
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct RuntimeModelInfo {
     pub key: String,
@@ -78,12 +84,22 @@ pub struct RuntimeModelInfo {
     pub max_output_tokens: Option<i64>,
 }
 
-#[derive(Debug)]
 pub struct OllamaModelInfo<'context, Transport> {
     pub settings: &'context OllamaSettings,
     pub globals: &'context LiteLlmGlobals,
-    pub catalog: &'context ModelCatalog,
+    pub known: &'context dyn KnownModelNames,
     pub transport: &'context Transport,
+}
+
+impl<Transport: Debug> Debug for OllamaModelInfo<'_, Transport> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OllamaModelInfo")
+            .field("settings", &self.settings)
+            .field("globals", &self.globals)
+            .field("known", &"dyn KnownModelNames")
+            .field("transport", &self.transport)
+            .finish()
+    }
 }
 
 impl<Transport: OllamaTransport> OllamaModelInfo<'_, Transport> {
@@ -165,15 +181,23 @@ impl<Transport: OllamaTransport> OllamaModelInfo<'_, Transport> {
             format!("{OLLAMA_PREFIX}{stripped}"),
             format!("{OLLAMA_CHAT_PREFIX}{stripped}"),
         ];
-        let keys: BTreeSet<String> = self
-            .catalog
-            .lookup
-            .keys()
-            .map(|key| key.to_lowercase())
-            .collect();
         candidates
             .iter()
-            .any(|candidate| keys.contains(&candidate.to_lowercase()))
+            .any(|candidate| self.known.contains_ignoring_case(candidate))
+    }
+}
+
+impl KnownModelNames for ModelCatalog {
+    fn contains_ignoring_case(&self, name: &str) -> bool {
+        let folded = name.to_lowercase();
+        self.lookup.keys().any(|key| key.to_lowercase() == folded)
+    }
+}
+
+impl<Value: Sync> KnownModelNames for IndexMap<String, Value> {
+    fn contains_ignoring_case(&self, name: &str) -> bool {
+        let folded = name.to_lowercase();
+        self.keys().any(|key| key.to_lowercase() == folded)
     }
 }
 

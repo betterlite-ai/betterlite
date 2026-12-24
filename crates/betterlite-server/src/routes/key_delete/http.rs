@@ -11,6 +11,7 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
@@ -57,11 +58,6 @@ pub(in crate::routes) fn mount(state: Arc<KeyDeleteState>) -> Router {
 #[derive(Serialize)]
 struct DeleteKeysBody {
     deleted_keys: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
 }
 
 // the request as the handler needs it: the auth middleware's context and the validated body
@@ -215,7 +211,7 @@ fn management_deps<'deps>(
 fn unprocessable(message: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: message.to_owned(),
         }),
     )

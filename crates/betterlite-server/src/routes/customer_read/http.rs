@@ -39,7 +39,7 @@ use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 use super::error::{activity_error, info_list_error, internal_error};
 use super::query::decode_activity;

@@ -1,13 +1,13 @@
 id: B10544
 milestone: M8 platform
 title: The server builds the router's services once from config, with the prompt caching and model rate limit checks
-status: todo
+status: done
 depends_on: [B325, B10403]
 file: tasks/B10544-router-services-at-startup.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4294

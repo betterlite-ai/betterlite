@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod cache_route_auth;
+
 use crate::routes::router;
 use crate::routes::tests::state_for;
 use serde::Deserialize;

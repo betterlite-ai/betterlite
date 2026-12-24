@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::answer::AnswerRequest;
-use super::handler::CreateState;
+use super::handler::{CreateState, request_tool_calls};
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
@@ -151,9 +151,12 @@ fn events(
     context: Option<AuthContext>,
     counter: Option<Arc<Counter>>,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
-    let setup = live.setup;
-    let cost = StreamCost::new(&server, &setup, counter);
-    let mut source = live.source;
+    let CreateLive { setup, mut source } = live;
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let tool_calls = request_tool_calls(&server, source_key);
+    let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
         let mut state = stream_state(&setup);
         let failure = |message| StreamFailure {

@@ -15,11 +15,3 @@ pub(crate) fn max_bytes(lookup: &dyn EnvironmentLookup) -> Result<usize, ConfigE
         usize::try_from(parsed.max(1)).unwrap_or(usize::MAX)
     }))
 }
-
-// SPEND_LOGS_URL: an empty value counts as unset, so the database branch runs instead
-#[must_use]
-pub(crate) fn logs_url(lookup: &dyn EnvironmentLookup) -> Option<String> {
-    lookup
-        .lookup(ENV_SPEND_LOGS_URL)
-        .filter(|url| !url.is_empty())
-}

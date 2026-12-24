@@ -6,13 +6,13 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::endpoints::passthrough_config_reads::caller::CallerAccess;
-use betterlite_server::endpoints::passthrough_config_reads::ports::{
+use betterlite_server_ops::endpoints::passthrough_config_reads::caller::CallerAccess;
+use betterlite_server_ops::endpoints::passthrough_config_reads::ports::{
     ConfigEndpointsSource, GeneralSettingsReader, SettingsReadError,
 };
+use betterlite_server_ops::server_registries::PassThroughState;
 // ast-grep-ignore: no-long-names
-use betterlite_server::endpoints::passthrough_config_writes::initialize::initialize_pass_through_endpoints_in_db;
-use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_ops::endpoints::passthrough_config_writes::initialize::initialize_pass_through_endpoints_in_db;
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassThroughEndpoint,
     RouteRegistrationError,

@@ -4,14 +4,12 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Extensions, Request};
 use betterlite_auth::auth_errors::conversion::{as_proxy_exception, other_message_exception};
-use betterlite_auth::auth_identity::records::CredentialRef;
-use betterlite_auth::auth_identity::roles::AuthMethod;
-use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
-use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
+use betterlite_auth::auth_key_lookup::KeyAuthenticator;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth_context;
+use crate::auth_context::key_context;
 use crate::error_body::AuthenticationFailure;
 use crate::state::{ServerState, auth_key_lookup::Slot};
 
@@ -118,24 +116,6 @@ pub(crate) async fn prefetch(stage: KeyLookupStageInput) -> Result<StageInput, S
         Err(error) => Err(StageFailure::KeyLookup(Box::new(
             as_proxy_exception(&error.failure()).exception().clone(),
         ))),
-    }
-}
-
-// The fallback path projects the key exactly as IdentityStore::resolve_as does, so both paths agree.
-fn key_context(outcome: &KeyLookupOutcome) -> AuthContext {
-    let projection = Projection {
-        auth_method: AuthMethod::ApiKey,
-        issuer: None,
-        subject_fallback: Some(&outcome.hashed_token),
-        scopes: &[],
-        credential_ref: Some(CredentialRef {
-            key_id: None,
-            token_id: Some(outcome.hashed_token.clone()),
-        }),
-        network: None,
-    };
-    AuthContext {
-        principal: principal_from_key(&outcome.auth, projection),
     }
 }
 

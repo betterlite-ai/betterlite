@@ -16,9 +16,10 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
-use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::server_registries::PassThroughState;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -203,6 +204,7 @@ struct RowsFixture {
     parts: Resolved,
     loaded: LoadedNonLlm,
     logging: Arc<ProxyLogging>,
+    python_hooks: Arc<PythonHooks>,
     handle: DatabaseHandle,
     read: ConfigRead,
 }
@@ -233,6 +235,7 @@ async fn rows_fixture(path: String) -> RowsFixture {
         parts,
         loaded,
         logging,
+        python_hooks: Arc::new(PythonHooks::new(None)),
         handle,
         read,
     }
@@ -251,6 +254,7 @@ async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
         read: fixture.read,
         store_model_in_db: true,
         secrets: &fixture.parts.secrets,
+        python_hooks: &fixture.python_hooks,
         logging: &fixture.logging,
         environment: &fixture.parts.environment,
         database: with_database.then_some(&fixture.handle),

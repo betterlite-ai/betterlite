@@ -3,6 +3,7 @@ use crate::router_core::route::RouteContext;
 use crate::static_eligibility::environment::active_in_environment;
 use crate::static_eligibility::error::EligibilityError;
 use crate::static_eligibility::params::filter_supported_params;
+use crate::static_eligibility::region::filter_region;
 use crate::static_eligibility::tokens::{ContextWindowExceeded, filter_context_window};
 use crate::static_eligibility::web_search::filter_web_search;
 
@@ -25,7 +26,7 @@ pub(super) fn static_pool(
     )?)
 }
 
-// Router._pre_call_checks over the pool the callbacks kept: the context window, then the supported response_format.
+// Router._pre_call_checks over the pool the callbacks kept: the context window, then the region, then the supported response_format.
 pub(super) fn pre_call_pool(
     context: &RouteContext<'_>,
     group: &str,
@@ -52,6 +53,7 @@ pub(super) fn pre_call_pool(
         pool = window.deployments;
         rejected = window.rejected;
     }
+    pool = filter_region(pool, facts, &mut causes);
     let supported = filter_supported_params(
         pool,
         facts,

@@ -1,13 +1,13 @@
 id: B10604
 milestone: M8 platform
 title: The semantic guard and the Bedrock guardrail read the caller's view of the one tool-call store
-status: todo
+status: done
 depends_on: [B10570, B8613, B10395]
 file: tasks/B10604-guardrail-classes-read-caller-tool-calls.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4409

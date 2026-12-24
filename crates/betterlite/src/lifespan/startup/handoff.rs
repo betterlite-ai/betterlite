@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_server::state::shared::SharedRedis;
 use betterlite_server_management::audit::service::AuditService;
 
 use super::first::First;
@@ -15,6 +16,7 @@ use super::loading::Loaded;
 use super::redis::RedisSelection;
 use super::shared::Shared;
 use crate::background_jobs::ModelInfoRefresh;
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -37,6 +39,7 @@ pub(super) struct Ending {
     pub(super) tracing: Option<Box<dyn TracingSession>>,
     pub(super) jwt_handler: JwtHandler,
     pub(super) deployment_sync: Arc<DeploymentSync>,
+    pub(super) config_workers: Arc<Workers>,
 }
 
 pub(super) struct Booted {
@@ -78,6 +81,7 @@ pub(super) fn stop_parts(
         jwt_handler: ending.jwt_handler,
         health_cancel: first.health_cancel.clone(),
         deployment_sync: Some(ending.deployment_sync),
+        config_workers: ending.config_workers,
         billing_registry: None,
         prometheus_directory,
         environment: kept,
@@ -87,6 +91,11 @@ pub(super) fn stop_parts(
 
 #[expect(clippy::too_many_lines, reason = "one line per Started field")]
 pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started {
+    let redis = Arc::new(SharedRedis {
+        factory: Arc::clone(&shared.redis_factory),
+        usage: booted.redis.usage.clone(),
+        buffer: booted.redis.buffer.clone(),
+    });
     Started {
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
@@ -94,6 +103,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         failure_alerts: Arc::clone(&first.failure_alerts),
         proxy_state: Arc::clone(&first.proxy_state),
         database: booted.database,
+        redis,
         redis_factory: shared.redis_factory,
         usage_redis: booted.redis.usage,
         buffer_redis: booted.redis.buffer,
@@ -127,6 +137,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         model_sync: booted.model_sync,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,
+        tool_calls: shared.tool_calls,
         prometheus_registry: shared.prometheus_registry,
         shutdown: shared.shutdown,
         in_flight: shared.in_flight,

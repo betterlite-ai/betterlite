@@ -5,9 +5,15 @@ use std::time::SystemTime;
 use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::RouteMetadataError;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
+use betterlite_guardrails::custom_code::runtime::{
+    LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
+};
+use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
+use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
+use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::handler::{
@@ -19,14 +25,15 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_redact::error::RedactionError;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
+use betterlite_server_guardrails::guardrail_dispatch::decisions::DecisionsSlot;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPorts, StreamPartsError, VertexCredentials, load_stream_parts,
+    ClassPorts, CustomCodeHosts, StreamPartsError, VertexCredentials, load_stream_parts,
 };
 use betterlite_server_guardrails::guardrail_dispatch::router_kinds::completion::CompletionSlot;
 use betterlite_server_guardrails::guardrail_ports::error::GuardrailPortError;
@@ -34,14 +41,15 @@ use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
 };
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
+use betterlite_server_guardrails::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
 use secrecy::SecretString;
 use uuid::Uuid;
 
 use super::SharedGuardrails;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
-use crate::routing::routing_value_store::wall_clock;
 use crate::server::chat_setup::vertex_embedding::credential_parts;
 
 #[derive(Debug, thiserror::Error)]
@@ -58,8 +66,6 @@ pub enum OfflineError {
     Tools(#[from] GuardrailPortError),
     #[error(transparent)]
     Streams(#[from] StreamPartsError),
-    #[error(transparent)]
-    Cache(#[from] RedactionError),
 }
 
 struct Offline;
@@ -76,16 +82,42 @@ impl GuardrailSecrets for Offline {
     }
 }
 
+// the offline state has no Python host, so a custom code guardrail or test call fails to load
+fn offline_code() -> SandboxError<LoadFailure> {
+    SandboxError::Failed(LoadFailure::Runtime(RuntimeFailure {
+        message: "custom code cannot run without a started proxy's Python host".to_owned(),
+    }))
+}
+
+impl ModuleHost for Offline {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Err(offline_code())
+    }
+}
+
+impl SandboxHost for Offline {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
+        Err(offline_code())
+    }
+}
+
 pub(super) fn ports(
     client: ProxiedClient,
     secrets: &Arc<SecretLookup>,
     logging: &ProxyLogging,
+    tool_calls: &Arc<ToolCallStore>,
 ) -> Result<ClassPorts, OfflineError> {
     let environment = BTreeMap::<String, String>::new();
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load("{}")?;
+    let lookup = environment.clone();
+    let config = ConfigLoader { lookup }.load("{}")?;
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), &client, Arc::clone(secrets))?;
     let (clock, executor) = credential_parts(&config, &client, &aws);
@@ -97,7 +129,10 @@ pub(super) fn ports(
         catalog: BundledCatalog::default().get(),
         routes: Arc::new(RouteCatalog::parse(CATALOG)?),
         usage_cache: logging.internal_usage_cache(),
-        tool_cache: Arc::new(DualLocalCache::with_clock(wall_clock())?),
+        tool_calls: Arc::new(CallerToolCallStore {
+            store: Arc::clone(tool_calls),
+            master_key: false,
+        }),
         vertex: VertexCredentials { clock, executor },
         client,
         aws,
@@ -107,12 +142,18 @@ pub(super) fn ports(
         clock: Arc::new(Offline),
         sink: Arc::new(NoSpans),
         environment: Arc::new(environment),
+        global_keys: GlobalApiKeys::default(),
         strict_modes: sections.guardrail_modes.strict,
         presidio: sections.presidio_runtime,
         xecguard: sections.xecguard_runtime,
         add_function_to_prompt: sections.legacy_guardrails.add_function_to_prompt,
         legacy_guardrails: sections.legacy_guardrails,
+        custom_code: CustomCodeHosts {
+            module: Arc::new(Offline),
+            sandbox: Arc::new(Offline),
+        },
         completion: CompletionSlot::new(),
+        decisions: Arc::new(DecisionsSlot::new()),
     })
 }
 
@@ -121,8 +162,9 @@ pub(crate) fn guardrails(
     logging: &ProxyLogging,
     secrets: &Arc<SecretLookup>,
     jwt_signer: &Arc<JwtSignerSlot>,
+    tool_calls: &Arc<ToolCallStore>,
 ) -> Result<SharedGuardrails, OfflineError> {
-    let built = ports(client, secrets, logging)?;
+    let built = ports(client, secrets, logging, tool_calls)?;
     let settings = HandlerSettings {
         strict_modes: built.strict_modes,
         global_skip_tool_message: false,
