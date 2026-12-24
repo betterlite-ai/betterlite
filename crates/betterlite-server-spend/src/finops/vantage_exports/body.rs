@@ -9,10 +9,10 @@ use serde_path_to_error::Segment;
 use super::VantageExportError;
 
 pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, VantageExportError> {
-    let input = bytes.trim_ascii();
-    if input.is_empty() || input == b"null" {
+    if bytes.is_empty() {
         return Err(VantageExportError::Missing);
     }
+    let input = bytes.trim_ascii();
     // serde also accepts structs as sequences, but these two endpoints require an object.
     if !input.starts_with(b"{") {
         serde_json::from_slice::<IgnoredAny>(input).map_err(VantageExportError::Syntax)?;

@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::finops::settings_row::read_settings_row;
+use betterlite_db::finops::vantage_settings::VANTAGE_SETTINGS_PARAM_NAME;
 use betterlite_db::finops::vantage_settings::VantageSettings as StoredSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -18,6 +22,7 @@ use super::{ExportState, VantageExportError};
 use crate::finops::focus::export::{FocusEngineFactory, FocusExporter, FocusLoggerDeps};
 use crate::finops::vantage::export::{VantageExportLogger, VantageLogger};
 use crate::finops::vantage::settings::VantageLoggerParams;
+use crate::finops::vantage_routes::store::VantageStoreError;
 
 pub(super) async fn export(
     state: &ExportState,
@@ -50,13 +55,28 @@ async fn local_logger(
     let settings = store
         .load()
         .await?
-        .filter(|stored| {
-            stored.api_key.is_some()
-                || stored.integration_token.is_some()
-                || stored.base_url.is_some()
-        })
         .ok_or(VantageExportError::Unconfigured)?;
+    if !stored_row_non_empty(state).await? {
+        return Err(VantageExportError::Unconfigured);
+    }
     build_logger(state, settings)
+}
+
+async fn stored_row_non_empty(state: &ExportState) -> Result<bool, VantageExportError> {
+    let database = state
+        .database
+        .as_deref()
+        .ok_or(VantageExportError::Database)?;
+    let availability = Availability::default();
+    let client = PrismaClient {
+        writer: database,
+        reader: database,
+        availability: &availability,
+    };
+    let row = read_settings_row(Some(client), VANTAGE_SETTINGS_PARAM_NAME)
+        .await
+        .map_err(VantageStoreError::from)?;
+    Ok(row.is_some_and(|fields| !fields.is_empty()))
 }
 
 fn build_logger(

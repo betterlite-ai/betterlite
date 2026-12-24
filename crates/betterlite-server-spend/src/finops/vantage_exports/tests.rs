@@ -13,7 +13,7 @@ use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::finops::focus::UsageRow;
+use betterlite_db::finops::focus::{UsageData, UsageRow};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::finops::focus::engine::ExportSettings;
@@ -221,6 +221,49 @@ fn check_sample(data: &Samples) {
 }
 
 #[test]
+fn preview_raw_timestamps_use_prisma_offset() {
+    let rows: UsageData = serde_json::from_str(
+        r#"[{"api_key":"hash","date":"2025-01-01","api_requests":1,"spend":1,"created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00.789Z"}]"#,
+    )
+    .unwrap();
+    let data = samples(preview::response(rows).unwrap());
+    let raw = data.usage_data.first().unwrap();
+    assert_eq!(
+        serde_json::to_string(&raw["created_at"]).unwrap(),
+        r#""2025-01-01T00:00:00+00:00""#
+    );
+    assert_eq!(
+        serde_json::to_string(&raw["updated_at"]).unwrap(),
+        r#""2025-01-01T00:00:00.789+00:00""#
+    );
+    assert_eq!(serde_json::to_string(&raw["spend"]).unwrap(), "1.0");
+    let normalized = data.normalized_data.first().unwrap();
+    assert_eq!(
+        normalized["ChargePeriodStart"],
+        Json::Text("2025-01-01T00:00:00Z".to_owned())
+    );
+    assert_eq!(
+        normalized["ChargePeriodEnd"],
+        Json::Text("2025-01-02T00:00:00Z".to_owned())
+    );
+}
+
+#[test]
+fn preview_raw_spend_integer_gets_decimal_point() {
+    let rows: UsageData = serde_json::from_str(
+        r#"[{"api_key":"hash","date":"2025-01-01","api_requests":1,"spend":1}]"#,
+    )
+    .unwrap();
+    let data = samples(preview::response(rows).unwrap());
+    let raw = data.usage_data.first().unwrap();
+    assert_eq!(serde_json::to_string(&raw["spend"]).unwrap(), "1.0");
+    assert_eq!(
+        serde_json::to_string(&data.summary.total_spend).unwrap(),
+        "1.0"
+    );
+}
+
+#[test]
 fn preview_present_tokens() {
     let rows = serde_json::from_str(
         r#"[{"api_key":"hash","date":"2025-01-01","api_requests":3,"spend":1,"total_tokens":13}]"#,
@@ -396,7 +439,12 @@ impl DeliveryLog {
             tasks: TaskTracker::new(),
         };
         Arc::new(
-            VantageLogger::new(&BTreeMap::new(), VantageLoggerParams::default(), deps).unwrap(),
+            VantageLogger::new(
+                &BTreeMap::<String, String>::new(),
+                VantageLoggerParams::default(),
+                deps,
+            )
+            .unwrap(),
         )
     }
 }
@@ -559,7 +607,8 @@ async fn preview_without_credentials() {
 
 #[rstest]
 #[case::absent("", "missing")]
-#[case::null("null", "missing")]
+#[case::whitespace("   ", "json_invalid")]
+#[case::null("null", "model_attributes_type")]
 #[case::array("[]", "model_attributes_type")]
 #[case::truncated("{", "json_invalid")]
 #[case::extra("{}{}", "json_invalid")]
@@ -573,8 +622,32 @@ async fn decode_document(#[case] input: &str, #[case] kind: &str) {
     assert_eq!(issue.r#type, kind);
 }
 
+#[tokio::test]
+async fn decode_invalid_utf8() {
+    let app = routes(state(None)).layer(Extension(master_caller()));
+    let request = Request::builder()
+        .method("POST")
+        .uri(EXPORT)
+        .header("content-type", "application/json")
+        .body(Body::from(b"{\"limit\":\"\xff\"}".to_vec()))
+        .unwrap();
+    let response = timeout(Duration::from_secs(10), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let errors: Validation = serde_json::from_slice(&body).unwrap();
+    let issue = errors.detail.first().unwrap();
+    assert_eq!(issue.loc, ["body"]);
+    assert_eq!(issue.r#type, "json_invalid");
+}
+
 #[rstest]
 #[case::empty("{}", StatusCode::NOT_FOUND)]
+#[case::all_null(r#"{"base_url":null}"#, StatusCode::OK)]
+#[case::unknown_key(r#"{"other":null}"#, StatusCode::OK)]
 #[case::environment(r#"{"base_url":"http://127.0.0.1:1"}"#, StatusCode::OK)]
 #[case::empty_token(r#"{"integration_token":""}"#, StatusCode::INTERNAL_SERVER_ERROR)]
 #[case::unreadable(r#"{"api_key":"not-ciphertext"}"#, StatusCode::INTERNAL_SERVER_ERROR)]

@@ -1,4 +1,7 @@
-use betterlite_db::finops::focus::UsageData;
+use std::str::FromStr as _;
+
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::finops::focus::{UsageData, UsageRow};
 use betterlite_logging::finops::focus::engine::rows;
 use betterlite_logging::finops::focus::engine::summary::{count_unique, sum_column};
 use betterlite_logging::focus_records::table::{ColumnValues, FocusTable};
@@ -17,6 +20,7 @@ pub(super) fn response(mut data: UsageData) -> Result<VantageExportResponse, Van
     let normalized = transform(&rows::decode(&data)?)?;
     let summary = totals(&data, normalized.rows)?;
     data.truncate(SAMPLE_SIZE);
+    prisma_projection(&mut data);
     let usage = serde_json::from_slice(&serde_json::to_vec(&data)?)?;
     let sample = (0..normalized.rows)
         .take(SAMPLE_SIZE)
@@ -33,6 +37,40 @@ pub(super) fn response(mut data: UsageData) -> Result<VantageExportResponse, Van
         dry_run_data: Some(result),
         summary: Some(summary),
     })
+}
+
+// Prisma's raw query writes UTC offsets and floats as Python emits them, where chrono and Decimal write Z and integers
+fn prisma_projection(samples: &mut [UsageRow]) {
+    for sample in samples {
+        prisma_spend(sample);
+        prisma_timestamps(sample);
+    }
+}
+
+fn prisma_spend(sample: &mut UsageRow) {
+    let Some(JsonData::Number(current)) = sample.get("spend") else {
+        return;
+    };
+    let Ok(value) = Decimal::from_str(&current.to_string()) else {
+        return;
+    };
+    let Ok(converted) = number(value) else {
+        return;
+    };
+    sample.insert("spend".to_owned(), JsonData::Number(converted));
+}
+
+fn prisma_timestamps(sample: &mut UsageRow) {
+    for field in ["created_at", "updated_at"] {
+        let Some(JsonData::String(text)) = sample.get_mut(field) else {
+            continue;
+        };
+        let Some(rest) = text.strip_suffix('Z') else {
+            continue;
+        };
+        let converted = format!("{rest}+00:00");
+        *text = converted;
+    }
 }
 
 fn totals(data: &UsageData, count: usize) -> Result<Json, VantageExportError> {
@@ -60,13 +98,17 @@ fn totals(data: &UsageData, count: usize) -> Result<Json, VantageExportError> {
     ])))
 }
 
-fn decimal(value: Decimal) -> Result<Json, serde_json::Error> {
+fn number(value: Decimal) -> Result<Number, serde_json::Error> {
     // Keep the decimal point on whole amounts and quantities without rounding through a float.
     let mut text = value.to_string();
     if value.scale() == 0 {
         text.push_str(".0");
     }
-    text.parse().map(Json::Number)
+    text.parse()
+}
+
+fn decimal(value: Decimal) -> Result<Json, serde_json::Error> {
+    Ok(Json::Number(number(value)?))
 }
 
 fn row(table: &FocusTable, index: usize) -> Result<Json, serde_json::Error> {
