@@ -31,7 +31,7 @@ use crate::api::file_storage_service::projection::{
 };
 use crate::api::file_storage_service::service::{StorageUpload, upload_file_to_storage_backend};
 
-mod support;
+pub(crate) mod support;
 
 use support::{
     Captured, FixedClock, FixedIds, HexIds, Recorded, Recorder, backend_deps, capture_logs,
