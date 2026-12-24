@@ -8,6 +8,7 @@ use betterlite_cache::dual_cache::{
     CacheOptions, DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE,
 };
 use betterlite_config::sections::settings::{JsonValue, Section};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
@@ -160,7 +161,7 @@ async fn rows_table_field_rows_answers_a_stored_row_and_none_for_a_missing_one()
     let stored = r#"{"flag":true,"count":3,"name":"sk","items":[1,"x"],"nested":{"inner":false},"nothing":null}"#;
     database.seed_text("general_settings", stored).await;
     let rows = TableConfigFieldRows {
-        store: Arc::clone(&database.store),
+        stores: RoutedStores::writer_only(Arc::clone(&database.store)),
     };
     assert_eq!(
         rows.config_param("general_settings")
@@ -180,7 +181,7 @@ async fn rows_table_field_rows_answers_a_stored_row_and_none_for_a_missing_one()
 #[tokio::test]
 async fn rows_table_field_rows_reports_a_missing_database_as_unavailable() {
     let rows = TableConfigFieldRows {
-        store: Arc::new(PostgresStore { pool: None }),
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     };
     let error = rows
         .config_param("general_settings")

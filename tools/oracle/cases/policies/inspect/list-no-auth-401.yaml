@@ -1,0 +1,16 @@
+name: policies-inspect-list-no-auth-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /policy/list
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

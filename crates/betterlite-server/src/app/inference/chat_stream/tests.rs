@@ -289,6 +289,7 @@ fn items_over(
             log: log.clone(),
             request_data: JsonObject::new(),
             tracker: tracker.clone(),
+            cache: None,
         },
     };
     upstream_items(source, state.executor.deployments.first().unwrap())
