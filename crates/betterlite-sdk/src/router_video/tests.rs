@@ -446,7 +446,7 @@ async fn upload_refuses_a_broken_file_object(#[case] broken: Json) {
     let Err(GenericError::Failed(failure)) = answer else {
         panic!("a broken file object is an argument error");
     };
-    let FailureCause::Argument { key, expected: _ } = failure.cause else {
+    let FailureCause::Argument { key, .. } = failure.cause else {
         panic!("a broken file object is an argument error");
     };
     assert_eq!(key, "video");
