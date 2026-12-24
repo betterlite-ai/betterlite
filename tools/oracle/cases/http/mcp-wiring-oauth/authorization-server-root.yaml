@@ -1,0 +1,25 @@
+# B8624: GET /.well-known/oauth-authorization-server with no key answers the BYOK document, since its router merges before the discovery one
+name: mcp-wiring-oauth-authorization-server-root
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-wiring-master
+  mcp_servers:
+    github:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      oauth2_flow: authorization_code
+env:
+  PROXY_BASE_URL: https://gateway.example.test
+request:
+  method: GET
+  path: /.well-known/oauth-authorization-server
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

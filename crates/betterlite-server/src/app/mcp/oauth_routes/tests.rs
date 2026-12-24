@@ -20,7 +20,7 @@ use crate::routes::mcp_byok_oauth::tests::{FORM_TYPE, VERIFIER, record};
 use crate::routes::tests::state_for;
 
 const HOST: &str = "proxy.example.test";
-const GATEWAY_SERVER: &str = r#"{"github": {"url": "https://mcp.example.test/mcp", "transport": "http", "auth_type": "oauth2"}}"#;
+const GATEWAY_SERVER: &str = r#"{"github": {"url": "https://mcp.example.test/mcp", "transport": "http", "auth_type": "oauth2", "oauth2_flow": "authorization_code"}}"#;
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {

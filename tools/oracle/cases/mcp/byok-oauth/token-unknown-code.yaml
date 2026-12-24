@@ -1,0 +1,19 @@
+# B4678 through B8624's mount: a code the consent page never issued is invalid_grant, with the no-cache headers
+name: mcp-byok-oauth-token-unknown-code
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/oauth/token
+  headers: {}
+  body_kind: bytes
+  body: {fixture: mcp-byok-token/unknown-code.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

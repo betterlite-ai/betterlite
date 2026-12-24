@@ -1,0 +1,19 @@
+# B4678 through B8624's mount: a SERVER_ROOT_PATHS prefix gets its own issuer path, built from the base's scheme and netloc
+name: mcp-byok-oauth-metadata-root-prefix
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-byok-master
+env:
+  SERVER_ROOT_PATHS: /team-a
+request:
+  method: GET
+  path: /.well-known/oauth-authorization-server/team-a/v1/mcp/oauth
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
