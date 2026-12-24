@@ -1,0 +1,33 @@
+# Completion refuses a started login before its SSO callback, even with the right code, and a well-formed id no start created reads as expired.
+name: sso-cli-flow-unready-and-expired-session
+config: |
+  general_settings:
+    master_key: sk-b8771-unready-session
+env: {}
+upstream: []
+steps:
+  - request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+    captures:
+      - {name: login, source: {body: {pointer: /login_id}}}
+      - {name: code, secret: true, source: {body: {pointer: /user_code}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /login_id, why: Each proxy generates its own handle}
+        - {pointer: /poll_secret, why: Each proxy generates its own polling secret}
+        - {pointer: /user_code, why: Each proxy generates its own verification code}
+  # The oracle quotes a string body. Ampersands keep those quotes outside the form values.
+  - request:
+      method: POST
+      path: "/sso/cli/complete/{{capture:login:query}}"
+      headers: &form {content-type: application/x-www-form-urlencoded}
+      body: "&user_code={{capture:code:form}}&"
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /sso/cli/complete/cli-expired12345
+      headers: *form
+      body: "&user_code={{capture:code:form}}&"
+    compare: *json

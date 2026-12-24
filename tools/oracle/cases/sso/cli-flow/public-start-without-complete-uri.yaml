@@ -1,0 +1,17 @@
+# A start without a key answers 200, and without allow_cli_sso_verification_uri_complete it carries no verification_uri_complete.
+name: sso-cli-flow-public-start-without-complete-uri
+config: |
+  general_settings:
+    master_key: sk-b8771-public-start
+env:
+  PROXY_BASE_URL: https://proxy.example
+upstream: []
+request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /login_id, why: Each proxy generates its own handle}
+    - {pointer: /poll_secret, why: Each proxy generates its own polling secret}
+    - {pointer: /user_code, why: Each proxy generates its own verification code}

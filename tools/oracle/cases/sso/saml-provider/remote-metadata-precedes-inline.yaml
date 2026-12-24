@@ -1,0 +1,21 @@
+# SAML_IDP_METADATA_URL wins over SAML_IDP_METADATA_XML: both proxies fetch the URL on each call and fail on its non-XML answer instead of falling back to the valid inline document.
+name: sso-saml-provider-remote-metadata-precedes-inline
+config: |
+  general_settings:
+    master_key: sk-b8771-saml-remote
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_URL: "{{upstream}}/idp/metadata"
+  SAML_IDP_METADATA_XML: '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="urn:betterlite:oracle:idp"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>CERT</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="http://idp.invalid/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>'
+# A failed parse is never cached, so the login and the metadata request each fetch the URL once.
+upstream:
+  - &not_metadata
+    status: 200
+    headers: {content-type: application/json}
+    body: {error: metadata moved}
+  - *not_metadata
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/saml/metadata, headers: {}, body: null}
+    compare: *json

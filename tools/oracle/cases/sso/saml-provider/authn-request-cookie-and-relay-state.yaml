@@ -1,0 +1,19 @@
+# Login sends the AuthnRequest and the caller's return_to as RelayState to the IdP, and binds the request id in the litellm_saml_authn cookie.
+name: sso-saml-provider-authn-request-cookie-and-relay-state
+config: |
+  general_settings:
+    master_key: sk-b8771-saml-relay-state
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="urn:betterlite:oracle:idp"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>CERT</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="http://idp.invalid/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>'
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login?return_to=cli-relaystate-echo0, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+      - {name: relay, source: {location_query: {name: RelayState}}}
+      - {name: authn, secret: true, source: {cookie: {name: litellm_saml_authn}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  # The poll route answers a well-formed unknown id with "expired" and anything else with "invalid", so it shows RelayState kept return_to.
+  - request: {method: GET, path: "/sso/cli/poll/{{capture:relay:query}}", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

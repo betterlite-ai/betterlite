@@ -1,0 +1,17 @@
+# An old sk- login id gets the upgrade diagnostic and a malformed id the invalid-session error, on completion and on the poll alike.
+name: sso-cli-flow-legacy-and-invalid-login-id
+config: |
+  general_settings:
+    master_key: sk-b8771-legacy-login-id
+env: {}
+upstream: []
+steps:
+  - request: {method: POST, path: /sso/cli/complete/sk-legacy-login-id, headers: {}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/cli/complete/invalid, headers: {}, body: null}
+    compare: *json
+  - request: {method: GET, path: /sso/cli/poll/sk-legacy-login-id, headers: {}, body: null}
+    compare: *json
+  # cli- with fewer than 12 more characters fails the login id pattern
+  - request: {method: GET, path: /sso/cli/poll/cli-short, headers: {}, body: null}
+    compare: *json
