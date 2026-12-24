@@ -36,7 +36,6 @@ use betterlite_guardrails::{
     openai_moderation::GlobalApiKeys,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
@@ -181,7 +180,7 @@ fn ports() -> ClassPorts {
             clock: Arc::new(Offline),
             executor: Arc::new(Offline),
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),

@@ -32,7 +32,6 @@ use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, Le
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
@@ -147,7 +146,7 @@ fn ports() -> ClassPortInputs {
             clock: vertex_clock,
             executor,
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),

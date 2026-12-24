@@ -48,6 +48,7 @@ fn subscription_runtime(root: &Path) -> SubscriptionRuntime {
     SubscriptionRuntime::new(
         &config(&root.join("chatgpt"), &root.join("copilot")),
         &client(),
+        Arc::default(),
     )
 }
 
@@ -129,6 +130,7 @@ fn a_token_directory_that_cannot_be_created_fails_the_call_not_new() {
     let runtime = SubscriptionRuntime::new(
         &config(&blocker.join("chatgpt"), &blocker.join("copilot")),
         &client(),
+        Arc::default(),
     );
 
     assert!(matches!(

@@ -31,7 +31,7 @@ fn subscription() -> SubscriptionRuntime {
     }
     .load("{}")
     .unwrap();
-    SubscriptionRuntime::new(&config, &proxied_client())
+    SubscriptionRuntime::new(&config, &proxied_client(), Arc::default())
 }
 
 #[test]
@@ -159,7 +159,7 @@ async fn oauth_is_scoped_to_the_configured_deployment(
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let lock = SubscriptionRuntime::new(&config, &client).refresh_lock;
+    let lock = SubscriptionRuntime::new(&config, &client, Arc::default()).refresh_lock;
     let answer = xai_chat_target(&dispatch, "id", &config, &client, lock)
         .await
         .unwrap();
@@ -242,7 +242,7 @@ async fn openai_responses_keep_the_openai_key_and_base() {
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,

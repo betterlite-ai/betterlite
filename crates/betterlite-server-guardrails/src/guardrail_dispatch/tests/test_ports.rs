@@ -28,7 +28,6 @@ use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -271,7 +270,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
             clock: Arc::new(TestClock),
             executor: Arc::new(NoVertexCredentials),
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),

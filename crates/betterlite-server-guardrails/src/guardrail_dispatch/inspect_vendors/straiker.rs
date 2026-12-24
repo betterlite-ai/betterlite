@@ -18,6 +18,7 @@ use betterlite_guardrails::straiker::v3::prompt_text::DavinciDecoder;
 use betterlite_guardrails::straiker_webhook::context::ProviderNames;
 use betterlite_guardrails::third_party_init_b::straiker::StraikerArgs;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::Object as PromptObject;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes;
 use std::sync::Arc;
@@ -44,13 +45,13 @@ pub(crate) fn build(
             delay,
             blocked_turns,
         },
-        catalog: Arc::clone(&ports.catalog),
+        model_cost: Arc::clone(&ports.model_cost),
         routes: Arc::clone(&ports.routes),
     })))
 }
 struct StraikerHook {
     delivery: StraikerDelivery<PooledPost, RandomDelay>,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     routes: Arc<RouteCatalog>,
 }
 impl VendorHook for StraikerHook {
@@ -60,7 +61,8 @@ impl VendorHook for StraikerHook {
         let call_type = log_field(data, log_target, &["call_type", "litellm_call_type"]);
         let call_id = log_field(data, log_target, &["litellm_call_id"]);
         let trace_id = log_field(data, log_target, &["litellm_trace_id"]);
-        let providers = CatalogNames(this.catalog.as_ref());
+        let snapshot = this.model_cost.load();
+        let providers = CatalogNames(snapshot.catalog.as_ref());
         let routes = CatalogRoutes(this.routes.as_ref());
         let decoder = DavinciDecoder::new();
         let translator = ChatTranslator;

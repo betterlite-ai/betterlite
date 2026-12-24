@@ -22,7 +22,7 @@ fn runtime() -> SubscriptionRuntime {
     .unwrap();
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let client = ProxiedClient::outbound(&policy).unwrap();
-    SubscriptionRuntime::new(&config, &client)
+    SubscriptionRuntime::new(&config, &client, Arc::default())
 }
 
 #[rstest]

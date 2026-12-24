@@ -27,7 +27,7 @@ use betterlite_guardrails::hook_registry::ports::HookPorts;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
@@ -126,7 +126,7 @@ pub(super) fn ports(
     Ok(ClassPorts {
         stream_parts: load_stream_parts(Uuid::new_v4)?,
         token: PreCallToken(Uuid::new_v4().simple().to_string()),
-        catalog: BundledCatalog::default().get(),
+        model_cost: Arc::new(CatalogStore::bundled()),
         routes: Arc::new(RouteCatalog::parse(CATALOG)?),
         usage_cache: logging.internal_usage_cache(),
         tool_calls: Arc::new(CallerToolCallStore {

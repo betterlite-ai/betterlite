@@ -88,7 +88,7 @@ impl From<Arc<ModelCatalog>> for CatalogSnapshot {
 }
 
 // Readers take the whole snapshot or the previous one; a replacement never leaves a mixed pair
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CatalogStore {
     current: RwLock<Arc<CatalogSnapshot>>,
 }

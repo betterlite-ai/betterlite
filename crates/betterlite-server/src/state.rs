@@ -251,7 +251,11 @@ impl ServerState {
             sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
-            subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),
+            subscription_runtime: Arc::new(SubscriptionRuntime::new(
+                config,
+                &shared.client,
+                Arc::clone(&shared.model_cost),
+            )),
             team_budget_admission: team_budget_admission::Slot::new(config, &shared),
             trusted_network: trusted_network::Slot::new(config, &shared),
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
