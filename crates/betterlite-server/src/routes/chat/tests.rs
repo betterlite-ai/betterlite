@@ -675,6 +675,7 @@ mod stream;
 mod stream_state;
 mod subscription;
 mod unknown_model_cases;
+mod xai_failure_logging;
 
 #[tokio::test]
 async fn stream_error_preserves_param() {

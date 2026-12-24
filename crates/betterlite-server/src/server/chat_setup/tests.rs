@@ -990,3 +990,5 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(sent_effort(&sent).as_deref(), Some("low"));
 }
+
+mod xai_oauth;

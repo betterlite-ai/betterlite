@@ -91,7 +91,7 @@ fn dispatch_parts(error: &DispatchError) -> (Option<u16>, String) {
     let status = match error {
         DispatchError::Chat { source } => return chat_parts(source),
         DispatchError::DeadlineExpired { .. } => 408,
-        DispatchError::Rejected { status, .. } => *status,
+        DispatchError::Rejected { status, .. } | DispatchError::Native { status, .. } => *status,
         DispatchError::Embedding { .. } | DispatchError::Rules { .. } => 500,
         DispatchError::MissingDeployment { .. }
         | DispatchError::NotBuilt { .. }

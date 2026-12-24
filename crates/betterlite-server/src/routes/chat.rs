@@ -217,6 +217,10 @@ async fn execute_chat(
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
+        logging: prepared
+            .stepped
+            .as_ref()
+            .map(|step| Arc::clone(&step.hooked.logging)),
     });
     let hooked = prepared.stepped.as_mut().map(|step| &mut step.hooked);
     let result = dispatch_call(&dispatch, operation, call.id, hooked).await;

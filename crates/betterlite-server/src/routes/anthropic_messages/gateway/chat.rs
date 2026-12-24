@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::GatewaySetupError;
@@ -13,6 +13,7 @@ use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -74,6 +75,8 @@ pub(crate) struct GatewayChatCompletion {
 
 pub(super) struct ChatCallContext {
     pub(super) api_key: Option<SecretString>,
+    // the /v1/messages pre-call state, which an xAI failure posts on
+    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 enum CallMode {
@@ -129,6 +132,10 @@ impl GatewayChatCompletion {
         let input = ChatCallInput {
             deployment,
             request: &request,
+            logging: self
+                .context
+                .as_ref()
+                .and_then(|context| context.logging.as_deref()),
         };
         let exchange = match mode {
             CallMode::Complete => {

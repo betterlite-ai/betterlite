@@ -17,6 +17,8 @@ use tower::ServiceExt as _;
 
 use super::router;
 
+pub(crate) mod xai_failure;
+
 #[must_use]
 pub(crate) fn empty_config() -> Config {
     ConfigLoader {

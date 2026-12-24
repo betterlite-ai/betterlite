@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
 use crate::messages_call::MessagesCallError;
@@ -20,7 +20,7 @@ use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::status::status_error_class;
-use betterlite_logging::logging_state::LoggingStateError;
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -145,12 +145,18 @@ impl GatewayMessagesDispatch {
 
 #[async_trait]
 impl MessagesDispatch for GatewayMessagesDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        let interceptors = self.interceptors.as_ref();
         service::dispatch_with(
             &self.parts,
-            self.interceptors.as_ref(),
+            interceptors,
             &policies::GatewayMcp,
             data,
+            logging,
         )
         .await
     }
@@ -234,7 +240,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
         let model = call.model.clone();
-        let answer = bridge::chat_entry(&self.parts, &self.host, call)
+        let answer = bridge::chat_entry(&self.parts, &self.host, call, None)
             .await
             .map_err(chat_failure)?;
         Ok(MessagesCallAnswer {

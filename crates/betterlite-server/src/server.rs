@@ -23,6 +23,8 @@ use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
+use betterlite_provider::provider::Provider;
 use inputs::ServerInputs;
 use logging_start::start_logging;
 use shared_state::shared_from_startup;
@@ -221,7 +223,8 @@ pub(crate) fn failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> AxumResponse {
-    let failure = error.failure(&call.errors.redactor);
+    let error_body = deployment.map_or(ErrorBodyKind::Structured, Provider::error_body);
+    let failure = error.failure(&call.errors.redactor, error_body);
     let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let redactor = &call.errors.redactor;
     let message = redactor.redact_internal_details(&error.to_string());

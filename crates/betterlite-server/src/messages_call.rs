@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
+use crate::route_read_through::{ModelNotFoundCause as _, ModelReadThrough};
 
+mod error;
 pub mod outcome;
 pub mod plan;
 pub mod standalone;
@@ -15,9 +17,10 @@ pub mod steps;
 
 mod tests;
 
+pub use error::{CallFailure, Context, MessagesCallError};
 use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use plan::{MessagesRoute, MessagesRouteInput, RouteFlag, plan_messages_route, team_id_from_data};
-use steps::{CallStepError, mock_params_disallowed, required_param_missing};
+use steps::{mock_params_disallowed, required_param_missing};
 
 const OVERRIDE_KEYS: [&str; 8] = [
     "fallbacks",
@@ -60,12 +63,14 @@ impl MessagesCallSteps {
         }
     }
 
+    // logging is the pre-call state the route shares with the provider call, so an xAI failure posts on it
     pub async fn call(
         &self,
         data: JsonMap,
         is_proxy_admin: bool,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let first = match self.attempt(&data, is_proxy_admin).await {
+        let first = match self.attempt(&data, is_proxy_admin, logging).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
@@ -82,7 +87,7 @@ impl MessagesCallSteps {
             // ast-grep-ignore: no-long-names - shared read-through flag
             .is_some_and(|not_found| not_found.retryable_with_model_read_through);
         if retryable && read_through.attempt_model(model_name).await {
-            self.attempt(&data, is_proxy_admin).await
+            self.attempt(&data, is_proxy_admin, logging).await
         } else {
             Err(first)
         }
@@ -92,6 +97,7 @@ impl MessagesCallSteps {
         &self,
         source: &JsonMap,
         is_proxy_admin: bool,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut data = source.clone();
         required_param_missing(self.route_type, &data)?;
@@ -102,7 +108,7 @@ impl MessagesCallSteps {
         if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
             merge_overrides(&mut data);
         }
-        self.run_plan(data, &input, plan).await
+        self.run_plan(data, &input, plan, logging).await
     }
 
     async fn run_plan(
@@ -110,15 +116,16 @@ impl MessagesCallSteps {
         data: JsonMap,
         input: &MessagesRouteInput,
         plan: MessagesRoute,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         match plan {
             MessagesRoute::Router {
                 specific_deployment,
             } => {
                 let routing = self.routing.as_deref().ok_or_else(routing_missing)?;
-                call_router(routing, data, input, specific_deployment).await
+                call_router(routing, data, input, specific_deployment, logging).await
             }
-            MessagesRoute::Direct => self.dispatch.dispatch(data).await,
+            MessagesRoute::Direct => self.dispatch.dispatch(data, logging.cloned()).await,
             MessagesRoute::A2aAgent => self.call_a2a(data, input).await,
             MessagesRoute::UserConfig => Err(MessagesCallError::UserConfig),
             MessagesRoute::Blocked => Err(MessagesCallError::Blocked),
@@ -157,6 +164,7 @@ async fn call_router(
     mut data: JsonMap,
     input: &MessagesRouteInput,
     specific_deployment: bool,
+    logging: Option<&Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     if !input.has_api_key_or_base.0
         && !input.has_override.0
@@ -165,7 +173,9 @@ async fn call_router(
     {
         data.insert("model".to_owned(), JsonValue::String(mapped));
     }
-    routing.route_call(data, specific_deployment).await
+    routing
+        .route_call(data, specific_deployment, logging.cloned())
+        .await
 }
 
 fn route_input(
@@ -213,93 +223,4 @@ fn routing_missing() -> MessagesCallError {
         timeout: None,
         cooldown: None,
     }))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CallFailure {
-    pub status: Option<u16>,
-    pub message: String,
-    pub error_type: Option<String>,
-    pub param: Option<String>,
-    pub headers: BTreeMap<String, String>,
-    pub timeout: Option<f64>,
-    pub cooldown: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct Context {
-    pub status: u16,
-    pub message: String,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum MessagesCallError {
-    #[error(transparent)]
-    Steps(#[from] CallStepError),
-    #[error("{}", .0.message)]
-    Call(Box<CallFailure>),
-    #[error(transparent)]
-    Context(#[from] Context),
-    #[error("litellm.PermissionDeniedError: Model is blocked")]
-    Blocked,
-    #[error("model is a required field")]
-    MissingModel,
-    #[error(transparent)]
-    NotFound(#[from] ProxyModelNotFoundError),
-    #[error("user_config is not supported on /v1/messages")]
-    UserConfig,
-}
-
-impl MessagesCallError {
-    #[must_use]
-    pub fn status(&self) -> u16 {
-        match self {
-            Self::Steps(
-                CallStepError::MissingParam { .. } | CallStepError::MockParamsDisabled { .. },
-            )
-            | Self::MissingModel
-            | Self::NotFound(_)
-            | Self::UserConfig => 400,
-            Self::Call(failure) => failure.status.unwrap_or(500),
-            Self::Context(context) => context.status,
-            Self::Blocked => 403,
-        }
-    }
-
-    #[must_use]
-    pub fn http_detail(&self) -> Option<JsonValue> {
-        match self {
-            Self::Steps(CallStepError::MockParamsDisabled { .. }) => {
-                Some(error_body(self.to_string().as_str()))
-            }
-            Self::NotFound(not_found) => Some(error_body(not_found.detail.error.as_str())),
-            Self::Steps(CallStepError::MissingParam { .. })
-            | Self::Call(_)
-            | Self::Context(_)
-            | Self::Blocked
-            | Self::MissingModel
-            | Self::UserConfig => None,
-        }
-    }
-}
-
-fn error_body(message: &str) -> JsonValue {
-    let mut detail = JsonMap::new();
-    detail.insert("error".to_owned(), JsonValue::String(message.to_owned()));
-    JsonValue::Object(detail)
-}
-
-impl ModelNotFoundCause for MessagesCallError {
-    fn model_not_found(&self) -> Option<&ProxyModelNotFoundError> {
-        match self {
-            Self::NotFound(error) => Some(error),
-            Self::Steps(_)
-            | Self::Call(_)
-            | Self::Context(_)
-            | Self::Blocked
-            | Self::MissingModel
-            | Self::UserConfig => None,
-        }
-    }
 }

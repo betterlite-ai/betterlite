@@ -166,9 +166,10 @@ impl AdvisorGateway {
                 serde_json::to_value(api_key.expose_secret()).map_err(TransformError::from)?;
             data.insert("api_key".to_owned(), exposed);
         }
+        // an advisor sub-call is its own anthropic_messages call, so the outer request's state stays out of it
         let outcome = match path {
-            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
-            SubCallPath::Router => wired(&self.routing)?.route_call(data, false).await,
+            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data, None).await,
+            SubCallPath::Router => wired(&self.routing)?.route_call(data, false, None).await,
         }
         .map_err(sub_call_failure)?;
         response_json(outcome)

@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_advisor::sub_call::{AdvisorSubCall, AdvisorSubCalls as _};
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
@@ -28,7 +29,11 @@ struct BodyDispatch {
 
 #[async_trait]
 impl MessagesDispatch for BodyDispatch {
-    async fn dispatch(&self, _data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        _data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         Ok(MessagesOutcome::Message {
             body: self.body.clone(),
             hidden: JsonMap::new(),
@@ -40,7 +45,11 @@ struct FailingDispatch;
 
 #[async_trait]
 impl MessagesDispatch for FailingDispatch {
-    async fn dispatch(&self, _data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        _data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         Err(MessagesCallError::Call(Box::new(CallFailure {
             status: Some(429_u16),
             message: String::from("slow down"),
@@ -57,7 +66,11 @@ struct MissingModelDispatch;
 
 #[async_trait]
 impl MessagesDispatch for MissingModelDispatch {
-    async fn dispatch(&self, _data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        _data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         Err(MessagesCallError::MissingModel)
     }
 }
@@ -78,7 +91,11 @@ fn streaming_outcome() -> MessagesOutcome {
 
 #[async_trait]
 impl MessagesDispatch for StreamingDispatch {
-    async fn dispatch(&self, _data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        _data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         Ok(streaming_outcome())
     }
 }
@@ -104,7 +121,11 @@ impl RecordingDispatch {
 
 #[async_trait]
 impl MessagesDispatch for RecordingDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         self.calls.lock().unwrap().push(data);
         Ok(MessagesOutcome::Message {
             body: self.body.clone(),

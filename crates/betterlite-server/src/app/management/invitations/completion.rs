@@ -124,6 +124,7 @@ impl ScheduledChat {
             request: Box::new(request),
             first_message_has_content: has_content,
             calls: Arc::<ChatCalls>::clone(calls),
+            logging: None,
         };
         chat::execute(&dispatch, operation, &context)
             .await

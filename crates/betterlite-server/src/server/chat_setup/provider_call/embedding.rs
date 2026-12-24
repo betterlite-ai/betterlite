@@ -64,6 +64,7 @@ pub(crate) async fn provider_embedding(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
         },
     )
     .await

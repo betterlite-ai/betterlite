@@ -791,6 +791,7 @@ fn embedding_router(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
         },
     )
 }

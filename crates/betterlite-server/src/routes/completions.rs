@@ -51,13 +51,17 @@ pub(crate) mod streaming;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let executor = Arc::clone(&state.executor);
     let mut router = Router::new();
     router = router.route("/completions", post(completions));
     router = router.route("/v1/completions", post(completions));
     router = router.route("/engines/{model}/completions", post(completions));
     router = router.route("/openai/deployments/{model}/completions", post(completions));
-    router.with_state(CompletionState {
+    router.with_state(completion_state(state))
+}
+
+fn completion_state(state: &Arc<ServerState>) -> CompletionState {
+    let executor = Arc::clone(&state.executor);
+    CompletionState {
         state: Arc::clone(state),
         execution: Arc::new(CompletionExecutor {
             client: executor.client.clone(),
@@ -77,7 +81,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
-    })
+    }
 }
 
 #[derive(Clone)]
@@ -204,7 +208,7 @@ async fn execute(
     let asked_model = request.model.clone();
     let streaming = request.stream == Some(true);
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = dispatch_operation(state, request, deployment, call.id);
+    let operation = dispatch_operation(state, request, deployment, &call);
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
@@ -231,12 +235,12 @@ async fn execute(
     Box::pin(completion_answer(result, endpoint, deployment, call)).await
 }
 
-// the operation a completion request dispatches to, with the provider calls behind it
+// the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
 fn dispatch_operation(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
-    call_id: &str,
+    call: &RouteCall<'_>,
 ) -> Operation {
     let calls = Arc::new(CompletionCalls {
         state: Arc::clone(&state.state),
@@ -245,16 +249,17 @@ fn dispatch_operation(
         anthropic: state.anthropic.clone(),
     });
     let streaming = request.stream == Some(true);
-    let call = TextCompletionRequest {
-        call_id: call_id.to_owned(),
+    let operation = TextCompletionRequest {
+        call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         dispatch: Arc::clone(&state.dispatch),
         calls,
+        logging: call.stepped.as_ref().map(|step| Arc::clone(&step.logging)),
     };
     if streaming {
-        Operation::TextStream(call)
+        Operation::TextStream(operation)
     } else {
-        Operation::TextCompletion(call)
+        Operation::TextCompletion(operation)
     }
 }

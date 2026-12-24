@@ -100,6 +100,7 @@ impl ChatCall for ChatCalls {
                 self_hosted: Some(&self.self_hosted),
                 subscription: Some(&self.subscription),
                 azure: &self.azure,
+                logging: call.logging,
             },
         )
         .await
@@ -152,6 +153,7 @@ impl ChatCall for ChatCalls {
                 self_hosted: Some(&self.self_hosted),
                 subscription: Some(&self.subscription),
                 azure: &self.azure,
+                logging: call.logging,
             },
         )
         .await

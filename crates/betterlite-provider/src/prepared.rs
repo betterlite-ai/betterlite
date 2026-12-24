@@ -1,7 +1,9 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
+use betterlite_logging::logging_state::LoggingState;
 use http::{HeaderMap, Method};
 use url::Url;
 
@@ -149,6 +151,13 @@ impl PreparedRequest {
             | PreparedKind::Stream(prepared)
             | PreparedKind::Embedding(prepared) => prepared.retry,
             PreparedKind::Other => TransformRetry::DISABLED,
+        }
+    }
+
+    // _complete_xai posts a failed call on the request's logging object before it re-raises; no other plan posts here
+    pub fn post_failure(&self, error: &OperationError, logging: &Mutex<LoggingState>) {
+        if let Self::XaiMistral(plan) = self {
+            plan.post_failure(error, logging);
         }
     }
 
