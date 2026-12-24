@@ -35,13 +35,14 @@ pub(super) fn outcome_of(outcome: &ClassifierOutcome) -> Outcome {
 // the one router call and the facts every case about it asserts, read from the keywords it sent
 pub(super) fn call_out(call: &RecordedCall) -> Result<CallOut, OperationError> {
     let (request, router) = call.read()?;
+    let parts = user_parts(&request);
     Ok(CallOut {
+        model: request.model,
         origin: string_field(&request.metadata, "internal_call_origin"),
         session_id: request.litellm_session_id,
         logging_off: request.turn_off_message_logging,
         masked: masked(&request.proxy_server_request),
-        user_parts: user_parts(&request),
-        model: request.model,
+        user_parts: parts,
         router,
     })
 }
