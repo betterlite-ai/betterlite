@@ -183,6 +183,7 @@ async fn database_ready_answers_unconnected_without_a_pool() {
     );
     probe.database = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };

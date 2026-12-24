@@ -1,12 +1,9 @@
 use super::run::UNAVAILABLE;
-use crate::{
-    app::spend::cli_writer_store,
-    state::{ServerState, central_auth_checks::CentralPorts},
-};
+use crate::state::{ServerState, central_auth_checks::CentralPorts, shared::routed_stores};
 use betterlite_auth::{
     auth_org_lookup::organization::OrgLookup, auth_user_lookup::lookup::UserLookup,
 };
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::{
     key_bulk_update::error::BulkError, key_limit_policy::reads::PostgresKeyLimitReads,
 };
@@ -17,7 +14,7 @@ use std::{
 use tokio_util::task::TaskTracker;
 
 pub(super) struct Services {
-    pub(super) store: Arc<PostgresStore>,
+    pub(super) stores: RoutedStores,
     pub(super) central: Arc<CentralPorts>,
     pub(super) users: Arc<UserLookup>,
     pub(super) reads: PostgresKeyLimitReads,
@@ -28,22 +25,22 @@ pub(super) fn resolve(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
 ) -> Result<Services, BulkError> {
-    let store = cli_writer_store(state).ok_or(UNAVAILABLE)?;
+    let stores = routed_stores(state).ok_or(UNAVAILABLE)?;
     let central = state
         .virtual_key_auth
         .central_ports
-        .install(state, || Some(Arc::clone(&store)), tasks)
+        .install(state, || Some(stores.clone()), tasks)
         .ok_or(UNAVAILABLE)?;
     let users = state
         .auth_key_validation
         .user_lookup(state, Some(tasks))
         .ok_or(UNAVAILABLE)?;
-    assemble(store, central, users)
+    assemble(stores, central, users)
 }
 
 #[cfg_attr(test, mutants::skip)]
 fn assemble(
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     central: Arc<CentralPorts>,
     users: Arc<UserLookup>,
 ) -> Result<Services, BulkError> {
@@ -55,7 +52,7 @@ fn assemble(
         in_memory_ttl: org.in_memory_ttl,
     };
     let reads = PostgresKeyLimitReads {
-        store: store.as_ref().clone(),
+        store: stores.writer.as_ref().clone(),
         projects,
         users: user_store,
         now: SystemTime::now()
@@ -64,7 +61,7 @@ fn assemble(
             .as_secs_f64(),
     };
     Ok(Services {
-        store,
+        stores,
         central,
         users,
         reads,

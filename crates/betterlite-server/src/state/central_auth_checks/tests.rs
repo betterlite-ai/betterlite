@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod object_permissions;
+mod replica;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -39,6 +40,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{
     DbLookupStallTracker, LoopBoundSemaphore, SystemClock,
 };
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -257,7 +259,11 @@ async fn fetches_read_seeded_rows() {
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(&state, || Some(Arc::clone(&store)), &tasks)
+        .install(
+            &state,
+            || Some(RoutedStores::writer_only(Arc::clone(&store))),
+            &tasks,
+        )
         .expect("the shared ports build over the fixture store");
     assert_seeded_rows(&ports).await;
     assert!(ports.member_checks.memberships.is_some());
@@ -801,7 +807,11 @@ async fn collaborators_read_seeded_budget_and_permission_rows() {
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(&state, || Some(Arc::clone(&store)), &tasks)
+        .install(
+            &state,
+            || Some(RoutedStores::writer_only(Arc::clone(&store))),
+            &tasks,
+        )
         .expect("the shared ports build over the fixture store");
     assert_budget_rows(&ports).await;
     assert_permission_rows(&ports).await;

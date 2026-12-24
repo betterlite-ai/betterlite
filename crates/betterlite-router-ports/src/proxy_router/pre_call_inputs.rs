@@ -6,6 +6,7 @@ use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::router_info::{
@@ -18,7 +19,6 @@ use betterlite_tokenizer::count::request::{Message, TokenRequest};
 use futures_util::FutureExt as _;
 
 use super::model_info::InstalledRouter;
-use super::parameters::OpenAiParameters;
 use crate::router_source::RouterSource;
 
 mod tests;
@@ -64,7 +64,7 @@ impl ParamSupport for RouterParams {
     ) -> Option<Vec<String>> {
         let router = self.source.current().ok()?;
         let resolution = router.lookup.resolution();
-        let parameters = OpenAiParameters {
+        let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map,
         };

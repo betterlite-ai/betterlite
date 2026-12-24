@@ -1,0 +1,36 @@
+name: claude-skill-read-skill-team-visibility
+config: "general_settings: {master_key: oracle-skills-team-master}"
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: 'team:blue'}, {user_id: sam}, {user_id: bob}]
+    teams: [{team_id: blue}]
+    memberships: [{team_id: blue, user_id: sam}]
+    keys:
+      - {token: sk-owner-token, user_id: 'team:blue'}
+      - {token: sk-member-token, user_id: sam, team_id: blue}
+      - {token: sk-bob-token, user_id: bob}
+    discovery_skills: empty
+steps:
+  - request:
+      method: POST
+      path: /v1/skills?custom_llm_provider=litellm_proxy
+      headers: {authorization: Bearer sk-owner-token}
+      body_kind: multipart
+      body: {parts: [{name: display_title, text: Shared report}]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [],
+      ignore: [{pointer: /id, why: independent generated ids}, {pointer: /created_at, why: independent insert times}, {pointer: /updated_at, why: independent insert times}]}
+  - request:
+      method: GET
+      path: /v1/skills?custom_llm_provider=litellm_proxy
+      headers: {authorization: Bearer sk-member-token, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [],
+      ignore: [{pointer: /data/0/id, why: independent generated ids}, {pointer: /data/0/created_at, why: independent insert times}, {pointer: /data/0/updated_at, why: independent insert times}]}
+  - request:
+      method: GET
+      path: /v1/skills?custom_llm_provider=litellm_proxy
+      headers: {authorization: Bearer sk-bob-token, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -31,6 +31,8 @@ use tokio::sync::OnceCell;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::StreamCaller;
+use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
@@ -38,6 +40,7 @@ use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::blocked::hook_answer;
+use self::cached::store_answer;
 use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -64,6 +67,7 @@ pub(crate) fn chat_routes_with_call_id(
         include_call_id,
         errors,
         step: Arc::new(OnceCell::new()),
+        cache: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -118,6 +122,7 @@ struct ChatRouteState {
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
     step: StepSlot,
+    cache: CacheStepSlot,
 }
 
 #[derive(Clone)]
@@ -202,6 +207,8 @@ pub(crate) struct Stepped {
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
+    // the response cache attempt a miss carries to the store once the answer is in
+    pub(crate) cache: Option<Box<CacheAttempt>>,
 }
 
 async fn execute_chat(
@@ -229,6 +236,7 @@ async fn execute_chat(
     let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
     match result {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
+            store_answer(&prepared, &answer);
             Box::pin(completion_response(answer, deployment, call, prepared)).await
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
@@ -246,6 +254,7 @@ async fn execute_chat(
 }
 
 mod answer;
+mod cached;
 mod failure;
 mod intake;
 mod stepped;

@@ -4,6 +4,7 @@
     reason = "each named behavior test states one LiteLLM transcription scenario end to end"
 )]
 mod extra;
+mod groq;
 mod support;
 
 use self::support::request_for;
