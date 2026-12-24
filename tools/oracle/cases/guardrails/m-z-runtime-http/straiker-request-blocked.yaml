@@ -41,3 +41,4 @@ compare:
   upstream_headers: [authorization, content-type, x-straiker-webhook-format]
   ignore:
     - {pointer: /upstream/0/body/metadata/endpoint, why: The gateways listen on different local ports.}
+    - {pointer: /upstream/0/body/metadata/litellm_api_version, why: Each gateway reports its own package version.}

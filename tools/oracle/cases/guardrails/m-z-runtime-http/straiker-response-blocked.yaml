@@ -55,6 +55,7 @@ compare:
   upstream_headers: [authorization, content-type, x-straiker-webhook-format]
   ignore:
     - {pointer: /upstream/1/body/metadata/endpoint, why: The gateways listen on different local ports.}
+    - {pointer: /upstream/1/body/metadata/litellm_api_version, why: Each gateway reports its own package version.}
     - {pointer: /upstream/1/body/metadata/api_base, why: Each gateway talks to its own mock provider port.}
     - {pointer: /id, why: the blocked answer is a new response and each proxy generates its id}
     - {pointer: /created, why: the blocked answer is a new response and each proxy stamps its creation time}
