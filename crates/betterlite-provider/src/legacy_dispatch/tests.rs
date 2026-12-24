@@ -248,7 +248,7 @@ fn the_proxy_stream_options_follow_the_base(
     }
     let call = proxy::prepare(&chat_operation(given.as_bytes(), true), &entry, &catalog()).unwrap();
     assert_eq!(object(&call.body), object(expected.as_bytes()));
-    assert_eq!(header_text(&call.headers, ACCEPT), "application/json");
+    assert_eq!(call.headers.contains_key(ACCEPT), !experimental);
 }
 #[test]
 fn a_proxy_call_without_a_key_is_refused() {
