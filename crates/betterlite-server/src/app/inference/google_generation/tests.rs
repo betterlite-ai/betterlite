@@ -250,12 +250,13 @@ fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
     serve(reply(status, headers, body), Duration::ZERO).unwrap()
 }
 
-fn configured(gemini: &Serving) -> Arc<ServerState> {
+fn configured(gemini: &Serving, extra: &str) -> Arc<ServerState> {
     let variables = BTreeMap::new();
+    let source = format!("{CONFIG}{extra}").replace("GEMINI_HOST", &gemini.address.to_string());
     let config = ConfigLoader {
         lookup: variables.clone(),
     }
-    .load(&CONFIG.replace("GEMINI_HOST", &gemini.address.to_string()))
+    .load(&source)
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
@@ -272,7 +273,7 @@ fn configured(gemini: &Serving) -> Arc<ServerState> {
 }
 
 fn installed(gemini: &Serving) -> Arc<ServerState> {
-    let state = configured(gemini);
+    let state = configured(gemini, "");
     assert!(
         state
             .shared
@@ -506,7 +507,7 @@ async fn an_unknown_model_is_the_invalid_model_name_400() {
 #[tokio::test]
 async fn without_a_router_a_body_with_api_key_and_api_base_takes_the_direct_branch() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
-    let state = configured(&gemini);
+    let state = configured(&gemini, "");
     let harness = harness(&state, FakePreCall::passing(LOGGING));
     let answered = post(harness.router, DIRECT, &direct_body(&gemini, "")).await;
     assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
@@ -523,7 +524,7 @@ async fn without_a_router_a_body_with_api_key_and_api_base_takes_the_direct_bran
 #[tokio::test]
 async fn without_a_router_a_body_without_api_key_or_api_base_names_no_model() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
-    let state = configured(&gemini);
+    let state = configured(&gemini, "");
     let harness = harness(&state, FakePreCall::passing(LOGGING));
     let answered = post(harness.router, DIRECT, &plain_body("")).await;
     assert_eq!(answered.status, StatusCode::BAD_REQUEST);
@@ -552,6 +553,27 @@ async fn include_guardrail_response_attaches_guardrail_information() {
 }
 
 #[tokio::test]
+async fn an_answer_over_the_response_size_limit_is_the_size_400() {
+    let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = configured(
+        &gemini,
+        "general_settings:\n  max_response_size_mb: 0.0001\n",
+    );
+    let harness = harness(&state, FakePreCall::passing(LOGGING));
+    let answered = post(harness.router, DIRECT, &direct_body(&gemini, "")).await;
+    assert_eq!(answered.status, StatusCode::BAD_REQUEST);
+    let message = error_message(&answered);
+    assert!(
+        message.starts_with("Response size is too large"),
+        "{message}"
+    );
+    assert_eq!(
+        header(&answered.headers, "x-litellm-call-id"),
+        Some("call-1")
+    );
+}
+
+#[tokio::test]
 async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = installed(&gemini);
@@ -573,7 +595,7 @@ async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
 #[tokio::test]
 async fn a_provider_401_is_a_proxy_exception_with_its_status_and_message() {
     let gemini = upstream("401 Unauthorized", &JSON_HEADERS, GEMINI_DENIED);
-    let state = configured(&gemini);
+    let state = configured(&gemini, "");
     let harness = harness(&state, FakePreCall::passing(LOGGED_MODEL));
     let answered = post(harness.router, DIRECT, &direct_body(&gemini, "")).await;
     assert_eq!(answered.status, StatusCode::UNAUTHORIZED);
@@ -659,7 +681,7 @@ async fn user_config_is_refused_on_the_generation_route() {
 #[tokio::test]
 async fn a_dispatch_finds_no_logging_state_once_it_is_lent_out() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
-    let state = configured(&gemini);
+    let state = configured(&gemini, "");
     let direct = DirectCall {
         sdk_call: Arc::new(GoogleSdkCall::new(&state, &BTreeMap::new()).unwrap()),
         entry: Entry::Await,
@@ -675,7 +697,7 @@ async fn a_dispatch_finds_no_logging_state_once_it_is_lent_out() {
 #[tokio::test]
 async fn a_dispatch_hands_the_logging_state_back_after_the_call() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
-    let state = configured(&gemini);
+    let state = configured(&gemini, "");
     let logging = Arc::new(Mutex::new(Some(logging_state(LOGGING))));
     let direct = DirectCall {
         sdk_call: Arc::new(GoogleSdkCall::new(&state, &BTreeMap::new()).unwrap()),
