@@ -1,4 +1,6 @@
-use super::{DashboardFixtureError, SpendLogSeed};
+use std::collections::BTreeSet;
+
+use super::{DashboardFixtureError, ErrorLogSeed, MAX_LOGS, SpendLogSeed};
 
 const TEXT_BYTES: usize = 4096;
 const JSON_BYTES: usize = 0x1_0000;
@@ -113,6 +115,39 @@ const fn check_text(
             bytes: text.len(),
             limit: TEXT_BYTES,
         });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_error_logs(logs: &[ErrorLogSeed]) -> Result<(), DashboardFixtureError> {
+    if logs.len() > MAX_LOGS {
+        return Err(DashboardFixtureError::TooManyErrorLogs {
+            count: logs.len(),
+            limit: MAX_LOGS,
+        });
+    }
+    let mut request_ids = BTreeSet::new();
+    for (row, log) in logs.iter().enumerate() {
+        for (field, text) in [
+            ("request_id", &log.request_id),
+            ("start_time", &log.start_time),
+            ("end_time", &log.end_time),
+            ("api_base", &log.api_base),
+            ("model_group", &log.model_group),
+            ("status_code", &log.status_code),
+        ] {
+            if text.len() > TEXT_BYTES {
+                return Err(DashboardFixtureError::ErrorLogTextTooLong {
+                    row,
+                    field,
+                    bytes: text.len(),
+                    limit: TEXT_BYTES,
+                });
+            }
+        }
+        if !request_ids.insert(log.request_id.as_str()) {
+            return Err(DashboardFixtureError::DuplicateErrorLogId { row });
+        }
     }
     Ok(())
 }
