@@ -95,13 +95,15 @@ pub(super) fn assemble<E>(
     Ok(CallOutcome::Response(assembled.unwrap_or(Json::Null)))
 }
 
-pub(super) async fn update_metadata<E: Sync>(
+pub(super) async fn update_metadata<E>(
     wrapper: &CallWrapper<E>,
     logging: Option<&LoggingHandle>,
     call: &CallView<'_>,
     times: CallTimes,
     outcome: &mut CallOutcome,
-) {
+) where
+    E: Sync,
+{
     if logging.is_none() {
         return;
     }
