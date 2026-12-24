@@ -33,6 +33,7 @@ use crate::router_predicates::params::{ParamSupport, ResolvedProvider};
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_value_store::{RoutingValueStore, StoreSettings};
 use crate::static_eligibility::request::RequestFacts;
+use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use crate::static_eligibility::tokens::TokenLimits;
 use crate::strategy::StrategyContext;
 use crate::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
@@ -51,6 +52,25 @@ pub(crate) struct Counted(pub(crate) Arc<LeastBusy>);
 impl RouteServices for Counted {
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         Some(Arc::clone(&self.0))
+    }
+}
+
+// A router whose counters hold the given request counts for one model group, or whose strategy skips the rpm check.
+pub(crate) struct RpmUsed {
+    pub(crate) group: String,
+    pub(crate) by_id: BTreeMap<String, RpmCounts>,
+    pub(crate) skipped: bool,
+}
+
+impl RouteServices for RpmUsed {
+    fn rpm_counts(&self, model_id: &str, group: &str) -> RpmUsage {
+        if self.skipped {
+            return RpmUsage::Skipped;
+        }
+        if group != self.group {
+            return RpmUsage::Counted(RpmCounts::default());
+        }
+        RpmUsage::Counted(self.by_id.get(model_id).copied().unwrap_or_default())
     }
 }
 
