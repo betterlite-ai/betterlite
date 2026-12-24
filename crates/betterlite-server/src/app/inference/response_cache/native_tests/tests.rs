@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use axum::Router;
@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_cache::cache_key::value::KeyValue;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
@@ -71,7 +72,13 @@ impl Upstream {
     }
 }
 
-fn cached_router(models: &str) -> Router {
+// a route set over one in-memory cache, and the tracker its writes run on, which a test waits on before the next call
+struct Cached {
+    router: Router,
+    writes: Arc<CacheWriteTracker>,
+}
+
+fn cached_router(models: &str) -> Cached {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -93,28 +100,33 @@ fn cached_router(models: &str) -> Router {
         .held
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(memory_cache());
-    router(state, Router::new(), Router::new())
+    let writes = Arc::clone(&state.shared.cache_writes);
+    let routes = router(state, Router::new(), Router::new());
+    Cached {
+        router: routes,
+        writes,
+    }
 }
 
-fn responses_router(address: SocketAddr) -> Router {
+fn responses_router(address: SocketAddr) -> Cached {
     cached_router(&format!(
         "  - model_name: cached-responses\n    litellm_params: {{model: openai/gpt-4o-mini, api_base: 'http://{address}/v1', api_key: oracle-key, timeout: 5}}\n"
     ))
 }
 
-fn messages_router(address: SocketAddr) -> Router {
+fn messages_router(address: SocketAddr) -> Cached {
     cached_router(&format!(
         "  - model_name: cached-messages\n    litellm_params: {{model: anthropic/claude-sonnet-4-20250514, api_base: 'http://{address}', api_key: oracle-key, timeout: 5}}\n"
     ))
 }
 
-async fn send(router: &Router, path: &str, body: &str) -> Response {
+async fn send(routes: &Cached, path: &str, body: &str) -> Response {
     let request = Request::post(path)
         .header("authorization", "Bearer sk-test-master")
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap();
-    router.clone().oneshot(request).await.unwrap()
+    routes.router.clone().oneshot(request).await.unwrap()
 }
 
 async fn assert_body(response: Response, expected: &str) {
@@ -129,6 +141,7 @@ async fn responses_repeat_is_a_hit() {
     let routes = responses_router(provider.address);
     let first = send(&routes, "/v1/responses", RESPONSES_BODY).await;
     assert_eq!(first.status(), StatusCode::OK);
+    routes.writes.wait_idle().await;
     assert!(!first.headers().contains_key(CACHE_KEY));
     assert_body(first, "Cached hello.").await;
     let second = send(&routes, "/v1/responses", RESPONSES_BODY).await;
@@ -145,6 +158,7 @@ async fn responses_no_store_not_saved() {
     let unstored = r#"{"model":"cached-responses","input":"Say hello.","cache":{"no-store":true}}"#;
     let first = send(&routes, "/v1/responses", unstored).await;
     assert_eq!(first.status(), StatusCode::OK);
+    routes.writes.wait_idle().await;
     let second = send(&routes, "/v1/responses", RESPONSES_BODY).await;
     assert_eq!(second.status(), StatusCode::OK);
     assert!(!second.headers().contains_key(CACHE_KEY));
@@ -157,6 +171,7 @@ async fn messages_repeat_is_a_hit() {
     let routes = messages_router(provider.address);
     let first = send(&routes, "/v1/messages", MESSAGES_BODY).await;
     assert_eq!(first.status(), StatusCode::OK);
+    routes.writes.wait_idle().await;
     assert!(!first.headers().contains_key(CACHE_KEY));
     let second = send(&routes, "/v1/messages", MESSAGES_BODY).await;
     assert_eq!(second.status(), StatusCode::OK);
@@ -172,11 +187,15 @@ async fn messages_no_cache_is_a_miss() {
     let routes = messages_router(provider.address);
     let first = send(&routes, "/v1/messages", MESSAGES_BODY).await;
     assert_eq!(first.status(), StatusCode::OK);
+    routes.writes.wait_idle().await;
     let uncached = r#"{"model":"cached-messages","max_tokens":16,"messages":[{"role":"user","content":"Say hello."}],"cache":{"no-cache":true}}"#;
     let second = send(&routes, "/v1/messages", uncached).await;
     assert_eq!(second.status(), StatusCode::OK);
     assert!(!second.headers().contains_key(CACHE_KEY));
-    assert_eq!(provider.finish().len(), 2);
+    let sent = provider.finish();
+    assert_eq!(sent.len(), 2);
+    // requested_optional_params keeps only the Messages fields, so the cache control never reaches the provider
+    assert!(!sent[1].body.contains("no-cache"), "{}", sent[1].body);
 }
 
 #[test]
