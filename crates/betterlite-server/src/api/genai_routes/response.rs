@@ -1,9 +1,10 @@
+use std::io;
+
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_core::api::genai_chat_output::GenAiOutputError;
 use betterlite_error::envelope::DetailBody;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub(super) fn generation(answer: GenerationAnswer) -> Response {
 
 // create_response(media_type="text/event-stream", headers=_sse_stream_headers(custom_headers))
 fn event_response(
-    events: BoxStream<'static, Result<Vec<u8>, GenAiOutputError>>,
+    events: BoxStream<'static, Result<Bytes, io::Error>>,
     headers: &HeaderMap,
 ) -> Response {
     let mut response = Response::new(Body::from_stream(events));

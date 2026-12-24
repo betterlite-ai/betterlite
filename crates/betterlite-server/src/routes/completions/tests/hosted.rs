@@ -1,5 +1,4 @@
 use rstest::rstest;
-use serde::Deserialize;
 
 use super::*;
 
@@ -12,6 +11,7 @@ const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
     "data: [DONE]\n\n",
 );
+const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
 #[rstest]
 #[case::groq("groq", "groq/llama-3.1-8b-instant")]
@@ -90,43 +90,69 @@ async fn named_text_streams_keep_their_rule(
 #[rstest]
 #[case::fireworks(
     "fireworks_ai",
-    "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct"
+    "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct",
+    "\"model\":\"accounts/fireworks/models/llama-v3p1-8b-instruct\"",
+    "\"response_format\":{"
 )]
-#[case::together("together_ai", "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::together(
+    "together_ai",
+    "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "\"model\":\"meta-llama/Llama-3.3-70B-Instruct-Turbo\"",
+    "\"guided_json\":{\"type\":\"object\"}"
+)]
 #[tokio::test]
-async fn text_endpoint_platforms_stay_unavailable(#[case] name: &str, #[case] slug: &str) {
+async fn text_endpoint_platforms_reach_the_text_endpoint(
+    #[case] name: &str,
+    #[case] model: &str,
+    #[case] sent_model: &str,
+    #[case] guided: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
     let source = format!(
-        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: {slug}, api_base: 'http://127.0.0.1:1/v1', api_key: oracle-key}}\n"
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: {model}, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
     );
-    let state = state_for(&config(&source));
-    let request = Request::post("/v1/completions")
-        .header("content-type", "application/json")
-        .header("authorization", "Bearer oracle-master")
-        .body(Body::from(r#"{"model":"hosted-text","prompt":"hello"}"#))
-        .expect("request");
-    let response = routes(&state)
-        .oneshot(request)
-        .await
-        .expect("route response");
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{name}");
-    let body = to_bytes(response.into_body(), 1 << 20)
-        .await
-        .expect("response body");
-    let reply: UnavailableReply = serde_json::from_slice(&body).expect("error json");
-    assert_eq!(reply.error.error_type, "UnavailableAdapter", "{name}");
-    assert_eq!(reply.error.message, name);
-}
-
-#[derive(Deserialize)]
-struct UnavailableReply {
-    error: UnavailableError,
-}
-
-#[derive(Deserialize)]
-struct UnavailableError {
-    #[serde(rename = "type")]
-    error_type: String,
-    message: String,
+    let answered = answered(
+        state_for(&config(&source)),
+        listener,
+        "/v1/completions",
+        r#"{"model":"hosted-text","prompt":"hello","guided_json":{"type":"object"}}"#,
+        (200, HOSTED_TEXT_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, StatusCode::OK, "{name}: {}", answered.raw);
+    assert_eq!(answered.body.object.as_deref(), Some("text_completion"));
+    assert_eq!(
+        answered
+            .body
+            .choices
+            .first()
+            .and_then(|choice| choice.text.as_deref()),
+        Some("answer"),
+        "{name}"
+    );
+    assert!(
+        answered.sent.starts_with("POST /v1/completions "),
+        "{name}: {}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains(sent_model),
+        "{name}: {}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains("\"prompt\":\"hello\""),
+        "{name}: {}",
+        answered.sent
+    );
+    // the SDK spreads extra_body into the JSON body, so the guided param or its Fireworks translation sits at the top level
+    assert!(answered.sent.contains(guided), "{name}: {}", answered.sent);
+    assert!(
+        !answered.sent.contains("extra_body"),
+        "{name}: {}",
+        answered.sent
+    );
 }
 
 #[rstest]

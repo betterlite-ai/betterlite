@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_config::sections::Section as _;
-use betterlite_config::spend_storage::Raw as SpendStorageRaw;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
@@ -22,9 +20,7 @@ use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::config_params::CachedConfigParams;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::JobFn;
-use crate::lifespan::error::StepError;
 use crate::lifespan::ports::Env;
-use crate::lifespan::production::config_json;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::startup::runner::{Assembled, Booting};
 use crate::lifespan::sync_wiring::deployment::{
@@ -35,8 +31,6 @@ use crate::lifespan::sync_wiring::overlay::OverlayBuild;
 use crate::lifespan::sync_wiring::port::SyncPortAdapter;
 use crate::lifespan::sync_wiring::read_through::{ReadThroughInputs, build_read_through};
 use crate::scheduled_job_stagger::identity::{SystemIdentityEnvironment, resolve_stagger_identity};
-
-const POLICY_STEP: &str = "spend_storage_policy";
 
 struct Step<'run> {
     assembled: &'run Assembled,
@@ -53,7 +47,7 @@ pub(in crate::lifespan::startup) async fn complete(
     assembled: &Assembled,
     parts: ModelSyncParts,
     leases: &Arc<SpendLeases>,
-) -> Result<ModelSync, StepError> {
+) -> ModelSync {
     let inputs = &booting.runner.inputs;
     let step = Step {
         assembled,
@@ -64,10 +58,10 @@ pub(in crate::lifespan::startup) async fn complete(
         config_params: &parts.config_params,
     };
     let jobs = job_settings(step.config, &step.environment, inputs.startup.timezones());
-    let cleanup = cleanup_body(&step, &jobs)?;
+    let cleanup = cleanup_body(&step, &jobs);
     let deployment_sync = one_deployment_sync(&step, &jobs, &cleanup);
     let (sync_port, model_read_through) = route_ports(&step, &deployment_sync);
-    Ok(ModelSync {
+    ModelSync {
         reload_sources: parts.reload.sources,
         cost_map: parts.reload.cost_map,
         beta_headers: parts.reload.beta_headers,
@@ -78,7 +72,7 @@ pub(in crate::lifespan::startup) async fn complete(
         model_read_through,
         cleanup_job: cleanup,
         job_settings: jobs,
-    })
+    }
 }
 
 fn job_settings(config: &Config, environment: &Env, timezones: TimeZoneDatabase) -> JobSettings {
@@ -95,13 +89,8 @@ fn job_settings(config: &Config, environment: &Env, timezones: TimeZoneDatabase)
 }
 
 // the one body the startup registration and _update_general_settings' reschedule both add
-fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> Result<JobFn, StepError> {
-    let document = config_json(&step.config.document.values);
-    let raw: SpendStorageRaw =
-        serde_json::from_value(document).map_err(|source| StepError::new(POLICY_STEP, source))?;
-    let policy = raw
-        .convert(&step.environment)
-        .map_err(|source| StepError::new(POLICY_STEP, source))?;
+fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> JobFn {
+    let policy = &step.config.sections.spend_storage;
     let store = step.database.map_or_else(
         || Arc::new(PostgresStore { pool: None }),
         |handle| Arc::clone(&handle.store),
@@ -111,7 +100,7 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> Result<JobFn, StepError>
         precreate_ahead: policy.precreate_ahead,
         clock: UtcPartitionClock,
     };
-    Ok(cleanup_job(CleanupJobInputs {
+    cleanup_job(CleanupJobInputs {
         store,
         lock: Arc::<PodLockManager<RedisLockCache>>::clone(&step.leases.manager),
         current_settings: live_general_settings(Arc::clone(&step.assembled.config_sync.overlay)),
@@ -121,7 +110,7 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> Result<JobFn, StepError>
         registry: Arc::clone(&step.assembled.shared.prometheus_registry),
         timezone: jobs.timezone.clone(),
         timezones: jobs.timezones.clone(),
-    }))
+    })
 }
 
 fn one_deployment_sync(

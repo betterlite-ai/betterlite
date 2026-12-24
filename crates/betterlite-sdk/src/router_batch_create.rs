@@ -109,7 +109,7 @@ impl CreateAttempt {
             ),
         ]);
         let messages = Json::List(vec![Json::Object(message)]);
-        let selection = Selection(group, &messages, specific, request, None);
+        let selection = Selection(group, &messages, specific, request, None, None);
         self.completion
             .parts
             .routing

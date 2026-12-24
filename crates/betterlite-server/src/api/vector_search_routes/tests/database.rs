@@ -20,7 +20,7 @@ use super::{
     AuthContext, SEARCH, Stores, assert_error, context, gateway, index_request, master_caller,
     post, send, state_for,
 };
-use crate::app::spend::cli_writer_store;
+use crate::state::shared::routed_stores;
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
@@ -62,7 +62,7 @@ async fn database_permissions_fail_closed() {
     ))
     .unwrap();
     let state = state_for(&config);
-    let mut stores = Stores::new(&state, cli_writer_store(&state)).unwrap();
+    let mut stores = Stores::new(&state, routed_stores(&state)).unwrap();
     assert!(ObjectPermissionLookup::has_database(&stores));
     assert!(stores.users.has_database());
     // Cache-first permission reads treat a missing table as no grant.

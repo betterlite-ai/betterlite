@@ -11,7 +11,7 @@ const BASE_NOT_SET: &str = "Error: Watsonx API base not set. Set WATSONX_API_BAS
 const IDS_NOT_SET: &str = "Error: Watsonx project_id and space_id not set. Set WX_PROJECT_ID or WX_SPACE_ID in environment variables or pass in as parameter.";
 
 // a param value LiteLLM's `or` stops at: present, not None and not an empty text
-pub(crate) fn param_set(value: Option<&Value>) -> bool {
+pub(crate) const fn param_set(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
         Some(Value::String(text)) => !text.is_empty(),
