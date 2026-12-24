@@ -137,11 +137,9 @@ fn messages_read_tool_calls() {
     let alone = messages_for_call_type("responses", Some(unknown), &tool_calls)
         .unwrap()
         .unwrap();
+    let alone_expected = r#"[{"role": "tool", "content": "done", "tool_call_id": "call_8"}]"#;
     assert_eq!(
         serde_json::from_str::<Vec<GuardrailValue>>(&alone).unwrap(),
-        serde_json::from_str::<Vec<GuardrailValue>>(
-            r#"[{"role": "tool", "content": "done", "tool_call_id": "call_8"}]"#
-        )
-        .unwrap()
+        serde_json::from_str::<Vec<GuardrailValue>>(alone_expected).unwrap()
     );
 }
