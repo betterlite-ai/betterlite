@@ -717,6 +717,10 @@ async fn export_multipart(
     let (headers, body) = received.try_recv().unwrap();
     server.shutdown().await;
     fixture.close_async().await.unwrap();
+    check_multipart(&headers, &body, request);
+}
+
+fn check_multipart(headers: &HeaderMap, body: &Bytes, request: &str) {
     assert_eq!(headers["authorization"], "Bearer test-key");
     assert!(
         headers["content-type"]
@@ -724,7 +728,7 @@ async fn export_multipart(
             .unwrap()
             .starts_with("multipart/form-data; boundary=")
     );
-    let csv = str::from_utf8(&body).unwrap();
+    let csv = str::from_utf8(body).unwrap();
     assert!(csv.contains(r#"name="csv""#));
     assert!(csv.contains("model-one"));
     assert!(csv.contains("model-two"));
