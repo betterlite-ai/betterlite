@@ -89,9 +89,11 @@ impl Action {
         match self {
             Self::Delete => decode_body(body).map(Command::Delete),
             // The member policy needs exactly the submitted fields, before the shared decoder adds defaults.
-            Self::Update => decode(body).and_then(|patch| {
-                decode_body(body).map(|raw| Command::Update(Box::new((patch, raw))))
-            }),
+            Self::Update => {
+                let patch = decode(body)?;
+                let raw = decode_body(body)?;
+                Ok(Command::Update(Box::new((patch, raw))))
+            }
         }
     }
 }
