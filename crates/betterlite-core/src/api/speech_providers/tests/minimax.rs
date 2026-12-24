@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::speech_call::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 use betterlite_http::proxy::ProxiedClient;
@@ -15,7 +15,6 @@ use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::minimax_speech::error::MISSING_API_KEY_MESSAGE;
 use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
 use rstest::rstest;
-use secrecy::SecretString;
 
 use super::super::minimax_config::MinimaxSpeechConfig;
 use super::super::operations::ProviderSpeechOperations;
@@ -29,7 +28,7 @@ const AUDIO_REPLY: &str = r#"{"data":{"audio":"617564696f"},"status":0}"#;
 // the MiniMax call as speech() hands it on, sent through a real client to a mock on its api_base
 async fn minimax_call(
     recording: &Arc<RecordingReader>,
-    global_key: Option<&str>,
+    litellm_settings: &str,
     voice: SpeechVoice,
     key: Option<&str>,
 ) -> (Result<BinaryContent, SpeechCallError>, Option<Request>) {
@@ -39,8 +38,9 @@ async fn minimax_call(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let transport = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let live = secrets(recording, None, &[]);
-    let mut settings = Settings::default();
-    settings.api_key = global_key.map(SecretString::from);
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(litellm_settings).unwrap();
+    let settings = config.sections.speech_call;
     let operations = ProviderSpeechOperations {
         transport: &transport,
         settings: &settings,
@@ -48,11 +48,11 @@ async fn minimax_call(
         environment: &BTreeMap::new(),
         credentials: None,
     };
-    let config = MinimaxSpeechConfig;
+    let mapping = MinimaxSpeechConfig;
     let given = object(r#"{"speed":1.5}"#);
     let (mapped_voice, mapped_params) =
-        config.map_openai_params("speech-02-hd", given, &options(Some(voice), "{}"));
-    let mut operation = eleven_operation(&config);
+        mapping.map_openai_params("speech-02-hd", given, &options(Some(voice), "{}"));
+    let mut operation = eleven_operation(&mapping);
     operation.provider = String::from("minimax");
     operation.config_tag = Some(TextToSpeechConfigTag::Minimax);
     operation.model = String::from("speech-02-hd");
@@ -68,7 +68,7 @@ async fn minimax_call(
 async fn speech_minimax_posts_the_t2a_body_with_bearer_the_call_key() {
     let recording = reader(&[("MINIMAX_API_KEY", "reader-key")]);
     let voice = SpeechVoice::Name(String::from("alloy"));
-    let (answer, request) = minimax_call(&recording, None, voice, Some("call-key")).await;
+    let (answer, request) = minimax_call(&recording, "{}", voice, Some("call-key")).await;
     let audio = answer.unwrap();
     assert_eq!(audio.status, 200);
     assert_eq!(audio.body, b"audio");
@@ -88,23 +88,23 @@ async fn speech_minimax_posts_the_t2a_body_with_bearer_the_call_key() {
         .get("voice_setting")
         .and_then(|setting| setting.get("speed"))
         .and_then(|value| value.as_f64());
-    assert_eq!(speed, Some(1.5));
+    assert_eq!(speed, Some(1.5_f64));
     assert_eq!(sent_text(&body, &["audio_setting", "format"]), Some("mp3"));
     assert!(reads(&recording).is_empty());
 }
 
 #[rstest]
-#[case::the_reader_key_after_no_global_key(None, &["MINIMAX_API_KEY"], "bearer reader-key")]
-#[case::litellm_api_key_before_the_variable(Some("global-key"), &[], "bearer global-key")]
+#[case::the_reader_key_after_no_global_key("{}", &["MINIMAX_API_KEY"], "bearer reader-key")]
+#[case::litellm_api_key_before_the_variable("litellm_settings: {api_key: global-key}", &[], "bearer global-key")]
 #[tokio::test]
 async fn speech_minimax_without_a_call_key_asks_for_minimax_api_key_after_litellm_api_key(
-    #[case] global_key: Option<&str>,
+    #[case] litellm_settings: &str,
     #[case] expected: &[&str],
     #[case] bearer: &str,
 ) {
     let recording = reader(&[("MINIMAX_API_KEY", "reader-key")]);
     let voice = SpeechVoice::Name(String::from("alloy"));
-    let (answer, request) = minimax_call(&recording, global_key, voice, None).await;
+    let (answer, request) = minimax_call(&recording, litellm_settings, voice, None).await;
     answer.unwrap();
     assert_eq!(reads(&recording), expected);
     let head = request.unwrap().head.to_ascii_lowercase();
@@ -115,7 +115,7 @@ async fn speech_minimax_without_a_call_key_asks_for_minimax_api_key_after_litell
 async fn speech_minimax_with_no_key_anywhere_raises_the_litellm_value_error() {
     let recording = reader(&[]);
     let voice = SpeechVoice::Name(String::from("alloy"));
-    let (answer, request) = minimax_call(&recording, None, voice, None).await;
+    let (answer, request) = minimax_call(&recording, "{}", voice, None).await;
     let failure = answer.unwrap_err();
     let SpeechCallError::Sdk { class, message } = failure else {
         panic!("a missing MiniMax key is LiteLLM's ValueError, got {failure:?}");
@@ -143,7 +143,7 @@ async fn speech_minimax_dict_voice_sends_its_first_non_empty_id(
 ) {
     let recording = reader(&[]);
     let voice = SpeechVoice::Options(object(fields));
-    let (answer, request) = minimax_call(&recording, None, voice, Some("call-key")).await;
+    let (answer, request) = minimax_call(&recording, "{}", voice, Some("call-key")).await;
     answer.unwrap();
     let body = object(&request.unwrap().body);
     let voice_id = sent_text(&body, &["voice_setting", "voice_id"]);
