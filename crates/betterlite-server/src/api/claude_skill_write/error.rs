@@ -1,10 +1,17 @@
+use std::sync::Arc;
+
 use axum::Json;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_config::loader::ConfigError;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_form::convert::ConvertError;
 use betterlite_core::api::request_form::values::FormError;
+use betterlite_core::api::request_metadata_safety::error::RequestMetadataSafetyError;
+use betterlite_core::skills::operations::HostedSkillOpsError;
 use betterlite_core::skills::search::{HostedSkillSearchError, SkillSearchError};
+use betterlite_core::skills::store::StoreError;
 use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_server_base::json_body::BodyError;
@@ -50,7 +57,15 @@ pub enum WriteError {
         detail: SearchDetail,
     },
     #[error("the skill store could not be initialized")]
-    Store,
+    Store(#[from] Arc<StoreError>),
+    #[error("could not convert a search result")]
+    Projection(#[from] HostedSkillOpsError),
+    #[error("could not resolve Anthropic settings")]
+    Settings(#[from] Arc<ConfigError>),
+    #[error("could not bind the search caller")]
+    Caller(#[from] AuthError),
+    #[error(transparent)]
+    Metadata(#[from] RequestMetadataSafetyError),
     #[error(transparent)]
     Hosted(#[from] HostedSkillSearchError),
 }
@@ -85,10 +100,14 @@ impl IntoResponse for WriteError {
                 (status, Json(DetailBody { detail })).into_response()
             }
             Self::Hosted(HostedSkillSearchError::Store(_))
-            | Self::Store
+            | Self::Store(_)
+            | Self::Settings(_)
+            | Self::Caller(_)
+            | Self::Projection(_)
             | Self::Logging(_)
             | Self::Record(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            Self::Form(_)
+            Self::Metadata(_)
+            | Self::Form(_)
             | Self::Parts(_)
             | Self::Files(_)
             | Self::InvalidForm(_)
@@ -100,6 +119,18 @@ impl IntoResponse for WriteError {
 }
 
 fn bad_request(error: &WriteError) -> Response {
+    if let WriteError::Metadata(invalid) = error {
+        let facts = invalid.facts();
+        let body = ErrorObject {
+            message: invalid.to_string(),
+            error_type: WireField::Text(facts.error_type.to_owned()),
+            param: facts
+                .param
+                .map_or(WireField::Null, |name| WireField::Text(name.to_owned())),
+            code: WireField::Text(facts.code.to_owned()),
+        };
+        return (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: body })).into_response();
+    }
     (
         StatusCode::BAD_REQUEST,
         Json(DetailBody {

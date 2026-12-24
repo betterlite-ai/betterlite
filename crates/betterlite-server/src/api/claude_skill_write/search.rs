@@ -14,6 +14,7 @@ use serde::Serialize;
 use super::error::WriteError;
 use crate::app::inference::router_calls::embedder::{RouterEmbedder, router_embedder};
 use crate::app::spend::cli_writer_store;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
@@ -21,7 +22,7 @@ use crate::state::ServerState;
 pub type SearchAnswer = Result<Json<SearchPage>, WriteError>;
 
 pub struct SkillSearch {
-    store: Result<HostedSkillStore<OwnedSkillRepository>, StoreError>,
+    pub(super) store: Result<HostedSkillStore<OwnedSkillRepository>, Arc<StoreError>>,
     index: SkillSearchIndex,
     router: Option<RouterEmbedder>,
     pub(super) model: Option<String>,
@@ -36,7 +37,8 @@ impl SkillSearch {
             repository,
             Arc::new(move || next_id().to_string()),
             media_clock(),
-        );
+        )
+        .map_err(Arc::new);
         let model = state
             .config
             .sections
@@ -63,13 +65,13 @@ impl SkillSearch {
         query: &str,
         top_k: usize,
     ) -> SearchAnswer {
-        let store = self.store.as_ref().map_err(|_error| WriteError::Store)?;
+        let store = self.store.as_ref().map_err(Arc::clone)?;
+        let key = default_management_auth(caller.source_key.0.as_ref())?;
         let embedder = self
             .router
             .as_ref()
             .zip(self.model.as_deref())
-            .zip(caller.source_key.0.as_ref())
-            .map(|((router, model), key)| router.embedder(model, key.clone()));
+            .map(|(router, model)| router.embedder(model, key));
         let mut runtime = SkillSearchRuntime {
             embedder: None,
             embedding_model: self.model.as_deref(),

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::fs::{read, read_dir};
 use std::path::PathBuf;
 use std::str::from_utf8;
@@ -15,6 +16,7 @@ use betterlite_anthropic::skills::wire::{DeleteSkillResponse, Skill};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::skills::search::{SkillSearchHit, SkillSearchOutcome};
+use betterlite_core::skills::store::StoreError;
 use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -39,7 +41,13 @@ use super::{Field, arguments, decode_claude_skill_write, form, mount, resolve};
 const HOSTED: &str = "/v1/skills?custom_llm_provider=litellm_proxy";
 const ALICE: &str = r#"{"user_id":"alice"}"#;
 const BOB: &str = r#"{"user_id":"bob"}"#;
-const CREATE: &str = "display_title=Report&description=Daily&instructions=Read+logs";
+const CREATE: &str = concat!(
+    "--abc\r\nContent-Disposition: form-data; name=\"display_title\"\r\n\r\nReport\r\n",
+    "--abc\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nDaily\r\n",
+    "--abc\r\nContent-Disposition: form-data; name=\"instructions\"\r\n\r\nRead logs\r\n",
+    "--abc\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n",
+    "{\"topic\":\"news\",\"user_api_key_user_id\":\"bob\"}\r\n--abc--\r\n"
+);
 const CONTENT: &str = "application/x-www-form-urlencoded";
 const MASTER: &str = "Bearer sk-test-master";
 const DELETE: &str = "/v1/skills/skill_a";
@@ -59,10 +67,6 @@ struct Environment {
 
 fn server(url: Option<&SecretString>, settings: &str) -> Arc<ServerState> {
     let lookup = BTreeMap::from([
-        (
-            "ANTHROPIC_API_BASE".to_owned(),
-            "http://127.0.0.1:1".to_owned(),
-        ),
         ("EMBED".to_owned(), "rank".to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), "config-key".to_owned()),
     ]);
@@ -75,7 +79,7 @@ fn server(url: Option<&SecretString>, settings: &str) -> Arc<ServerState> {
     state_for(&config)
 }
 
-async fn database() -> (PostgresFixture, Pool, Arc<ServerState>) {
+async fn database(settings: &str) -> (PostgresFixture, Pool, Arc<ServerState>) {
     let url = Environment::parse_from(["skills"])
         .url
         .map(SecretString::from);
@@ -88,8 +92,13 @@ async fn database() -> (PostgresFixture, Pool, Arc<ServerState>) {
         .runtime(Runtime::Tokio1)
         .build()
         .unwrap();
-    let state = server(Some(&fixture.options.url), "");
+    let state = server(Some(&fixture.options.url), settings);
     (fixture, pool, state)
+}
+
+async fn close(pool: Pool, fixture: PostgresFixture) {
+    pool.close();
+    fixture.close_async().await.unwrap();
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
@@ -109,7 +118,7 @@ fn hosted(state: &Arc<ServerState>, user: &str) -> Router {
 
 async fn create(app: &Router) -> Skill {
     let request = Request::post(HOSTED)
-        .header("content-type", CONTENT)
+        .header("content-type", "multipart/form-data; boundary=abc")
         .body(Body::from(CREATE))
         .unwrap();
     let (status, text) = send(app, request).await;
@@ -138,7 +147,7 @@ async fn invalid_upload() {
 
 #[tokio::test]
 async fn skill_create() {
-    let (fixture, pool, state) = database().await;
+    let (fixture, pool, state) = database("").await;
     let app = hosted(&state, ALICE);
     let skill = create(&app).await;
     assert!(skill.id.starts_with("litellm_skill_"));
@@ -146,29 +155,27 @@ async fn skill_create() {
     assert_eq!(skill.description.as_deref(), Some("Daily"));
     assert_eq!(skill.r#type, "skill");
     assert_eq!(skill.source, "custom");
-    let sql = r#"SELECT created_by, instructions FROM "LiteLLM_SkillsTable" WHERE skill_id=$1"#;
-    let row = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(sql, &[&skill.id])
-        .await
-        .unwrap();
+    let sql = r#"SELECT created_by, instructions, metadata::text FROM "LiteLLM_SkillsTable" WHERE skill_id=$1"#;
+    let client = pool.get().await.unwrap();
+    let row = client.query_one(sql, &[&skill.id]).await.unwrap();
+    drop(client);
     assert_eq!(row.get::<_, String>(0), "alice");
     assert_eq!(row.get::<_, String>(1), "Read logs");
+    let metadata = row.get::<_, String>(2);
+    let parsed = serde_json::from_str::<Field>(&metadata).unwrap();
+    assert_eq!(
+        parsed,
+        serde_json::from_str::<Field>(r#"{"topic":"news"}"#).unwrap()
+    );
     drop((app, state));
-    pool.close();
-    fixture.close_async().await.unwrap();
+    close(pool, fixture).await;
 }
 
 #[tokio::test]
 async fn duplicate_skill() {
-    let (fixture, pool, state) = database().await;
-    let internal = caller_through_key_stage(ALICE)
-        .principal
-        .source_key
-        .0
-        .unwrap();
+    let (fixture, pool, state) = database("").await;
+    let caller = caller_through_key_stage(ALICE);
+    let internal = caller.principal.source_key.0.unwrap();
     let app = mount(&state, ApiLimits::default()).layer(Extension(internal));
     let first = create(&app).await;
     let second = create(&app).await;
@@ -179,13 +186,12 @@ async fn duplicate_skill() {
     assert_eq!(client.query(sql, &[]).await.unwrap().len(), 2);
     drop(client);
     drop((app, state));
-    pool.close();
-    fixture.close_async().await.unwrap();
+    close(pool, fixture).await;
 }
 
 #[tokio::test]
 async fn skill_delete_owner() {
-    let (fixture, pool, state) = database().await;
+    let (fixture, pool, state) = database("").await;
     let app = hosted(&state, ALICE);
     let skill = create(&app).await;
     let request = Request::delete(format!(
@@ -205,13 +211,12 @@ async fn skill_delete_owner() {
     let rows = pool.get().await.unwrap().query(sql, &[]).await.unwrap();
     assert!(rows.is_empty());
     drop((app, state));
-    pool.close();
-    fixture.close_async().await.unwrap();
+    close(pool, fixture).await;
 }
 
 #[tokio::test]
 async fn skill_delete_denied() {
-    let (fixture, pool, state) = database().await;
+    let (fixture, pool, state) = database("").await;
     let app = hosted(&state, BOB);
     let skill = create(&hosted(&state, ALICE)).await;
     let request = Request::delete(format!(
@@ -229,17 +234,12 @@ async fn skill_delete_denied() {
         "{text}"
     );
     let sql = r#"SELECT created_by FROM "LiteLLM_SkillsTable" WHERE skill_id=$1"#;
-    let row = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(sql, &[&skill.id])
-        .await
-        .unwrap();
+    let client = pool.get().await.unwrap();
+    let row = client.query_one(sql, &[&skill.id]).await.unwrap();
+    drop(client);
     assert_eq!(row.get::<_, String>(0), "alice");
     drop((app, state));
-    pool.close();
-    fixture.close_async().await.unwrap();
+    close(pool, fixture).await;
 }
 
 fn write(method: &str, path: &str, auth: Option<&str>) -> Request<Body> {
@@ -271,7 +271,7 @@ async fn route_aliases(#[case] method: &str, #[case] path: &str, #[case] respons
     )
     .unwrap();
     let settings = format!(
-        "environment_variables:\n  ANTHROPIC_API_BASE: http://{}\n",
+        "environment_variables:\n  ANTHROPIC_API_BASE: ''\n  ANTHROPIC_BASE_URL: http://{}\n",
         upstream.address
     );
     let state = server(None, &settings);
@@ -338,7 +338,7 @@ async fn loads_settings(#[case] fields: &str, #[case] model: Option<&str>) {
 #[case::unconfigured("litellm_proxy", "skill_search_not_configured")]
 #[tokio::test]
 async fn invalid_skill_search(#[case] provider: &str, #[case] code: &str) {
-    let (fixture, pool, state) = database().await;
+    let (fixture, pool, state) = database("").await;
     let search = SkillSearch::new(&state);
     let caller = caller_through_key_stage(ALICE);
     let response = search
@@ -352,8 +352,33 @@ async fn invalid_skill_search(#[case] provider: &str, #[case] code: &str) {
         "{text}"
     );
     drop((search, state));
-    pool.close();
-    fixture.close_async().await.unwrap();
+    close(pool, fixture).await;
+}
+
+#[tokio::test]
+async fn search_without_source_key() {
+    let settings = "litellm_settings: {skill_search_embedding_model: rank}\nmodel_list: [{model_name: rank, litellm_params: {model: openai/text-embedding-3-small, api_key: sk-test}}]";
+    let (fixture, pool, state) = database(settings).await;
+    let mut search = SkillSearch::new(&state);
+    let mut caller = caller_through_key_stage(ALICE).principal;
+    caller.source_key.0 = None;
+    let page = search
+        .run(&caller, Some("litellm_proxy"), "logs", 5)
+        .await
+        .unwrap();
+    assert!(page.0.0.data.is_empty());
+    search.store = Err(Arc::new(StoreError::NoDatabase));
+    let failure = search.run(&caller, None, "logs", 5).await.unwrap_err();
+    assert_eq!(
+        failure.source().unwrap().to_string(),
+        StoreError::NoDatabase.to_string()
+    );
+    assert_eq!(
+        failure.into_response().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    drop((search, state));
+    close(pool, fixture).await;
 }
 
 #[tokio::test]
@@ -371,7 +396,7 @@ async fn search_unavailable() {
 
 #[test]
 fn ranked_search() {
-    let skill = serde_json::from_str(r#"{"skill_id":"one","display_title":"First","description":"Doc","instructions":"secret","created_at":"2025-01-01T10:00:00","latest_version":"3"}"#).unwrap();
+    let skill = serde_json::from_str(r#"{"skill_id":"one","source":"","display_title":"First","description":"Doc","instructions":"secret","created_at":"2025-01-01T10:00:00","latest_version":"3"}"#).unwrap();
     let hit = SkillSearchHit {
         skill,
         score: 0.75_f64,
@@ -410,7 +435,7 @@ fn model_selection(
     resolve(&mut input, request.uri(), request.headers());
     assert_eq!(input.routing.model.as_deref(), expected);
     let caller = caller_through_key_stage(ALICE);
-    let args = arguments(input, &caller.principal, None).unwrap();
+    let args = arguments(input, &caller.principal, "base", ApiLimits::default()).unwrap();
     let selected = expected.map(|model| Field::Text(model.to_owned()));
     assert_eq!(args.get("model"), selected.as_ref());
     assert_eq!(
@@ -471,19 +496,24 @@ async fn provider_param(#[case] name: &str, #[case] expected: &str) {
 }
 
 #[rstest]
-#[case::base("api_base")]
-#[case::key("api_key")]
-#[case::identity("user_id")]
+#[case::base("api_base", "override")]
+#[case::key("api_key", "override")]
+#[case::identity("user_id", "override")]
+#[case::malformed_metadata("metadata", "override")]
+#[case::non_object("metadata", "[]")]
 #[tokio::test]
-async fn configured_destination(#[case] field: &str) {
+async fn configured_destination(#[case] field: &str, #[case] value: &str) {
     let state = server(None, "");
     let app = hosted(&state, ALICE);
     let request = Request::post(HOSTED)
         .header("content-type", CONTENT)
-        .body(Body::from(format!("{field}=override")))
+        .body(Body::from(format!("{field}={value}")))
         .unwrap();
     let (status, text) = send(&app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(text.contains(field));
     assert!(!text.contains("override"));
+    if field == "metadata" {
+        assert!(text.contains(r#""type":"bad_request_error","param":"metadata","code":"400""#));
+    }
 }

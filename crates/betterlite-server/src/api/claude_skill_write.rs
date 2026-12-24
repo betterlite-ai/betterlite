@@ -14,9 +14,14 @@ use axum::routing::{delete, post};
 use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::loader::{ConfigError, EnvironmentLookup};
+use betterlite_config::sections::anthropic_credentials::Settings as AnthropicSettings;
 use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, JsonBoundary};
 use betterlite_core::api::claude_skill_write::{
     ClaudeSkillWriteInput, ClaudeSkillWriteResult, Routing, skill_caller,
+};
+use betterlite_core::api::request_metadata_safety::metadata::{
+    MetadataField, normalized_metadata_object,
 };
 use betterlite_core::api::skills::get_delete::principal::USER_API_KEY_AUTH;
 use betterlite_models::decisions::Json as Field;
@@ -32,11 +37,24 @@ use crate::auth::auth_identity::AuthContext;
 use crate::mcp::outbound_credentials::SystemWallClock;
 use crate::state::ServerState;
 
+struct SkillEnvironment<'state>(&'state ServerState);
+
+impl EnvironmentLookup for SkillEnvironment<'_> {
+    fn lookup(&self, name: &str) -> Option<String> {
+        match self.0.config.environment_variables.get(name) {
+            Some(value) => value
+                .as_ref()
+                .map(|secret| secret.expose_secret().to_owned()),
+            None => self.0.shared.environment.get(name).cloned(),
+        }
+    }
+}
+
 struct Writes {
     calls: SkillCalls,
     logging: CallLogging,
     limits: ApiLimits,
-    api_base: Option<String>,
+    api_base: Result<String, Arc<ConfigError>>,
 }
 
 #[derive(Deserialize)]
@@ -49,12 +67,9 @@ type Answer = Result<Json<ClaudeSkillWriteResult>, WriteError>;
 pub(crate) fn mount(state: &Arc<ServerState>, limits: ApiLimits) -> Router {
     let writes = Writes {
         calls: SkillCalls::new(state),
-        api_base: state
-            .config
-            .environment_variables
-            .get("ANTHROPIC_API_BASE")
-            .and_then(Option::as_ref)
-            .map(|value| value.expose_secret().to_owned()),
+        api_base: AnthropicSettings::resolve_environment(&SkillEnvironment(state))
+            .map(|settings| settings.api_base)
+            .map_err(Arc::new),
         logging: CallLogging {
             clock: SystemWallClock,
             executor: Arc::clone(&state.executor),
@@ -118,7 +133,8 @@ async fn read(
 fn arguments(
     input: ClaudeSkillWriteInput,
     caller: &Principal,
-    api_base: Option<&str>,
+    api_base: &str,
+    limits: ApiLimits,
 ) -> Result<SkillArgs, WriteError> {
     let mut fields = input.fields;
     for name in ["api_base", "api_key", "user_id"] {
@@ -126,9 +142,7 @@ fn arguments(
             return Err(WriteError::Credential(name));
         }
     }
-    if let Some(base) = api_base {
-        fields.insert("api_base".to_owned(), Field::Text(base.to_owned()));
-    }
+    fields.insert("api_base".to_owned(), Field::Text(api_base.to_owned()));
     if let Some(model) = input.routing.model {
         fields.insert("model".to_owned(), Field::Text(model));
     }
@@ -137,8 +151,10 @@ fn arguments(
     }
     // Only the authenticated principal may establish ownership, including on an otherwise empty DELETE.
     let mut metadata = SkillArgs::new();
-    if let Some(requester) = fields.shift_remove("metadata") {
-        metadata.insert("requester_metadata".to_owned(), requester);
+    if let Some(raw) = fields.shift_remove("metadata") {
+        let mut requester = normalized_metadata_object(MetadataField::Metadata, &raw, limits)?;
+        requester.retain(|name, _| !name.starts_with("user_api_key_"));
+        metadata.insert("requester_metadata".to_owned(), Field::Object(requester));
     }
     metadata.insert(
         USER_API_KEY_AUTH.to_owned(),
@@ -158,7 +174,8 @@ async fn create(State(writes): State<Arc<Writes>>, request: Request) -> Answer {
     let (mut input, blobs) = form::decode(&bytes, content_type, &writes.limits)?;
     resolve(&mut input, &parts.uri, &parts.headers);
     let mut log = writes.logging.begin("acreate_skill", &input.routing)?;
-    let args = arguments(input, &caller, writes.api_base.as_deref())?;
+    let base = writes.api_base.as_deref().map_err(Arc::clone)?;
+    let args = arguments(input, &caller, base, writes.limits)?;
     let answer = writes.calls.create(args, &mut log, blobs).await?;
     let skill = serde_json::from_value(serde_json::to_value(answer)?)?;
     Ok(Json(ClaudeSkillWriteResult::Created(skill)))
@@ -173,7 +190,8 @@ async fn remove(
     let mut input = decode_claude_skill_write(&bytes, &writes.limits)?;
     resolve(&mut input, &parts.uri, &parts.headers);
     let mut log = writes.logging.begin("adelete_skill", &input.routing)?;
-    let mut args = arguments(input, &caller, writes.api_base.as_deref())?;
+    let base = writes.api_base.as_deref().map_err(Arc::clone)?;
+    let mut args = arguments(input, &caller, base, writes.limits)?;
     args.insert("skill_id".to_owned(), Field::Text(path.skill_id));
     let answer = writes.calls.delete(args, &mut log).await?;
     let deleted = serde_json::from_value(serde_json::to_value(answer)?)?;

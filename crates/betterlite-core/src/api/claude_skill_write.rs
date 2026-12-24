@@ -7,7 +7,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::skills::get_delete::call::DEFAULT_SKILLS_PROVIDER;
 use crate::api::skills::wiring::lookup::skill_projection;
+use crate::skills::operations::HostedSkillOpsError;
 use crate::skills::search::SkillSearchHit;
+
+// The hosted projection is private to its parent. Share its source for ranked rows.
+mod projection {
+    include!("../skills/operations/projection.rs");
+}
+use self::projection::db_skill_to_response;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Routing {
@@ -57,32 +64,19 @@ pub enum ClaudeSkillWriteResult {
     Deleted(DeleteSkillResponse),
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub struct SearchPage(pub ListSkillsResponse);
 
 impl TryFrom<Vec<SkillSearchHit>> for SearchPage {
-    type Error = serde_json::Error;
+    type Error = HostedSkillOpsError;
 
     fn try_from(hits: Vec<SkillSearchHit>) -> Result<Self, Self::Error> {
         let mut data = Vec::with_capacity(hits.len());
         for hit in hits {
-            let row = hit.skill;
-            let created_at: Option<String> =
-                serde_json::from_value(serde_json::to_value(row.created_at)?)?;
-            let updated_at: Option<String> =
-                serde_json::from_value(serde_json::to_value(row.updated_at)?)?;
-            data.push(Skill {
-                id: row.skill_id,
-                created_at: created_at.unwrap_or_default(),
-                display_title: row.display_title,
-                latest_version: row.latest_version,
-                source: row.source,
-                r#type: "skill".to_owned(),
-                updated_at: updated_at.unwrap_or_default(),
-                description: row.description,
-                search_score: Some(hit.score),
-            });
+            let mut skill = db_skill_to_response(&hit.skill)?;
+            skill.search_score = Some(hit.score);
+            data.push(skill);
         }
         Ok(Self(ListSkillsResponse {
             data,
