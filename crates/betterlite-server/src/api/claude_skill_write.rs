@@ -41,12 +41,14 @@ struct SkillEnvironment<'state>(&'state ServerState);
 
 impl EnvironmentLookup for SkillEnvironment<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
-        match self.0.config.environment_variables.get(name) {
-            Some(value) => value
-                .as_ref()
-                .map(|secret| secret.expose_secret().to_owned()),
-            None => self.0.shared.environment.get(name).cloned(),
-        }
+        self.0.config.environment_variables.get(name).map_or_else(
+            || self.0.shared.environment.get(name).cloned(),
+            |value| {
+                value
+                    .as_ref()
+                    .map(|secret| secret.expose_secret().to_owned())
+            },
+        )
     }
 }
 

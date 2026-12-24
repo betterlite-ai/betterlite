@@ -5,16 +5,14 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Extra;
 use serde::{Deserialize, Serialize};
 
+use self::projection::db_skill_to_response;
 use crate::api::skills::get_delete::call::DEFAULT_SKILLS_PROVIDER;
 use crate::api::skills::wiring::lookup::skill_projection;
 use crate::skills::operations::HostedSkillOpsError;
 use crate::skills::search::SkillSearchHit;
 
 // The hosted projection is private to its parent. Share its source for ranked rows.
-mod projection {
-    include!("../skills/operations/projection.rs");
-}
-use self::projection::db_skill_to_response;
+mod projection;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Routing {

@@ -17,20 +17,12 @@ use crate::loader::{ConfigError, ConfigLoader};
 fn loads_settings(#[case] fields: &str, #[case] expected: Result<Option<&str>, ()>) {
     let lookup = BTreeMap::from([("EMBED".to_owned(), "small".to_owned())]);
     let result = ConfigLoader { lookup }.load(&format!("litellm_settings: {fields}"));
-    match expected {
-        Ok(model) => assert_eq!(
-            result
-                .unwrap()
-                .sections
-                .claude_skill_write
-                .skill_search_embedding_model
-                .as_deref(),
-            model
-        ),
-        Err(()) => {
-            let error = result.unwrap_err();
-            assert!(!matches!(error, ConfigError::Unsupported { .. }));
-            assert!(error.to_string().contains("skill_search_embedding_model"));
-        }
+    if let Ok(model) = expected {
+        let settings = result.unwrap().sections.claude_skill_write;
+        assert_eq!(settings.skill_search_embedding_model.as_deref(), model);
+    } else {
+        let error = result.unwrap_err();
+        assert!(!matches!(error, ConfigError::Unsupported { .. }));
+        assert!(error.to_string().contains("skill_search_embedding_model"));
     }
 }
