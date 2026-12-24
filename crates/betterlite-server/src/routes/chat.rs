@@ -31,6 +31,7 @@ use tokio::sync::OnceCell;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::StreamCaller;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
 use crate::state::ServerState;
@@ -197,6 +198,7 @@ pub(crate) struct PreparedChat {
 // what the pre-call step returned, kept for the hooks and the stream for the rest of the request
 pub(crate) struct Stepped {
     pub(crate) hooked: Hooked,
+    pub(crate) exit: SuccessExit,
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
@@ -218,6 +220,11 @@ async fn execute_chat(
         first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
     });
+    if let Some(step) = &prepared.stepped {
+        let streaming = prepared.request.stream;
+        let logging = &step.hooked.logging;
+        step.exit.defer_for_guardrails(logging, streaming).await;
+    }
     let hooked = prepared.stepped.as_mut().map(|step| &mut step.hooked);
     let result = dispatch_call(&dispatch, operation, call.id, hooked).await;
     match result {

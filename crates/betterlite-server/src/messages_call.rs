@@ -165,7 +165,7 @@ async fn call_router(
     {
         data.insert("model".to_owned(), JsonValue::String(mapped));
     }
-    routing.anthropic_messages(data, specific_deployment).await
+    routing.route_call(data, specific_deployment).await
 }
 
 fn route_input(

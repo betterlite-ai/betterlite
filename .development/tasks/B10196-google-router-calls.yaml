@@ -19,6 +19,9 @@ description: >-
   Tests. google_sdk_call::tests build a ServerState without a database from a config whose model_list has a `gemini/gemini-2.0-flash` deployment with api_base on a betterlite_http_fixture mock upstream and an `openai/oracle-model` deployment on another mock. They check: `call` with a gemini data map reaches the mock at the Gemini path and answers its JSON as a Message; the stream entry answers the mock's frames byte for byte; a data map whose litellm_metadata.model_info.id names the openai deployment answers from a chat completion in Google's shape, and a streamed one ends when the chat stream ends; with no model id the adapter answers the 500 with "Error calling litellm.acompletion for generate_content"; a provider 401 is a CallFailure with status 401; `genai_executors` answers the two names in that order, and the agenerate_content executor answers GenericOutcome::Json with `_hidden_params.model_id` from the arguments' litellm_metadata. router_routing::tests build a real Router from a two-deployment config.yaml against a local mock upstream and B8631's RouterCalls, as B8631's tests do, and check each router fact against that config, a call built with "agenerate_content" reaching the upstream through RouterGeneric and answering a Message with the deployment's model_id, the same call falling back to the second deployment on a 500, a router rate limit answering a CallFailure with its cooldown, and an "a2a/" model answering the not-built error with no upstream request.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/anthropic_messages.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/error.rs"
+    - "crates/betterlite-server/src/api/anthropic_messages_routes/tests/support.rs"
     - crates/betterlite-server/src/app/inference/google_sdk_call.rs
     - crates/betterlite-server/src/app/inference/google_sdk_call/**
     - crates/betterlite-server/src/app/inference/router_routing.rs
