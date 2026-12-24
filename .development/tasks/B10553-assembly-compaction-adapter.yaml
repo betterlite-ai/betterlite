@@ -135,6 +135,7 @@ scope:
   - crates/betterlite-sdk/src/router_single_calls/tests/**
   - crates/betterlite-sdk/src/router_passthrough/tests/support.rs
   - docs/deviations/B336.yaml
+  - crates/betterlite-router/src/deployment_catalog/lookup/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7547-L7552
