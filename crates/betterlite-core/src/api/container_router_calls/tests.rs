@@ -29,16 +29,16 @@ impl ContainerIdDecoder for FakeDecoder {
     }
 }
 
-fn fields(value: JsonValue) -> Object {
-    let JsonValue::Object(map) = value else {
+fn fields(text: &str) -> Object {
+    let JsonValue::Object(map) = serde_json::from_str::<JsonValue>(text).unwrap() else {
         panic!("the fixture is not an object");
     };
     map
 }
 
-fn args(value: JsonValue) -> ContainerCallArgs {
+fn args(text: &str) -> ContainerCallArgs {
     ContainerCallArgs {
-        fields: fields(value),
+        fields: fields(text),
         file: None,
     }
 }
@@ -133,12 +133,12 @@ fn route_choice(
 }
 
 #[rstest]
-#[case::absent_gets_wrapper(json!({}), Some("azure"), Some(json!("azure")))]
-#[case::present_kept(json!({"custom_llm_provider": "openai"}), Some("azure"), Some(json!("openai")))]
-#[case::null_kept(json!({"custom_llm_provider": null}), Some("azure"), Some(json!(null)))]
-#[case::no_wrapper(json!({}), None, None)]
+#[case::absent_gets_wrapper("{}", Some("azure"), Some(json!("azure")))]
+#[case::present_kept(r#"{"custom_llm_provider": "openai"}"#, Some("azure"), Some(json!("openai")))]
+#[case::null_kept(r#"{"custom_llm_provider": null}"#, Some("azure"), Some(json!(null)))]
+#[case::no_wrapper("{}", None, None)]
 fn plan_decode_wrapper_provider(
-    #[case] given: JsonValue,
+    #[case] given: &str,
     #[case] wrapper: Option<&str>,
     #[case] expected: Option<JsonValue>,
 ) {
@@ -151,7 +151,7 @@ fn plan_decode_wrapper_provider(
 
 #[test]
 fn plan_decode_replaces_the_managed_id() {
-    let given = args(json!({"container_id": "cntr_managed", "custom_llm_provider": "openai"}));
+    let given = args(r#"{"container_id": "cntr_managed", "custom_llm_provider": "openai"}"#);
     let ContainerCallPlan::Direct { args: planned } =
         plan_container_call(given, None, &decoder(None, None))
     else {
@@ -169,7 +169,7 @@ fn plan_decode_replaces_the_managed_id() {
 
 #[test]
 fn plan_decode_keeps_a_plain_id() {
-    let given = args(json!({"container_id": "cntr_plain"}));
+    let given = args(r#"{"container_id": "cntr_plain"}"#);
     let plan = plan_container_call(given.clone(), None, &decoder(Some("azure"), None));
     assert_eq!(plan, ContainerCallPlan::Direct { args: given });
 }
@@ -179,7 +179,7 @@ fn plan_decode_keeps_a_plain_id() {
 #[case::azure_kept(json!("azure"), json!("azure"))]
 #[case::other_kept(json!("bedrock"), json!("bedrock"))]
 fn plan_decode_provider_swap(#[case] given: JsonValue, #[case] expected: JsonValue) {
-    let mut map = fields(json!({"container_id": "cntr_managed"}));
+    let mut map = fields(r#"{"container_id": "cntr_managed"}"#);
     map.insert(String::from("custom_llm_provider"), given);
     let request = ContainerCallArgs {
         fields: map,
@@ -195,7 +195,7 @@ fn plan_decode_provider_swap(#[case] given: JsonValue, #[case] expected: JsonVal
 
 #[test]
 fn plan_decode_empty_provider_is_not_swapped() {
-    let given = args(json!({"container_id": "cntr_managed", "custom_llm_provider": "openai"}));
+    let given = args(r#"{"container_id": "cntr_managed", "custom_llm_provider": "openai"}"#);
     let ContainerCallPlan::Direct { args: planned } =
         plan_container_call(given, None, &decoder(Some(""), None))
     else {
@@ -209,7 +209,7 @@ fn plan_decode_empty_provider_is_not_swapped() {
 
 #[test]
 fn plan_model_from_the_decoded_id() {
-    let given = args(json!({"container_id": "cntr_managed", "model_id": "forwarded"}));
+    let given = args(r#"{"container_id": "cntr_managed", "model_id": "forwarded"}"#);
     let plan = plan_container_call(given, None, &decoder(None, Some("deployment-1")));
     let ContainerCallPlan::Generic {
         model,
@@ -233,9 +233,9 @@ fn plan_model_from_the_decoded_id() {
 #[case::trimmed(json!("  deployment-2 "), Some("deployment-2"))]
 #[case::blank(json!("   "), None)]
 #[case::empty(json!(""), None)]
-#[case::not_text(json!(7), None)]
+#[case::not_text(json!(7_i64), None)]
 fn plan_model_from_the_forwarded_id(#[case] forwarded: JsonValue, #[case] expected: Option<&str>) {
-    let mut map = fields(json!({"container_id": "cntr_plain", "model": "named"}));
+    let mut map = fields(r#"{"container_id": "cntr_plain", "model": "named"}"#);
     map.insert(String::from("model_id"), forwarded.clone());
     let request = ContainerCallArgs {
         fields: map,
@@ -274,7 +274,7 @@ fn plan_model_from_the_forwarded_id(#[case] forwarded: JsonValue, #[case] expect
 
 #[test]
 fn plan_model_empty_decoded_id_uses_the_forwarded_one() {
-    let given = args(json!({"container_id": "cntr_managed", "model_id": "forwarded"}));
+    let given = args(r#"{"container_id": "cntr_managed", "model_id": "forwarded"}"#);
     let plan = plan_container_call(given, None, &decoder(None, Some("")));
     let ContainerCallPlan::Generic { model, .. } = plan else {
         panic!("a forwarded model id routes through the generic call");
@@ -284,7 +284,7 @@ fn plan_model_empty_decoded_id_uses_the_forwarded_one() {
 
 #[test]
 fn plan_model_requested_model_is_not_trimmed() {
-    let given = args(json!({"model": " gpt-4o "}));
+    let given = args(r#"{"model": " gpt-4o "}"#);
     let plan = plan_container_call(given.clone(), None, &decoder(None, None));
     assert_eq!(
         plan,
@@ -297,11 +297,11 @@ fn plan_model_requested_model_is_not_trimmed() {
 }
 
 #[rstest]
-#[case::blank_model(json!({"model": "  "}))]
-#[case::null_model(json!({"model": null}))]
-#[case::no_model(json!({"after": "cntr_1"}))]
-#[case::id_not_text(json!({"container_id": 5, "model_id": "forwarded"}))]
-fn plan_model_direct(#[case] given: JsonValue) {
+#[case::blank_model(r#"{"model": "  "}"#)]
+#[case::null_model(r#"{"model": null}"#)]
+#[case::no_model(r#"{"after": "cntr_1"}"#)]
+#[case::id_not_text(r#"{"container_id": 5, "model_id": "forwarded"}"#)]
+fn plan_model_direct(#[case] given: &str) {
     let request = args(given);
     let plan = plan_container_call(request.clone(), None, &decoder(None, Some("deployment-1")));
     assert_eq!(plan, ContainerCallPlan::Direct { args: request });

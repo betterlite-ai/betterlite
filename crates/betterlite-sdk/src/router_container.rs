@@ -18,6 +18,7 @@ use betterlite_core::api::container_router_calls::types::{
     ContainerRouterError,
 };
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object;
 
 use self::args::{reply_value, request_map};
 use self::executor::{ContainerExecutor, direct_call, router_call};
@@ -64,21 +65,8 @@ impl ContainerCalls for RouterContainer {
         route: ContainerRouteType,
         mut args: ContainerCallArgs,
     ) -> Result<ContainerReply, ContainerCallError> {
-        // async_wrapper takes client and custom_llm_provider as named parameters and passes neither on
         args.fields.remove(CLIENT);
-        let wrapper_provider = match args.fields.remove(CUSTOM_LLM_PROVIDER) {
-            Some(JsonValue::String(provider)) => Some(provider),
-            Some(
-                other @ (JsonValue::Bool(_)
-                | JsonValue::Number(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_)),
-            ) => {
-                args.fields.insert(String::from(CUSTOM_LLM_PROVIDER), other);
-                None
-            }
-            Some(JsonValue::Null) | None => None,
-        };
+        let wrapper_provider = take_wrapper_provider(&mut args.fields);
         match plan_container_call(args, wrapper_provider.as_deref(), self.decoder.as_ref()) {
             ContainerCallPlan::Generic {
                 model,
@@ -124,6 +112,23 @@ impl ContainerCalls for DirectContainer {
         let ContainerCallArgs { fields, file } = args;
         let map = request_map(fields)?;
         direct_call(route, map, file, self.sdk.as_ref()).await
+    }
+}
+
+// async_wrapper takes custom_llm_provider as a named parameter; a non-string value stays in the kwargs
+fn take_wrapper_provider(fields: &mut Object) -> Option<String> {
+    match fields.remove(CUSTOM_LLM_PROVIDER) {
+        Some(JsonValue::String(provider)) => Some(provider),
+        Some(
+            other @ (JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_)),
+        ) => {
+            fields.insert(String::from(CUSTOM_LLM_PROVIDER), other);
+            None
+        }
+        Some(JsonValue::Null) | None => None,
     }
 }
 
