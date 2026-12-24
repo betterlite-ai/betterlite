@@ -14,7 +14,7 @@ use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::envelope::request::EnvelopeRequest;
 use betterlite_cache::replay::{CacheHit, ReplayRequest, Replayed, replay_cached_result};
 use betterlite_cache::types::cache_type::{CacheMode, LiteLlmCacheType};
-use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_cache::types::call_type::{CachingSupportedCallType, SUPPORTED_CALL_TYPES};
 use betterlite_cache::types::control::DynamicCacheControl;
 use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::types::semantic::SemanticCacheScope;
@@ -38,7 +38,7 @@ use super::kwargs::call_kwargs;
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::stored_chat;
 
-fn deployment() -> ChatDeployment {
+pub(super) fn deployment() -> ChatDeployment {
     let yaml = "model_list:\n  - model_name: cached-group\n    litellm_params:\n      model: openai/up\n      api_base: http://upstream.test\n";
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -326,7 +326,7 @@ fn embed_partial_hit_fills_the_gaps_in_input_order() {
     assert_eq!(merged.usage.prompt_tokens, 3);
 }
 
-fn memory_cache() -> Arc<Cache> {
+pub(super) fn memory_cache() -> Arc<Cache> {
     let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
     Arc::new(Cache {
         backend: Backend::Memory(Box::new(MemoryCache { operations })),
@@ -335,7 +335,7 @@ fn memory_cache() -> Arc<Cache> {
         redis_flush_size: None,
         ttl: None,
         mode: CacheMode::DefaultOn,
-        supported_call_types: vec![CachingSupportedCallType::Acompletion],
+        supported_call_types: SUPPORTED_CALL_TYPES.to_vec(),
         semantic_cache_scope: SemanticCacheScope::Key,
     })
 }

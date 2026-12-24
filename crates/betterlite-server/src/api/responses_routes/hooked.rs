@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -10,10 +10,12 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use super::answer::{CalledRequest, RequestLog};
 use super::blocked::hook_answer;
+use super::cached::{self, Lookup};
 use super::dispatch::Dispatched;
 use super::handler::Planned;
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::app::inference::response_cache::step::ResponseCacheStep;
 use crate::pre_call_step::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteHooks};
 
@@ -21,6 +23,7 @@ use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteHooks};
 pub(super) async fn call(
     planned: Planned,
     mut prepared: PreCallOutput,
+    step: Option<&ResponseCacheStep>,
 ) -> Result<(ResponsesResult, CalledRequest), Box<Response>> {
     let Planned {
         create,
@@ -31,13 +34,17 @@ pub(super) async fn call(
     let streaming = create.stream == Some(true);
     let deferring = Mutex::new(prepared.logging);
     exit.defer_for_guardrails(&deferring, streaming).await;
-    let logging = deferring
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+    let lookup = Lookup {
+        step,
+        deployment: &provider.deployment,
+        data: &prepared.data,
+        streaming,
+    };
+    let (looked, logging) = cached::look_up(lookup, deferring).await?;
     let call_id = logging.litellm_call_id.clone();
     let dispatched = Dispatched::new(provider, logging);
     let stamped = async {
-        let answer = dispatched.execute(create).await;
+        let answer = cached::create(looked, &dispatched, create).await;
         answer.map(|created| (created, Utc::now().fixed_offset()))
     };
     let result = hooks.during(&mut prepared.data, &call_id, stamped).await;

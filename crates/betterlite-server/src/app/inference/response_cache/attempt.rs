@@ -27,6 +27,7 @@ use betterlite_core::caching::lookup::eligibility::async_cache_enabled;
 use betterlite_core::caching::lookup::json::{cache_value_json, key_value_json, kwargs_json};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
@@ -34,8 +35,27 @@ use uuid::Uuid;
 
 use super::embedding::EmbeddingHits;
 use super::facade::StepCache;
-use super::replay::GatewayReplay;
+use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::{Found, ResponseCacheError};
+
+// the answer a replayed hit sends; B4302 leaves a Messages dict as it was stored, so it is sent as stored
+fn replayed_answer(replayed: Replayed<CachedAnswer>) -> Option<CachedAnswer> {
+    match replayed {
+        Replayed::Response(_, answer)
+        | Replayed::Transcription(answer)
+        | Replayed::Responses(answer)
+        | Replayed::Stream(answer)
+        | Replayed::ResponsesStream(answer)
+        | Replayed::MessagesStream(answer) => Some(answer),
+        Replayed::Unchanged(stored) => match cache_value_json(&stored) {
+            Json::Object(body) => Some(CachedAnswer {
+                shape: AnswerShape::Body(body),
+                hidden: JsonObject::new(),
+            }),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+        },
+    }
+}
 
 // one wrapper call's LLMCachingHandler over the cache the slot held when the call began
 pub(crate) struct CacheAttempt {
@@ -112,15 +132,9 @@ impl CacheAttempt {
         let cached_result = cache_value_json(&value);
         let stored = CacheHit::Stored(value);
         let replayed = replay_cached_result(stored, self.call_type, &replay, &GatewayReplay)?;
-        let answer = match replayed {
-            Replayed::Response(_, answer)
-            | Replayed::Transcription(answer)
-            | Replayed::Responses(answer)
-            | Replayed::Stream(answer)
-            | Replayed::ResponsesStream(answer)
-            | Replayed::MessagesStream(answer) => answer,
-            // a cached value that is not a response object is nothing the routes can send, so the call goes upstream
-            Replayed::Unchanged(_) => return Ok(Found::Miss),
+        // a cached value that is not a response object is nothing the routes can send, so the call goes upstream
+        let Some(answer) = replayed_answer(replayed) else {
+            return Ok(Found::Miss);
         };
         self.record_hit(provider, model, read, &cached_result)?;
         Ok(Found::Hit {

@@ -4,6 +4,7 @@ pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::chat::BridgedReply;
 use super::{blocked, hooked, processing};
+use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
@@ -11,6 +12,7 @@ use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
@@ -58,6 +60,8 @@ pub(crate) struct CreateState {
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
     // built once per mount, like the Messages gateway keeps its chat; a setup error answers at request time
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
+    // B9560's cache step, built on the first create that needs it
+    pub(crate) cache: CacheStepSlot,
 }
 
 // what the route read from the request beside the pre-call step's output; the headers are what the headers hook receives
@@ -117,7 +121,8 @@ pub(super) async fn execute(
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
     };
-    let outcome = Box::pin(hooked::call(planned, prepared)).await;
+    let step = cache_step(&state.cache, &state.server).await;
+    let outcome = Box::pin(hooked::call(planned, prepared, step)).await;
     Box::pin(complete(state, outcome, &mut headers, &request)).await
 }
 
@@ -156,6 +161,12 @@ async fn answered(
     } else {
         Ok(())
     };
+    // get_custom_headers reads the key a cache hit stamped on the hidden params
+    headers.cache_key = headers
+        .hidden_params
+        .get("cache_key")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
     match hidden {
         Ok(()) => answer(state, created, request, &headers.hidden_params, called).await,
         Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
