@@ -134,3 +134,5 @@ fn image_fetcher(state: &ServerState) -> Result<Fetcher<SystemResolver>, LocalCo
     )
     .map_err(|source| LocalCountError::Fetch { source })
 }
+
+mod tests;

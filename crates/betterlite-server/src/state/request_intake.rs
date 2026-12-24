@@ -18,11 +18,13 @@ use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 
 use crate::state::shared::Shared;
+use crate::state::user_url_policy::live_hosts;
 
 pub struct Slot {
     settings: IntakeSettings,
     request_headers: HeadersSettings,
-    setup: IntakeSetup,
+    setup: RwLock<IntakeSetup>,
+    hosts: LiveProviderHosts,
     overrides: RequestModelOverridesService,
     policies: PolicyRegistry,
     attachments: AttachmentRegistry,
@@ -47,26 +49,11 @@ impl Slot {
             },
             ApiLimits::default(),
         );
-        let setup = RequestSetupOptions {
-            settings: RequestSetupSettings {
-                callback_disabling: config.sections.request_setup_options.callback_disabling,
-                missing_session_id: config
-                    .sections
-                    .request_metadata_safety
-                    .missing_session_id
-                    .clone(),
-                otel_v2_enabled: false,
-                default_team_settings: Vec::new(),
-                allowed_hosts: Vec::new(),
-            },
-            session_ids: RandomSessionIds,
-            decryption: PlaintextDecryption,
-            environment: shared.environment.clone(),
-        };
         Self {
             settings,
             request_headers: config.sections.request_headers.clone(),
-            setup,
+            setup: RwLock::new(request_setup(config, shared)),
+            hosts: live_hosts(shared, config),
             overrides: RequestModelOverridesService::default(),
             policies: PolicyRegistry::default(),
             attachments: AttachmentRegistry::default(),
@@ -81,10 +68,11 @@ impl Slot {
     ) -> Result<RequestIntakeResult, RequestIntakeError> {
         let clock = self.clock.read().unwrap_or_else(PoisonError::into_inner);
         let observer = self.observer.read().unwrap_or_else(PoisonError::into_inner);
+        let setup = self.hosts.refresh(&self.setup);
         RequestIntake {
             settings: &self.settings,
             request_headers: &self.request_headers,
-            setup: &self.setup,
+            setup: &setup,
             overrides: &self.overrides,
             policies: &self.policies,
             attachments: &self.attachments,
@@ -108,3 +96,25 @@ impl Slot {
         }
     }
 }
+
+// the setup options every request reads; the destination list starts empty and each request fills it from LiveProviderHosts
+fn request_setup(config: &Config, shared: &Shared) -> IntakeSetup {
+    RequestSetupOptions {
+        settings: RequestSetupSettings {
+            callback_disabling: config.sections.request_setup_options.callback_disabling,
+            missing_session_id: config
+                .sections
+                .request_metadata_safety
+                .missing_session_id
+                .clone(),
+            otel_v2_enabled: false,
+            default_team_settings: Vec::new(),
+            allowed_hosts: Vec::new(),
+        },
+        session_ids: RandomSessionIds,
+        decryption: PlaintextDecryption,
+        environment: shared.environment.clone(),
+    }
+}
+
+mod tests;
