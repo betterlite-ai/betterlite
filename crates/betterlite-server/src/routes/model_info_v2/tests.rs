@@ -41,8 +41,9 @@ use super::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
-use crate::proxy_router::tests::{STORED_SECRET, install_stored};
-use crate::routes::model_info_shared::tests::{install_live_router, loaded_state, state_of};
+use crate::routes::model_info_shared::tests::{
+    STORED_SECRET, install_live_router, install_stored, loaded_state, state_of,
+};
 use crate::routes::tests::state_for;
 use crate::routes::tool_policy;
 use crate::state::ServerState;

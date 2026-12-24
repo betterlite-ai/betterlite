@@ -32,9 +32,10 @@ use crate::guardrails::callback_caps::traits::{
     StreamingHooks,
 };
 use crate::model_info_search::enrich::RouterSource as _;
-use crate::proxy_router::tests::{STORED_SECRET, install_stored};
 use crate::routes::model_info_shared::spec_of_row;
-use crate::routes::model_info_shared::tests::{install_live_router, loaded_state, state_of};
+use crate::routes::model_info_shared::tests::{
+    STORED_SECRET, install_live_router, install_stored, loaded_state, state_of,
+};
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 

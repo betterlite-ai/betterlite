@@ -4,9 +4,18 @@ use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
 use crate::api::file_content_route::ports::CatalogSlot as _;
-use crate::proxy_router::tests::{STORED_SECRET, install_stored};
+use crate::proxy_router::tests::{load_config, model_id_of, router_from_config};
 use crate::routes::file_content::state;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+
+// The router startup installs over the fixture config, which the state's empty config never lists; answers its openai deployment's id.
+fn install_fixture_router(server: &ServerState) -> String {
+    let router = router_from_config(&load_config(), false);
+    let id = model_id_of(&router, "openai/gpt-4o");
+    assert!(server.shared.router.install(router));
+    id
+}
 
 // The content state is built before startup installs the router, and the next read sees the installed one.
 #[test]
@@ -14,12 +23,15 @@ fn live_catalog_serves_a_router_installed_after_the_state() {
     let server = state_for(&empty_config());
     let content = state(&server);
     assert!(content.catalog.current().is_none());
-    let id = install_stored(&server);
+    let id = install_fixture_router(&server);
     let catalog = content.catalog.current().expect("the installed router");
+    let wanted = Json::Text(id);
     let deployments = catalog.deployments().unwrap();
-    assert_eq!(deployments.len(), 1);
-    assert_eq!(deployments[0].model_name, "stored");
-    assert_eq!(deployments[0].model_info.get("id"), Some(&Json::Text(id)));
+    assert!(
+        deployments
+            .iter()
+            .any(|row| row.model_name == "chat" && row.model_info.get("id") == Some(&wanted))
+    );
 }
 
 // A deployment only the installed router holds answers its connection fields without the key, and the key only as the provider secret.
@@ -27,12 +39,12 @@ fn live_catalog_serves_a_router_installed_after_the_state() {
 fn live_catalog_answers_a_router_only_deployment() {
     let server = state_for(&empty_config());
     let content = state(&server);
-    let id = install_stored(&server);
+    let id = install_fixture_router(&server);
     let catalog = content.catalog.current().expect("the installed router");
     let credentials = catalog
         .credentials_with_provider(&id, None)
         .unwrap()
-        .expect("the stored deployment");
+        .expect("the fixture deployment");
     assert_eq!(
         credentials.get("model"),
         Some(&Json::Text(String::from("openai/gpt-4o")))
@@ -42,7 +54,7 @@ fn live_catalog_answers_a_router_only_deployment() {
         catalog
             .provider_secret(&id, None)
             .map(|secret| secret.expose_secret().to_owned()),
-        Some(String::from(STORED_SECRET))
+        Some(String::from("sk-test"))
     );
 }
 

@@ -6,10 +6,12 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -18,15 +20,44 @@ use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 use serde::Deserialize;
 
 use super::{SpecOfRowError, spec_of_row};
-use crate::proxy_router::tests::router_over;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+
+// A deployment only the installed router holds: no model_info.id, an organization the generated id covers, and a key no row may show.
+const STORED_DEPLOYMENT: &str = "
+- model_name: stored
+  litellm_params: {model: openai/gpt-4o, api_key: sk-stored-secret, organization: org-a}
+  model_info: {description: synced from the database}
+";
+
+pub(crate) const STORED_SECRET: &str = "sk-stored-secret";
 
 // A test config's model_list as startup reads it, with every raw key the typed config leaves out.
 #[derive(Deserialize)]
 struct FileModels {
     #[serde(default)]
     model_list: Vec<ModelEntry>,
+}
+
+// A router over a config's settings and the given deployments, every raw key kept, as startup and the database sync build one.
+pub(crate) fn router_over(config: &Config, entries: Vec<ModelEntry>) -> ProxyRouter {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    parts.entries = entries;
+    ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+// The router a database sync installs over the state's config, holding STORED_DEPLOYMENT only; answers the id that router generated.
+pub(crate) fn install_stored(state: &ServerState) -> String {
+    let entries: Vec<ModelEntry> =
+        serde_saphyr::from_str(STORED_DEPLOYMENT).expect("the stored deployment decodes");
+    let id = generate_model_id(&entries[0].model_name, &entries[0].litellm_params);
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    id
 }
 
 // The config file loaded, with no router in the handle yet, as a proxy before startup installs one.
