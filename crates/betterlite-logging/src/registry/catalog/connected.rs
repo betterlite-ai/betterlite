@@ -12,8 +12,13 @@ use crate::otel::callbacks::agentops::AgentOpsCallback;
 use crate::otel::logger_runtime::LoggerRuntime;
 
 // the build every connected arm shares: the dispatch inputs and the value its startup step resolved
-#[rustfmt::skip]
-type ConnectedArm<S> = fn(&CatalogInputs, Option<&LoggerRuntime>, &SharedOtel, &mut Vec<Arc<dyn CallbackLogger>>, Option<&S>) -> Result<Arc<dyn CallbackLogger>, CatalogError>;
+type ConnectedArm<S> = fn(
+    &CatalogInputs,
+    Option<&LoggerRuntime>,
+    &SharedOtel,
+    &mut Vec<Arc<dyn CallbackLogger>>,
+    Option<&S>,
+) -> Result<Arc<dyn CallbackLogger>, CatalogError>;
 
 // the workspace denies clippy::multiple_inherent_impl and catalog.rs holds LoggerCatalog's one inherent impl, so the builders live on a trait
 pub trait ConnectedArms {
