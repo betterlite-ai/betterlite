@@ -49,21 +49,19 @@ struct ProductionStep {
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     let moderation = &state.config.sections.moderation_model;
-    step_with_defaults(
-        state,
-        ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        },
-    )
+    let defaults = ModelDefaults {
+        completion_model: moderation.completion_model.clone(),
+        image_generation_model: moderation.image_generation_model.clone(),
+        moderation_model: moderation.moderation_model.clone(),
+    };
+    step_over(state, step_settings(&state.config, defaults))
 }
 
-// image generation resolves its model with the image_generation kind before the step, so its step passes no defaults
+// the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags
 #[must_use]
-pub fn step_with_defaults(
+pub fn step_over(
     state: &Arc<ServerState>,
-    model_defaults: ModelDefaults,
+    settings: PreCallSettings,
 ) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(
@@ -78,14 +76,15 @@ pub fn step_with_defaults(
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");
         }),
-        settings: step_settings(&state.config, model_defaults),
+        settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
 // the binary has no CLI model or parameter flags, so every override stays unset
-fn step_settings(config: &Config, model_defaults: ModelDefaults) -> PreCallSettings {
+#[must_use]
+pub fn step_settings(config: &Config, model_defaults: ModelDefaults) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),

@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::ClientSource;
 use betterlite_error::envelope::DetailBody;
@@ -30,13 +31,14 @@ use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
-use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::pre_call::step_over;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
+use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::PreCall;
+use crate::pre_call_step::{PreCall, PreCallSettings};
 use crate::state::ServerState;
 
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
@@ -60,6 +62,35 @@ impl ClientSource for sdk::Pending<'_> {
     }
 }
 
+impl Routes {
+    fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
+        let moderation = &server.config.sections.moderation_model;
+        let defaults = ModelDefaults {
+            completion_model: moderation.completion_model.clone(),
+            image_generation_model: moderation.image_generation_model.clone(),
+            moderation_model: moderation.moderation_model.clone(),
+        };
+        let settings = PreCallSettings {
+            fallback_errors: server.config.sections.fallback_errors.clone(),
+            pre_call: server.config.sections.pre_call.clone(),
+            overrides: CliOverrides {
+                temperature: options.user_temperature,
+                request_timeout: options.user_request_timeout,
+                max_tokens: options.user_max_tokens,
+                api_base: options.user_api_base,
+            },
+            user_model: options.user_model,
+            model_defaults: defaults,
+        };
+        Self {
+            stores: Stores::new(&server, cli_writer_store(&server)),
+            step: step_over(&server, settings),
+            server,
+            version: options.version,
+        }
+    }
+}
+
 pub(super) fn timeout_response() -> Response {
     json_error(
         StatusCode::REQUEST_TIMEOUT,
@@ -70,12 +101,7 @@ pub(super) fn timeout_response() -> Response {
 }
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
-    let state = Routes {
-        server: Arc::clone(server),
-        stores: Stores::new(server, cli_writer_store(server)),
-        step: pre_call_step(server),
-        version: options.version,
-    };
+    let state = Routes::new(Arc::clone(server), options);
     let collection = get(handle).post(handle);
     let item = collection.clone().delete(handle);
     Router::new()

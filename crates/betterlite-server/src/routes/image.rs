@@ -14,7 +14,7 @@ use secrecy::ExposeSecret as _;
 use crate::api::image_routes;
 use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
-use crate::app::inference::pre_call::{pre_call_step, step_with_defaults};
+use crate::app::inference::pre_call::{pre_call_step, step_over, step_settings};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
@@ -56,7 +56,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .with_image_media(Arc::new(images)),
         ),
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
-        pre_call_generation: step_with_defaults(state, ModelDefaults::default()),
+        pre_call_generation: step_over(state, step_settings(config, ModelDefaults::default())),
         pre_call_edit: pre_call_step(state),
         model_defaults,
         hooks: Arc::new(PassthroughHooks),

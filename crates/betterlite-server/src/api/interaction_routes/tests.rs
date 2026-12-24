@@ -28,8 +28,8 @@ use tower::ServiceExt as _;
 
 use super::{VERSION, routes};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::tests::support::context;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
