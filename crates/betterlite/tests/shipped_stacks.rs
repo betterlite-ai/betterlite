@@ -121,6 +121,7 @@ fn entrypoint_script_is_copied(#[case] image: &str) {
 #[rstest]
 #[case::root_stack(Stack::Root)]
 #[case::hardened_stack(Stack::Hardened)]
+#[case::tracing_stack(Stack::Tracing)]
 fn compose_build_wiring(#[case] stack: Stack) {
     let repo = Repository::open();
     let compose = Compose::read(&repo, stack);
@@ -162,6 +163,7 @@ fn compose_build_wiring(#[case] stack: Stack) {
 #[case::root_stack(Stack::Root)]
 #[case::hardened_stack(Stack::Hardened)]
 #[case::quickstart_stack(Stack::Quickstart)]
+#[case::tracing_stack(Stack::Tracing)]
 fn bind_mounts_exist(#[case] stack: Stack) {
     let repo = Repository::open();
     Compose::read(&repo, stack)
@@ -175,6 +177,7 @@ fn bind_mounts_exist(#[case] stack: Stack) {
 #[case::database_image(Startup::Image(DATABASE_IMAGE))]
 #[case::non_root_image(Startup::Image(NON_ROOT_IMAGE))]
 #[case::hardened_stack(Startup::Stack(Stack::Hardened))]
+#[case::tracing_stack(Startup::Stack(Stack::Tracing))]
 fn command_parses_in_stack(#[case] startup: Startup) {
     let repo = Repository::open();
     match startup {
@@ -201,6 +204,7 @@ fn command_parses_in_stack(#[case] startup: Startup) {
 #[rstest]
 #[case::hardened_stack(ConfigInput::Stack(Stack::Hardened))]
 #[case::published_package(ConfigInput::Published)]
+#[case::tracing_stack(ConfigInput::Stack(Stack::Tracing))]
 fn config_loads_in_stack(#[case] input: ConfigInput) {
     let repo = Repository::open();
     let (path, variables) = input.resolve(&repo);
@@ -237,6 +241,7 @@ fn prometheus_scrapes_proxy() {
 #[rstest]
 #[case::root_stack(Stack::Root)]
 #[case::hardened_stack(Stack::Hardened)]
+#[case::tracing_stack(Stack::Tracing)]
 fn healthcheck_probes_liveliness(#[case] stack: Stack) {
     let repo = Repository::open();
     Compose::read(&repo, stack)

@@ -9,10 +9,11 @@ pub(super) enum Stack {
     Root,
     Hardened,
     Quickstart,
+    Tracing,
 }
 
 impl Stack {
-    pub(super) const ALL: [Self; 3] = [Self::Root, Self::Hardened, Self::Quickstart];
+    pub(super) const ALL: [Self; 4] = [Self::Root, Self::Hardened, Self::Quickstart, Self::Tracing];
 
     pub(super) const fn files(self) -> &'static [&'static str] {
         match self {
@@ -22,6 +23,7 @@ impl Stack {
                 "packaging/docker/docker-compose.hardened.yml",
             ],
             Self::Quickstart => &["packaging/docker/docker-compose.quickstart.yml"],
+            Self::Tracing => &["packaging/docker/docker-compose.tracing.yml"],
         }
     }
 }
