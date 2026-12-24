@@ -1,0 +1,23 @@
+name: stored-model-post--model-delete-invalid-target
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {STORE_MODEL_IN_DB: "true", LITELLM_ENVIRONMENT: production}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /model/delete
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body: {id: saved}
+    compare:
+      headers: [content-type, location, set-cookie]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

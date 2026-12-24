@@ -1,0 +1,53 @@
+name: stored-model-rollback-before-publication
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {STORE_MODEL_IN_DB: "true", LITELLM_ENVIRONMENT: production}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /model/new
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body: {model_name: original, litellm_params: {model: openai/gpt-4o-mini}, model_info: {id: saved, supported_environments: [staging]}}
+    compare:
+      headers: [content-type, location, set-cookie]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+        - {pointer: /litellm_params/model, why: each gateway seals the provider name with a fresh nonce}
+  - request:
+      method: POST
+      path: /model/update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body: {model_info: {id: saved}, model_name: invalid}
+    compare:
+      headers: [content-type, location, set-cookie]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: POST
+      path: /model/update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body: {model_info: {id: saved}, litellm_params: {rpm: 0, api_key: null}, blocked: true}
+    compare:
+      headers: [content-type, location, set-cookie]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+        - {pointer: /litellm_params/model, why: each gateway seals the provider name with a fresh nonce}
