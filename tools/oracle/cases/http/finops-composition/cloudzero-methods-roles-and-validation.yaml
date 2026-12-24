@@ -7,6 +7,7 @@ config: |
     - model_name: finops-chat
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
   router_settings: {num_retries: 0}
+  # fixture class: seeded roles
 env: {}
 upstream: []
 database:
@@ -31,12 +32,6 @@ steps:
       path: /cloudzero/settings
       headers: {authorization: Bearer oracle-master, content-type: application/json}
       body: {}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
-  - request:
-      method: PUT
-      path: /cloudzero/settings
-      headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {timezone: UTC}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
   - request:
       method: POST

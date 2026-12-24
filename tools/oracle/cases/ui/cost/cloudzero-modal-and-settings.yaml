@@ -7,6 +7,7 @@ config: |
     - model_name: finops-chat
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
   router_settings: {num_retries: 0}
+  # fixture class: empty finops seed
 env: {}
 upstream: []
 database:

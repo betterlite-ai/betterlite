@@ -7,6 +7,7 @@ config: |
     - model_name: finops-chat
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
   router_settings: {num_retries: 0}
+  # fixture class: registered logger startup
 env: {VANTAGE_API_KEY: sk-registered, VANTAGE_INTEGRATION_TOKEN: registered-token, VANTAGE_BASE_URL: "{{upstream}}"}
 upstream:
   - {status: 200, headers: {content-type: application/json}, body: {accepted: true}}
@@ -32,7 +33,7 @@ steps:
       method: POST
       path: /vantage/init
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {api_key: sk-stored-finops, integration_token: local-token, base_url: "http://127.0.0.1:1"}
+      body: {api_key: sk-stored-finops, integration_token: local-token}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: POST

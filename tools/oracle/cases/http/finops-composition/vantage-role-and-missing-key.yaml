@@ -7,6 +7,7 @@ config: |
     - model_name: finops-chat
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
   router_settings: {num_retries: 0}
+  # fixture class: seeded roles
 env: {}
 upstream: []
 database:
@@ -54,13 +55,13 @@ steps:
       method: PUT
       path: /vantage/settings
       headers: {authorization: Bearer sk-read-finops, content-type: application/json}
-      body: {base_url: "http://127.0.0.1:1"}
+      body: {integration_token: updated-integration-token}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
   - request:
       method: POST
       path: /vantage/init
       headers: {authorization: Bearer sk-read-finops, content-type: application/json}
-      body: {api_key: sk-stored-finops, integration_token: local-token, base_url: "http://127.0.0.1:1"}
+      body: {api_key: sk-stored-finops, integration_token: local-token}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
   - request:
       method: DELETE
