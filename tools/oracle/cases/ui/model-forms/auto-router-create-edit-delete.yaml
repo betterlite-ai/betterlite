@@ -1,4 +1,4 @@
-# The Auto Routers tab saves a complexity router with the page's default heuristic config, the edit modal patches it with the full body and then with the member-managed body, and the panel deletes it by id; each write is read back through /v2/model/info.
+# The Auto Routers tab saves a complexity router with the page's default heuristic config, the edit modal patches it with the full body and then with the member-managed body, the panel deletes it by id, and the modal's legacy branch edits a stored semantic router; each write is read back through /v2/model/info.
 name: ui-model-forms-auto-router-create-edit-delete
 # The tier models keep the router's model list non-empty, so /v2/model/info reaches the id lookup instead of answering an empty page.
 config: |
@@ -9,7 +9,9 @@ config: |
       litellm_params: {model: openai/forms-simple-upstream, api_base: "{{upstream}}", api_key: oracle-key}
     - model_name: forms-complex
       litellm_params: {model: openai/forms-complex-upstream, api_base: "{{upstream}}", api_key: oracle-key}
-# The router row stays inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's /model/new serving reload is not wired.
+    - model_name: forms-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}", api_key: oracle-key}
+# Both router rows stay inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's /model/new serving reload is not wired.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production
@@ -113,10 +115,53 @@ steps:
       path: /model/delete
       headers: *session
       body: {id: "{{capture:router:raw}}"}
-    compare:
+    compare: &deleted
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore: [{pointer: /message, why: the message names the deployment id each gateway minted on create}]
   - request: {method: GET, path: *readback, headers: *session, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: &empty {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # a stored legacy semantic router, the row the modal's second branch edits; the add tab only creates complexity routers, so it is written through the API
+  - request:
+      method: POST
+      path: /model/new
+      headers: *session
+      body:
+        model_name: forms-semantic
+        litellm_params:
+          model: auto_router/forms-semantic
+          auto_router_config: '{"routes":[{"name":"forms-complex","utterances":["prove this theorem"],"description":"hard questions","score_threshold":0.5}]}'
+          auto_router_default_model: forms-simple
+          auto_router_embedding_model: forms-embed
+        model_info: {supported_environments: [staging]}
+    captures: [{name: semantic, source: {body: {pointer: /model_id}}}]
+    compare: *row
+  # edit_auto_router_modal, legacy save: serializeRouterConfig's JSON string with the edited route, both models and the stored model_info with the access groups
+  - request:
+      method: PATCH
+      path: "/model/{{capture:semantic:query}}/update"
+      headers: *session
+      body:
+        model_name: forms-semantic
+        litellm_params:
+          model: auto_router/forms-semantic
+          auto_router_config: '{"routes":[{"name":"forms-complex","utterances":["prove this theorem","plan a migration"],"description":"hard questions","score_threshold":0.6}]}'
+          auto_router_default_model: forms-complex
+          auto_router_embedding_model: forms-embed
+        model_info:
+          id: "{{capture:semantic:raw}}"
+          db_model: true
+          access_groups: [forms-routers]
+          supported_environments: [staging]
+    compare: *row
+  - request: {method: GET, path: &semantic_read "/v2/model/info?modelId={{capture:semantic:query}}", headers: *session, body: null}
+    compare: *read
+  - request:
+      method: POST
+      path: /model/delete
+      headers: *session
+      body: {id: "{{capture:semantic:raw}}"}
+    compare: *deleted
+  - request: {method: GET, path: *semantic_read, headers: *session, body: null}
+    compare: *empty
