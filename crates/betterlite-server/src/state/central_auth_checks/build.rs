@@ -24,7 +24,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
@@ -55,7 +55,7 @@ pub(crate) type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 struct BuildParts<'build> {
     state: &'build Arc<ServerState>,
     slot: &'build PortsInstall,
-    store: Option<&'build Arc<PostgresStore>>,
+    store: Option<&'build RoutedStores>,
     tasks: &'build TaskTracker,
     cache: Arc<GatewayCache>,
     team_lookup: Arc<TeamLookup>,
@@ -69,7 +69,7 @@ struct BuildParts<'build> {
 pub(super) fn build(
     state: &Arc<ServerState>,
     slot: &PortsInstall,
-    store: Option<&Arc<PostgresStore>>,
+    store: Option<&RoutedStores>,
     tasks: &TaskTracker,
 ) -> Option<CentralPorts> {
     let settings = &state.end_user_identity.validation.settings;
@@ -84,7 +84,7 @@ pub(super) fn build(
         tasks,
         team_lookup: team_lookup(state, store, &cache, settings, tasks)?,
         org: org_lookup(state, store, &cache, settings.deadline_seconds, tasks),
-        rows: store.map(|writer| production_end_users(writer, settings.deadline_seconds, tasks)),
+        rows: store.map(|stores| production_end_users(stores, settings.deadline_seconds, tasks)),
         users: user_lookup(store, &cache, settings, tasks)?,
         deadline_seconds: settings.deadline_seconds,
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
@@ -125,13 +125,13 @@ fn collaborator_parts<'build>(
     collaborators::Parts {
         state: parts.state,
         slot: parts.slot,
-        store: parts.store,
+        store: parts.store.map(|stores| &stores.writer),
         cache: Arc::<GatewayCache>::clone(&parts.cache),
         team_lookup: Arc::clone(&parts.team_lookup),
         org: Arc::clone(&parts.org),
         users: Arc::clone(&parts.users),
-        memberships: parts.store.map(|writer| {
-            memberships::lookup(&parts.cache, writer, parts.deadline_seconds, parts.tasks)
+        memberships: parts.store.map(|stores| {
+            memberships::lookup(&parts.cache, stores, parts.deadline_seconds, parts.tasks)
         }),
         defaults,
         deadline_seconds: parts.deadline_seconds,
@@ -140,9 +140,14 @@ fn collaborator_parts<'build>(
 }
 
 fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
-    let global_spend = parts
-        .store
-        .and_then(|writer| global_spend(parts.slot, writer, parts.deadline_seconds, parts.tasks));
+    let global_spend = parts.store.and_then(|stores| {
+        global_spend(
+            parts.slot,
+            &stores.writer,
+            parts.deadline_seconds,
+            parts.tasks,
+        )
+    });
     Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&parts.team_lookup),
         users: Some(Arc::clone(&parts.users)),
@@ -153,7 +158,7 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
             registry: Arc::new(EndUserRegistry::new(
                 parts.state.config.sections.end_user_registry.clone(),
             )),
-            store: parts.store.cloned(),
+            store: parts.store.map(|stores| Arc::clone(&stores.writer)),
             max_end_user_budget_id: parts.max_end_user_budget_id.clone(),
         },
         global_spend,
@@ -163,7 +168,7 @@ fn fetches(parts: &BuildParts<'_>) -> Arc<dyn CentralFetches> {
 
 fn team_lookup(
     state: &Arc<ServerState>,
-    store: Option<&Arc<PostgresStore>>,
+    store: Option<&RoutedStores>,
     cache: &Arc<GatewayCache>,
     settings: &ResolverSettings,
     tasks: &TaskTracker,
@@ -173,17 +178,17 @@ fn team_lookup(
         cache: Arc::clone(cache),
         invalidation,
     });
-    let database = store.map(|writer| TeamDatabase {
+    let database = store.map(|stores| TeamDatabase {
         store: Arc::new(DatabaseTeamStore {
-            reader: writer.as_ref().clone(),
-            writer: writer.as_ref().clone(),
-            availability: Arc::new(Availability::default()),
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: settings.deadline_seconds,
             tracker: Arc::new(tracker()),
             tasks: tasks.clone(),
         }),
-        permission_reader: Arc::new(permission_store(writer, settings, tasks)),
-        permission_writer: Arc::new(permission_store(writer, settings, tasks)),
+        permission_reader: Arc::new(permission_store(stores, settings, tasks, false)),
+        permission_writer: Arc::new(permission_store(stores, settings, tasks, true)),
     });
     Some(Arc::new(TeamLookup {
         cache: team_cache,

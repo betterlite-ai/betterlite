@@ -1,6 +1,9 @@
+pub mod logger;
 mod shared;
 mod tests;
+mod view;
 
+use betterlite_config::provider_budget_view::ProviderBudgetConfig;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -15,6 +18,8 @@ use betterlite_router::budget_windows::service::{BudgetWindows, should_init_budg
 use betterlite_router::budget_windows::window::init_provider_budget_in_cache;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::provider_budget_view::cache::SpendCache;
+use betterlite_router::provider_budget_view::view::{ProviderBudgetReads, ProviderBudgetView};
 use betterlite_router::routing_budget_state::service::RoutingBudgetState;
 use betterlite_router::routing_budgets::{Filter, Observation, ProviderLookup};
 use betterlite_router::routing_value_store::Clock;
@@ -31,9 +36,10 @@ use crate::spend::activity::deployments::{
     DeploymentProviders as _, LiveDeployments, ProviderResolution,
 };
 use crate::state::ServerState;
+use view::{MemorySpend, RedisSpend};
 
 pub type Runtime = RoutingBudgetState<RedisCacheWindow>;
-pub type Slot = OnceCell<Option<Installed>>;
+pub type Slot = OnceCell<Option<Arc<Installed>>>;
 
 pub struct Installed {
     pub runtime: Arc<Runtime>,
@@ -58,6 +64,40 @@ pub fn filter<'call>(
         providers: &installed.providers,
         observer,
     })
+}
+
+// _get_current_provider_spend and _get_current_provider_budget_reset_at over the windows BudgetLogger spends
+#[must_use]
+pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads>> {
+    let installed = state.routing_budgets.get()?.as_ref()?;
+    let runtime = &installed.runtime;
+    let cache = &runtime.increments.cache;
+    // the duration text is the window's own label, so the view reads the key the logger writes
+    let provider_budget_config = runtime.windows.provider.as_ref().map(|providers| {
+        providers
+            .iter()
+            .map(|(provider, budget)| {
+                let config = ProviderBudgetConfig {
+                    max_budget: budget.budget_limit,
+                    budget_duration: budget.period.as_ref().map(|period| period.spec.clone()),
+                };
+                (provider.clone(), config)
+            })
+            .collect()
+    });
+    let redis = cache.redis.as_ref().map(|window| -> Arc<dyn SpendCache> {
+        Arc::new(RedisSpend(RedisCacheWindow {
+            cache: Arc::clone(&window.cache),
+        }))
+    });
+    Some(Arc::new(ProviderBudgetView {
+        provider_budget_config,
+        redis,
+        dual: Arc::new(MemorySpend {
+            cache: Arc::clone(cache),
+            clock: Arc::clone(&runtime.increments.clock),
+        }),
+    }))
 }
 
 pub(crate) async fn install(
@@ -91,10 +131,10 @@ pub(crate) async fn install(
                     tracing::warn!(%error, "final budget flush failed");
                 }
             });
-            Some(Installed {
+            Some(Arc::new(Installed {
                 runtime,
                 providers: providers(state),
-            })
+            }))
         })
         .await;
 }

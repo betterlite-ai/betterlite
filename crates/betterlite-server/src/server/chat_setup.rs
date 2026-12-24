@@ -60,7 +60,7 @@ pub fn chat_executor_over(
     let known_names = BTreeSet::new();
     let custom_providers = BTreeSet::new();
     let resolution = resolution_context(
-        config,
+        GlobalCredentials::from(config),
         &snapshot.catalog,
         environment,
         &known_names,
@@ -113,8 +113,9 @@ fn openai_defaults(config: &Config) -> OpenAiDefaults {
     }
 }
 
-fn resolution_context<'context>(
-    config: &Config,
+// the decisions client builds one per call from the same parts, so the recipe lives here once
+pub(crate) fn resolution_context<'context>(
+    globals: GlobalCredentials,
     catalog: &'context ModelCatalog,
     environment: &'context BTreeMap<String, String>,
     known_names: &'context BTreeSet<String>,
@@ -127,7 +128,7 @@ fn resolution_context<'context>(
         environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
-        globals: GlobalCredentials::from(config),
+        globals,
     }
 }
 

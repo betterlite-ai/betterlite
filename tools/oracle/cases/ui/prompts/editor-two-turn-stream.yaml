@@ -1,0 +1,56 @@
+# The editor's conversation panel posts its own dotprompt text to /prompts/test: the first turn sends only the variables, the second sends the history plus the new input and no variables.
+# The proxy always streams; upstream keeps the rendered system message ahead of the history, and the second render has no variables to fill.
+name: ui-prompts-editor-two-turn-stream
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {ORACLE_CASE_GROUP: ui-prompts-editor-two-turn-stream}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-turn1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-turn1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Refunds take five days."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-turn1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-turn2","object":"chat.completion.chunk","created":1700000001,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-turn2","object":"chat.completion.chunk","created":1700000001,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Gift cards come back as store credit."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-turn2","object":"chat.completion.chunk","created":1700000001,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+steps:
+  # first turn: no messages yet, so the body carries prompt_variables and not the typed input
+  - request:
+      method: POST
+      path: /prompts/test
+      headers: &panel {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        dotprompt_content: &editor "---\nmodel: gpt-4o-mini\ntemperature: 0.2\nmax_tokens: 200\ninput:\n  schema:\n    tone: string\n    topic: string\noutput:\n  format: text\n---\n\nSystem: You are a {{tone}} support agent.\n\nUser: Explain {{topic}} in two sentences."
+        prompt_variables: {tone: friendly, topic: refunds}
+    compare: &stream
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/id, why: &stream_id each gateway generates its own stream identifier}
+        - {pointer: /0/created, why: &stream_clock each gateway timestamps its stream chunks}
+        - {pointer: /1/id, why: *stream_id}
+        - {pointer: /1/created, why: *stream_clock}
+        - {pointer: /2/id, why: *stream_id}
+        - {pointer: /2/created, why: *stream_clock}
+  # second turn: the earlier input, the streamed reply and the new input, with no prompt_variables and no stream field
+  - request:
+      method: POST
+      path: /prompts/test
+      headers: *panel
+      body:
+        dotprompt_content: *editor
+        conversation_history:
+          - {role: user, content: How long do refunds take?}
+          - {role: assistant, content: Refunds take five days.}
+          - {role: user, content: And for gift cards?}
+    compare: *stream

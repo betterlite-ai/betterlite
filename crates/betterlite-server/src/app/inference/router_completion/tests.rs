@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod compaction;
 mod cooldown_selection;
 
 use std::collections::BTreeMap;
@@ -712,7 +713,7 @@ async fn count_for(
         source,
         config: Arc::new(config),
     };
-    let selection = Selection("chat", &Json::Null, None, request, caller);
+    let selection = Selection("chat", &Json::Null, None, request, caller, None);
     let picked = adapter.select(&selection).await.unwrap();
     assert_eq!(picked.model_name, "chat");
     counter.batches()
