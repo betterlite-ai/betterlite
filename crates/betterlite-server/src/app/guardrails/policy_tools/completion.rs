@@ -20,6 +20,7 @@ use betterlite_server_inference::judge_targets::dispatcher::{JudgeDispatcher, Ju
 use betterlite_server_inference::judge_targets::error::JudgeCallError;
 use betterlite_server_inference::judge_targets::judge_acompletion;
 use betterlite_server_inference::judge_targets::router::JudgeRouter;
+use futures_util::TryFutureExt as _;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -159,6 +160,15 @@ fn image_arguments(request: &ImageDescriptionRequest) -> Result<RequestMap, serd
     serde_json::to_value(body).and_then(serde_json::from_value)
 }
 
+// Both guardrail calls read the chat answer's message contents, in choice order
+fn choice_contents(body: &Json) -> Result<Vec<Option<String>>, CallFault> {
+    let reply: ChatResponse = serde_json::to_value(body)
+        .and_then(serde_json::from_value)
+        .map_err(CallFault::Body)?;
+    let choices = reply.choices.into_iter();
+    Ok(choices.map(|choice| choice.message.content).collect())
+}
+
 // A non-streaming call answers one body; a stream is closed and refused
 pub(super) async fn answer_body(answer: AsyncAnswer) -> Option<Box<Json>> {
     match answer {
@@ -187,74 +197,74 @@ impl From<CallFault> for GuardCompletionError {
     }
 }
 
+// _run_judge's judge_acompletion over the live router, or the SDK for a provider-qualified model
+async fn judge_call(
+    guard: &RouterGuardCompletion,
+    request: &JudgeCompletionRequest,
+) -> Result<JudgeCompletionResponse, CallFault> {
+    let (messages, params) = judge_arguments(request).map_err(CallFault::Body)?;
+    let current = guard.judge.router.handle.get();
+    let context = current.as_ref().map_or_else(
+        || guard.judge.tables.context(),
+        |router| router.lookup.resolution(),
+    );
+    // a provider cache answers for one resolution context, and the router behind this one can change between calls
+    let cache = ProviderCache::default();
+    let live: &dyn JudgeRouter = &guard.judge.router;
+    let dispatcher = JudgeDispatcher {
+        resolver: JudgeResolver {
+            router: current.is_some().then_some(live),
+            cache: &cache,
+            context: &context,
+        },
+        sdk: &guard.sdk,
+    };
+    let answer = judge_acompletion(&dispatcher, &request.model, messages, None, params)
+        .await
+        .map_err(|error| CallFault::Judge(Box::new(error)))?;
+    let contents = choice_contents(&answer)?.into_iter();
+    Ok(JudgeCompletionResponse {
+        choices: contents.map(|content| JudgeReply { content }).collect(),
+    })
+}
+
+// content_filter._process_images' router acompletion for one image
+async fn image_call(
+    guard: &RouterGuardCompletion,
+    request: &ImageDescriptionRequest,
+) -> Result<ImageDescriptionResponse, CallFault> {
+    let service = guard
+        .judge
+        .router
+        .completion
+        .as_ref()
+        .map_err(|error| CallFault::Setup(Arc::clone(error)))?;
+    let arguments = image_arguments(request).map_err(CallFault::Body)?;
+    let answer = Box::pin(service.acompletion(arguments))
+        .await
+        .map_err(|error| CallFault::Router(Box::new(error)))?;
+    let reply = answer_body(answer).await.ok_or(CallFault::Streamed)?;
+    let contents = choice_contents(&reply)?.into_iter();
+    Ok(ImageDescriptionResponse {
+        choices: contents
+            .map(|content| ImageDescriptionReply { content })
+            .collect(),
+    })
+}
+
 impl GuardCompletion for RouterGuardCompletion {
     fn judge<'call>(
         &'call self,
         request: &'call JudgeCompletionRequest,
     ) -> BoxFuture<'call, Result<JudgeCompletionResponse, GuardCompletionError>> {
-        Box::pin(async move {
-            let (messages, params) = judge_arguments(request).map_err(CallFault::Body)?;
-            let current = self.judge.router.handle.get();
-            let context = current.as_ref().map_or_else(
-                || self.judge.tables.context(),
-                |router| router.lookup.resolution(),
-            );
-            // a provider cache answers for one resolution context, and the router behind this one can change between calls
-            let cache = ProviderCache::default();
-            let live: &dyn JudgeRouter = &self.judge.router;
-            let dispatcher = JudgeDispatcher {
-                resolver: JudgeResolver {
-                    router: current.is_some().then_some(live),
-                    cache: &cache,
-                    context: &context,
-                },
-                sdk: &self.sdk,
-            };
-            let answer = judge_acompletion(&dispatcher, &request.model, messages, None, params)
-                .await
-                .map_err(|error| CallFault::Judge(Box::new(error)))?;
-            let reply: ChatResponse =
-                serde_json::from_value(serde_json::to_value(answer).map_err(CallFault::Body)?)
-                    .map_err(CallFault::Body)?;
-            let choices = reply.choices.into_iter();
-            Ok(JudgeCompletionResponse {
-                choices: choices
-                    .map(|choice| JudgeReply {
-                        content: choice.message.content,
-                    })
-                    .collect(),
-            })
-        })
+        Box::pin(judge_call(self, request).map_err(GuardCompletionError::from))
     }
 
     fn describe_image<'call>(
         &'call self,
         request: &'call ImageDescriptionRequest,
     ) -> BoxFuture<'call, Result<ImageDescriptionResponse, GuardCompletionError>> {
-        Box::pin(async move {
-            let service = self
-                .judge
-                .router
-                .completion
-                .as_ref()
-                .map_err(|error| CallFault::Setup(Arc::clone(error)))?;
-            let arguments = image_arguments(request).map_err(CallFault::Body)?;
-            let answer = Box::pin(service.acompletion(arguments))
-                .await
-                .map_err(|error| CallFault::Router(Box::new(error)))?;
-            let reply = answer_body(answer).await.ok_or(CallFault::Streamed)?;
-            let described: ChatResponse =
-                serde_json::from_value(serde_json::to_value(reply).map_err(CallFault::Body)?)
-                    .map_err(CallFault::Body)?;
-            let choices = described.choices.into_iter();
-            Ok(ImageDescriptionResponse {
-                choices: choices
-                    .map(|choice| ImageDescriptionReply {
-                        content: choice.message.content,
-                    })
-                    .collect(),
-            })
-        })
+        Box::pin(image_call(self, request).map_err(GuardCompletionError::from))
     }
 
     fn has_router(&self) -> bool {

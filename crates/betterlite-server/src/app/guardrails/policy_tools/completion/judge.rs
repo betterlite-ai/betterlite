@@ -1,10 +1,12 @@
+mod error;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_error::error::class_message;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
@@ -13,13 +15,12 @@ use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
 use serde_json::Number;
 
+use self::error::JudgeFault;
 use super::answer_body;
 use crate::app::inference::completion_target::SetupError;
 use crate::app::inference::completion_target::targets::SdkAsyncTarget;
 use crate::app::inference::router_completion::RouterPortError;
 use crate::proxy_router::handle::RouterHandle;
-
-const STREAMED: &str = "the judge model answered with a stream";
 
 // Router.resolved_litellm_models and Router.acompletion over the router the proxy holds at call time
 pub(crate) struct LiveJudgeRouter {
@@ -66,42 +67,33 @@ impl JudgeRouter for LiveJudgeRouter {
         let service = self
             .completion
             .as_ref()
-            .map_err(|error| JudgeDispatchError {
-                message: error.to_string(),
-            })?;
+            .map_err(|error| JudgeFault::RouterSetup(Arc::clone(error)))?;
         let answer = Box::pin(service.acompletion(call_arguments(call)))
             .await
-            .map_err(|error| JudgeDispatchError {
-                message: class_message(&error.class),
-            })?;
-        let body = answer_body(answer)
-            .await
-            .ok_or_else(|| JudgeDispatchError {
-                message: String::from(STREAMED),
-            })?;
+            .map_err(|error| JudgeFault::Router(Box::new(error)))?;
+        let body = answer_body(answer).await.ok_or(JudgeFault::Streamed)?;
         Ok(*body)
+    }
+}
+
+// litellm.acompletion answers a body, or a stream the judge cannot read
+fn outcome_body(outcome: Result<CallOutcome, CallError>) -> Result<Json, JudgeFault> {
+    match outcome {
+        Ok(CallOutcome::Response(body)) => Ok(body),
+        Ok(CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_)) => {
+            Err(JudgeFault::Streamed)
+        }
+        Err(error) => Err(JudgeFault::Sdk(Box::new(error))),
     }
 }
 
 #[async_trait]
 impl JudgeSdk for SdkJudge {
     async fn acompletion(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        let target = self.0.as_ref().map_err(|error| JudgeDispatchError {
-            message: error.to_string(),
-        })?;
-        let outcome = target
-            .call(call_arguments(call), None)
-            .await
-            .map_err(|error| JudgeDispatchError {
-                message: class_message(&error.class),
-            })?;
-        match outcome {
-            CallOutcome::Response(body) => Ok(body),
-            CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_) => {
-                Err(JudgeDispatchError {
-                    message: String::from(STREAMED),
-                })
-            }
-        }
+        let target = self
+            .0
+            .as_ref()
+            .map_err(|error| JudgeFault::SdkSetup(Arc::clone(error)))?;
+        Ok(outcome_body(target.call(call_arguments(call), None).await)?)
     }
 }

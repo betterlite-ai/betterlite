@@ -105,7 +105,11 @@ fn compliance_state(state: &Arc<ServerState>) -> ComplianceState {
     }
 }
 
-pub fn mount(router: Router, state: &Arc<ServerState>, routes: &GuardrailRouteState) -> Router {
+pub fn mount(
+    router: Router,
+    state: &Arc<ServerState>,
+    route_state: &GuardrailRouteState,
+) -> Router {
     let classes = &state.shared.guardrails.classes;
     let notices = Arc::clone(&state.proxy_diagnostics.notices);
     let preview = preview_routes(
@@ -127,7 +131,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>, routes: &GuardrailRouteSt
         .inspect_err(|error| tracing::error!(%error, "the policy template catalog is not mounted"))
         .unwrap_or_default();
     router
-        .merge(impact_routes(attachment_impact(state, routes)))
+        .merge(impact_routes(attachment_impact(state, route_state)))
         .merge(preview)
         .merge(compliance_routes(compliance_state(state)))
         .merge(catalog)
