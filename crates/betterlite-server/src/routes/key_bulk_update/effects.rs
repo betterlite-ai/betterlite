@@ -87,7 +87,7 @@ async fn with_effects(
         delivery: Arc::clone(executor.call.delivery),
     };
     let effects = ServerEffects {
-        store: &executor.services.store,
+        store: &executor.services.stores.writer,
         writes: ports.1,
         cipher: ports.0,
         clock: KeyClock {

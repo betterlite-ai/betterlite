@@ -81,7 +81,7 @@ fn additional_headers(hidden: &BTreeMap<String, Json>) -> Vec<(String, JsonValue
 }
 
 // LiteLLM hands get_custom_headers a dict; the serde form is that dict
-fn object_of<T>(value: &T) -> JsonMap
+pub(crate) fn object_of<T>(value: &T) -> JsonMap
 where
     T: serde::Serialize + ?Sized,
 {

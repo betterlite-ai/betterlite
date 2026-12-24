@@ -12,26 +12,37 @@ use betterlite_logging::callback_config::{CallbackVars, FeatureFlags};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
+use betterlite_logging::cold_storage_key::{ColdStorageLocator, ColdStorageTarget};
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::handler::{SuccessHandler, async_success_handler};
+use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
+use betterlite_logging::s3_transport::options::PartitionGranularity;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
+use chrono::DateTime;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use super::start_logging;
+use super::{start_logging, success_inputs};
+use crate::api::anthropic_messages_routes::tests::support::logging_state;
+use crate::app::tests::started_state;
+use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
+use crate::routes::tests::state_for;
+use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
 use crate::server::shared_state::shared_from_startup;
@@ -47,6 +58,32 @@ litellm_settings:
   standard_logging_payload_excluded_fields: ["messages", "response"]
   log_client_error_tracebacks: true
 "#;
+const COLD_STORAGE_CONFIG: &str = "litellm_settings:\n  cold_storage_custom_logger: s3_v2\n";
+const ARCHIVE_CONFIG: &str = "litellm_settings:\n  cold_storage_custom_logger: s3_v2\ncallback_settings:\n  s3_v2:\n    s3_bucket_name: logs\n    s3_region_name: us-east-1\n    s3_endpoint_url: http://127.0.0.1:9000\n    s3_path: archive\n    s3_aws_access_key_id: AKIDTEST\n    s3_aws_secret_access_key: secrettest\n";
+const REPLY: &str = r#"{"id": "chatcmpl-cold", "object": "chat.completion", "model": "fixture-model", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}}], "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}}"#;
+
+async fn stamped_key(source: &str) -> Option<String> {
+    let state = state_for(&loaded(source));
+    let wiring = start_logging(
+        &state,
+        Arc::new(RwLock::new(CallbackRegistry::new(16))),
+        Arc::new(ChatStreamAssembler),
+    )
+    .expect("the logging parts start");
+    let reply: Json = serde_json::from_str(REPLY).unwrap();
+    let start = DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00").unwrap();
+    let end = DateTime::parse_from_rfc3339("2024-01-01T00:00:01+00:00").unwrap();
+    let payload = StandardPayloadBuilder::build(
+        wiring.success.payload_builder.as_ref(),
+        &logging_state(),
+        &reply,
+        start,
+        end,
+    )
+    .expect("the payload builds");
+    wiring.pipeline.stop().await;
+    payload.metadata.cold_storage_object_key
+}
 
 const LIMITER: &str = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
 const PROMPT_CLASS: &str = "CustomPromptManagement";
@@ -155,7 +192,7 @@ fn position(names: &[String], name: &str) -> Option<usize> {
     names.iter().position(|entry| entry == name)
 }
 
-fn logging_state() -> LoggingState {
+fn later_logging_state() -> LoggingState {
     let init: LoggingInit = serde_json::from_str(
         r#"{"model":"gpt-4o-mini","call_type":"acompletion","start_time":"2026-02-01T00:00:00+00:00","litellm_call_id":"call-later","function_id":"function-later","stream":false}"#,
     )
@@ -172,9 +209,9 @@ fn logging_state() -> LoggingState {
 
 #[tokio::test]
 async fn start_logging_reads_the_handler_settings_from_the_config() {
-    let config = loaded(CONFIG);
+    let state = state_for(&loaded(CONFIG));
     let wiring = start_logging(
-        &config,
+        &state,
         Arc::new(RwLock::new(CallbackRegistry::new(16))),
         Arc::new(ChatStreamAssembler),
     )
@@ -256,7 +293,7 @@ async fn registry_reaches_later_loggers() {
         standard_logging_object: None,
         guardrail_snapshot: None,
     };
-    let mut logging = logging_state();
+    let mut logging = later_logging_state();
     let mut correlation = CorrelationContext::default();
     async_success_handler(&handler, &mut logging, &mut correlation, &request).await;
     assert_eq!(counter.successes.load(Ordering::SeqCst), 1);
@@ -344,4 +381,109 @@ async fn registry_starts_a_legacy_name_built_as_none() {
     assert_eq!(listed(&classes, "my_webhook"), 0);
     assert_eq!(position(&classes, LIMITER), Some(0));
     booted.stop().await;
+}
+
+#[tokio::test]
+async fn cold_storage_stamps_the_object_key_when_configured() {
+    let key = stamped_key(COLD_STORAGE_CONFIG).await;
+    assert_eq!(
+        key.as_deref(),
+        Some("2024-01-01/time-00-00-00-000000_chatcmpl-cold.json")
+    );
+}
+
+#[tokio::test]
+async fn cold_storage_stamps_nothing_without_the_setting() {
+    assert_eq!(stamped_key("").await, None);
+}
+
+#[tokio::test]
+async fn cold_storage_reads_the_slot_catalog() {
+    let state = state_for(&loaded(ARCHIVE_CONFIG));
+    let resolver = state.callback_loggers.resolver();
+    let built = LoggerResolver::resolve(resolver.as_ref(), "s3_v2", &BTreeMap::new())
+        .expect("the s3_v2 logger resolves");
+    assert!(built.is_some());
+    let inputs = success_inputs(&state).expect("the success inputs build");
+    let locator = inputs
+        .payload
+        .sources
+        .cold_storage
+        .as_ref()
+        .expect("the success payload has a cold storage locator");
+    assert_eq!(
+        ColdStorageLocator::locate(locator.as_ref()),
+        Some(ColdStorageTarget {
+            s3_path: "archive".to_owned(),
+            partition_granularity: PartitionGranularity::Day,
+        })
+    );
+    let tracker = state.shared.http.tracker.clone();
+    state.shared.shutdown.start_shutdown();
+    tracker.close();
+    timeout(Duration::from_secs(1), tracker.wait())
+        .await
+        .expect("the flush loop stops on shutdown");
+}
+
+const BUDGETED_CALLBACKS: &str = "litellm_settings:\n  callbacks: [prometheus]\nrouter_settings:\n  provider_budget_config:\n    openai: {budget_limit: 10, time_period: 1d}\n";
+
+#[tokio::test]
+async fn registry_lists_the_budget_limiter() {
+    let state = started_state(&loaded(BUDGETED_CALLBACKS)).await;
+    let wiring = Slot::wiring(&state).unwrap();
+    let registry = wiring.success.registry.read().unwrap();
+    let classes: Vec<&str> = registry
+        .list_identities(CallbackList::Callbacks)
+        .iter()
+        .map(|identity| identity.class_name.as_str())
+        .collect();
+    let limiter = logger_identity("success").class_name;
+    let budget = classes
+        .iter()
+        .position(|class| *class == CALLBACK_NAME)
+        .unwrap();
+    let configured = classes
+        .iter()
+        .position(|class| *class == "prometheus")
+        .unwrap();
+    let first_limiter = classes.iter().position(|class| *class == limiter).unwrap();
+    // after the configured callbacks, before the proxy hooks _add_proxy_hooks appends
+    assert!(configured < budget && budget < first_limiter, "{classes:?}");
+    assert_eq!(
+        classes
+            .iter()
+            .filter(|class| **class == CALLBACK_NAME)
+            .count(),
+        1
+    );
+    let held = registry
+        .loggers(CallbackPhase::Success)
+        .iter()
+        .filter(|logger| logger.callback_name() == CALLBACK_NAME)
+        .count();
+    assert_eq!(held, 1);
+    drop(registry);
+    wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn registry_lists_the_budget_limiter_only_with_budgets() {
+    let state = started_state(&loaded("litellm_settings:\n  callbacks: [prometheus]\n")).await;
+    let wiring = Slot::wiring(&state).unwrap();
+    let registry = wiring.success.registry.read().unwrap();
+    assert!(
+        registry
+            .list_identities(CallbackList::Callbacks)
+            .iter()
+            .all(|identity| identity.class_name != CALLBACK_NAME)
+    );
+    assert!(
+        registry
+            .loggers(CallbackPhase::Success)
+            .iter()
+            .all(|logger| logger.callback_name() != CALLBACK_NAME)
+    );
+    drop(registry);
+    wiring.pipeline.stop().await;
 }

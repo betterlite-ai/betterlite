@@ -2,7 +2,6 @@ mod tests;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{FailureEvent, FailureFuture, FailureSink};
 use betterlite_db::migration_ledger::lock::JitterSource;
@@ -27,13 +26,13 @@ pub(super) async fn generate(
     input: &KeyInput<'_>,
 ) -> Result<KeyResponse, CollaboratorError> {
     let jitter = context.backend.dependencies.jitter.create()?;
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: context.backend.store.as_ref(),
-        reader: context.backend.store.as_ref(),
-        availability: &availability,
-    };
-    persist(context, input, prisma, jitter.as_ref()).await
+    persist(
+        context,
+        input,
+        context.backend.stores.client(),
+        jitter.as_ref(),
+    )
+    .await
 }
 
 async fn persist(
@@ -54,7 +53,7 @@ async fn persist(
         diagnostics: TracingDiagnostics,
     };
     let state = KeyPersistenceState {
-        database: Some(context.backend.store.as_ref()),
+        database: Some(context.backend.stores.writer.as_ref()),
         models: None,
         configured: None,
         membership: &membership,

@@ -102,11 +102,13 @@ struct ClientServices {
 
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
     pub fn in_memory() -> Result<Self, InMemoryError> {
         let values = memory_values()?;
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
+            routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
             auth_cache: values.auth_cache,

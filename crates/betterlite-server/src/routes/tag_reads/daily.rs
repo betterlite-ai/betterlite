@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
 use betterlite_server_management::tag_reads::ports::{TagDailyActivity, TagDailyActivityRequest};
 use betterlite_server_management::tag_reads::scope::TagApiKeyFilter;
@@ -19,9 +19,9 @@ use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 // get_tag_daily_activity passes entity_id_field="tag" for litellm_dailytagspend.
 const TAG_ID_FIELD: &str = "tag";
 
-// B3091's get_daily_activity over the writer the CLI resolved; the port keeps the spend crate out of management.
+// B3091's get_daily_activity over the routed stores; the port keeps the spend crate out of management.
 pub(crate) struct DatabaseTagDailyActivity {
-    pub(crate) store: Arc<PostgresStore>,
+    pub(crate) stores: RoutedStores,
 }
 
 #[async_trait]
@@ -30,19 +30,19 @@ impl TagDailyActivity for DatabaseTagDailyActivity {
         &self,
         request: TagDailyActivityRequest,
     ) -> Result<DailySpendPage, DailyActivityFailure> {
-        let session = self
-            .store
-            .session()
-            .await
-            .map_err(|error| DailyActivityFailure::Failed {
-                message: format!("Failed to fetch analytics: {error}"),
-            })?;
+        let (writer, reader) =
+            self.stores
+                .sessions()
+                .await
+                .map_err(|error| DailyActivityFailure::Failed {
+                    message: format!("Failed to fetch analytics: {error}"),
+                })?;
         let repository = daily_activity_repository(
             PostgresDailyActivityDatabase {
-                writer: &session,
-                reader: Some(&session),
+                writer: &writer,
+                reader: reader.as_ref(),
             },
-            (*self.store).clone(),
+            self.stores.writer.as_ref().clone(),
             Arc::new(SpendLogHistory::default()),
         );
         let page_request = daily_page_request(&request);

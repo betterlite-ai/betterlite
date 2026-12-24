@@ -36,7 +36,7 @@ use super::{InstalledKeys, Slot};
 use crate::app::spend::cli_writer_store;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{ReplicaPair, state_for, state_over};
 use crate::state::ServerState;
 
 const MASTER_KEY: &str = "secret-master-key";
@@ -733,4 +733,44 @@ async fn team_source_reports_a_plain_failure_without_a_database() {
         .err()
         .expect("a missing database is a plain exception, not a team response");
     assert!(error.to_string().contains("No DB Connected"), "{error}");
+}
+
+// LiteLLM's get_key_object reads prisma_client.db, so a key only the replica holds authenticates as its owner there until a probe marks the replica down
+#[tokio::test]
+async fn key_lookup_reads_the_replica() {
+    let pair = ReplicaPair::open().await;
+    let replica_key = SeedKey {
+        token: "sk-replica-token",
+        user_id: "replica-owner",
+        ..member_key()
+    };
+    seed(&pair.reader, &[replica_key]).await;
+    let writer_key = SeedKey {
+        token: "sk-writer-token",
+        user_id: "writer-owner",
+        ..member_key()
+    };
+    seed(&pair.writer, &[writer_key]).await;
+    let settings = config(Some(&pair.writer.options.url));
+    let keys = InstalledKeys {
+        state: state_over(&settings, Some(pair.stores.clone())),
+    };
+    let replica = keys
+        .authenticate("sk-replica-token")
+        .await
+        .expect("the replica key authenticates");
+    assert_eq!(
+        key_identity(&replica.auth).user_id.as_deref(),
+        Some("replica-owner")
+    );
+    pair.degrade();
+    let writer = keys
+        .authenticate("sk-writer-token")
+        .await
+        .expect("the writer key authenticates once the replica is down");
+    assert_eq!(
+        key_identity(&writer.auth).user_id.as_deref(),
+        Some("writer-owner")
+    );
+    pair.close().await;
 }

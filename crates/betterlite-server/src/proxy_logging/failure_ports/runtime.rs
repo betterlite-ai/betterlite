@@ -26,7 +26,7 @@ pub struct FailureRuntime {
 }
 
 pub fn failure_runtime(state: &ServerState) -> Result<FailureRuntime, SuccessInputsError> {
-    let inputs = success_inputs(&state.config)?;
+    let inputs = success_inputs(state)?;
     let redactor = Arc::clone(&inputs.payload.redactor);
     let privacy = inputs.payload.privacy;
     Ok(FailureRuntime {

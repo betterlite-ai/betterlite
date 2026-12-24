@@ -1,0 +1,91 @@
+# Who may use the prompt page: only a proxy admin saves, edits or deletes, while an internal user whose key reaches the prompt routes may still run the editor's preview.
+# An internal user without that route grant is refused before the handler; the refused writes leave the admin's one version in place.
+name: ui-prompts-write-and-preview-permissions
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {ORACLE_CASE_GROUP: ui-prompts-write-and-preview-permissions}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-member","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-member","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Our hours are nine to five."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-member","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+database:
+  seed:
+    users: [{user_id: prompt-member}]
+    keys:
+      - {token: sk-prompt-member, user_id: prompt-member, role: internal_user, allowed_routes: [/prompts]}
+      - {token: sk-plain-member, user_id: prompt-member, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: &faq
+        prompt_id: faq_answer
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: faq_answer
+          dotprompt_content: &faq_text "---\nmodel: gpt-4o-mini\ninput:\n  schema:\n    question: string\noutput:\n  format: text\n---\n\nSystem: You answer store questions.\n\nUser: {{question}}"
+        prompt_info: {prompt_type: db, environment: development}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  # the member's table is empty: the list shows prompts only to admins or to keys that name them
+  - request: {method: GET, path: /prompts/list, headers: &member {authorization: Bearer sk-prompt-member, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the editor's create, edit-mode save and both deletes are refused by the handler with 403
+  - request: {method: POST, path: /prompts, headers: *member, body: *faq}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request: {method: PUT, path: /prompts/faq_answer, headers: *member, body: *faq}
+    compare: *refused
+  - request: {method: DELETE, path: /prompts/faq_answer?environment=development, headers: *member, body: null}
+    compare: *refused
+  - request: {method: DELETE, path: /prompts/faq_answer, headers: *member, body: null}
+    compare: *refused
+  # a member key without the route grant is stopped by the route check before the handler runs
+  - request: {method: POST, path: /prompts, headers: {authorization: Bearer sk-plain-member, content-type: application/json}, body: *faq}
+    compare: *refused
+  # the preview has no admin check, so the member's first-turn preview streams
+  - request:
+      method: POST
+      path: /prompts/test
+      headers: *member
+      body: {dotprompt_content: *faq_text, prompt_variables: {question: When are you open?}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/id, why: &stream_id each gateway generates its own stream identifier}
+        - {pointer: /0/created, why: &stream_clock each gateway timestamps its stream chunks}
+        - {pointer: /1/id, why: *stream_id}
+        - {pointer: /1/created, why: *stream_clock}
+        - {pointer: /2/id, why: *stream_id}
+        - {pointer: /2/created, why: *stream_clock}
+  # none of the refused writes changed the history
+  - request: {method: GET, path: /prompts/faq_answer/versions?environment=development, headers: {authorization: Bearer oracle-master, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}

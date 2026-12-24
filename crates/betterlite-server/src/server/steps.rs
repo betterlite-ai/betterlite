@@ -51,7 +51,7 @@ pub(super) fn build_logging(
     logging.install_builtin_hooks(builtin_hooks(builtin_inputs(config, state)))?;
     fill_registry(config, state)?;
     let built_logging = start_logging(
-        config,
+        state,
         Arc::clone(&state.shared.callbacks),
         Arc::clone(&shared.stream_assembler),
     )?;
