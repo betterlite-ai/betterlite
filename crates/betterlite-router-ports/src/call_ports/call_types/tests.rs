@@ -720,6 +720,7 @@ async fn container_creation_passes_through_unknown_model() {
     };
     assert_eq!(fields["model"], text("unconfigured"));
     assert_eq!(fields["called"], text("acreate_container"));
+    assert!(fields.contains_key("litellm_trace_id"));
 }
 
 struct Interrupted;
