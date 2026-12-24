@@ -120,7 +120,7 @@ impl Search for SearchAdapter {
     }
 }
 
-pub(super) struct ToolCall(Executor);
+pub(super) struct ToolCall(pub(super) Executor);
 #[async_trait]
 impl SearchCall for ToolCall {
     async fn call(&self, attempt: SearchAttempt) -> Result<Response, ErrorClass> {

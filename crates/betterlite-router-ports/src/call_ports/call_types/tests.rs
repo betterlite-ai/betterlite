@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod search_walk;
+
 use super::responses::{Launcher, ResponsesAdapter, Source, whole_response};
 use super::search::SearchAdapter;
 use super::vector::{Embeddings, VectorContext};
