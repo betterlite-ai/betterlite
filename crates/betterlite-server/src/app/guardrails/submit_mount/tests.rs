@@ -23,8 +23,10 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use tokio_postgres::NoTls;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use super::validation::without_input;
 use super::{mount, states};
 use crate::app::guardrails::routes::GuardrailRouteState;
 use crate::auth_context::testing::master_caller;
@@ -114,7 +116,10 @@ async fn mount_states_reuse_the_shared_route_state() {
         before.checked_add(1).unwrap()
     );
     assert!(Arc::ptr_eq(&catalog.lookup.runtime, &routes.runtime));
-    assert!(catalog.tasks.ptr_eq(&state.auth_key_lookup.tasks));
+    assert!(TaskTracker::ptr_eq(
+        &catalog.tasks,
+        &state.auth_key_lookup.tasks
+    ));
     assert_eq!(catalog.roots.len(), 2);
     let hosts = state.shared.guardrails.classes.custom_code();
     assert!(Arc::ptr_eq(&built.sandbox.host, &hosts.sandbox));
@@ -197,6 +202,32 @@ async fn mount_validation_drops_input() {
         body,
         r#"{"detail":[{"type":"missing","loc":["body","guardrail_name"],"msg":"Field required"}]}"#
     );
+}
+
+#[rstest]
+#[case::at_limit(0x0040_0000, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::above_limit(0x0040_0001, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn mount_validation_bounds_issue_bodies(#[case] size: usize, #[case] status: StatusCode) {
+    let mut payload =
+        br#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":{}}]}"#
+            .to_vec();
+    payload.resize(size, b' ');
+    let response = Response::builder()
+        .status(StatusCode::UNPROCESSABLE_ENTITY)
+        .body(Body::from(payload))
+        .unwrap();
+    assert_eq!(without_input(response).await.status(), status);
+}
+
+#[tokio::test]
+async fn mount_validation_refuses_other_documents() {
+    let response = Response::builder()
+        .status(StatusCode::UNPROCESSABLE_ENTITY)
+        .body(Body::from("not an issue list"))
+        .unwrap();
+    let result = without_input(response).await;
+    assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 name: guardrails-custom-code-timeout-in-loop
 config: |
   general_settings: {master_key: oracle-master}
-env: {ORACLE_CASE_GROUP: guardrails-custom-code-empty}
+env: {ORACLE_CASE_GROUP: guardrails-custom-code-timeout}
 upstream: []
 request:
   method: POST
