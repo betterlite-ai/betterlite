@@ -57,13 +57,14 @@ fn run_sync_success(
     if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
         && let Some(mut plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
     {
-        match run_sync_logging_hooks(state, &mut plan) {
-            Ok(()) => run_sync_callbacks(handler, state, &plan),
-            Err(error) => tracing::error!(
+        if let Err(error) = run_sync_logging_hooks(state, &mut plan) {
+            tracing::error!(
                 %error,
                 "LiteLLM.LoggingError: [Non-Blocking] Exception occurred while success logging"
-            ),
+            );
+            return;
         }
+        run_sync_callbacks(handler, state, &plan);
     }
 }
 

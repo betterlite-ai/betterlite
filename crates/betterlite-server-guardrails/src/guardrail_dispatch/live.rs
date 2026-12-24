@@ -135,19 +135,16 @@ impl LiveGuardrail {
         result: &mut GuardrailValue,
         call_type: &str,
     ) -> Result<(), GuardrailFailure> {
-        match self {
-            Self::Vendor(hook) => hook.logging_hook(kwargs, result, call_type).await,
-            Self::Presidio(guard) => {
-                presidio_response(guard, kwargs, result, Logging { call_type }).await
-            }
-            Self::Xecguard(guard) => xecguard_logging(guard, kwargs, result).await,
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_) => Ok(()),
+        if let Self::Presidio(guard) = self {
+            return presidio_response(guard, kwargs, result, Logging { call_type }).await;
         }
+        if let Self::Xecguard(guard) = self {
+            return xecguard_logging(guard, kwargs, result).await;
+        }
+        let Self::Vendor(hook) = self else {
+            return Ok(());
+        };
+        hook.logging_hook(kwargs, result, call_type).await
     }
 
     pub async fn post_call_success(

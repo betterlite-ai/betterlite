@@ -93,12 +93,14 @@ fn admitted<'call>(
     prepared: &'call mut Prepared,
     mode: SuccessMode,
 ) -> Result<Option<LoggingHookCall<'call>>, LoggerError> {
-    if logger.is_custom_guardrail() {
+    let guardrail = logger.is_custom_guardrail();
+    if guardrail {
         if !logger.runs_logging_hook(&state.model_call_details)? {
             return Ok(None);
         }
         prepared.guardrail_snapshot = None;
-    } else if mode == SuccessMode::Async && !logger.message_logging() {
+    }
+    if !guardrail && mode == SuccessMode::Async && !logger.message_logging() {
         redact_logged_call(&mut state.model_call_details, &mut prepared.result);
     }
     Ok(Some(LoggingHookCall {
