@@ -29,6 +29,7 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_failure::events::payload_to_map;
 use crate::zerobus::client::init_params::ZerobusInitParams;
 use crate::zerobus::client::types::{ZerobusConnection, ZerobusIngestFailure};
+use crate::zerobus::logger::connection::workspace_id;
 use crate::zerobus::logger::delivery::RowIngest;
 use crate::zerobus::logger::payload::RedactionSettings;
 use crate::zerobus::logger::{ZerobusDeps, ZerobusLogger};
@@ -114,10 +115,12 @@ pub(super) const CLIENT_ID: &str = "sp-client-id";
 pub(super) const CLIENT_SECRET: &str = "sp-client-secret";
 pub(super) const TABLE: &str = "main.litellm.traces";
 
+// the connection connection_for reads from connection_secrets, with the workspace id taken from the endpoint the same way
 pub(super) fn connection(table_name: &str) -> ZerobusConnection {
+    let workspace_id = workspace_id(ENDPOINT).expect("the endpoint names a numeric workspace");
     ZerobusConnection {
         workspace_url: WORKSPACE.to_owned(),
-        workspace_id: "1234567890123456".to_owned(),
+        workspace_id,
         server_endpoint: ENDPOINT.to_owned(),
         client_id: CLIENT_ID.to_owned(),
         client_secret: SecretString::from(CLIENT_SECRET),
