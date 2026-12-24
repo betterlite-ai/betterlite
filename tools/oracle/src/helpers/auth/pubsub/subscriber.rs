@@ -67,6 +67,7 @@ fn scripted_subscriber(
             45.0_f64,
         )),
         additional: vec![Arc::clone(&memories.additional)],
+        evictions: Vec::new(),
         session: Mutex::new(Session::default()),
     })
 }

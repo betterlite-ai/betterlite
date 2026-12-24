@@ -3,12 +3,13 @@
 mod database_ui;
 mod live_settings;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -44,6 +45,10 @@ use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_mcp::credential_contracts::byok_cache::{
+    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
+    SystemClock as ByokClock,
+};
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::outcome::Unavailable;
@@ -584,6 +589,12 @@ fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts
     );
     JobParts {
         additional_caches: Vec::new(),
+        byok_credentials: Arc::new(ByokCredentialCache {
+            max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
+            ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
+            clock: Box::new(ByokClock),
+            entries: Mutex::new(HashMap::new()),
+        }),
         logging: Arc::clone(&base.logging),
         slack_alerting,
         tasks: TaskTracker::new(),

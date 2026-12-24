@@ -715,6 +715,7 @@ async fn auth_invalidation_subscriber_starts_once_with_redis() {
         Some(&redis),
         Arc::new(auth_cache()),
         vec![local_memory()],
+        Vec::new(),
     );
     let first = running_subscriber(&harness.sync.auth_invalidation)
         .expect("the auth invalidation subscriber starts");
@@ -722,6 +723,7 @@ async fn auth_invalidation_subscriber_starts_once_with_redis() {
         Some(&redis),
         Arc::new(auth_cache()),
         vec![local_memory()],
+        Vec::new(),
     );
     let second = running_subscriber(&harness.sync.auth_invalidation)
         .expect("the subscriber is still running");
@@ -736,9 +738,12 @@ async fn subscribers_stay_idle_without_redis() {
     let harness = Harness::new();
     harness.sync.start_config_sync(None, None);
     assert!(running_subscriber(&harness.sync.config_sync).is_none());
-    harness
-        .sync
-        .start_auth_invalidation(None, Arc::new(auth_cache()), vec![local_memory()]);
+    harness.sync.start_auth_invalidation(
+        None,
+        Arc::new(auth_cache()),
+        vec![local_memory()],
+        Vec::new(),
+    );
     assert!(running_subscriber(&harness.sync.auth_invalidation).is_none());
     harness.sync.stop_config_sync().await;
     harness.sync.stop_auth_invalidation().await;

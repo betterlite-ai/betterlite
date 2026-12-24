@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use betterlite_auth::auth_pubsub::eviction::{CacheError, LocalEviction};
+use betterlite_auth::auth_pubsub::message::Invalidation;
 use secrecy::SecretString;
 
 pub const BYOK_CREDENTIAL_CACHE_TTL_SECS: u64 = 60;
@@ -85,5 +87,16 @@ impl ByokCredentialCache {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.remove(&key);
         key
+    }
+}
+
+// A peer's value message writes a number LiteLLM's isinstance check then misses, so both kinds drop the entry
+impl LocalEviction for ByokCredentialCache {
+    fn apply(&self, invalidation: Invalidation) -> Result<(), CacheError> {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&invalidation.cache_key);
+        Ok(())
     }
 }

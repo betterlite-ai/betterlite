@@ -13,7 +13,7 @@ use tracing::{debug, warn};
 use super::clock::BackoffClock;
 use super::decode::decode_invalidation;
 use super::endpoint::{AuthPubSub, AuthPubSubSubscription as _, PubSubMessage, TransportError};
-use super::eviction::CacheError;
+use super::eviction::{CacheError, LocalEviction};
 use super::message::{self, Invalidation};
 use crate::auth_cache::AuthCache;
 use crate::auth_cache::backend::AuthCacheTier;
@@ -36,6 +36,8 @@ where
     pub clock: C,
     pub user_cache: Arc<AuthCache<T>>,
     pub additional: Vec<Arc<T::Memory>>,
+    // caches that keep their own entry type, like the BYOK credentials, last of LiteLLM's additional caches
+    pub evictions: Vec<Arc<dyn LocalEviction>>,
     pub session: Mutex<Session>,
 }
 
@@ -194,20 +196,21 @@ where
         };
         let Some(new_value) = invalidation.new_value else {
             self.drop_entry(&invalidation.cache_key)?;
-            return Ok(());
+            return self.evict(&invalidation);
         };
-        if !new_value.is_finite() {
+        if new_value.is_finite() {
+            for cache in &self.additional {
+                write(cache.as_ref(), &invalidation, new_value)?;
+            }
+        } else {
             warn!(
                 subject = invalidation.cache_key.as_str(),
                 "auth cache invalidation set for {} carries a number a counter cannot hold; dropped",
                 invalidation.cache_key
             );
-            return Ok(());
         }
-        for cache in &self.additional {
-            write(cache.as_ref(), &invalidation, new_value)?;
-        }
-        Ok(())
+        // LiteLLM writes even a nonfinite number over the BYOK entry, so its read misses either way
+        self.evict(&invalidation)
     }
 
     fn drop_entry(&self, cache_key: &str) -> Result<(), CacheError> {
@@ -217,6 +220,13 @@ where
         )?;
         for cache in &self.additional {
             drop_from(cache.as_ref(), cache_key)?;
+        }
+        Ok(())
+    }
+
+    fn evict(&self, invalidation: &Invalidation) -> Result<(), CacheError> {
+        for eviction in &self.evictions {
+            eviction.apply(invalidation.clone())?;
         }
         Ok(())
     }

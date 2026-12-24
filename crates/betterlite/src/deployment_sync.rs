@@ -20,6 +20,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
 use betterlite_auth::auth_pubsub::clock::TokioClock;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
+use betterlite_auth::auth_pubsub::eviction::LocalEviction;
 use betterlite_auth::auth_pubsub::subscriber::{CacheInvalidationSubscriber, Session};
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::resource_rows::model::ProxyModelTable;
@@ -147,6 +148,7 @@ impl DeploymentSync {
         redis: Option<&Arc<RedisCache>>,
         user_cache: Arc<AuthCache<T>>,
         additional: Vec<Arc<T::Memory>>,
+        evictions: Vec<Arc<dyn LocalEviction>>,
     ) where
         T: AuthCacheTier + 'static,
         T::Memory: 'static,
@@ -162,6 +164,7 @@ impl DeploymentSync {
                 clock: TokioClock,
                 user_cache,
                 additional,
+                evictions,
                 session: Mutex::new(Session::default()),
             });
             subscriber.start();
