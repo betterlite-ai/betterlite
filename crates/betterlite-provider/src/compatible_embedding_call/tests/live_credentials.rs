@@ -12,8 +12,8 @@ use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::compatible_providers::Compatible;
 use crate::compatible_providers::tests::live_credentials::{catalog, config, embedding, entry};
 use crate::operation::OperationError;
-use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::regional_host_dispatch::gateway::tests::live_gigachat::{asked, live_runtime, manager};
@@ -341,10 +341,11 @@ async fn live_ollama_embedding_asks_for_nothing() {
     let runtime = live_runtime(&config(NO_SETTINGS), &reader, None, BTreeMap::new());
     let mut call = member_entry(None, &runtime);
 
-    Provider::SelfHosted(SelfHosted::Ollama)
+    let prepared = Provider::SelfHosted(SelfHosted::Ollama)
         .prepare_with_secrets(&embedding(MODEL), &mut call, &catalog())
         .await
         .expect("the ollama embedding");
 
+    assert!(matches!(prepared, PreparedRequest::SelfHosted(_)));
     assert!(asked(&reader).is_empty());
 }
