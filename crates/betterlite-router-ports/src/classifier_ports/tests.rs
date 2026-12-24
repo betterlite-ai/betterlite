@@ -207,8 +207,8 @@ fn timeout_class() -> ErrorClass {
     }))
 }
 
-fn cost(text: &str) -> Option<Decimal> {
-    Some(Decimal::from_str(text).unwrap())
+fn cost(text: &str) -> Decimal {
+    Decimal::from_str(text).unwrap()
 }
 
 #[tokio::test]
@@ -218,13 +218,8 @@ async fn classifier_chat_call_sends_the_litellm_request() {
     let reply = ClassifierCompletion::complete(&classifier(&router), &call)
         .await
         .unwrap();
-    assert_eq!(
-        reply,
-        ClassifierReply {
-            content: VERDICT.to_owned(),
-            cost: cost("0.0003"),
-        }
-    );
+    assert_eq!(reply.content, VERDICT);
+    assert_eq!(reply.cost, Some(cost("0.0003")));
     let (leg, request) = router.only_call();
     assert_eq!(leg, "acompletion");
     assert_eq!(
@@ -304,7 +299,7 @@ async fn classifier_native_call_goes_to_aresponses() {
         reply,
         ClassifierReply {
             content: "{\"tier\": \"COMPLEX\"}".to_owned(),
-            cost: cost("0.0003"),
+            cost: Some(cost("0.0003")),
         }
     );
     let (leg, request) = router.only_call();
@@ -350,7 +345,7 @@ async fn classifier_native_capability_call_adds_max_output_tokens() {
 #[case::exponent_cost(
     r#"{"choices": [{"message": {"content": "x"}}], "_hidden_params": {"response_cost": 1.52587890625e-05}}"#,
     "x",
-    cost("0.0000152587890625")
+    Some(cost("0.0000152587890625"))
 )]
 #[case::no_hidden_params(r#"{"choices": [{"message": {"content": "x"}}]}"#, "x", None)]
 #[tokio::test]
