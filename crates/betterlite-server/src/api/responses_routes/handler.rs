@@ -1,8 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(crate) use super::admission::create;
-use super::answer::{AnswerRequest, answer};
+use super::answer::{AnswerRequest, RequestLog, answer};
+use super::chat::BridgedReply;
+use super::dispatch::Called;
 use super::{blocked, dispatch, processing};
+use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
@@ -81,8 +84,8 @@ pub(super) async fn execute(
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };
-    let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
-        Ok(call) => call,
+    let (call, deployment, exit) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
+        Ok(prepared_call) => prepared_call,
         Err(mut response) => {
             let target = response.headers_mut();
             target.extend(custom_headers(&headers, state.read.detailed_timing));
@@ -97,6 +100,7 @@ pub(super) async fn execute(
         deployment,
         chat: state.chat.clone(),
         tool_calls: request_tool_calls(&state.server, source_key),
+        bridged: BridgedReply::default(),
     };
     let request = AnswerRequest {
         context: context.as_ref(),
@@ -105,32 +109,28 @@ pub(super) async fn execute(
         client_model: client_model.as_deref(),
         counter: counter.as_ref(),
     };
-    let created = dispatch::execute(provider, call, prepared.logging).await;
-    complete(state, created, &mut headers, &request).await
+    let called = dispatch::execute(provider, call, prepared.logging).await;
+    complete(state, called, exit, &mut headers, &request).await
 }
 
 async fn complete(
     state: &CreateState,
-    result: Result<ResponsesResult, DispatchError>,
+    called: Called,
+    exit: SuccessExit,
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
-    let mut response = match result {
-        Ok(created) => {
-            let hidden = if let ResponsesResult::Responses(stamped) = &created {
-                transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
-            } else {
-                Ok(())
+    let mut response = match called.logging {
+        // the request's state is back in the route's hands, shared with the exit that logs its success
+        Some(logging) => {
+            let log = RequestLog {
+                state: Arc::new(Mutex::new(logging)),
+                exit,
+                bridged: called.bridged,
             };
-            match hidden {
-                Ok(()) => answer(state, created, request, &headers.hidden_params).await,
-                Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
-            }
+            answered(state, called.result, headers, request, &log).await
         }
-        Err(error) => ProducedResponse::Plain(dispatch_failure(
-            error,
-            headers.call_id.as_deref().unwrap_or_default(),
-        )),
+        None => ProducedResponse::Plain(internal("the Responses call kept its logging state")),
     };
     let target = match &mut response {
         ProducedResponse::Plain(plain) => plain.headers_mut(),
@@ -140,11 +140,37 @@ async fn complete(
     response
 }
 
+async fn answered(
+    state: &CreateState,
+    result: Result<ResponsesResult, DispatchError>,
+    headers: &mut CustomHeadersInput,
+    request: &AnswerRequest<'_>,
+    log: &RequestLog,
+) -> ProducedResponse {
+    match result {
+        Ok(created) => {
+            let hidden = if let ResponsesResult::Responses(stamped) = &created {
+                transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
+            } else {
+                Ok(())
+            };
+            match hidden {
+                Ok(()) => answer(state, created, request, &headers.hidden_params, log).await,
+                Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
+            }
+        }
+        Err(error) => ProducedResponse::Plain(dispatch_failure(
+            error,
+            headers.call_id.as_deref().unwrap_or_default(),
+        )),
+    }
+}
+
 fn prepare_call(
     state: &CreateState,
     data: &mut Object,
     context: Option<&AuthContext>,
-) -> Result<(ResponsesCreateCall, ChatDeployment), Box<Response>> {
+) -> Result<(ResponsesCreateCall, ChatDeployment, SuccessExit), Box<Response>> {
     authorize(state, data, context)?;
     let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
     let projection = public_request(PublicSignature::Async, &[], &fields)
@@ -165,7 +191,10 @@ fn prepare_call(
     call.api_base = Some(deployment.api_base.clone());
     call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
-    Ok((call, deployment.clone()))
+    // built before the call, so a logging wiring that fails to start costs no provider call
+    let exit = SuccessExit::for_server(&state.server)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    Ok((call, deployment.clone(), exit))
 }
 
 fn authorize(

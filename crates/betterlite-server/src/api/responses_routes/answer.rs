@@ -1,9 +1,11 @@
+use super::chat::BridgedReply;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::responses_read_routes::{
     error::{denial_response, failure_response, internal},
     processor::ProviderFailure,
 };
+use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::auth::auth_identity::AuthContext;
 use crate::first_byte_sse::ProducedResponse;
 use axum::{
@@ -11,12 +13,16 @@ use axum::{
     response::{IntoResponse as _, Response},
 };
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
+use chrono::Utc;
 use serde_json::value::RawValue;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub(super) struct AnswerRequest<'request> {
     pub(super) context: Option<&'request AuthContext>,
@@ -26,14 +32,24 @@ pub(super) struct AnswerRequest<'request> {
     pub(super) counter: Option<&'request Arc<Counter>>,
 }
 
+// the request's logging state after the call, B10346's exit that logs on it, and what a bridged call answered
+#[derive(Clone)]
+pub(super) struct RequestLog {
+    pub(super) state: Arc<Mutex<LoggingState>>,
+    pub(super) exit: SuccessExit,
+    pub(super) bridged: BridgedReply,
+}
+
 pub(super) async fn answer(
     state: &CreateState,
     created: ResponsesResult,
     request: &AnswerRequest<'_>,
     hidden: &Object,
+    log: &RequestLog,
 ) -> ProducedResponse {
     let plain = match created {
         ResponsesResult::Responses(mut stamped) => {
+            log_reply(log, &stamped.response);
             plain_answer(state, &mut stamped.response, request, hidden)
         }
         ResponsesResult::Chat(_) => internal("unexpected unadapted chat response"),
@@ -41,16 +57,49 @@ pub(super) async fn answer(
             raw_answer(raw, hidden, request.request_data, request.client_model)
         }
         ResponsesResult::Live(live) => {
-            return stream::answer(*live, state, request).await;
+            return stream::answer(*live, state, request, log).await;
         }
         ResponsesResult::Synthetic(value) => match stream::synthetic(*value).await {
             Ok(live) => {
-                return stream::answer(live, state, request).await;
+                return stream::answer(live, state, request, log).await;
             }
             Err(error) => internal(&error.to_string()),
         },
     };
     ProducedResponse::Plain(plain)
+}
+
+impl RequestLog {
+    // LiteLLM's inner acompletion claims the request's log with its chat answer first, so the outer exit then logs nothing
+    pub(super) fn log_bridged(&self) -> bool {
+        let recorded = self
+            .bridged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(chat) = recorded else {
+            return false;
+        };
+        self.exit.log_full_reply(&self.state, chat);
+        true
+    }
+}
+
+// the wrapper's exit logs the call's own reply before the route restamps or encrypts it
+fn log_reply(log: &RequestLog, response: &ResponsesApiResponse) {
+    if log.log_bridged() {
+        return;
+    }
+    match transcode(response) {
+        Ok(body) => {
+            let reply = FullReply {
+                result: SuccessResult::Other(body),
+                answered_at: Utc::now().fixed_offset(),
+            };
+            log.exit.log_full_reply(&log.state, reply);
+        }
+        Err(error) => tracing::warn!(%error, "the Responses reply was not logged"),
+    }
 }
 
 // The typed body keeps LiteLLM's order: the background check, then the model restamp, then the policy
