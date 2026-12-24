@@ -1,5 +1,5 @@
 name: claude-skill-read-skill-team-visibility
-config: "general_settings: {master_key: oracle-master}"
+config: "general_settings: {master_key: oracle-skills-team-master}"
 env: {}
 upstream: []
 database:

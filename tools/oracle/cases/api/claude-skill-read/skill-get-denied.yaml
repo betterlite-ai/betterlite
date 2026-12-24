@@ -1,5 +1,5 @@
 name: claude-skill-read-skill-get-denied
-config: "general_settings: {master_key: oracle-master}"
+config: "general_settings: {master_key: oracle-skills-catalog-master}"
 env: {}
 upstream: []
 database:

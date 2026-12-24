@@ -1,11 +1,11 @@
 name: claude-skill-read-skill-list-search
-config: "general_settings: {master_key: oracle-master}"
+config: "general_settings: {master_key: oracle-skills-catalog-master}"
 env: {}
 upstream: []
 database:
   seed:
-    users: [{user_id: alice}]
-    keys: [{token: sk-alice-token, user_id: alice}]
+    users: [{user_id: alice}, {user_id: bob}]
+    keys: [{token: sk-alice-token, user_id: alice}, {token: sk-bob-token, user_id: bob}]
     discovery_skills: catalog
 steps:
   - request:
