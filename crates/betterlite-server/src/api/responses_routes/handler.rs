@@ -1,21 +1,23 @@
 use std::sync::Arc;
 
 pub(crate) use super::admission::create;
-use super::answer::{AnswerRequest, answer};
-use super::{blocked, dispatch, processing};
+use super::answer::{AnswerRequest, CalledRequest, answer};
+use super::chat::BridgedReply;
+use super::{blocked, hooked, processing};
+use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_error::envelope::WireField;
+use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
@@ -29,8 +31,10 @@ use crate::api::responses_read_routes::error::{denial_response, failure_response
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
+use crate::routes::chat::call_hooks::RouteHooks;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::error::ChatCallsError;
@@ -56,6 +60,23 @@ pub(crate) struct CreateState {
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
 }
 
+// what the route read from the request beside the pre-call step's output; the headers are what the headers hook receives
+#[derive(Clone)]
+pub(super) struct CreateCaller {
+    pub(super) context: Option<AuthContext>,
+    pub(super) client_model: Option<String>,
+    pub(super) counter: Option<Arc<Counter>>,
+    pub(super) headers: HeaderMap,
+}
+
+// the create built from the request data, its deployment's provider, the exit that logs its success and B8803's hooks around it
+pub(super) struct Planned {
+    pub(super) create: ResponsesCreateCall,
+    pub(super) provider: Provider,
+    pub(super) exit: SuccessExit,
+    pub(super) hooks: RouteHooks,
+}
+
 pub(super) fn request_tool_calls(
     server: &ServerState,
     source_key: Option<&UserAPIKeyAuth>,
@@ -70,74 +91,104 @@ pub(super) fn request_tool_calls(
 pub(super) async fn execute(
     state: &CreateState,
     mut prepared: PreCallOutput,
-    context: Option<AuthContext>,
-    client_model: Option<String>,
-    counter: Option<Arc<Counter>>,
+    caller: CreateCaller,
 ) -> ProducedResponse {
-    let source_key = context
-        .as_ref()
-        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let context = caller.context.as_ref();
+    let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
     let mut headers = match processing::headers(&state.read.version, &prepared, source_key) {
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };
-    let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
-        Ok(call) => call,
+    let planned = match plan(state, &mut prepared.data, &caller) {
+        Ok(planned) => planned,
         Err(mut response) => {
             let target = response.headers_mut();
             target.extend(custom_headers(&headers, state.read.detailed_timing));
             return ProducedResponse::Plain(*response);
         }
     };
+    let deployment = &planned.provider.deployment;
     headers.api_base = Some(deployment.api_base.clone());
     headers.model_id = Some(deployment.model_id.clone());
     headers.timeout = Some(deployment.timeout_seconds);
-    let provider = Provider {
-        server: Arc::clone(&state.server),
-        deployment,
-        chat: state.chat.clone(),
-        tool_calls: request_tool_calls(&state.server, source_key),
-    };
     let request = AnswerRequest {
-        context: context.as_ref(),
-        background: call.background == Some(true),
-        request_data: &prepared.data,
-        client_model: client_model.as_deref(),
-        counter: counter.as_ref(),
+        context,
+        background: planned.create.background == Some(true),
+        client_model: caller.client_model.as_deref(),
+        counter: caller.counter.as_ref(),
     };
-    let created = dispatch::execute(provider, call, prepared.logging).await;
-    complete(state, created, &mut headers, &request).await
+    let outcome = Box::pin(hooked::call(planned, prepared)).await;
+    Box::pin(complete(state, outcome, &mut headers, &request)).await
 }
 
 async fn complete(
     state: &CreateState,
-    result: Result<ResponsesResult, DispatchError>,
+    called: Result<(ResponsesResult, CalledRequest), Box<Response>>,
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
-    let mut response = match result {
-        Ok(created) => {
-            let hidden = if let ResponsesResult::Responses(stamped) = &created {
-                transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
-            } else {
-                Ok(())
-            };
-            match hidden {
-                Ok(()) => answer(state, created, request, &headers.hidden_params).await,
-                Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
-            }
+    let (mut response, hook_headers) = match called {
+        Ok((created, mut served)) => {
+            let produced = answered(state, created, headers, request, &mut served).await;
+            (produced, served.headers)
         }
-        Err(error) => ProducedResponse::Plain(dispatch_failure(
-            error,
-            headers.call_id.as_deref().unwrap_or_default(),
-        )),
+        Err(failure) => (ProducedResponse::Plain(*failure), HeaderMap::new()),
     };
     let target = match &mut response {
         ProducedResponse::Plain(plain) => plain.headers_mut(),
         ProducedResponse::Streaming(streamed) => &mut streamed.headers,
     };
     target.extend(custom_headers(headers, state.read.detailed_timing));
+    // the headers hook's answer goes over the route's own headers
+    target.extend(hook_headers);
     response
+}
+
+async fn answered(
+    state: &CreateState,
+    created: ResponsesResult,
+    headers: &mut CustomHeadersInput,
+    request: &AnswerRequest<'_>,
+    called: &mut CalledRequest,
+) -> ProducedResponse {
+    let hidden = if let ResponsesResult::Responses(stamped) = &created {
+        transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
+    } else {
+        Ok(())
+    };
+    match hidden {
+        Ok(()) => answer(state, created, request, &headers.hidden_params, called).await,
+        Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
+    }
+}
+
+fn plan(
+    state: &CreateState,
+    data: &mut Object,
+    caller: &CreateCaller,
+) -> Result<Planned, Box<Response>> {
+    let context = caller.context.as_ref();
+    let (create, deployment) = prepare_call(state, data, context)?;
+    let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
+    // built before the call, so a logging wiring that fails to start costs no provider call
+    let exit = SuccessExit::for_server(&state.server)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let key = default_management_auth(source_key)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let hooks = RouteHooks::for_key(&state.server, key, &caller.headers, CallType::Aresponses);
+    let provider = Provider {
+        server: Arc::clone(&state.server),
+        deployment,
+        chat: state.chat.clone(),
+        tool_calls: request_tool_calls(&state.server, source_key),
+        bridged: BridgedReply::default(),
+    };
+    Ok(Planned {
+        create,
+        provider,
+        exit,
+        hooks,
+    })
 }
 
 fn prepare_call(
@@ -190,30 +241,4 @@ fn authorize(
         *data = transcode(&fields).map_err(|error| Box::new(internal(&error.to_string())))?;
     }
     Ok(())
-}
-
-fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {
-    let failure = if let DispatchError::Rejected {
-        status,
-        error_type,
-        param,
-        code,
-        message,
-    } = error
-    {
-        ProviderFailure {
-            status,
-            message,
-            error_type: if error_type.is_empty() {
-                ProviderFailure::status(status, String::new()).error_type
-            } else {
-                WireField::Text(error_type)
-            },
-            param: param.map_or(WireField::Null, WireField::Text),
-            code: WireField::Text(code),
-        }
-    } else {
-        ProviderFailure::status(500, error.to_string())
-    };
-    failure_response(&failure, Some(call_id))
 }

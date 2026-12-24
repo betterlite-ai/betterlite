@@ -12,12 +12,12 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use http::request::Parts;
 use rstest::rstest;
 
 use self::support::{
-    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, data, install_guardrail, key, parts, server_state,
+    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, config_router, data, install_guardrail, key, parts,
+    server_state,
 };
 use super::adapters::{ManagedStores, StreamOptions};
 use super::key::StepKey;
@@ -29,7 +29,6 @@ use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
 const ALIAS_KEY: &str =
@@ -266,18 +265,22 @@ async fn stream_usage_follows_config(#[case] setting: &str, #[case] expected: Op
 #[test]
 fn stream_check_needs_router() {
     let state = server_state(TWO_MODELS);
-    let built = ProxyRouter::build(RouterParts::from_config(
-        &state.config,
-        false,
-        RouterConstruction::default(),
-    ))
-    .expect("the config router builds");
     let configured = StreamOptions {
-        router: Some(Arc::new(built)),
+        router: Some(config_router(&state)),
     };
     assert!(configured.supports("openai/up-first"));
     let empty = StreamOptions { router: None };
     assert!(!empty.supports("openai/up-first"));
+}
+
+#[test]
+fn stream_options_check_reads_chat_params() {
+    let state = server_state(TWO_MODELS);
+    let check = StreamOptions {
+        router: Some(config_router(&state)),
+    };
+    assert!(check.supports("azure/gpt-4o"));
+    assert!(!check.supports("anthropic/claude-sonnet-4-5"));
 }
 
 #[test]
@@ -369,14 +372,8 @@ async fn unknown_vector_store_passes() {
 #[test]
 fn router_rows_read_the_router() {
     let state = server_state(GROUPED_SECOND);
-    let built = ProxyRouter::build(RouterParts::from_config(
-        &state.config,
-        false,
-        RouterConstruction::default(),
-    ))
-    .expect("the grouped router builds");
     let rows = RouterRows {
-        router: Some(Arc::new(built)),
+        router: Some(config_router(&state)),
     };
     let second = vec![String::from("second")];
     assert_eq!(rows.model_names(None).expect("the names list"), second);

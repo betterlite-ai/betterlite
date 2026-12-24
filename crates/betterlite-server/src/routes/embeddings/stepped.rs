@@ -25,6 +25,7 @@ use crate::routes::chat::provider_fields::provider_body;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 
+use super::cached::embedding_attempt;
 use super::{EmbeddingState, execute, internal_message, read_through, render};
 
 pub(super) struct StepRequest<'req> {
@@ -96,13 +97,14 @@ async fn routed_embedding(
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
+    let attempt = embedding_attempt(state, &request.server, &deployment, &hooked.data).await;
     let call = RouteCall {
         id: &call_id,
         started: request.started,
         include_call_id: config.include_call_id_in_error_body,
         stepped: Some(hooked),
     };
-    execute(state, parsed, &deployment, call).await
+    execute(state, parsed, &deployment, call, attempt).await
 }
 
 // the embedding answer under the model the client named; a stepped request's body is what post_call_success_hook hands back

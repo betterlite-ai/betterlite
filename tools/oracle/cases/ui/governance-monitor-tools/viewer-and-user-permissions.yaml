@@ -1,0 +1,53 @@
+# An admin viewer and an ordinary internal user send the monitor's and the tool pages' requests, and neither can change a tool policy, which the admin's reread confirms.
+name: ui-governance-viewer-and-user-permissions
+config: |
+  general_settings:
+    master_key: oracle-b9762-roles
+  guardrails:
+    - guardrail_name: tools
+      guardrail_id: tools-1
+      litellm_params: {guardrail: tool_policy, mode: pre_call}
+      guardrail_info: {description: Check tool calls}
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: viewer1, user_email: viewer@example.com}
+      - {user_id: user1, user_email: user@example.com}
+    keys:
+      - {token: sk-gov-viewer, user_id: viewer1, role: proxy_admin_viewer}
+      - {token: sk-gov-user, user_id: user1, role: internal_user}
+    dashboard: {logs: []}
+    dashboard_governance:
+      metrics:
+        - {guardrail_id: tools, date: "2026-03-10", requests_evaluated: 10, passed_count: 9, blocked_count: 1}
+      tools:
+        - {tool_id: tool-a, tool_name: get_weather, input_policy: trusted}
+steps:
+  - request: {method: GET, path: "/guardrails/usage/overview?start_date=2026-03-08&end_date=2026-03-15", headers: &viewer {authorization: Bearer sk-gov-viewer, content-type: application/json}, body: null}
+    compare: &role {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - request: {method: GET, path: "/guardrails/usage/detail/tools-1?start_date=2026-03-08&end_date=2026-03-15", headers: *viewer, body: null}
+    compare: *role
+  - request: {method: GET, path: "/guardrails/usage/logs?guardrail_id=tools-1&page=1&page_size=50&start_date=2026-03-08&end_date=2026-03-15", headers: *viewer, body: null}
+    compare: *role
+  - request: {method: GET, path: /v1/tool/list, headers: *viewer, body: null}
+    compare: *role
+  - request: {method: GET, path: /v1/tool/get_weather/detail, headers: *viewer, body: null}
+    compare: *role
+  - request: {method: POST, path: /v1/tool/policy, headers: *viewer, body: {tool_name: get_weather, input_policy: blocked}}
+    compare: *role
+  - request: {method: GET, path: "/guardrails/usage/overview?start_date=2026-03-08&end_date=2026-03-15", headers: &user {authorization: Bearer sk-gov-user, content-type: application/json}, body: null}
+    compare: *role
+  - request: {method: GET, path: "/guardrails/usage/detail/tools-1?start_date=2026-03-08&end_date=2026-03-15", headers: *user, body: null}
+    compare: *role
+  - request: {method: GET, path: "/guardrails/usage/logs?guardrail_id=tools-1&page=1&page_size=50&start_date=2026-03-08&end_date=2026-03-15", headers: *user, body: null}
+    compare: *role
+  - request: {method: GET, path: /v1/tool/list, headers: *user, body: null}
+    compare: *role
+  - request: {method: POST, path: /v1/tool/policy, headers: *user, body: {tool_name: get_weather, output_policy: trusted}}
+    compare: *role
+  - request: {method: DELETE, path: "/v1/tool/get_weather/overrides?team_id=team-a", headers: {authorization: Bearer sk-gov-user}, body: null}
+    compare: *role
+  - request: {method: GET, path: /v1/tool/get_weather/detail, headers: {authorization: Bearer oracle-b9762-roles, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

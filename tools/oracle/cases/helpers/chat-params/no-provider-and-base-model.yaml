@@ -1,0 +1,15 @@
+kind: helper
+name: chat-params-no-provider-and-base-model
+call:
+  b10542:
+    calls:
+      - {model: not-a-model-anyone-maps, custom_llm_provider: null, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: not-a-provider, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: "", base_model: null}
+      - {model: gpt-4, custom_llm_provider: openai, base_model: gpt-4o}
+      - {model: gpt-4o, custom_llm_provider: openai, base_model: gpt-4o}
+      - {model: gpt-4o, custom_llm_provider: openai, base_model: ""}
+      - {model: my-deployment, custom_llm_provider: azure, base_model: gpt-4o}
+      - {model: my-claude, custom_llm_provider: anthropic, base_model: claude-sonnet-4-5}
+env: {}
+compare: {ignore: []}

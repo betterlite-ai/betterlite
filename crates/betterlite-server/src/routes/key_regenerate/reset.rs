@@ -136,15 +136,14 @@ async fn perform_reset(
     let deadline = server.config.sections.database_failures.deadline_seconds;
     let teams = collabs
         .database
-        .as_deref()
-        .map_or_else(empty_team_lookup, |store| {
-            team_lookup(store, deadline, call.tasks.clone())
+        .as_ref()
+        .map_or_else(empty_team_lookup, |stores| {
+            team_lookup(&stores.writer, deadline, call.tasks.clone())
         });
     let lookup = TeamLookupTeams { lookup: &teams };
-    let rows = collabs
-        .database
-        .as_deref()
-        .map(|store| PostgresKeyRows { store });
+    let rows = collabs.database.as_ref().map(|stores| PostgresKeyRows {
+        store: &stores.writer,
+    });
     let eviction = AuthEviction { invalidation };
     let clock = SystemClock;
     let timezone = TimeZoneDatabase::from_env();

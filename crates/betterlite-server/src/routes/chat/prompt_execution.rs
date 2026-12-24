@@ -195,6 +195,7 @@ fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
             .include_call_id_in_error_body,
         errors: Arc::new(ErrorLayer::new()?),
         step: Arc::new(OnceCell::new()),
+        cache: Arc::new(OnceCell::new()),
     })
 }
 

@@ -225,9 +225,10 @@ async fn run_delete(
     caller: &DeleteCaller,
     changed_by: Option<&str>,
 ) -> Result<DeleteKeysBody, KeyDeleteError> {
-    let (Some(store), Some(jwt)) = (state.database.as_deref(), state.jwt.as_ref()) else {
+    let (Some(stores), Some(jwt)) = (state.database.as_ref(), state.jwt.as_ref()) else {
         return Err(KeyDeleteError::NoDatabase);
     };
+    let store = stores.writer.as_ref();
     let Some(shared) = state.invalidation.as_deref() else {
         return Err(KeyDeleteError::NoDatabase);
     };
@@ -238,7 +239,7 @@ async fn run_delete(
     };
     let groups = PostgresKeyGroups {
         store,
-        availability: &state.availability,
+        availability: &stores.availability,
         cache: shared,
     };
     let service = KeyDeleteService {

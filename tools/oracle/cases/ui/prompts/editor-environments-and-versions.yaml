@@ -1,0 +1,130 @@
+# The prompt editor's save and environment flow: a new prompt saves to development, the edit view switches to staging (no version there yet) and PUTs a staging version, then a development edit makes v2.
+# Every apiClient call sends the JSON content type; with no environment the info view serves staging over development, and a history click reads the explicit .v1 record.
+name: ui-prompts-editor-environments-and-versions
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-prompts-editor-environments-and-versions}
+upstream: []
+database: {}
+steps:
+  # the Prompts page loads its table with no environment query
+  - request: &list
+      method: GET
+      path: /prompts/list
+      headers: &page {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the editor normalizes the name "Support Reply!" to support_reply_ and saves in its initial development environment
+  - request:
+      method: POST
+      path: /prompts
+      headers: *page
+      body:
+        prompt_id: support_reply_
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: support_reply_
+          dotprompt_content: "---\nmodel: gpt-4o-mini\ntemperature: 0.2\nmax_tokens: 200\ninput:\n  schema:\n    customer: string\noutput:\n  format: text\n---\n\nSystem: You answer support tickets.\n\nUser: Draft a reply to {{customer}}."
+        prompt_info: {prompt_type: db, environment: development}
+    compare: &spec
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  # onSuccess refetches the table
+  - request: *list
+    compare: &one_row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+  # opening the prompt reads info with no environment, then the history of the environment it answered with
+  - request: {method: GET, path: /prompts/support_reply_/info, headers: *page, body: null}
+    compare: &info
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompt_spec/created_at, why: *clock}
+        - {pointer: /prompt_spec/updated_at, why: *clock}
+  - request: &dev_history
+      method: GET
+      path: /prompts/support_reply_/versions?environment=development
+      headers: *page
+      body: null
+    compare: *one_row
+  # the edit view's switch to staging finds no version there, so the page keeps the loaded content
+  - request: {method: GET, path: /prompts/support_reply_/info?environment=staging, headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  # saving in edit mode PUTs the complete payload under the base id with the selected environment
+  - request:
+      method: PUT
+      path: /prompts/support_reply_
+      headers: *page
+      body:
+        prompt_id: support_reply_
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: support_reply_
+          dotprompt_content: "---\nmodel: gpt-4o-mini\ntemperature: 0.2\nmax_tokens: 200\ninput:\n  schema:\n    customer: string\noutput:\n  format: text\n---\n\nSystem: You answer support tickets politely.\n\nUser: Draft a reply to {{customer}}."
+        prompt_info: {prompt_type: db, environment: staging}
+    compare: *spec
+  - request: *list
+    compare: &two_rows
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+        - {pointer: /prompts/1/created_at, why: *clock}
+        - {pointer: /prompts/1/updated_at, why: *clock}
+  # with no environment the info view now serves staging and lists both environments
+  - request: {method: GET, path: /prompts/support_reply_/info, headers: *page, body: null}
+    compare: *info
+  # the edit view switches back to development and loads that version before the edit
+  - request: &dev_info
+      method: GET
+      path: /prompts/support_reply_/info?environment=development
+      headers: *page
+      body: null
+    compare: *info
+  - request:
+      method: PUT
+      path: /prompts/support_reply_
+      headers: *page
+      body:
+        prompt_id: support_reply_
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: support_reply_
+          dotprompt_content: "---\nmodel: gpt-4o-mini\ntemperature: 0.5\nmax_tokens: 300\ninput:\n  schema:\n    customer: string\noutput:\n  format: text\n---\n\nSystem: You answer support tickets in two sentences.\n\nUser: Draft a reply to {{customer}}."
+        prompt_info: {prompt_type: db, environment: development}
+    compare: *spec
+  # the table keeps one row per environment, the latest development version in the first row
+  - request: *list
+    compare: *two_rows
+  - request: {method: GET, path: /prompts/list?environment=staging, headers: *page, body: null}
+    compare: *one_row
+  - request: *dev_info
+    compare: *info
+  # each environment's history is its own, newest first
+  - request: *dev_history
+    compare: *two_rows
+  - request: {method: GET, path: /prompts/support_reply_/versions?environment=staging, headers: *page, body: null}
+    compare: *one_row
+  # a history click asks for <base>.v1 in the selected environment and gets the first development text back
+  - request: {method: GET, path: /prompts/support_reply_.v1/info?environment=development, headers: *page, body: null}
+    compare: *info

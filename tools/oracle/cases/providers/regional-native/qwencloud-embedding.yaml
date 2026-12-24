@@ -1,0 +1,45 @@
+name: regional-native-qwencloud-embedding
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: international-embed
+      litellm_params:
+        model: qwencloud/text-embedding-v4
+      model_info: {id: international-embed-deployment}
+env:
+  QWENCLOUD_API_BASE: "{{upstream}}/compatible-mode/v1"
+  QWENCLOUD_API_KEY: qwencloud-embed-brand-key
+  DASHSCOPE_API_KEY: dashscope-embed-fallback-key
+request:
+  method: POST
+  path: /v1/embeddings
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-qwencloud-embedding
+  body:
+    model: international-embed
+    input: [Harbour cranes at dawn., Container ships in the strait.]
+    dimensions: 2
+    encoding_format: float
+    user: oracle-qwencloud-user
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: embd-qwencloud-1
+      object: list
+      model: text-embedding-v4
+      data:
+        - {object: embedding, embedding: [0.5, 0.25], index: 0}
+        - {object: embedding, embedding: [0.125, 0.75], index: 1}
+      usage: {prompt_tokens: 11, total_tokens: 11}
+compare:
+  # LiteLLM drops every empty response header, so a base that only QWENCLOUD_API_BASE sets stays out of the comparison.
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []
