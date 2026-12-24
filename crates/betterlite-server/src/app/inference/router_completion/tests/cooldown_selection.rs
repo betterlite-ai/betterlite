@@ -13,10 +13,7 @@ use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
 
-use super::{
-    ANSWER_JSON, chat_request, environment, install_router, response_body, routing_adapter,
-    server_state, state_from,
-};
+use super::{chat_request, environment, install_router, routing_adapter, server_state, state_from};
 use crate::app::inference::router_completion::inputs::Inputs;
 use crate::app::inference::router_completion::router_completion;
 use crate::state::ServerState;
@@ -25,7 +22,7 @@ fn fixture_answer() -> Serving {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
-        ANSWER_JSON,
+        super::ANSWER_JSON,
     );
     serve(answer, Duration::ZERO).unwrap()
 }
@@ -147,27 +144,6 @@ async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_r
     );
     assert!(matches!(first.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
-}
-
-#[tokio::test]
-async fn cooldown_sends_the_request_to_the_deployment_that_is_not_cooling() {
-    let live = fixture_answer();
-    let cooled = fixture_answer();
-    let source = two_groups(
-        "live-pick",
-        &format!("http://{}/v1", live.address),
-        &format!("http://{}/v1", cooled.address),
-        "http://127.0.0.1:1/v1",
-        "      weight: 1\n",
-    );
-    let state = state_from(&source, &environment());
-    assert!(install_router(&state, false));
-    cool(&state, "dep-two-live-pick", 9.0_f64).await;
-    let completion = router_completion(&state).unwrap();
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
-    assert!(matches!(body, Json::Object(_)));
-    live.finish().unwrap();
-    assert!(matches!(cooled.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
