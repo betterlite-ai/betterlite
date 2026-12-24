@@ -50,17 +50,15 @@ pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
     let recorder = Arc::new(RecordedIntakeEvents::default());
     let tasks = TaskTracker::new();
     let caller = event_caller(&fixture, &recorder, &tasks);
-    let original = ChatRequest::parse(CHAT.as_bytes()).expect("client chat request");
     let outcome = run(
         caller.server.as_deref().expect("server state"),
         &caller,
-        &original,
         CHAT.as_bytes(),
     )
     .expect("request intake succeeds");
     tasks.close();
     tasks.wait().await;
-    assert_recorded_event(&recorder, outcome.result.event.duration_seconds);
+    assert_recorded_event(&recorder, outcome.event.duration_seconds);
 }
 
 fn event_caller(

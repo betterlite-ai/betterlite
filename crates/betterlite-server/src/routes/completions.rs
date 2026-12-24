@@ -1,16 +1,15 @@
 use crate::api::request_intake::IntakeCaller;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
-use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderValue};
-use axum::response::{IntoResponse as _, Response};
+use axum::extract::{Path, State};
+use axum::http::request::Parts;
+use axum::response::Response;
 use axum::routing::post;
-use axum::{Json, Router};
-use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -23,25 +22,31 @@ use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::fim;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
-use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
-use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
+use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
+use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::rewrites::resolve_call_id;
+use crate::pre_call_step::PreCall;
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
-use super::chat::headers::success_headers;
-
+use self::answer::completion_answer;
+use self::blocked::hook_answer;
 use self::bridge::{chat_bridge, text_answer, text_stream};
-use self::error::{FailureAnswer, failure_answer, render};
+use self::error::{failure_answer, render, request_failure};
+use self::stepped::{StepRequest, stepped_completion};
 
+mod answer;
+mod blocked;
 mod bridge;
 mod error;
+mod options;
 mod read_through;
+mod stepped;
 pub(crate) mod streaming;
 mod tests;
 
@@ -71,6 +76,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .include_call_id_in_error_body,
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
+        step: pre_call_step(state),
     })
 }
 
@@ -84,6 +90,7 @@ struct CompletionState {
     counter: Option<Arc<Counter>>,
     // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
+    step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
 
 // one per request: LiteLLM's completion route answers a failure with the call id header alone, never with the provider's
@@ -145,93 +152,83 @@ impl TextCompletionCall for CompletionCalls {
 
 async fn completions(
     State(mut state): State<CompletionState>,
-    counter: Option<Extension<Arc<Counter>>>,
-    path_model: Option<Path<String>>,
+    model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
+    parts: Parts,
     body: Bytes,
 ) -> Response {
-    state.counter = counter.map(|Extension(shared)| shared);
+    state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let started = Instant::now();
+    let path_model = model_in_path.map(|Path(model)| model);
+    // the step runs where the server put itself on the request; a route test without it stays bare
+    let stepped = caller
+        .server
+        .as_ref()
+        .and_then(|_server| request_data(&body));
+    if let Some(data) = stepped {
+        let request = StepRequest {
+            parts: &parts,
+            path_model,
+            data,
+            started,
+        };
+        return Box::pin(stepped_completion(&state, request, &caller)).await;
+    }
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
-        Err(error) => {
-            let mut include = state.include_call_id;
-            // LiteLLM's _read_request_body reads an empty body as {} and never builds a call id for a body it cannot parse
-            if let CompletionRequestError::Body { source } = &error {
-                include &= body.is_empty() || !(source.is_syntax() || source.is_eof());
-            }
-            let answer = FailureAnswer {
-                status: 400,
-                error_type: Some(String::from("invalid_request_error")),
-                param: None,
-                message: error.to_string(),
-            };
-            return render(&answer, &call_id, include);
-        }
+        Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
     };
-    let model = path_model
-        .map(|Path(model)| model)
-        .or_else(|| request.model.clone());
+    let model = path_model.or_else(|| request.model.clone());
     let deployment = match read_through::route(&state.state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, &call_id, state.include_call_id),
+        Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };
-    execute(&state, request, &deployment, &call_id, started).await
+    let call = RouteCall {
+        id: &call_id,
+        started,
+        include_call_id: state.include_call_id,
+        stepped: None,
+    };
+    Box::pin(execute(&state, request, &deployment, call)).await
 }
 
 async fn execute(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
-    call_id: &str,
-    started: Instant,
+    mut call: RouteCall<'_>,
 ) -> Response {
+    let include = call.include_call_id;
     let asked_model = request.model.clone();
+    let streaming = request.stream == Some(true);
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = dispatch_operation(state, request, deployment, call_id);
-    let context = dispatch_context();
-    let mut result = match state.dispatch.execute(operation, &context).await {
+    let operation = dispatch_operation(state, request, deployment, call.id);
+    let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
+    let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, call_id, started, state.include_call_id)
-                .await;
+            return streaming::render(stream, deployment, &call).await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
                 entry: "text_stream",
             };
-            return render(&failure_answer(unbuilt), call_id, state.include_call_id);
+            return render(&failure_answer(unbuilt), Some(call.id), include);
         }
-        Err(error) => return render(&failure_answer(error), call_id, state.include_call_id),
+        Err(CallFailure::Call(error)) => {
+            return render(&failure_answer(error), Some(call.id), include);
+        }
+        Err(CallFailure::Hook(error)) => {
+            return Box::pin(hook_answer(error, streaming, deployment, call)).await;
+        }
     };
     // common_request_processing._override_openai_response_model answers the model the client named
     if let Some(model) = asked_model {
         result.response.model = Some(model);
     }
-    // the completion handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*
-    if matches!(endpoint, CompletionEndpoint::Text) {
-        let headers = success_headers(
-            &HeaderMap::new(),
-            deployment,
-            call_id,
-            result.upstream_time,
-            started.elapsed(),
-        );
-        return (headers, Json(result.response)).into_response();
-    }
-    chat_response(&result, deployment, call_id, state, started)
-}
-
-// one dispatch context per request: a call id, a clock and no deadline until the request sets one
-fn dispatch_context() -> DispatchContext<'static> {
-    DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    })
+    Box::pin(completion_answer(result, endpoint, deployment, call)).await
 }
 
 // the operation a completion request dispatches to, with the provider calls behind it
@@ -260,41 +257,4 @@ fn dispatch_operation(
     } else {
         Operation::TextCompletion(call)
     }
-}
-
-// A chat answer keeps its provider headers, which the route repeats with llm_provider-
-fn chat_response(
-    result: &TextCompletionResult,
-    deployment: &ChatDeployment,
-    call_id: &str,
-    state: &CompletionState,
-    started: Instant,
-) -> Response {
-    match text_answer_body(&result.response) {
-        Ok(body) => {
-            let headers = success_headers(
-                &result.upstream_headers,
-                deployment,
-                call_id,
-                result.upstream_time,
-                started.elapsed(),
-            );
-            json_response(headers, body)
-        }
-        Err(failure) => {
-            let answer = FailureAnswer {
-                status: failure.status,
-                error_type: failure.error_type,
-                param: failure.param,
-                message: failure.message,
-            };
-            render(&answer, call_id, state.include_call_id)
-        }
-    }
-}
-
-// the chat endpoint's text answer is written by the bridge, so the route adds its own content type
-fn json_response(mut headers: HeaderMap, body: Vec<u8>) -> Response {
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    (headers, body).into_response()
 }

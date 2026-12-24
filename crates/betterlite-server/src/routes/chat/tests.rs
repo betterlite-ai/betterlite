@@ -665,11 +665,14 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod call_hooks;
 mod controls;
+mod pre_call;
 mod regional;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod stream_state;
 mod subscription;
 mod unknown_model_cases;
 

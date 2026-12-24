@@ -1,0 +1,45 @@
+name: chat-pre-call-call-id-header
+config: |
+  model_list:
+    - model_name: step-model
+      litellm_params: {model: openai/gpt-step-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-call-id
+      object: chat.completion
+      created: 1700000000
+      model: gpt-step-upstream
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+  - status: 400
+    headers: {content-type: application/json}
+    body: {error: {message: "temperature is not supported", type: invalid_request_error, param: temperature, code: unsupported_value}}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-step-answer}
+      body: {model: step-model, messages: [{role: user, content: hi}]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-step-failure}
+      body: {model: step-model, messages: [{role: user, content: hi}], temperature: 0.5}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
