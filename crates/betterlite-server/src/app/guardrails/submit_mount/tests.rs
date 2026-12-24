@@ -9,6 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::content_filter_catalog::roots::data_roots;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -22,10 +23,12 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
+use tokio::fs::read_to_string;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use super::category::{Download, Format};
 use super::{mount, states};
 use crate::app::guardrails::routes::GuardrailRouteState;
 use crate::auth::route_match::admit;
@@ -192,6 +195,62 @@ async fn mount_serves_the_catalog(#[case] path: &str, #[case] expected: &str) {
     let response = send(&mounted(&state), Method::GET, path, "").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(text(response).await.contains(expected));
+}
+
+#[rstest]
+#[case::base("harm_toxic_abuse")]
+#[case::australian("harm_toxic_abuse_au")]
+#[case::german("harm_toxic_abuse_de")]
+#[case::spanish("harm_toxic_abuse_es")]
+#[case::french("harm_toxic_abuse_fr")]
+#[tokio::test]
+async fn mount_preserves_json_source_text(#[case] name: &str) {
+    let state = state_for(&config(""));
+    let path = format!("/guardrails/ui/category_yaml/{name}");
+    let response = send(&mounted(&state), Method::GET, &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let download: Download = serde_json::from_str(&text(response).await).unwrap();
+    let [bundled, _legacy] = data_roots().unwrap();
+    let file = bundled.join("categories").join(format!("{name}.json"));
+    let installed = read_to_string(file).await.unwrap();
+    assert_eq!(download.category_name, name);
+    assert_eq!(download.file_type, Format::Json);
+    assert_eq!(
+        download.yaml_content,
+        installed.strip_suffix('\n').unwrap_or(&installed)
+    );
+    assert!(download.yaml_content.ends_with(']'));
+}
+
+#[tokio::test]
+async fn mount_preserves_category_errors() {
+    let state = state_for(&config(""));
+    let path = "/guardrails/ui/category_yaml/absent";
+    let response = send(&mounted(&state), Method::GET, path, "").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(text(response).await.contains("Category file not found"));
+}
+
+const AUSTRALIAN: &str = include_str!(
+    "../../../../../betterlite-config/assets/content_filter/categories/harm_toxic_abuse_au.json"
+);
+
+#[rstest]
+#[case::custom_json("harm_toxic_abuse_au", Format::Json, "[]\n")]
+#[case::other_name("custom", Format::Json, AUSTRALIAN)]
+#[case::yaml("harm_toxic_abuse_au", Format::Yaml, AUSTRALIAN)]
+fn mount_preserves_custom_category_text(
+    #[case] name: &str,
+    #[case] format: Format,
+    #[case] content: &str,
+) {
+    let mut download = Download {
+        category_name: name.to_owned(),
+        file_type: format,
+        yaml_content: content.to_owned(),
+    };
+    download.restore_source();
+    assert_eq!(download.yaml_content, content);
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+mod category;
 mod rows;
 mod runner;
 mod tests;
@@ -34,7 +35,7 @@ use crate::state::ServerState;
 pub(crate) const PATHS: [&str; 3] = [
     "/apply_guardrail",
     "/guardrails/ui/major_airlines",
-    "/guardrails/ui/category_yaml/{category_name}",
+    category::PATH,
 ];
 
 type Catalog = CatalogApplyState<
@@ -98,8 +99,10 @@ fn content_roots() -> Arc<[PathBuf]> {
 pub fn mount(router: Router, state: &Arc<ServerState>, guardrails: &GuardrailRouteState) -> Router {
     let built = states(state, guardrails);
     let submissions = submission_routes(built.submissions).route_layer(map_response(public_errors));
+    let catalog =
+        catalog_apply::routes(built.catalog).route_layer(map_response(category::download));
     router
         .merge(submissions)
-        .merge(catalog_apply::routes(built.catalog))
+        .merge(catalog)
         .merge(custom_code_routes(Arc::new(built.sandbox)))
 }
