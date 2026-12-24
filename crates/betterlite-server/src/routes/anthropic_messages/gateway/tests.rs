@@ -42,7 +42,7 @@ use super::context::{GatewayEditorFailure, clear_call};
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::optional_params::drop_host_params;
 use super::service;
-use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
+use super::{GatewayMessagesConfig, GatewayMessagesDispatch, gateway_selector};
 
 mod cache_tests;
 mod chat_bridge_tests;
@@ -395,7 +395,7 @@ async fn a_raw_host_failure_is_classified_by_the_continuation() {
 
 #[test]
 fn the_anthropic_selector_matches_every_anthropic_model() {
-    let selector = GatewaySelector::new();
+    let selector = gateway_selector();
     let config = selector.select("anthropic", "claude-3-haiku-20240307");
     assert!(matches!(config, Some(GatewayMessagesConfig::Anthropic)));
 }

@@ -17,6 +17,7 @@ use betterlite_core::api::messages_native_call::records::{
 use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
+use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::status::status_error_class;
@@ -59,7 +60,7 @@ mod service;
 mod standins;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
-pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
+pub(crate) use selector::{GatewayMessagesConfig, gateway_selector};
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewaySetupError {
@@ -92,7 +93,7 @@ pub(super) struct GatewayParts {
     pub(super) summary_model: Option<String>,
     pub(super) executor: Arc<ChatExecutor>,
     host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
-    pub(super) selector: GatewaySelector,
+    pub(super) selector: MessagesSelectorChain<GatewayMessagesConfig>,
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
@@ -130,7 +131,7 @@ impl GatewayMessagesDispatch {
                 summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
                 executor: Arc::clone(&executor),
                 host,
-                selector: GatewaySelector::new(),
+                selector: gateway_selector(),
                 chat: GatewayChatCompletion::new(config, executor, state),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
                 cache: cache::GatewayCache::new(config, &state.shared.environment),

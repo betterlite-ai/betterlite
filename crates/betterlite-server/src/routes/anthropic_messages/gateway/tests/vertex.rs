@@ -1,6 +1,6 @@
 use super::{
-    GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector, MESSAGE, STREAM, answer_of,
-    clock, failure_of, load, no_interceptors, object, text_of,
+    GatewayMessagesConfig, GatewayMessagesDispatch, MESSAGE, STREAM, answer_of, clock, failure_of,
+    gateway_selector, load, no_interceptors, object, text_of,
 };
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::routes::tests::state_for;
@@ -102,7 +102,7 @@ async fn read_request(reader: &mut BufReader<TcpStream>) -> VertexMessagesReques
 #[test]
 fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
     assert!(
-        GatewaySelector::new()
+        gateway_selector()
             .select(
                 "bedrock",
                 "converse/anthropic.claude-3-5-sonnet-20240620-v1:0"
@@ -110,7 +110,7 @@ fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
             .is_none()
     );
     assert!(
-        GatewaySelector::new()
+        gateway_selector()
             .select("vertex_ai", "gemini-2.0-flash")
             .is_none()
     );
@@ -118,7 +118,7 @@ fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
 
 #[test]
 fn the_selector_routes_vertex_claude_to_the_native_adapter() {
-    let selector = GatewaySelector::new();
+    let selector = gateway_selector();
     let vertex = selector.select("vertex_ai", "claude-3-5-sonnet@20240620");
     assert!(matches!(vertex, Some(GatewayMessagesConfig::VertexAi)));
     let bedrock = selector.select("bedrock", "anthropic.claude-3-haiku-20240307-v1:0");
@@ -130,11 +130,7 @@ fn the_selector_routes_vertex_claude_to_the_native_adapter() {
 
 #[test]
 fn the_selector_keeps_unbuilt_claude_providers_model_gated() {
-    assert!(
-        GatewaySelector::new()
-            .select("azure_ai", "gpt-4o")
-            .is_none()
-    );
+    assert!(gateway_selector().select("azure_ai", "gpt-4o").is_none());
 }
 
 #[rstest::rstest]
@@ -146,7 +142,7 @@ fn the_selector_names_each_registered_json_messages_provider(
     #[case] provider: &str,
     #[case] entry: &str,
 ) {
-    let selector = GatewaySelector::new();
+    let selector = gateway_selector();
     assert!(matches!(
         selector.select(provider, "claude-3-haiku"),
         Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
