@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod live_gigachat;
+pub(crate) mod live_gigachat;
 mod regional_calls;
 
 use indexmap::IndexMap;

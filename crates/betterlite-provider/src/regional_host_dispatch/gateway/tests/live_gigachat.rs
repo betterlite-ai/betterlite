@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::regional_host_keys::{Environment, Settings as RegionalKeys};
+use betterlite_config::types::Config;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -23,7 +24,7 @@ use super::{catalog, client, config};
 const CHAT_REPLY: &str = r#"{"id":"chat-gigachat","created":1700000000,"model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#;
 const EMBEDDING_REPLY: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"emb","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
-fn manager(answers: &[(&str, &str)]) -> Arc<RecordingReader> {
+pub(crate) fn manager(answers: &[(&str, &str)]) -> Arc<RecordingReader> {
     let reader = Arc::new(RecordingReader::default());
     reader
         .answers
@@ -37,7 +38,7 @@ fn manager(answers: &[(&str, &str)]) -> Arc<RecordingReader> {
     reader
 }
 
-fn asked(reader: &RecordingReader) -> Vec<String> {
+pub(crate) fn asked(reader: &RecordingReader) -> Vec<String> {
     reader
         .reads
         .lock()
@@ -45,7 +46,9 @@ fn asked(reader: &RecordingReader) -> Vec<String> {
         .clone()
 }
 
-fn live_runtime(
+// the gateway runtime over a config, with the reader as its manager and the map as the process environment
+pub(crate) fn live_runtime(
+    config: &Config,
     reader: &Arc<RecordingReader>,
     hosted_keys: Option<Vec<String>>,
     environment: BTreeMap<String, String>,
@@ -57,7 +60,7 @@ fn live_runtime(
     );
     Arc::new(
         RegionalRuntime::new(
-            &config(),
+            config,
             &client(),
             Arc::new(ModelCatalog::default()),
             secrets,
@@ -140,7 +143,7 @@ async fn live_gigachat_completion_key_reads_in_order(
 #[tokio::test]
 async fn live_gigachat_chat_sends_the_manager_token_and_a_rotated_one_reaches_the_next_call() {
     let reader = manager(&[("GIGACHAT_ACCESS_TOKEN", "vault-token-one")]);
-    let runtime = live_runtime(&reader, None, BTreeMap::new());
+    let runtime = live_runtime(&config(), &reader, None, BTreeMap::new());
     let (first_listener, first_base) = loopback().await;
     let first_entry = regional_entry("GigaChat-2", &first_base, Arc::clone(&runtime));
     let first = sent_head(
@@ -189,7 +192,7 @@ async fn live_gigachat_an_empty_api_base_sends_to_the_manager_base() {
     let entry = regional_entry(
         "GigaChat-2",
         "",
-        live_runtime(&reader, None, BTreeMap::new()),
+        live_runtime(&config(), &reader, None, BTreeMap::new()),
     );
 
     let head = sent_head(listener, &chat_request(CHAT, false), &entry, CHAT_REPLY).await;
@@ -212,7 +215,7 @@ async fn live_gigachat_an_embedding_reaches_the_manager_base_with_the_manager_to
     let entry = regional_entry(
         "EmbeddingsGigaR",
         "",
-        live_runtime(&reader, None, BTreeMap::new()),
+        live_runtime(&config(), &reader, None, BTreeMap::new()),
     );
     let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("emb"),
@@ -236,7 +239,7 @@ async fn live_gigachat_a_base_outside_hosted_keys_is_read_from_the_map() {
     let entry = regional_entry(
         "GigaChat-2",
         "",
-        live_runtime(&reader, hosted_keys, environment),
+        live_runtime(&config(), &reader, hosted_keys, environment),
     );
 
     let head = sent_head(listener, &chat_request(CHAT, false), &entry, CHAT_REPLY).await;

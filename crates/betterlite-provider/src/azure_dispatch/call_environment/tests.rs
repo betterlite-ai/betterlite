@@ -138,7 +138,7 @@ fn catalog() -> CatalogCapabilities {
 
 async fn provider_key(provider: &Provider) -> Option<String> {
     let prepared = provider
-        .prepare_with_secrets(&chat_operation(AZURE_CHAT), &row(None), &catalog())
+        .prepare_with_secrets(&chat_operation(AZURE_CHAT), &mut row(None), &catalog())
         .await
         .expect("the Azure request");
     let PreparedRequest::Chat(chat) = prepared else {
@@ -312,7 +312,7 @@ async fn call_environment_leaves_other_compositions_unread() {
     openai
         .prepare_with_secrets(
             &chat_operation(PLAIN_CHAT),
-            &row(Some("openai-key")),
+            &mut row(Some("openai-key")),
             &catalog(),
         )
         .await
