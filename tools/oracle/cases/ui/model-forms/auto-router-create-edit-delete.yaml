@@ -1,4 +1,4 @@
-# The Auto Routers tab saves a complexity router with the page's default heuristic config, the edit modal patches it with the full body and then with the member-managed body, the panel deletes it by id, and the modal's legacy branch edits a stored semantic router; each write is read back through /v2/model/info.
+# The Auto Routers tab saves a complexity router with the page's default heuristic config, the edit modal patches it with the admin's full body and then a proxy admin sends the litellm_params-only body of a member-managed router, the panel deletes it by id, and the modal's legacy branch edits a stored semantic router; each write is read back through /v2/model/info. A team member's own edit is not in this case.
 name: ui-model-forms-auto-router-create-edit-delete
 # The tier models keep the router's model list non-empty, so /v2/model/info reaches the id lookup instead of answering an empty page.
 config: |
@@ -88,7 +88,7 @@ steps:
     compare: *row
   - request: {method: GET, path: *readback, headers: *session, body: null}
     compare: *read
-  # the member-managed save body: only the config and the default model, everything else stays as stored
+  # the member-managed save body sent from the proxy admin session: only the config and the default model, everything else stays as stored
   - request:
       method: PATCH
       path: *update
