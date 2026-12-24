@@ -7,7 +7,6 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::extract::DefaultBodyLimit;
 use axum::http::{StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
@@ -56,13 +55,11 @@ pub struct StoreAccess {
 }
 
 pub fn routes(state: RagRoutes) -> Router {
-    let limits = state.limits();
     Router::new()
         .route("/rag/ingest", post(ingest::rag_ingest))
         .route("/v1/rag/ingest", post(ingest::rag_ingest))
         .route("/rag/query", post(query::rag_query))
         .route("/v1/rag/query", post(query::rag_query))
-        .layer(DefaultBodyLimit::max(limits.max_json_bytes))
         .with_state(Arc::new(state))
 }
 

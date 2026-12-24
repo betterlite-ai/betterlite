@@ -1,10 +1,15 @@
 use std::collections::BTreeMap;
 
+use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::budget_primitives::carried::carried_metadata;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::request_body::{JsonObject as BodyFields, RequestBodyInput};
+use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
+use betterlite_core::api::request_body::{
+    JsonObject as BodyFields, RequestBodyError, RequestBodyInput,
+};
+use betterlite_core::api::request_form::values::FormParts;
 use betterlite_core::api::request_intake::input::{IntakePrincipal, RequestIntakeInput};
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
 use betterlite_models::model_registration::JsonObject;
@@ -13,8 +18,47 @@ use betterlite_openai::openai_base_config::Object;
 use super::{RagRoutes, failed};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_intake::request::request_facts;
-use crate::api::vector_file_routes::failure::detail_response;
+use crate::auth::body_buffering::{BufferError, read_body};
+use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::mcp::oauth_routes::body_failure;
 use crate::request_body::read_request_body;
+use crate::request_form::{RequestFormError, decode_request_form};
+
+// Apply the same bound and errors as B003 even when the caller is already authenticated.
+pub(super) async fn buffer(state: &RagRoutes, incoming: Body) -> Result<Bytes, Box<Response>> {
+    let limit = state.limits().max_json_bytes;
+    read_body(incoming, limit).await.map_err(|error| {
+        let response = match error {
+            BufferError::TooLarge { observed } => body_too_large_response(observed, limit),
+            BufferError::Unreadable(_) => unreadable_body_response(),
+        };
+        Box::new(response)
+    })
+}
+
+pub(super) fn multipart(
+    bytes: &[u8],
+    content_type: &str,
+    limits: &ApiLimits,
+) -> Result<FormParts, Box<Response>> {
+    decode_request_form(bytes, content_type.as_bytes(), limits).map_err(|error| {
+        let cause = match error {
+            RequestFormError::BodyTooLarge => {
+                RequestBodyError::Limit(ApiLimitError::JsonTooLarge {
+                    observed: bytes.len().max(content_type.len()),
+                    limit: limits.max_json_bytes,
+                })
+            }
+            RequestFormError::RequestBody(source) => source,
+            RequestFormError::TooManyParts
+            | RequestFormError::ContentType
+            | RequestFormError::InvalidBody
+            | RequestFormError::MissingName
+            | RequestFormError::UnsupportedContentType(_) => RequestBodyError::UndecodedForm,
+        };
+        Box::new(body_failure(&cause))
+    })
+}
 
 pub(super) fn body(
     state: &RagRoutes,
@@ -41,7 +85,7 @@ pub(super) fn body(
         &state.limits(),
     )
     .map(|result| result.body)
-    .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
+    .map_err(|error| Box::new(body_failure(&error)))
 }
 
 pub(super) fn metadata(
@@ -72,7 +116,7 @@ pub(super) fn metadata(
         .server
         .request_intake
         .run(input)
-        .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))?;
+        .map_err(|error| Box::new(failed(operation, error.to_string())))?;
     state
         .server
         .request_setup
@@ -84,7 +128,7 @@ pub(super) fn metadata(
             metadata_variable_name: intake.metadata_variable_name,
         })
         .map(|result| result.data)
-        .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
+        .map_err(|error| Box::new(failed(operation, error.to_string())))
 }
 
 // Flattened budget decimals accept an omitted field but reject a null.

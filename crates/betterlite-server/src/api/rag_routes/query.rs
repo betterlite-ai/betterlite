@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Json as Reply;
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
@@ -43,9 +43,9 @@ pub(super) async fn rag_query(
     State(state): State<Arc<RagRoutes>>,
     intake: IntakeCaller,
     parts: Parts,
-    body: Bytes,
+    body: Body,
 ) -> Response {
-    Box::pin(query(state, intake, parts, &body))
+    Box::pin(query(state, intake, parts, body))
         .await
         .unwrap_or_else(|response| *response)
 }
@@ -54,10 +54,11 @@ async fn query(
     state: Arc<RagRoutes>,
     intake: IntakeCaller,
     parts: Parts,
-    bytes: &[u8],
+    body: Body,
 ) -> Result<Response, Box<Response>> {
     let key = caller(&parts)?;
-    let data = JsonValue::Object(prepare::body(&state, &parts, bytes)?.into_iter().collect());
+    let bytes = prepare::buffer(&state, body).await?;
+    let data = JsonValue::Object(prepare::body(&state, &parts, &bytes)?.into_iter().collect());
     let request = request(&state, &data, &key, &intake).await?;
     let extras: Object = serde_json::to_value(&request.extras)
         .and_then(serde_json::from_value)

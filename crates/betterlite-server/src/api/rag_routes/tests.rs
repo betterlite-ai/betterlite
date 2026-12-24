@@ -52,6 +52,8 @@ use crate::sse_data_generator::types::{CleanupOutcome, StreamCleanup};
 use crate::stream_chunks::StreamItem;
 
 const SETTINGS: &str = "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 1";
+const ONE_KIB: &str =
+    "general_settings:\n  master_key: sk-master\n  max_request_size_mb: 0.0009765625";
 const RESPONSE_LIMIT: usize = 0x0001_0000;
 const INGEST: &str = "/rag/ingest";
 const QUERY: &str = "/rag/query";
@@ -784,11 +786,7 @@ async fn query_buffered_stream() {
 #[tokio::test]
 async fn request_size_setting() {
     let script = Arc::new(Script::default());
-    let router = with_store(
-        &script,
-        None,
-        "general_settings:\n  master_key: sk-master\n  max_request_size_mb: 0.0009765625",
-    );
+    let router = with_store(&script, None, ONE_KIB);
     let accepted = format!("{QUESTION:1024}");
     check(
         send(&router, QUERY, &accepted, Some(ADMIN)).await,
@@ -870,8 +868,11 @@ async fn oversized(response: Response, observed: usize, limit: usize) {
 async fn multipart_default_limit() {
     let script = Arc::new(Script::default());
     let router = app(&script, true);
-    let limit = 0x0100_0000_usize;
-    let body = upload_body(&"x".repeat(limit));
+    let limit: usize = 0x0100_0000;
+    let payload = limit
+        .saturating_sub(upload_body("").len())
+        .saturating_add(1);
+    let body = upload_body(&"x".repeat(payload));
     let observed = body.len();
     let response = multipart(&router, MULTIPART, body).await;
     oversized(response, observed, limit).await;
@@ -889,4 +890,23 @@ async fn multipart_header_limit() {
     let response = multipart(&router, MULTIPART, String::new()).await;
     oversized(response, MULTIPART.len(), 16).await;
     assert!(locked(&script.inputs).is_empty());
+}
+
+#[tokio::test]
+async fn multipart_configured_limit() {
+    let script = Arc::new(Script::default());
+    let router = with_store(&script, None, ONE_KIB);
+    let payload = 1024_usize.saturating_sub(upload_body("").len());
+    let accepted = upload_body(&"x".repeat(payload));
+    assert_eq!(accepted.len(), 1024);
+    check(
+        multipart(&router, MULTIPART, accepted).await,
+        StatusCode::OK,
+        COMPLETED,
+    )
+    .await;
+    let rejected = upload_body(&"x".repeat(payload.saturating_add(1)));
+    let response = multipart(&router, MULTIPART, rejected).await;
+    oversized(response, 1025, 1024).await;
+    assert_eq!(locked(&script.inputs).len(), 1);
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json as Reply;
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{StatusCode, header, request::Parts};
 use axum::response::{IntoResponse as _, Response};
@@ -39,7 +39,6 @@ use crate::api::vector_search_routes::registry::registration;
 use crate::auth::request_body_safety::CoreMetadata;
 use crate::rag_ingest_store::entry::{IngestedFile, UploadedFileInfo};
 use crate::rag_ingest_store::store::SaveCall;
-use crate::request_form::decode_request_form;
 
 const VIEW_ONLY: &str = "internal_user_viewer role can only ingest files to an existing vector store. Provide 'vector_store_id' in ingest_options.vector_store.";
 
@@ -47,11 +46,12 @@ pub(super) async fn rag_ingest(
     State(state): State<Arc<RagRoutes>>,
     intake: IntakeCaller,
     parts: Parts,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let result = Box::pin(async {
         let key = caller(&parts)?;
-        let parsed = decode(&state, &parts, &body)?;
+        let bytes = prepare::buffer(&state, body).await?;
+        let parsed = decode(&state, &parts, &bytes)?;
         ingest(&state, parsed, &key, &intake).await
     })
     .await;
@@ -72,8 +72,7 @@ fn decode(
     let form;
     let json;
     let body = if content.contains("multipart/form-data") {
-        form = decode_request_form(bytes, content.as_bytes(), &state.limits())
-            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error.to_string()))?;
+        form = prepare::multipart(bytes, content, &state.limits())?;
         IngestBody::Multipart(&form)
     } else {
         json = prepare::body(state, parts, bytes)?;
