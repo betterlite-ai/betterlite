@@ -249,9 +249,8 @@ async fn text_send(
     streamed: bool,
 ) -> Result<CompletionCallAnswer, TextCompletionFailure> {
     let execution = &calls.execution;
-    let built = execution
-        .text_transport(&call.deployment, call.request, streamed)
-        .map_err(bridge_failure)?;
+    let transport = execution.text_transport(&call.deployment, call.request, streamed);
+    let built = transport.await.map_err(bridge_failure)?;
     let mut logger = TracingCompletionLog;
     let sent = execution.send(CompletionSend {
         deployment: &call.deployment,

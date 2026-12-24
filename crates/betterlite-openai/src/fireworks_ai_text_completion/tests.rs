@@ -10,6 +10,7 @@ use super::mapping::map_openai_params;
 use super::request::transform_completion_request;
 use super::supported::SUPPORTED_OPENAI_PARAMS;
 use crate::fireworks_ai_chat_params::{FireworksCapabilities, NIM_VLLM_STRIP_PARAMS};
+use crate::text_completion_transport::error::TransformError;
 
 struct Capabilities {
     reasoning: bool,
@@ -503,6 +504,9 @@ async fn a_malformed_message_fails_the_prompt_projection() {
     let error = transform_completion_request(&mut plain(), "model", &[malformed], &Map::new())
         .await
         .unwrap_err();
-    assert!(matches!(error, FireworksCompletionError::Prompt(_)));
-    assert_eq!(error.status_code(), None);
+    let TransformError::Fireworks(refusal) = error else {
+        panic!("the fireworks projection names its own prompt refusal");
+    };
+    assert!(matches!(refusal, FireworksCompletionError::Prompt(_)));
+    assert_eq!(refusal.status_code(), None);
 }

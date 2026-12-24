@@ -115,6 +115,7 @@ async fn sent_text(
     let streamed = arguments.stream == Some(true);
     let mut transport = executor
         .text_transport(deployment, &request, streamed)
+        .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
     forward_parameters(&request, &mut transport);
     let mut logger = TracingCompletionLog;

@@ -109,6 +109,7 @@ async fn text_stream(
     let mut logger = TracingCompletionLog;
     let transport = executor
         .text_transport(deployment, request, true)
+        .await
         .expect("transport");
     let answered = executor
         .send(CompletionSend {

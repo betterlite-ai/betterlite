@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
 use crate::completion_chat_bridge::CompletionEndpoint;
+use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
+use crate::fireworks_ai_text_completion::request::project_completion_request;
 use crate::text_completion_policy::transform_completion_request;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_response::CompletionResponse;
@@ -26,6 +28,7 @@ use crate::text_completion_transport::logging::CompletionLogger;
 use crate::text_completion_transport::sdk::{SdkError, StatusError};
 use crate::text_completion_transport::stream::CompletionStream;
 use crate::text_completion_transport::{TextCompletionConfigs, TextCompletionTransport};
+use crate::together_ai_completion;
 
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use self::failure::{CompletionFailure, INTERNAL_ERROR, transport_failure};
@@ -42,11 +45,11 @@ const MISSING_PROMPT: &str =
 
 const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
 
-// main.py's text completion switch reaches these four provider tags, all sharing the one transform
+// main.py's text completion switch reaches these four provider tags; Together and Fireworks run their own configs
 const TRANSFORMS: TextCompletionConfigs = TextCompletionConfigs {
     open_ai: transform_completion_request,
-    fireworks_ai: transform_completion_request,
-    together_ai: transform_completion_request,
+    fireworks_ai: project_completion_request,
+    together_ai: together_ai_completion::transform_completion_request,
     text_completion_inception: transform_completion_request,
 };
 
@@ -108,14 +111,14 @@ impl CompletionExecutor {
     }
 
     // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
-    pub fn text_transport(
+    pub async fn text_transport(
         &self,
         deployment: &ChatDeployment,
         request: &CompletionRequest,
         streamed: bool,
     ) -> Result<TransportRequest, CompletionFailure> {
         let route = self.route(deployment);
-        let CompletionRoute::Text { model } = &route else {
+        let CompletionRoute::Text { model, provider } = &route else {
             return Err(CompletionFailure::route(&route));
         };
         let mut built = transport_request(deployment, request, model)?;
@@ -123,6 +126,13 @@ impl CompletionExecutor {
             built
                 .optional_params
                 .insert(String::from("stream"), Value::Bool(true));
+        }
+        // the slot cannot await the capability lookup, so the Fireworks options translate here before begin
+        if *provider == ProviderId::FireworksAi {
+            let snapshot = self.model_cost.load();
+            let mut capabilities = snapshot.catalog.as_ref();
+            built.optional_params =
+                map_extra_body_params(&mut capabilities, model, &built.optional_params).await;
         }
         Ok(built)
     }
@@ -133,21 +143,23 @@ impl CompletionExecutor {
     ) -> Result<CompletionCallAnswer, CompletionFailure> {
         let facts = Arc::new(Mutex::new(None));
         let transport = self.transport(call.deployment, &facts);
-        let outcome = drive(&transport, call.request, call.redactor, call.logger).await?;
+        let provider = self.route(call.deployment).text_provider();
+        let streamed = call.streamed;
+        let outcome = drive(&transport, call, provider).await?;
         let captured = facts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .unwrap_or_default();
         match outcome {
-            TextCompletionOutcome::Buffered(reply) if !call.streamed => {
+            TextCompletionOutcome::Buffered(reply) if !streamed => {
                 Ok(CompletionCallAnswer::Buffered(CompletionAnswer {
                     response: Box::new(read_reply(reply)?),
                     upstream_headers: captured.headers,
                     upstream_time: captured.elapsed,
                 }))
             }
-            TextCompletionOutcome::Stream(stream) if call.streamed => {
+            TextCompletionOutcome::Stream(stream) if streamed => {
                 Ok(CompletionCallAnswer::Streamed(CompletionStreamAnswer {
                     stream,
                     upstream_headers: captured.headers,
@@ -231,12 +243,12 @@ fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, Completi
 
 async fn drive(
     transport: &TextCompletionTransport<HttpCompletionConstructor>,
-    request: TransportRequest,
-    redactor: &Redactor,
-    logger: &mut (dyn CompletionLogger + Send),
+    call: CompletionSend<'_>,
+    provider: ProviderId,
 ) -> Result<TextCompletionOutcome, CompletionFailure> {
+    let redactor = call.redactor;
     let begun = transport
-        .begin(request, ProviderId::TextCompletionOpenai, &mut *logger)
+        .begin(call.request, provider, &mut *call.logger)
         .map_err(|failure| transport_failure(failure, redactor))?;
     // atext_completion re-raises a raw status error through exception_type, which forwards the error object the SDK parsed
     let sent = transport
@@ -251,7 +263,7 @@ async fn drive(
             }
         })?;
     transport
-        .finish(&begun, sent, &mut *logger)
+        .finish(&begun, sent, &mut *call.logger)
         .map_err(|failure| transport_failure(failure, redactor))
 }
 
