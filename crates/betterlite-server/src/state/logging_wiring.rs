@@ -49,7 +49,7 @@ impl Slot {
             return Ok(Arc::clone(installed_wiring));
         }
         let built = Arc::new(start_logging_empty(
-            &state.config,
+            state,
             Arc::clone(&state.shared.stream_assembler),
         )?);
         *installed = Some(Arc::clone(&built));

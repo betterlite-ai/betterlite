@@ -6,4 +6,4 @@ pub(crate) mod pipeline;
 pub(crate) mod restamp;
 pub(crate) mod state;
 
-mod tests;
+pub(crate) mod tests;

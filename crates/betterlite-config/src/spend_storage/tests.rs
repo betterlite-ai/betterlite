@@ -34,6 +34,7 @@ use super::{
 };
 use crate::loader::ConfigLoader;
 
+mod loader;
 mod view;
 
 fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

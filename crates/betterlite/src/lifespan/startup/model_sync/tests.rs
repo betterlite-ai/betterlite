@@ -7,7 +7,6 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use betterlite_cache::disk::Clock as CacheClock;
-use betterlite_config::loader::ConfigError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
@@ -31,7 +30,7 @@ use crate::lifespan::sync_wiring::values::sync_values;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, start_handoff};
 
 const CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
-const BAD_LOOK_AHEAD_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  SPEND_LOG_PARTITION_PRECREATE_AHEAD: \"soon\"\n";
+const OVERLAY_LOOK_AHEAD_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  SPEND_LOG_PARTITION_PRECREATE_AHEAD: \"soon\"\n";
 const STAGGER_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  scheduled_job_stagger:\n    identity: pod-config\n";
 const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
 const MISSING_SYNC: &str = "subscriber stop without a deployment sync";
@@ -252,18 +251,16 @@ async fn handoff_model_sync_deployment_job_settings_read_the_stagger_identity(
 }
 
 #[tokio::test]
-async fn handoff_model_sync_deployment_stops_start_on_a_bad_partition_look_ahead() {
+async fn handoff_model_sync_deployment_ignores_an_overlay_partition_look_ahead() {
     let setup = HandoffSetup {
-        config: BAD_LOOK_AHEAD_CONFIG,
+        config: OVERLAY_LOOK_AHEAD_CONFIG,
         ..PLAIN
     };
     let handoff = start_handoff(setup).await;
-    let Some(LifespanError::Step(error)) = handoff.startup.as_ref().err() else {
-        panic!("a partition look-ahead that is not a number should stop the start");
-    };
-    assert_eq!(error.step, "spend_storage_policy");
-    assert!(error.source.downcast_ref::<ConfigError>().is_some());
-    handoff.close().await;
+    let started = handoff.started();
+    let stopped = started.stop.deployment_sync.as_ref().unwrap();
+    assert!(Arc::ptr_eq(stopped, &started.model_sync.deployment_sync));
+    stopped_both_subscribers(&handoff.stop().await);
 }
 
 #[tokio::test]

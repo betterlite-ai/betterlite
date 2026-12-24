@@ -67,7 +67,7 @@ pub(super) fn build_logging(
     logging.register_builtin_loggers(&mut registry);
     // LoggingWiring registers only the service list, where an absent logger warrants a warning.
     registry = registry.with_resolver(Arc::new(ServiceCallbacks(resolver)));
-    let built_logging = start_logging(config, registry, Arc::clone(&shared.stream_assembler))?;
+    let built_logging = start_logging(state, registry, Arc::clone(&shared.stream_assembler))?;
     let wiring = logging_wiring::Slot::install(state, built_logging);
     let events = ServiceEventState {
         pipeline: Arc::clone(&wiring.pipeline),

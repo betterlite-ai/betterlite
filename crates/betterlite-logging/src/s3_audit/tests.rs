@@ -478,6 +478,29 @@ async fn dedicated_logger_applies_the_audit_s3_verify() {
 }
 
 #[tokio::test]
+async fn cold_storage_logger_reaches_the_audit_logger() {
+    let inputs = inputs(
+        "litellm_settings:\n  cold_storage_custom_logger: s3_v2\n",
+        credentials(),
+    );
+    let audit_source: Source<()> = serde_json::from_str(
+        r#"{"s3_bucket_name":"audit-bucket","s3_region_name":"us-east-1","s3_endpoint_url":"http://127.0.0.1:9000"}"#,
+    )
+    .expect("the audit source loads");
+    let logger = build_audit_logger(&inputs, &audit_source).expect("the audit logger builds");
+    assert_eq!(
+        logger.settings.cold_storage_logger.as_deref(),
+        Some("s3_v2")
+    );
+    inputs.shutdown.cancel();
+    inputs.tracker.close();
+    timeout(Duration::from_secs(1), inputs.tracker.wait())
+        .await
+        .expect("the flush loop stops on shutdown");
+    drop(logger);
+}
+
+#[tokio::test]
 async fn dedicated_logger_refuses_an_unsupported_security_level() {
     let environment: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(BTreeMap::from([
         ("AWS_ACCESS_KEY_ID".to_owned(), "AKIDTEST".to_owned()),

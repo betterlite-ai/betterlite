@@ -35,7 +35,7 @@ fn server_state() -> Arc<ServerState> {
 }
 
 fn built(state: &ServerState) -> LoggingWiring {
-    start_logging_empty(&state.config, Arc::clone(&state.shared.stream_assembler)).unwrap()
+    start_logging_empty(state, Arc::clone(&state.shared.stream_assembler)).unwrap()
 }
 
 #[tokio::test]

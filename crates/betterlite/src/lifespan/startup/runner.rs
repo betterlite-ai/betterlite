@@ -178,7 +178,7 @@ impl Booting<'_, '_> {
                 .await?;
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
-        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await?;
+        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
         let (model_info, scheduler) = runtime(self.runner, database).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),

@@ -118,7 +118,7 @@ pub type OwnedResponsesConverter =
     Arc<dyn Fn(&IndexMap<String, Json>) -> Result<Usage, UsageError> + Send + Sync>;
 
 // The Responses API usage conversion is B906's; without it a Responses usage object cannot be read
-fn unconverted_responses_usage(_mapping: &IndexMap<String, Json>) -> Result<Usage, UsageError> {
+pub fn unconverted_responses_usage(_mapping: &IndexMap<String, Json>) -> Result<Usage, UsageError> {
     Err(UsageError::ProviderConversion {
         reason: "the Responses API usage conversion is not configured".to_owned(),
     })
