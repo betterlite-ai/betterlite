@@ -8,6 +8,7 @@ use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
 use betterlite_router::static_eligibility::error::EligibilityError;
+use betterlite_router::static_eligibility::rpm::RateLimited;
 use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
@@ -87,6 +88,24 @@ fn no_deployment_mapping_leaves_other_routing_errors_alone() {
     );
     assert_eq!(error.no_deployment, None);
     assert_eq!(error.class.metadata().status_code, 400);
+}
+
+// RouterRateLimitErrorBasic is a plain ValueError: its message, no status and no cooldown facts
+#[test]
+fn basic_rpm_rate_limit_is_a_plain_error() {
+    let limited = RateLimited {
+        model: String::from("chat"),
+    };
+    let error = selection_error(
+        RoutingError::Eligibility(EligibilityError::RateLimited(limited)),
+        Some("chat"),
+    );
+    assert_eq!(
+        error.to_string(),
+        "No deployments available for selected model."
+    );
+    assert_eq!(error.no_deployment, None);
+    assert!(matches!(error.class, ErrorClass::Unclassified(_)));
 }
 
 // _pre_call_checks' ContextWindowExceededError: the pre-call message, the requested model and llm_provider ""
