@@ -14,7 +14,7 @@ impl NativeMessagesPort<()> for MessagesCore {
         &self,
         call: NativeMessagesCall<()>,
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-        let answer = self.host.send(call).await;
+        let answer = self.host.send(call, None).await;
         answer.map_err(MessagesFailure::into_native)
     }
 }

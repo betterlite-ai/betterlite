@@ -39,6 +39,8 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
@@ -49,10 +51,12 @@ use crate::messages_call::{
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::tests::state_for;
 use crate::shared_stream::call::SharedSource;
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 pub(crate) const CALL_ID: &str = "call_fixed";
@@ -637,6 +641,8 @@ impl MessagesHooks for FakeHooks {
 
 pub(crate) struct Harness {
     pub(crate) services: Arc<MessagesRouteServices>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) seen: Arc<SeenSuccesses>,
     pub(crate) dispatch: Arc<FakeDispatch>,
     pub(crate) pre_call: Arc<FakePreCall>,
     pub(crate) hooks: Arc<FakeHooks>,
@@ -656,6 +662,9 @@ pub(crate) fn harness_with(
     let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
+    let server = state_for(&auth_config());
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&server, &seen);
     let calls = MessagesCallSteps::new(
         ROUTE_TYPE,
         MessagesCallParts {
@@ -672,10 +681,13 @@ pub(crate) fn harness_with(
         calls,
         routing,
         hooks: hooks_port,
+        success: SuccessExit::for_server(&server),
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
         services,
+        server,
+        seen,
         dispatch,
         pre_call,
         hooks,

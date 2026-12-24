@@ -98,7 +98,7 @@ async fn send_posts_to_the_stored_copilot_endpoint_with_its_bearer() {
     };
     let host = host(CLOSED);
     let Ok(MessagesEntryResult::Response(answer)) =
-        host.send_to(copilot_call(false), &target).await
+        host.send_to(copilot_call(false), &target, None).await
     else {
         panic!("a non-stream Copilot send answers with its body");
     };
@@ -131,7 +131,7 @@ async fn send_keeps_the_callers_headers_over_the_copilot_defaults() {
         r#"{"headers":{"authorization":"Bearer caller-key","editor-version":"caller-editor","x-caller":"caller","anthropic-beta":"existing-beta"}}"#,
     )
     .expect("the kwargs parse");
-    host.send_to(call, &target)
+    host.send_to(call, &target, None)
         .await
         .expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
@@ -164,7 +164,7 @@ async fn send_ignores_the_calls_api_base_and_its_key() {
     let host = host(CLOSED);
     let mut call = copilot_call(false);
     call.api_base = Some(format!("http://{}", elsewhere.address));
-    host.send_to(call, &target)
+    host.send_to(call, &target, None)
         .await
         .expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
@@ -183,7 +183,7 @@ async fn send_refuses_a_call_without_a_stored_key() {
         runtime: runtime(&tokens, CLOSED),
     };
     let host = host(CLOSED);
-    let Err(failure) = host.send_to(copilot_call(false), &target).await else {
+    let Err(failure) = host.send_to(copilot_call(false), &target, None).await else {
         panic!("a call without a stored key is refused");
     };
     assert_eq!(failure.class, "AuthenticationError");
@@ -204,7 +204,7 @@ async fn send_maps_an_unopenable_token_directory_to_internal_server_error() {
         runtime: runtime(&tokens, CLOSED),
     };
     let host = host(CLOSED);
-    let Err(failure) = host.send_to(copilot_call(false), &target).await else {
+    let Err(failure) = host.send_to(copilot_call(false), &target, None).await else {
         panic!("an unopenable token directory is refused");
     };
     assert_eq!(failure.class, "InternalServerError");

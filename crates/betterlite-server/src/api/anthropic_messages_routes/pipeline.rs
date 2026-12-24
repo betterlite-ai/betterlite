@@ -5,13 +5,17 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::try_join;
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
+use crate::api::anthropic_messages_routes::errors::{
+    FailureKind, MessagesFailure, OrdinaryFailure,
+};
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
@@ -19,6 +23,7 @@ use crate::messages_call::MessagesCallSteps;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::server::ServerError;
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_error_frames::SseFailure;
@@ -42,6 +47,15 @@ pub(crate) struct MessagesPipeline {
     pub(crate) routing: Option<Arc<dyn MessagesRouting>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
     pub(crate) settings: Arc<MessagesSettings>,
+    // built once with the route; a logging wiring that failed to start fails each request before its call
+    pub(crate) success: Result<SuccessExit, ServerError>,
+}
+
+// the request's own logging state, the exit its success reaches and the instant its call answered
+struct RequestLog {
+    exit: SuccessExit,
+    state: Arc<Mutex<LoggingState>>,
+    answered_at: DateTime<FixedOffset>,
 }
 
 // Everything a success tail reads once the call produced an outcome
@@ -50,6 +64,7 @@ struct AnswerInputs {
     hidden: JsonMap,
     client_model: Option<String>,
     call_id: String,
+    log: RequestLog,
 }
 
 impl MessagesPipeline {
@@ -105,16 +120,8 @@ impl MessagesPipeline {
         };
         let call_id = output.logging.litellm_call_id.clone();
         let data = output.data;
-        let outcome = match run_call(
-            Arc::clone(&self.hooks),
-            Arc::clone(&self.calls),
-            caller.clone(),
-            data.clone(),
-            Arc::new(Mutex::new(output.logging)),
-        )
-        .await
-        {
-            Ok(outcome) => outcome,
+        let (outcome, log) = match self.call(&caller, &data, output.logging).await {
+            Ok(called) => called,
             Err(failure) => return fail(self, caller, failure, request_parts).await,
         };
         self.hooks.update_request_status(&call_id, "success");
@@ -123,6 +130,7 @@ impl MessagesPipeline {
             hidden: JsonMap::new(),
             client_model,
             call_id,
+            log,
         };
         match outcome {
             MessagesOutcome::Stream { source, hidden } => {
@@ -134,6 +142,42 @@ impl MessagesPipeline {
                 message_answer(self, caller, body, answer, request_parts).await
             }
         }
+    }
+
+    // _process_llm_request sets the deferral before the call, so the success exit is read before anything is sent
+    async fn call(
+        &self,
+        caller: &MessagesKey,
+        data: &JsonMap,
+        logging: LoggingState,
+    ) -> Result<(MessagesOutcome, RequestLog), MessagesFailure> {
+        let exit = self.success.as_ref().map_err(|error| MessagesFailure {
+            kind: FailureKind::Ordinary(Box::new(OrdinaryFailure {
+                status: 500_u16,
+                message: error.to_string(),
+                error_type: None,
+                param: None,
+                timeout: None,
+            })),
+            data: data.clone(),
+        })?;
+        let state = Arc::new(Mutex::new(logging));
+        let streaming = data.get("stream") == Some(&JsonValue::Bool(true));
+        exit.defer_for_guardrails(&state, streaming).await;
+        let outcome = run_call(
+            Arc::clone(&self.hooks),
+            Arc::clone(&self.calls),
+            caller.clone(),
+            data.clone(),
+            Arc::clone(&state),
+        )
+        .await?;
+        let log = RequestLog {
+            exit: exit.clone(),
+            state,
+            answered_at: Utc::now().fixed_offset(),
+        };
+        Ok((outcome, log))
     }
 
     async fn run_pre_call(

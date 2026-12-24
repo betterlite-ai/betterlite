@@ -26,6 +26,7 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::inference::success_logging::SuccessExit;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
@@ -65,6 +66,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         calls,
         routing,
         hooks: Arc::new(PassThroughHooks),
+        success: SuccessExit::for_server(state),
     };
     let route_services = MessagesRouteServices::new(
         parts,

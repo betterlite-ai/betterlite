@@ -11,9 +11,11 @@ use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnost
 use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::pipeline::MessagesPipeline;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::MessagesCallSteps;
 use crate::messages_call::outcome::MessagesRouting;
 use crate::pre_call_step::PreCall;
+use crate::server::ServerError;
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 
@@ -79,6 +81,7 @@ pub(crate) struct MessagesRouteParts {
     pub(crate) calls: MessagesCallSteps,
     pub(crate) routing: Option<Arc<dyn MessagesRouting>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
+    pub(crate) success: Result<SuccessExit, ServerError>,
 }
 
 impl MessagesRouteServices {
@@ -92,6 +95,7 @@ impl MessagesRouteServices {
             routing: parts.routing,
             hooks: parts.hooks,
             settings: Arc::clone(&shared_settings),
+            success: parts.success,
         });
         Self {
             pipeline,

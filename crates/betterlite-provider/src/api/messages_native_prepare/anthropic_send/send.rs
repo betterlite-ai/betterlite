@@ -1,4 +1,5 @@
 use std::str::from_utf8;
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
@@ -16,6 +17,7 @@ use betterlite_core::api::messages_native_transform::request::{
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
@@ -24,6 +26,7 @@ use secrecy::SecretString;
 
 use crate::prepared::body::drop_nested_paths;
 
+use super::exchange::record_response;
 use super::failure::{FailureContext, MessagesFailure};
 use super::host::{ANTHROPIC, AnthropicMessagesHost};
 use super::request::{deadline, forwarded_headers, outbound, requested_drops};
@@ -193,6 +196,7 @@ pub(super) async fn reply(
     limits: &TransportLimits,
     response: StreamResponse,
     context: &FailureContext<'_>,
+    logging: Option<&Mutex<LoggingState>>,
 ) -> Result<MessagesEntryResult, MessagesFailure> {
     let upstream = response
         .buffered(limits.body_bytes)
@@ -202,7 +206,10 @@ pub(super) async fn reply(
         let text = from_utf8(&upstream.body).unwrap_or("");
         return Err(context.status(upstream.status, text));
     }
-    let body = serde_json::from_slice::<Json>(&upstream.body).map_err(|error| {
+    let parsed = serde_json::from_slice::<Json>(&upstream.body);
+    // LiteLLM keeps httpx_response before the transform reads it, so a body that fails to parse is still recorded
+    record_response(logging, upstream);
+    let body = parsed.map_err(|error| {
         MessagesFailure::plain(format!("the messages response is not JSON: {error}"))
     })?;
     Ok(MessagesEntryResult::Response(body))

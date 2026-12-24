@@ -1,6 +1,6 @@
 use betterlite_http::proxy::{StreamResponse, limits::TransportLimits};
 use std::str::from_utf8;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::super::host::GatewayHost;
 use super::{GatewayMessagesConfig, PortResult};
@@ -12,10 +12,14 @@ use betterlite_core::api::messages_native_transform::capabilities::AnthropicCapa
 use betterlite_core::api::vertex_messages::VertexMessagesOverrides;
 use betterlite_core::api::vertex_partner_bindings::NativeMessagesBinding;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
+use betterlite_provider::api::messages_native_prepare::anthropic_send::exchange::{
+    record_request, record_response,
+};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
@@ -40,6 +44,7 @@ mod request;
 pub(super) async fn execute(
     host: &GatewayHost,
     call: NativeMessagesCall<GatewayMessagesConfig>,
+    logging: Option<&Mutex<LoggingState>>,
 ) -> PortResult<MessagesEntryResult> {
     let model = host.vertex_models.get(&call.model).map_or_else(
         || {
@@ -62,6 +67,7 @@ pub(super) async fn execute(
         provider: Some(VERTEX_PROVIDER),
         redactor: &host.anthropic.redactor,
     };
+    record_request(logging, &request);
     let response = host
         .anthropic
         .client
@@ -73,6 +79,7 @@ pub(super) async fn execute(
         &host.anthropic.client.limits,
         &context,
         call.stream,
+        logging,
     )
     .await
 }
@@ -82,9 +89,10 @@ async fn answer(
     limits: &TransportLimits,
     context: &FailureContext<'_>,
     stream: bool,
+    logging: Option<&Mutex<LoggingState>>,
 ) -> PortResult<MessagesEntryResult> {
     if stream {
-        return super::stream::answer(response, limits, context, |status, text| {
+        return super::stream::answer(response, limits, context, logging, |status, text| {
             context.status(status, text).into_native()
         })
         .await;
@@ -100,16 +108,14 @@ async fn answer(
                 .into_native(),
         ));
     }
-    serde_json::from_slice(&upstream.body)
-        .map(MessagesEntryResult::Response)
-        .map_err(|error| {
-            Box::new(
-                MessagesFailure::plain(format!(
-                    "the Vertex Messages response is not JSON: {error}"
-                ))
+    let parsed = serde_json::from_slice(&upstream.body);
+    record_response(logging, upstream);
+    parsed.map(MessagesEntryResult::Response).map_err(|error| {
+        Box::new(
+            MessagesFailure::plain(format!("the Vertex Messages response is not JSON: {error}"))
                 .into_native(),
-            )
-        })
+        )
+    })
 }
 
 struct VertexBodyOverrides<'environment, 'resources> {
