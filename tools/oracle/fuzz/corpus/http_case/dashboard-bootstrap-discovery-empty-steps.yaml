@@ -1,0 +1,9 @@
+name: dashboard-bootstrap-discovery-empty-steps
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-bootstrap
+env:
+  SERVER_ROOT_PATH: /gateway
+upstream: []
+steps: []

@@ -1834,6 +1834,12 @@ dependencies = [
 [[package]]
 name = "betterlite-dashboard-browser"
 version = "0.1.0"
+dependencies = [
+ "betterlite-postgres-fixture",
+ "clap",
+ "secrecy",
+ "tempfile",
+]
 
 [[package]]
 name = "betterlite-db"

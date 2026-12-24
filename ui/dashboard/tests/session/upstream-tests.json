@@ -1,0 +1,5 @@
+[
+  "src/lib/http/resolveApiBase.test.ts",
+  "src/utils/cookieUtils.test.ts",
+  "src/utils/returnUrlUtils.test.ts"
+]

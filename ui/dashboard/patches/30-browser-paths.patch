@@ -1,0 +1,86 @@
+diff --git a/ui/litellm-dashboard/src/app/layout.tsx b/ui/litellm-dashboard/src/app/layout.tsx
+index 6433fe2..9ccf6a8 100644
+--- a/ui/litellm-dashboard/src/app/layout.tsx
++++ b/ui/litellm-dashboard/src/app/layout.tsx
+@@ -11,7 +11,6 @@ import { Toaster } from "@/components/ui/sonner";
+ export const metadata: Metadata = {
+   title: "betterlite Dashboard",
+   description: "betterlite Proxy Admin UI",
+-  icons: { icon: "/get_favicon" },
+ };
+
+ export default function RootLayout({
+diff --git a/ui/litellm-dashboard/src/app/login/LoginPage.tsx b/ui/litellm-dashboard/src/app/login/LoginPage.tsx
+index 0494b0f..1b6b5b3 100644
+--- a/ui/litellm-dashboard/src/app/login/LoginPage.tsx
++++ b/ui/litellm-dashboard/src/app/login/LoginPage.tsx
+@@ -19,6 +19,7 @@ import { useZodForm } from "@/lib/forms/useZodForm";
+ import { clearTokenCookies, getCookieFromDocument } from "@/utils/cookieUtils";
+ import { isJwtExpired } from "@/utils/jwtUtils";
+ import { consumeReturnUrl, getLoginUrl, getReturnUrl, isValidReturnUrl } from "@/utils/returnUrlUtils";
++import { uiHref } from "@/utils/uiHref";
+ import { CircleAlert, Info, TriangleAlert, X } from "lucide-react";
+ import { useRouter } from "next/navigation";
+ import { useEffect, useId, useState } from "react";
+@@ -103,7 +104,7 @@ function LoginPageContent() {
+         params.delete("code");
+         const cleanSearch = params.toString();
+         window.history.replaceState(null, "", window.location.pathname + (cleanSearch ? `?${cleanSearch}` : ""));
+-        router.replace("/ui/?login=success");
++        router.replace(`${uiHref("")}?login=success`);
+       });
+       return;
+     }
+@@ -123,7 +124,7 @@ function LoginPageContent() {
+       if (returnUrl) {
+         router.replace(returnUrl);
+       } else {
+-        router.replace("/ui");
++        router.replace(uiHref(""));
+       }
+       return;
+     }
+diff --git a/ui/litellm-dashboard/src/contexts/AuthContext.tsx b/ui/litellm-dashboard/src/contexts/AuthContext.tsx
+index c68c8b9..b6b70fc 100644
+--- a/ui/litellm-dashboard/src/contexts/AuthContext.tsx
++++ b/ui/litellm-dashboard/src/contexts/AuthContext.tsx
+@@ -5,7 +5,7 @@ import { jwtDecode } from "jwt-decode";
+ import { clearTokenCookies, getCookie } from "@/utils/cookieUtils";
+ import { isJwtExpired } from "@/utils/jwtUtils";
+ import { effectiveSessionRole } from "@/utils/roles";
+-import { getUiConfig, setGlobalLitellmHeaderName } from "@/components/networking";
++import { getProxyBaseUrl, getUiConfig, setGlobalLitellmHeaderName } from "@/components/networking";
+
+ function deleteCookie(name: string, path = "/") {
+   document.cookie = `${name}=; Max-Age=0; Path=${path}`;
+@@ -14,6 +14,22 @@ function deleteCookie(name: string, path = "/") {
+   }
+ }
+
++// The exported head cannot know SERVER_ROOT_PATH, so the configured favicon is linked once discovery set the proxy base.
++function linkDiscoveredFavicon() {
++  const href = `${getProxyBaseUrl()}/get_favicon`;
++  const links = document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]');
++  if (links.length === 0) {
++    const link = document.createElement("link");
++    link.rel = "icon";
++    link.href = href;
++    document.head.appendChild(link);
++    return;
++  }
++  links.forEach((link) => {
++    link.href = href;
++  });
++}
++
+ type AuthContextValue = {
+   authLoading: boolean;
+   token: string | null;
+@@ -65,5 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
+
+       if (cancelled) return;
+
++      linkDiscoveredFavicon();
++
+       const raw = getCookie("token");
+       const valid = raw && !isJwtExpired(raw) ? raw : null;

@@ -1,0 +1,18 @@
+name: dashboard-bootstrap-logo-and-favicon-url-redirects
+config: |
+  model_list: []
+  general_settings: {master_key: sk-bootstrap}
+env:
+  UI_LOGO_PATH: https://brand.example.test/logo.png
+  UI_LOGO_PATH_DARK: https://brand.example.test/logo-dark.png
+  LITELLM_FAVICON_URL: https://brand.example.test/favicon.ico
+upstream: []
+steps:
+  - request: {method: GET, path: /get_image, headers: {}, body: null}
+    compare: {headers: [location], headers_present: [location], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get_image?theme=dark, headers: {}, body: null}
+    compare: {headers: [location], headers_present: [location], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get_favicon, headers: {}, body: null}
+    compare: {headers: [location], headers_present: [location], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get_logo_url, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
