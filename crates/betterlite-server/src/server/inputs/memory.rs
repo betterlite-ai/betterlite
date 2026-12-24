@@ -24,6 +24,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -83,12 +84,13 @@ struct MemoryValues {
     in_flight: Arc<InFlightRequests>,
     shutdown: Arc<ShutdownState>,
     cache_writes: Arc<CacheWriteTracker>,
+    periodic_reloads: Arc<PeriodicReloads>,
 }
 
 // the values that are built over the one outbound client
 struct ClientServices {
     model_sync: SharedModelSync,
-    secrets: Arc<SecretLookup>,
+    live_secrets: LiveSecrets,
     jwt_signer: Arc<JwtSignerSlot>,
     guards: SharedGuardrails,
     policies: Arc<PolicyRuntime>,
@@ -100,7 +102,6 @@ impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
         let values = memory_values()?;
-        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
             routed_db: None,
@@ -111,7 +112,7 @@ impl StartupOutputs {
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
-            secrets: values.services.secrets,
+            secrets: Arc::clone(&values.services.live_secrets.lookup),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrail_runtime: values.services.guards.runtime,
@@ -123,7 +124,7 @@ impl StartupOutputs {
             proxy_logging: values.services.proxy_logging,
             router: values.router,
             credentials: Arc::default(),
-            periodic_reloads: Arc::new(reloads),
+            periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
@@ -137,7 +138,8 @@ impl StartupOutputs {
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
             shutdown: values.shutdown,
-            environment: Arc::default(),
+            environment: Arc::clone(&values.services.live_secrets.environment),
+            live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
         })
     }
@@ -172,6 +174,10 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             tasks: TaskTracker::new(),
             cancellation: CancellationToken::new(),
         }),
+        periodic_reloads: Arc::new(PeriodicReloads::new(
+            &CatalogProvenance::default(),
+            Utc::now(),
+        )),
     })
 }
 
@@ -186,7 +192,10 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
     Ok(ClientServices {
         model_sync: SharedModelSync::offline(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
-        secrets,
+        live_secrets: LiveSecrets {
+            lookup: secrets,
+            environment: Arc::default(),
+        },
         jwt_signer,
         guards,
         proxy_logging,
