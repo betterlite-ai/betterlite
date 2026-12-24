@@ -28,7 +28,7 @@ pub mod fixtures;
 mod tests;
 mod tuning;
 
-pub const MAX_BYTES: usize = 1_048_576;
+pub const MAX_BYTES: usize = 0x0010_0000;
 #[derive(Debug, Deserialize)]
 pub struct Request {
     pub team_id: Option<String>,

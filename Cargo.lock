@@ -5245,6 +5245,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-error",
  "betterlite-logging",
  "betterlite-models",
  "betterlite-postgres-fixture",

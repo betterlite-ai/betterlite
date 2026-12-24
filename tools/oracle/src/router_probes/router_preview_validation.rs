@@ -78,7 +78,7 @@ impl Input {
             return parse(self.body.as_bytes());
         }
         let mut bytes = self.body.as_bytes().to_vec();
-        bytes.resize(1_048_577, b' ');
+        bytes.resize(0x0010_0001, b' ');
         parse(&bytes)
     }
 }
