@@ -248,9 +248,10 @@ async fn replay_guard_refuses_a_counter_above_one(
     #[case] refused: bool,
 ) {
     let cache = solicited_cache(count);
+    let verified = solicited();
 
     let outcome =
-        enforce_response_binding(&solicited(), &cache, &input(Some(REQUEST_ID), false)).await;
+        enforce_response_binding(&verified, &cache, &input(Some(REQUEST_ID), false)).await;
 
     assert_eq!(
         outcome.err(),
@@ -322,11 +323,11 @@ async fn the_auth_cache_reads_the_login_marker_and_counts_each_assertion_use() {
         .put_authn_request(&format!("saml_authn_request:{REQUEST_ID}"), 600.0_f64)
         .await
         .unwrap();
+    let verified = solicited();
 
-    let first =
-        enforce_response_binding(&solicited(), &cache, &input(Some(REQUEST_ID), false)).await;
+    let first = enforce_response_binding(&verified, &cache, &input(Some(REQUEST_ID), false)).await;
     let replayed =
-        enforce_response_binding(&solicited(), &cache, &input(Some(REQUEST_ID), false)).await;
+        enforce_response_binding(&verified, &cache, &input(Some(REQUEST_ID), false)).await;
     let mut other = solicited();
     other.assertions[0].assertion_id = Some("_assertion_two".to_owned());
     let reused_request =
