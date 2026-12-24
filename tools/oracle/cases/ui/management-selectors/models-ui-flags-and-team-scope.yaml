@@ -1,0 +1,146 @@
+# modelAvailableCall always sends include_model_access_groups=True, adds return_wildcard_routes=True for the
+# key and team pickers, team_id for a team-scoped picker, scope=expand for the admin expansion and
+# only_model_access_groups=True only when asked. The selectors read data[].id. beta-group is an access group
+# over alpha and gamma, so the include flag lists its name and a grant naming it expands to its members.
+# Not covered here: an admin session sending another team's team_id (LiteLLM lists that team's models, the
+# Rust /models still lists the caller's; B10491 ports the team lookup), and scope=expand for an admin, whose
+# LiteLLM branch builds list(set(...)) and so answers in hash order.
+name: ui-management-selectors-models-ui-flags-and-team-scope
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: alpha
+      litellm_params: {model: openai/alpha-upstream}
+      model_info: {access_groups: [beta-group]}
+    - model_name: gamma
+      litellm_params: {model: openai/gamma-upstream}
+      model_info: {access_groups: [beta-group]}
+    - model_name: delta
+      litellm_params: {model: openai/delta-upstream}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-models-ui-flags-and-team-scope}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: member, user_email: member@example.com}
+      - {user_id: team-member, user_email: team-member@example.com}
+    teams: [{team_id: core, team_alias: Core, models: [beta-group]}]
+    scim: {teams: [{team_id: core, members_with_roles: [{user_id: team-member, role: user}]}]}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-member, user_id: member, role: internal_user, models: [beta-group, delta]}
+      - {token: sk-team, user_id: team-member, role: internal_user, team_id: core}
+steps:
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True"
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/id
+          reference: alpha
+          rust: alpha
+          why: a caller with no key or team models lists every proxy model name first
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L215-L218
+        - pointer: /data/3/id
+          reference: beta-group
+          rust: beta-group
+          why: the unconditional include flag appends the access group names after the models
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L1790-L1798
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True&return_wildcard_routes=True"
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/3/id
+          reference: beta-group
+          rust: beta-group
+          why: fetchAvailableModelsForTeamOrKey adds the wildcard flag, and a list without wildcard routes is unchanged
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/key_team_helpers/fetch_available_models_team_key.tsx#L14
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True&only_model_access_groups=True"
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/id
+          reference: beta-group
+          rust: beta-group
+          why: only_model_access_groups keeps just the names that are access groups
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L228-L233
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True"
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/id
+          reference: beta-group
+          rust: beta-group
+          why: with the include flag a granted access group name stays in the key's list
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L51-L68
+        - pointer: /data/2/id
+          reference: alpha
+          rust: alpha
+          why: the group's members follow the key's own grants
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L51-L68
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True&return_wildcard_routes=True&scope=expand"
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/1/id
+          reference: delta
+          rust: delta
+          why: scope=expand widens the list only for an admin, so an internal user still reads its own grants
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11633-L11640
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True&return_wildcard_routes=True&team_id=core"
+      headers: {authorization: Bearer sk-team}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/id
+          reference: beta-group
+          rust: beta-group
+          why: the team picker lists the team's models, here its one access group
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8619-L8622
+        - pointer: /data/2/id
+          reference: gamma
+          rust: gamma
+          why: the team's access group expands to its members after the group name
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L141-L180
