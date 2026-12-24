@@ -1,0 +1,125 @@
+name: b8662-totals-keys-ignore-internal-limit-models-do-not
+config: |
+  general_settings:
+    master_key: oracle-b8662-totals-limits
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+      - {user_id: u3}
+    keys:
+      - {token: sk-b8662-totals-limits-u1, user_id: u1, role: internal_user}
+      - {token: sk-b8662-totals-limits-u2, user_id: u2, role: internal_user}
+      - {token: sk-b8662-totals-limits-u3, user_id: u3, role: proxy_admin_viewer}
+    dashboard:
+      logs:
+        - {request_id: lim-1, call_type: acompletion, start_time: "yesterday", end_time: "yesterday", key_index: 0, user: u1, model: gpt-a, spend: 0.5, total_tokens: 10}
+        - {request_id: lim-2, call_type: acompletion, start_time: "yesterday", end_time: "yesterday", key_index: 1, user: u2, model: gpt-b, spend: 2.5, total_tokens: 20}
+        - {request_id: lim-3, call_type: acompletion, start_time: "today", end_time: "today", key_index: 2, user: u3, model: gpt-c, spend: 1.25, total_tokens: 40}
+        - {request_id: lim-4, call_type: acompletion, start_time: "today", end_time: "today", key_index: 0, user: u1, model: "", spend: 8, total_tokens: 80}
+steps:
+  - request:
+      method: GET
+      path: /global/spend/keys
+      headers: {authorization: Bearer oracle-b8662-totals-limits}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=1
+      headers: {authorization: Bearer oracle-b8662-totals-limits}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=-1
+      headers: {authorization: Bearer oracle-b8662-totals-limits}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=abc
+      headers: {authorization: Bearer oracle-b8662-totals-limits}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=2
+      headers: {authorization: Bearer sk-b8662-totals-limits-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=1
+      headers: {authorization: Bearer sk-b8662-totals-limits-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
+  - request:
+      method: GET
+      path: /global/spend/models
+      headers: {authorization: Bearer oracle-b8662-totals-limits}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/models?limit=1
+      headers: {authorization: Bearer oracle-b8662-totals-limits}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/models?limit=2
+      headers: {authorization: Bearer sk-b8662-totals-limits-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/models?limit=1
+      headers: {authorization: Bearer sk-b8662-totals-limits-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}

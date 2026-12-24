@@ -1,0 +1,95 @@
+name: b8662-totals-monthly-view-and-internal-user
+config: |
+  general_settings:
+    master_key: oracle-b8662-totals-month
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+      - {user_id: u3}
+    keys:
+      - {token: sk-b8662-totals-month-u1, user_id: u1, role: internal_user}
+      - {token: sk-b8662-totals-month-u2, user_id: u2, role: internal_user_viewer}
+      - {token: sk-b8662-totals-month-u3, user_id: u3, role: proxy_admin_viewer}
+    dashboard:
+      logs:
+        - {request_id: month-1, call_type: acompletion, start_time: "yesterday", end_time: "yesterday", key_index: 0, user: u1, model: gpt-a, spend: 0.5}
+        - {request_id: month-2, call_type: acompletion, start_time: "yesterday", end_time: "yesterday", key_index: 1, user: u2, model: gpt-b, spend: 1.25}
+        - {request_id: month-3, call_type: acompletion, start_time: "today", end_time: "today", key_index: 0, user: u1, model: gpt-a, spend: 2}
+        - {request_id: month-old, call_type: acompletion, start_time: "2024-01-05 10:00:00", end_time: "2024-01-05 10:00:01", key_index: 0, user: u1, model: gpt-a, spend: 64}
+steps:
+  - request:
+      method: GET
+      path: /global/spend/logs
+      headers: {authorization: Bearer oracle-b8662-totals-month}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/logs?api_key=2157fb515a46fcd9aea28f2f069185d8bcd38cf7fb2721b79c7ad4ca62d67e24
+      headers: {authorization: Bearer oracle-b8662-totals-month}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/logs?api_key=sk-b8662-totals-month-u1
+      headers: {authorization: Bearer oracle-b8662-totals-month}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/logs
+      headers: {authorization: Bearer sk-b8662-totals-month-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/logs
+      headers: {authorization: Bearer sk-b8662-totals-month-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
+  - request:
+      method: GET
+      path: /global/spend/logs?api_key=2157fb515a46fcd9aea28f2f069185d8bcd38cf7fb2721b79c7ad4ca62d67e24
+      headers: {authorization: Bearer sk-b8662-totals-month-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
+  - request:
+      method: GET
+      path: /global/spend
+      headers: {authorization: Bearer oracle-b8662-totals-month}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

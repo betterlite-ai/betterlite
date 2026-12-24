@@ -1,0 +1,60 @@
+name: b8662-diagnostics-refresh-nonmaterialized-null
+config: |
+  general_settings:
+    master_key: oracle-b8662-refresh
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+    keys:
+      - {token: sk-b8662-refresh-u1, user_id: u1, role: internal_user}
+      - {token: sk-b8662-refresh-u2, user_id: u2, role: proxy_admin_viewer}
+    dashboard:
+      logs:
+        - {request_id: refresh-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: u1, spend: 0.5}
+steps:
+  - request:
+      method: POST
+      path: /global/spend/refresh
+      headers: {authorization: Bearer oracle-b8662-refresh}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/refresh
+      headers: {authorization: Bearer oracle-b8662-refresh}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /global/spend/refresh
+      headers: {authorization: Bearer sk-b8662-refresh-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
+  - request:
+      method: POST
+      path: /global/spend/refresh
+      headers: {authorization: Bearer sk-b8662-refresh-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
