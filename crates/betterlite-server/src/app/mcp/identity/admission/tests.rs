@@ -1,19 +1,38 @@
 #![cfg(test)]
 
+use std::future::pending;
 use std::io::Error as IoError;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use betterlite_auth::admitted_user::{ReadFault, UserReads as _};
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
+use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::auth_user_lookup::error::{UserLookupError, UserReadFailure};
+use betterlite_auth::auth_user_lookup::store::UserStoreError;
 use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
-use betterlite_db::database_failures::deadline::DbLookupError;
+use betterlite_db::database_failures::deadline::{DbLookupDeadlineExceeded, DbLookupError};
 use betterlite_db::database_faults::ErrorType;
 use betterlite_server_mcp::mcp::live_admission::testing::fault;
 use rstest::rstest;
+use tokio::time::timeout;
 
 use super::{ServerUserReads, permission_fault, user_fault};
 use crate::routes::tests::{empty_config, state_for};
+
+fn transient() -> ReadFault {
+    ReadFault::DatabaseUnavailable {
+        message: TRANSIENT_MESSAGE.to_owned(),
+    }
+}
+
+fn deadline() -> DbLookupError {
+    DbLookupError::Deadline(DbLookupDeadlineExceeded {
+        lookup: "get_user_object".to_owned(),
+        deadline_seconds: 5.0,
+        cause: None,
+    })
+}
 
 #[tokio::test]
 async fn user_reads_report_no_database_without_a_pool() {
@@ -47,18 +66,21 @@ async fn user_reads_without_their_lookups_fail_closed(#[case] live_server: bool)
 
 #[rstest]
 #[case::unavailable(UserLookupError::Unavailable(Box::new(IoError::other("socket"))))]
+// the shape get_user_object raises: the store's read around the lookup around the fault
+#[case::unavailable_under_the_store(UserLookupError::Unavailable(Box::new(
+    UserStoreError::Read(AuthReadError::Lookup(DbLookupError::Database(fault(
+        ErrorType::Connect,
+        None
+    ))))
+)))]
+#[case::unavailable_deadline(UserLookupError::Unavailable(Box::new(deadline())))]
 #[case::before_the_lookup(UserLookupError::PreLookup(Box::new(IoError::other("socket"))))]
 #[case::missing_user(UserLookupError::UserMissing(UserReadFailure {
     user_id: "user-1".to_owned(),
     cause: Box::new(IoError::other("socket")),
 }))]
 fn a_user_read_outage_under_its_wrapper_is_a_503(#[case] error: UserLookupError) {
-    assert_eq!(
-        user_fault(&error),
-        ReadFault::DatabaseUnavailable {
-            message: TRANSIENT_MESSAGE.to_owned()
-        }
-    );
+    assert_eq!(user_fault(&error), transient());
 }
 
 #[rstest]
@@ -77,6 +99,7 @@ fn any_other_user_read_failure_is_a_401(#[case] error: UserLookupError) {
     PermissionError::Lookup(DbLookupError::Database(fault(ErrorType::Connect, None))),
     true
 )]
+#[case::deadline(PermissionError::Lookup(deadline()), true)]
 #[case::missing(PermissionError::MissingInDatabaseOnly, false)]
 #[case::no_database(PermissionError::NoDatabase, false)]
 fn a_permission_read_is_a_503_only_on_an_outage(
@@ -89,4 +112,17 @@ fn a_permission_read_is_a_503_only_on_an_outage(
         outage,
         "{mapped:?}"
     );
+}
+
+// tokio's Elapsed has no constructor, so the timer that raises it runs here
+#[tokio::test]
+async fn an_elapsed_lookup_is_a_503_on_both_reads() {
+    let permission = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    let user = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    assert_eq!(
+        permission_fault(&PermissionError::Lookup(DbLookupError::Elapsed(permission))),
+        transient()
+    );
+    let error = UserLookupError::Unavailable(Box::new(DbLookupError::Elapsed(user)));
+    assert_eq!(user_fault(&error), transient());
 }

@@ -6,9 +6,12 @@ use std::sync::Weak;
 use betterlite_auth::admitted_user::{ReadFault, UserReads};
 use betterlite_auth::auth_key_lookup::permission::KeyPermissionLookup as _;
 use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
+use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
+use betterlite_auth::auth_user_lookup::store::UserStoreError;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_server_mcp::mcp::live_admission::live_store::outage_message;
@@ -74,43 +77,62 @@ impl UserReads for ServerUserReads {
     }
 }
 
-// get_user_object re-raises a failed read around its cause, so the chain walk starts at that cause
+// get_user_object's failure as reload_admitted_user's except arms see it
 fn user_fault(error: &UserLookupError) -> ReadFault {
-    let cause: &(dyn Error + 'static) = match error {
-        UserLookupError::Unavailable(cause) | UserLookupError::PreLookup(cause) => cause.as_ref(),
-        UserLookupError::UserMissing(failure) => failure.cause.as_ref(),
-        UserLookupError::NotFound(_) | UserLookupError::NoDatabase => error,
+    let outage = match error {
+        // user_read_failure already found the outage on the cause chain, so only its text is left to pick
+        UserLookupError::Unavailable(cause) => {
+            Some(outage_text(&**cause).unwrap_or_else(|| TRANSIENT_MESSAGE.to_owned()))
+        }
+        UserLookupError::PreLookup(cause) => outage_text(&**cause),
+        UserLookupError::UserMissing(failure) => outage_text(&*failure.cause),
+        UserLookupError::NotFound(_) | UserLookupError::NoDatabase => None,
     };
-    chain_fault(lookup_payload(cause), error)
+    read_fault(outage, error)
 }
 
-// the lookup variant wraps the database failure, so the walk starts under it
 fn permission_fault(error: &PermissionError) -> ReadFault {
-    let cause: &(dyn Error + 'static) = match error {
-        PermissionError::Lookup(lookup) => lookup,
+    let outage = match error {
+        PermissionError::Lookup(lookup) => lookup_outage(lookup),
         PermissionError::NoDatabase
         | PermissionError::Cache(_)
         | PermissionError::MissingInDatabaseOnly
         | PermissionError::Repository(_)
-        | PermissionError::Validation(_) => error,
+        | PermissionError::Validation(_) => outage_message(error),
     };
-    chain_fault(lookup_payload(cause), error)
+    read_fault(outage, error)
 }
 
-// DbLookupError forwards source() past its payload, so the walk starts at the payload
-fn lookup_payload(error: &(dyn Error + 'static)) -> &(dyn Error + 'static) {
-    match error.downcast_ref::<DbLookupError>() {
-        Some(DbLookupError::Database(fault)) => fault,
-        Some(DbLookupError::Deadline(exceeded)) => exceeded,
-        Some(DbLookupError::Elapsed(elapsed)) => elapsed,
-        Some(DbLookupError::Task(task)) => task,
-        None => error,
+// the user store's read and the lookup are transparent wrappers whose source() skips the database fault
+fn outage_text(cause: &(dyn Error + 'static)) -> Option<String> {
+    let lookup = match cause.downcast_ref::<UserStoreError>() {
+        Some(UserStoreError::Read(AuthReadError::Lookup(lookup))) => Some(lookup),
+        Some(
+            UserStoreError::Session(_)
+            | UserStoreError::Read(AuthReadError::Repository(_))
+            | UserStoreError::Write(_)
+            | UserStoreError::Backfill(_)
+            | UserStoreError::Other(_),
+        )
+        | None => cause.downcast_ref::<DbLookupError>(),
+    };
+    lookup.map_or_else(|| outage_message(cause), lookup_outage)
+}
+
+fn lookup_outage(lookup: &DbLookupError) -> Option<String> {
+    match lookup {
+        // DBLookupDeadlineExceeded subclasses asyncio.TimeoutError, an outage whatever it wraps
+        DbLookupError::Deadline(_) | DbLookupError::Elapsed(_) => {
+            Some(TRANSIENT_MESSAGE.to_owned())
+        }
+        DbLookupError::Database(fault) => outage_message(fault),
+        DbLookupError::Task(task) => outage_message(task),
     }
 }
 
-// reload_admitted_user's except Exception arm: an outage on the chain is a 503, anything else a 401
-fn chain_fault(cause: &(dyn Error + 'static), error: &dyn Error) -> ReadFault {
-    outage_message(cause).map_or_else(
+// reload_admitted_user's except Exception arm: an outage is a 503, anything else a 401
+fn read_fault(outage: Option<String>, error: &dyn Error) -> ReadFault {
+    outage.map_or_else(
         || ReadFault::Other(error.to_string()),
         |message| ReadFault::DatabaseUnavailable { message },
     )
