@@ -113,5 +113,5 @@ async fn lens_databases_are_independent() {
     let absent: i64 = fixture_scalar(&second, COUNT_LENSES).await;
     first.close_async().await.unwrap();
     second.close_async().await.unwrap();
-    assert_eq!((version, written, absent), (0, 1, 0));
+    assert_eq!((version, written, absent), (0_i32, 1_i64, 0_i64));
 }
