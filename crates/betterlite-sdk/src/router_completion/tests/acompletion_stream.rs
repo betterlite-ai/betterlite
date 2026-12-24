@@ -33,6 +33,15 @@ async fn acompletion_stream_hands_the_request_copy_and_slot_to_the_wrapper() {
     );
     assert!(!harness.clients.released.load(Ordering::SeqCst));
     assert_stream_items(&mut *stream).await;
+    assert_eq!(*lock(&harness.compaction.begun), vec![String::from("chat")]);
+    lock(&harness.async_target.queue).push_back(Ok(chat_stream(vec![chunk("again")])));
+    takeovers[0]
+        .attempt
+        .call(takeovers[0].run.request.clone())
+        .await
+        .expect("the stream fallback attempt answers");
+    assert_eq!(*lock(&harness.compaction.begun), vec![String::from("chat")]);
+    assert_eq!(lock(&harness.compaction.calls).len(), 2);
 }
 
 fn assert_takeover(taken: &TakeoverRecord) {
@@ -82,8 +91,7 @@ async fn acompletion_stream_releases_the_slot_when_the_target_fails() {
     lock(&harness.async_target.queue)
         .push_back(Err(CallError::from(plain_error("the provider is down"))));
     harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the provider fails");
@@ -97,8 +105,7 @@ async fn acompletion_stream_releases_the_slot_when_the_answer_is_blocked() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness.routing.blocked.store(true, Ordering::SeqCst);
     harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the blocked answer fails");
