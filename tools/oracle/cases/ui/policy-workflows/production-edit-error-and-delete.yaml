@@ -1,0 +1,96 @@
+# A new policy starts as the production version, so the edit form's PUT on it answers 400 and leaves the row as it was; the table's delete then removes it and the refetched list and version picker are empty.
+name: ui-policy-workflows-production-edit-error-and-delete
+config: |
+  general_settings:
+    master_key: oracle-b9752-delete
+  guardrails:
+    - guardrail_name: blocked-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+    - guardrail_name: secret-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: classified, action: MASK}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin_json {authorization: Bearer sk-pw-admin, content-type: application/json}
+      body:
+        policy_name: intake-screen
+        guardrails_add: [blocked-words]
+        guardrails_remove: []
+    captures:
+      - {name: policy-id, source: {body: {pointer: /policy_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: &uuid each gateway mints its own policy id}
+        - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: PUT
+      path: /policies/{{capture:policy-id:query}}
+      headers: *admin_json
+      body:
+        policy_name: intake-screen
+        description: Screen intake chats
+        guardrails_add: [blocked-words, secret-words]
+        guardrails_remove: []
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /policies/{{capture:policy-id:query}}
+      headers: &admin {authorization: Bearer sk-pw-admin}
+      body: null
+    compare: *row
+  - request:
+      method: DELETE
+      path: /policies/{{capture:policy-id:query}}
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /message, why: the message names the policy id each gateway minted}
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /policies/name/intake-screen/versions
+      headers: *admin_json
+      body: null
+    compare: *plain
