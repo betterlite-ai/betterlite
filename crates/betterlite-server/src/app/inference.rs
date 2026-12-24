@@ -1,3 +1,4 @@
+pub mod attempt_metadata;
 pub mod chat_stream;
 pub mod completion_target;
 pub mod containers;

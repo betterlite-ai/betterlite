@@ -2,6 +2,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
 use betterlite_server::state::shared::SharedModelSync;
 
@@ -34,6 +35,7 @@ impl Started {
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
+            routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(self),
             auth_cache: Arc::clone(&self.auth_cache.cache),
@@ -63,6 +65,7 @@ impl Started {
             proxy_config: Arc::clone(&self.proxy_config),
             prompts: Arc::clone(&self.prompts),
             agents: Arc::clone(&self.agents),
+            vector_stores: Arc::clone(&self.vector_stores),
             python_hooks: Arc::clone(&self.python_hooks),
             prometheus_registry: Arc::clone(&self.prometheus_registry),
             in_flight: Arc::clone(&self.in_flight),

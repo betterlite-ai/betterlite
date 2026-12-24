@@ -1,0 +1,29 @@
+name: dashboard-bootstrap-session-cookie-unknown-field
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-bootstrap
+    password_policy_check_breached_passwords: false
+env:
+  UI_USERNAME: admin
+  UI_PASSWORD: bootstrap-password
+upstream: []
+database:
+  seed:
+    users: [{user_id: default_user_id, user_email: admin@example.com}]
+steps:
+  - request:
+      method: POST
+      path: /v2/login
+      headers: {content-type: application/json}
+      body: {username: admin, password: bootstrap-password}
+    compare:
+      headers: [content-type]
+      headers_present: [set-cookie]
+      upstream_headers: []
+      ignore: []
+    captures:
+      - name: session
+        source: {cookie: {name: token}}
+        secret: true
+        httponly: true
