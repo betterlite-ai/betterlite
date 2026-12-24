@@ -1,0 +1,16 @@
+# healthy_only and model_list_healthy_only fail open with no background health checks: every group is listed.
+name: models-healthy-only-list-fail-open
+config: |
+  general_settings:
+    model_list_healthy_only: true
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+    - {model_name: oracle-azure, litellm_params: {model: azure/oracle-azure}}
+env: {}
+request:
+  method: GET
+  path: /v1/models?healthy_only=true
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
