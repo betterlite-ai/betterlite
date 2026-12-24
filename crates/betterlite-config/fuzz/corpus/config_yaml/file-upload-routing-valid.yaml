@@ -1,0 +1,7 @@
+files_settings:
+  - custom_llm_provider: openai
+    api_key: sk-files
+    api_base: https://files.test/v1
+  - not-a-record
+litellm_settings:
+  enable_loadbalancing_on_batch_endpoints: true

@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
-use super::{FineTuningConfigError, fine_tuning_config_for, set_fine_tuning_config};
+use super::FINETUNE_SETTINGS;
+use crate::api::provider_settings_list::{SettingsListError, provider_settings, set_settings_list};
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn environment() -> BTreeMap<String, String> {
@@ -52,7 +53,7 @@ fn loads_finetune_settings() {
         &text("2024-05-01-preview")
     );
     assert_eq!(field(&settings[1], "api_key"), &text("second"));
-    let azure = fine_tuning_config_for(Some(&settings), "azure")
+    let azure = provider_settings(Some(&settings), "azure", FINETUNE_SETTINGS)
         .expect("the settings are set")
         .expect("azure is configured");
     assert_eq!(field(&azure, "api_key"), &text("first"));
@@ -104,7 +105,7 @@ fn loads_an_empty_finetune_settings_list() {
         .expect("the empty list is configured");
     assert!(settings.is_empty());
     assert!(
-        fine_tuning_config_for(Some(&settings), "azure")
+        provider_settings(Some(&settings), "azure", FINETUNE_SETTINGS)
             .expect("the empty list is set")
             .is_none()
     );
@@ -142,10 +143,10 @@ fn keeps_provider_order_and_returns_the_first_match() {
         entry("azure", text("os.environ/AZURE_TEST")),
         entry("azure", text("second")),
     ]);
-    let resolved = set_fine_tuning_config(None, Some(&settings), &environment)
+    let resolved = set_settings_list(None, Some(&settings), FINETUNE_SETTINGS, &environment)
         .expect("the list sets")
         .expect("the list is configured");
-    let matched = fine_tuning_config_for(Some(&resolved), "azure")
+    let matched = provider_settings(Some(&resolved), "azure", FINETUNE_SETTINGS)
         .expect("the settings are set")
         .expect("azure is configured");
     assert_eq!(field(&matched, "api_key"), &text("first"));
@@ -156,15 +157,15 @@ fn keeps_provider_order_and_returns_the_first_match() {
 fn stores_a_non_dict_entry_and_fails_a_lookup_that_reaches_it() {
     let environment = environment();
     let settings = Json::List(vec![text("not-a-provider"), entry("azure", text("first"))]);
-    let resolved = set_fine_tuning_config(None, Some(&settings), &environment)
+    let resolved = set_settings_list(None, Some(&settings), FINETUNE_SETTINGS, &environment)
         .expect("the list stores as given")
         .expect("the list is configured");
     assert_eq!(resolved[0], text("not-a-provider"));
-    let error = fine_tuning_config_for(Some(&resolved), "azure")
+    let error = provider_settings(Some(&resolved), "azure", FINETUNE_SETTINGS)
         .expect_err("the lookup reaches the string entry");
     assert!(matches!(
         error,
-        FineTuningConfigError::NotAProviderMap { kind: "str" }
+        SettingsListError::NotAProviderMap { kind: "str" }
     ));
     assert_eq!(error.to_string(), "'str' object has no attribute 'get'");
 }
@@ -175,16 +176,16 @@ fn a_number_entry_names_an_int_or_a_float_as_python_does() {
     let integer = Json::Number(serde_json::Number::from(1_u8));
     let float = Json::Number(serde_json::Number::from_f64(1.5).expect("a finite float"));
     let settings = Json::List(vec![integer, float]);
-    let resolved = set_fine_tuning_config(None, Some(&settings), &environment)
+    let resolved = set_settings_list(None, Some(&settings), FINETUNE_SETTINGS, &environment)
         .expect("the list stores as given")
         .expect("the list is configured");
-    let integer_error = fine_tuning_config_for(Some(&resolved), "azure")
+    let integer_error = provider_settings(Some(&resolved), "azure", FINETUNE_SETTINGS)
         .expect_err("the lookup reaches the integer entry");
     assert_eq!(
         integer_error.to_string(),
         "'int' object has no attribute 'get'"
     );
-    let float_error = fine_tuning_config_for(Some(&resolved[1..]), "azure")
+    let float_error = provider_settings(Some(&resolved[1..]), "azure", FINETUNE_SETTINGS)
         .expect_err("the lookup reaches the float entry");
     assert_eq!(
         float_error.to_string(),
@@ -196,11 +197,11 @@ fn a_number_entry_names_an_int_or_a_float_as_python_does() {
 fn returns_null_for_a_provider_that_is_not_configured() {
     let environment = environment();
     let settings = Json::List(vec![entry("openai", text("second"))]);
-    let resolved = set_fine_tuning_config(None, Some(&settings), &environment)
+    let resolved = set_settings_list(None, Some(&settings), FINETUNE_SETTINGS, &environment)
         .expect("the list sets")
         .expect("the list is configured");
     assert!(
-        fine_tuning_config_for(Some(&resolved), "azure")
+        provider_settings(Some(&resolved), "azure", FINETUNE_SETTINGS)
             .expect("the list is set")
             .is_none()
     );
@@ -209,41 +210,48 @@ fn returns_null_for_a_provider_that_is_not_configured() {
 #[test]
 fn a_null_set_keeps_the_existing_configuration() {
     let environment = environment();
-    let existing = set_fine_tuning_config(
+    let existing = set_settings_list(
         None,
         Some(&Json::List(vec![entry("azure", text("first"))])),
+        FINETUNE_SETTINGS,
         &environment,
     )
     .expect("the list sets")
     .expect("the list is configured");
-    let kept = set_fine_tuning_config(Some(existing.clone()), Some(&Json::Null), &environment)
-        .expect("a null set keeps the list");
+    let kept = set_settings_list(
+        Some(existing.clone()),
+        Some(&Json::Null),
+        FINETUNE_SETTINGS,
+        &environment,
+    )
+    .expect("a null set keeps the list");
     assert_eq!(kept.as_ref(), Some(&existing));
-    let unchanged =
-        set_fine_tuning_config(kept, None, &environment).expect("an absent set keeps the list");
+    let unchanged = set_settings_list(kept, None, FINETUNE_SETTINGS, &environment)
+        .expect("an absent set keeps the list");
     assert_eq!(unchanged, Some(existing));
 }
 
 #[test]
 fn a_non_list_set_is_rejected() {
     let environment = environment();
-    let error = set_fine_tuning_config(None, Some(&text("azure")), &environment)
+    let error = set_settings_list(None, Some(&text("azure")), FINETUNE_SETTINGS, &environment)
         .expect_err("a string is not a list");
     assert_eq!(
         error.to_string(),
         "invalid fine_tuning config, expected a list is not a list"
     );
-    assert!(matches!(error, FineTuningConfigError::NotAList));
+    assert!(matches!(error, SettingsListError::NotAList { .. }));
 }
 
 #[test]
 fn a_lookup_before_set_names_the_config_file() {
-    let error = fine_tuning_config_for(None, "azure").expect_err("nothing is configured");
+    let error =
+        provider_settings(None, "azure", FINETUNE_SETTINGS).expect_err("nothing is configured");
     assert_eq!(
         error.to_string(),
         "fine_tuning_config is not set, set it on your config.yaml file."
     );
-    assert!(matches!(error, FineTuningConfigError::Unset));
+    assert!(matches!(error, SettingsListError::Unset { .. }));
 }
 
 #[test]
