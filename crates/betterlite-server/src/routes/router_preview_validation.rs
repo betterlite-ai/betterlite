@@ -55,14 +55,14 @@ struct Preview {
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
-    let mut initial_sync = None;
+    let load_from_db = state.config.sections.model_patch.store_model_in_db;
 
     // Start the configured sync at setup so preview requests never trigger a reload.
-    if state.config.sections.model_patch.store_model_in_db
+    let initial_sync = (load_from_db
         && shared.db.is_some()
         && shared.router.get().is_some()
-        && shared.model_sync.auto_router_catalog.catalog().is_none()
-    {
+        && shared.model_sync.auto_router_catalog.catalog().is_none())
+    .then(|| {
         let sync = Arc::clone(&shared.model_sync.deployment_sync);
         let load = shared.client.tracker.spawn(async move {
             sync.add_deployment().await;
@@ -72,8 +72,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 tracing::warn!(%error, "Initial deployment sync stopped");
             }
         });
-        initial_sync = Some(ready.boxed().shared());
-    }
+        ready.boxed().shared()
+    });
     let router = Router::new()
         .route(AVAILABILITY, post(handle))
         .route(
