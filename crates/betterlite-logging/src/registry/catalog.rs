@@ -44,7 +44,6 @@ pub mod pointfive;
 pub mod posthog;
 pub mod promptlayer;
 pub mod resend_email;
-mod resolver;
 pub mod s3;
 pub mod s3_v2;
 pub mod sendgrid_email;
@@ -75,7 +74,7 @@ use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_config::{error::ValidationError, options::callback_config_error};
-use crate::callback_logger::CallbackLogger;
+use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
 use crate::otel::{callbacks::agentops::AgentOpsCallback, logger_runtime::LoggerRuntime};
 
 pub fn validate_callback_vars(
@@ -239,12 +238,6 @@ impl LoggerCatalog {
     }
 
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - the server's prompt factory builds Langfuse from these, and the catalog's build state stays private
-    pub const fn inputs(&self) -> &CatalogInputs {
-        &self.inputs
-    }
-
-    #[must_use]
     pub fn existing(&self, name: &str) -> Option<Arc<dyn CallbackLogger>> {
         let callback = CallbackName::from_name(name)?;
         let built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
@@ -278,6 +271,16 @@ impl LoggerCatalog {
         let stored = Arc::clone(built.entry(callback).or_insert(logger));
         drop(built);
         stored
+    }
+}
+
+impl LoggerResolver for LoggerCatalog {
+    fn resolve(
+        &self,
+        name: &str,
+        _params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        self.resolve_logger(name)
     }
 }
 

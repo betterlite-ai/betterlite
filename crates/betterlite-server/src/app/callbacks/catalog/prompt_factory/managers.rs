@@ -51,8 +51,7 @@ pub fn build(factory: &PromptLoggerFactory, arm: PromptArm) -> Result<FactoryMan
             logger: humanloop(factory)?,
         })),
         PromptArm::Langfuse => {
-            let manager =
-                prompt_management(factory.logging.inputs()).map_err(ArmError::Langfuse)?;
+            let manager = prompt_management(&factory.catalog_inputs).map_err(ArmError::Langfuse)?;
             Ok(Arc::new(LangfusePrompts { manager }))
         }
         PromptArm::AnthropicCacheControlHook => {
