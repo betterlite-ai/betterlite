@@ -1,7 +1,11 @@
 import { useBudgetOptions } from "@/app/(dashboard)/hooks/budgets/useBudgetOptions";
+import SchemaFormFields from "@/components/common_components/check_openapi_schema";
 import { fetchAvailableModels, fetchAvailableModelsForTeam } from "@/components/llm_calls/fetch_models";
 import {
   getGuardrailsList,
+  getPassThroughEndpointsCall,
+  getProxyUISettings,
+  getRouterSettingsCall,
   getUiSettings,
   modelAvailableCall,
   setGlobalLitellmHeaderName,
@@ -9,7 +13,8 @@ import {
 } from "@/components/networking";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { renderHook, testQueryClient, waitFor } from "../test-utils";
+import { MountedFormHost } from "../mounted-form-host";
+import { render, renderHook, screen, testQueryClient, waitFor } from "../test-utils";
 
 const token = "sk-session";
 const session = { "X-Session": "Bearer sk-session" };
@@ -123,9 +128,106 @@ it("keeps the bare budget and tag arrays the selectors read", async () => {
   ]);
 });
 
-it("reads the public UI settings without a session header", async () => {
+it("reads the public UI settings without a session header and the SSO settings with one", async () => {
   const values = { apply_user_budget_to_team_keys: false, enable_projects_ui: false, disable_custom_api_keys: false };
   answers.set("/get/ui_settings", reply({ values }));
   expect(await getUiSettings()).toEqual({ values });
-  expect(calls).toEqual([{ path: "/get/ui_settings", method: "GET", headers: undefined }]);
+
+  const sso = {
+    PROXY_BASE_URL: "https://proxy.example.com",
+    PROXY_LOGOUT_URL: null,
+    LITELLM_UI_API_DOC_BASE_URL: null,
+    DEFAULT_TEAM_DISABLED: true,
+    SSO_ENABLED: false,
+    NUM_SPEND_LOGS_ROWS: 0,
+    DISABLE_EXPENSIVE_DB_QUERIES: false,
+  };
+  answers.set("/sso/get/ui_settings", reply(sso));
+  expect(await getProxyUISettings(token)).toEqual(sso);
+  expect(calls).toEqual([
+    { path: "/get/ui_settings", method: "GET", headers: undefined },
+    { path: "/sso/get/ui_settings", method: "GET", headers: json },
+  ]);
+});
+
+it("reads the router settings fields and the pass-through endpoints on both paths", async () => {
+  const strategy = {
+    field_name: "routing_strategy",
+    field_type: "String",
+    field_value: "least-busy",
+    field_description: "Routing strategy to use for load balancing across deployments",
+    field_default: "simple-shuffle",
+    options: ["simple-shuffle", "least-busy"],
+    ui_field_name: "Routing Strategy",
+    link: null,
+  };
+  const settings = {
+    fields: [strategy],
+    current_values: { routing_strategy: "least-busy" },
+    routing_strategy_descriptions: {
+      "least-busy": "Routes to the deployment with the lowest number of ongoing requests.",
+    },
+    routing_group_strategies: ["simple-shuffle", "least-busy", "priority"],
+    source: { routing_strategy: "config" },
+  };
+  answers.set("/router/settings", reply(settings));
+  expect(await getRouterSettingsCall(token)).toEqual(settings);
+
+  const endpoint = { id: "vendor-1", path: "/vendor", target: "http://127.0.0.1:9/v1", methods: ["GET", "POST"] };
+  const teamEndpoint = { ...endpoint, id: "team-vendor", path: "/team-vendor", methods: null };
+  answers.set("/config/pass_through_endpoint", reply({ endpoints: [endpoint] }));
+  answers.set("/config/pass_through_endpoint/team/core", reply({ endpoints: [teamEndpoint] }));
+  expect(await getPassThroughEndpointsCall(token)).toEqual({ endpoints: [endpoint] });
+  expect(await getPassThroughEndpointsCall(token, "core")).toEqual({ endpoints: [teamEndpoint] });
+  expect(calls).toEqual([
+    { path: "/router/settings", method: "GET", headers: json },
+    { path: "/config/pass_through_endpoint", method: "GET", headers: json },
+    { path: "/config/pass_through_endpoint/team/core", method: "GET", headers: json },
+  ]);
+});
+
+it("renders the advanced key fields from the public GenerateKeyRequest schema", async () => {
+  const GenerateKeyRequest = {
+    properties: {
+      key_alias: { anyOf: [{ type: "string" }, { type: "null" }], title: "Key Alias" },
+      max_parallel_requests: { anyOf: [{ type: "integer" }, { type: "null" }], title: "Max Parallel Requests" },
+      config: {
+        anyOf: [{ additionalProperties: true, type: "object" }, { type: "null" }],
+        title: "Config",
+        default: {},
+      },
+      rpm_limit_type: {
+        anyOf: [
+          { enum: ["guaranteed_throughput", "best_effort_throughput", "dynamic"], type: "string" },
+          { type: "null" },
+        ],
+        title: "Rpm Limit Type",
+      },
+      key_type: {
+        anyOf: [{ $ref: "#/components/schemas/LiteLLMKeyType" }, { type: "null" }],
+        title: "Key Type",
+        description: "Type of key that determines default allowed routes.",
+        default: "default",
+      },
+    },
+    type: "object",
+    title: "GenerateKeyRequest",
+  };
+  answers.set("/openapi.json", reply({ openapi: "3.1.0", components: { schemas: { GenerateKeyRequest } } }));
+  render(
+    <MountedFormHost>
+      <SchemaFormFields schemaComponent="GenerateKeyRequest" setValue={vi.fn()} excludedFields={["key_alias"]} />
+    </MountedFormHost>,
+  );
+
+  expect(await screen.findByLabelText("Max Parallel Requests")).toHaveAttribute("type", "number");
+  expect(screen.getByText("Numeric input")).toBeInTheDocument();
+  expect(screen.getByLabelText("Config")).toHaveAttribute("placeholder", "Enter as JSON");
+  expect(screen.getByLabelText("Rpm Limit Type")).toHaveAttribute("placeholder", "");
+  const keyType = screen.getByLabelText("Key Type");
+  expect(keyType).toHaveAttribute("placeholder", "Type of key that determines default allowed routes.");
+  // pydantic nests the Literal enum inside anyOf and the key type enum behind a $ref, so neither becomes a select
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Key Alias")).not.toBeInTheDocument();
+  expect(calls).toEqual([{ path: "/openapi.json", method: undefined, headers: undefined }]);
 });
