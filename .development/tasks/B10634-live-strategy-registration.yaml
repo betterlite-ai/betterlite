@@ -15,14 +15,18 @@ description: >-
 
 
   1. The route embedder (crates/betterlite-server/src/app/inference/router_calls/route_embedder.rs, `pub mod
-  route_embedder;` in router_calls.rs, tests in route_embedder/tests.rs). `RouterRouteEmbedder { single:
-  Arc<RouterSingleCalls> }` implements betterlite-router's RouteEmbedder as LiteLLMRouterEncoder does
+  route_embedder;` in router_calls.rs, tests in route_embedder/tests.rs). `RouterRouteEmbedder { state:
+  Weak<ServerState> }` implements betterlite-router's RouteEmbedder as LiteLLMRouterEncoder does
   (litellm_encoder.py L97-L153): embed_documents is SemanticRouter's route build, which calls the encoder's blocking
   __call__, so it calls B8352's `blocking_call(model, BlockingCall::Embedding(texts), RequestMap::new())`; embed_query
   is AutoRouter's aencode_queries (auto_router.py L228-L243), so it calls `async_call(model, AsyncCall::Embedding(vec![text]),
   request)` where request carries CallerContext's metadata, litellm_metadata, turn_off_message_logging and session
   fields and B327's `proxy_server_request(model, raw_text)` body. Read semantic_router/service.rs and its fakes for which
-  side clamps the text. The response decode and the error mapping are the ones B8631's RouterModelEmbedder in
+  side clamps the text. Each call upgrades the Weak (a dropped state is an embed error) and builds
+  `router_calls(&state)` for that call, as rag_routes and router_embedder already do per request, so Shared holds no
+  RouterCalls and no Arc cycle, and start never builds the calls. The two call bodies take `&RouterSingleCalls`, so
+  the tests run them over calls assembled with fake "embedding" and "aembedding" executors the way
+  router_calls/tests.rs L254-L265 does for B8631's embedder. The response decode and the error mapping are the ones B8631's RouterModelEmbedder in
   router_calls/embedder.rs already has (EmbeddingData, a stream answer is an error): move them into one function there
   and call it from both, never a second decoder. If that function is already there (B10621 plans the same move), call
   it.
@@ -43,31 +47,33 @@ description: >-
   3. The live registration (crates/betterlite-server/src/routing/strategy_registration.rs). `pub struct LiveStrategies
   { pub registration: StrategyRegistration<RouterRouteEmbedder> }` with `pub fn adaptive_snapshots(&self) ->
   Vec<Vec<StateSnapshot>>` over the published Registries. `pub async fn start(state: &Arc<ServerState>) -> Result<(),
-  ServerError>` builds the Ports once: the embedder over `router_calls(state)?.single`, classifier and capability None
+  ServerError>` builds the Ports once: the embedder over `Arc::downgrade(state)`, classifier and capability None
   (B10455 fills them, and register_configured already skips a complexity router whose classifier has no completion),
   a wall-clock seconds clock as time.time() gives it, a sampler seeded from the OS (`QualitySampler::Beta` over
   `StdRng::from_os_rng()`), and plugins from the installed router's tier_plugins, each under the StrategyKey of the
   catalog deployment with that id (model_name and B8350's deployment_tags; empty while the RouterHandle holds no
-  router). It calls register_configured with `state.config` and sets the slot. A RegistrationError or RouterCallsError
-  fails start through two new ServerError variants, as Router(model_list=...) raises at proxy start. Shared gets `pub
+  router). It calls register_configured with `state.config` and sets the slot. A RegistrationError fails start through a
+  new ServerError variant, as Router(model_list=...) raises at proxy start. Shared gets `pub
   strategies: Arc<OnceLock<Arc<LiveStrategies>>>`, created in server/shared_state.rs beside router_completion; B10635
   hands the same slot to the deployment sync. app/inference.rs `start` calls it (it is a no-op today) and returns the
   Result, and app.rs adds `?` to that one call.
 
 
-  Tests. strategy_registration::tests in betterlite-router, named `adaptive_snapshots_`: one adaptive deployment gives
+  Tests. In betterlite-router, a new strategy_registration/tests/adaptive_snapshots.rs (`mod adaptive_snapshots;` in
+  tests.rs, so the names read strategy_registration::tests::adaptive_snapshots::): one adaptive deployment gives
   one list with one snapshot named after its model_name; a complexity router with adaptive on gives its placement as a
   snapshot; two names keep registration order, and a name released and re-added goes last. routing::strategy_registration::tests
   in betterlite-server, named `live_`: start on a `routes::tests::state_for` state with one auto_router/adaptive_router
   deployment sets the slot with one snapshot; a config with none sets it with an empty list; a config that declares the
   same (model_name, tags) quality_router pair twice fails start with the registration error (the adaptive pass skips a
   pair it has, so a doubled adaptive pair proves nothing). app::inference::router_calls::route_embedder::tests,
-  named `route_embedder_`, run both calls on a RouterSingleCalls whose CallExecutors register fake "embedding" and "aembedding"
+  named `route_embedder_`, run both call bodies on calls assembled with fake "embedding" and "aembedding"
   executors (production registers them in B10419 and B10621) and check the call type, the request fields and the decoded vectors, and that a stream answer is an error.
 scope:
   paths:
     - crates/betterlite-router/src/strategy_registration/registry.rs
     - crates/betterlite-router/src/strategy_registration/tests.rs
+    - crates/betterlite-router/src/strategy_registration/tests/adaptive_snapshots.rs
     - crates/betterlite-router/src/adaptive_selection.rs
     - crates/betterlite-server/src/routing/strategy_registration.rs
     - crates/betterlite-server/src/routing/strategy_registration/**
@@ -108,7 +114,7 @@ checks:
   commands:
     - id: snapshot-tests
       why: a snapshot is missing for one adaptive kind, carries the wrong name, or the order differs from LiteLLM's dict
-      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy_registration::tests::adaptive_snapshots_/)'
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy_registration::tests::adaptive_snapshots::/)'
     - id: live-strategies-tests
       why: start does not register the config, does not set the slot, or swallows a registration error
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::live_/)'
@@ -127,6 +133,7 @@ pitfalls:
   - register_configured needs the published registries empty; calling it twice on one registration rejects every pair as a duplicate, so start builds the registration and registers once.
   - A BTreeMap keeps names sorted, so two adaptive routers answer in name order; LiteLLM's dict answers in registration order, and a popped name that comes back goes last.
   - The route embedder's documents call is the blocking one; sending both through async_call changes the logged call type for every route build.
+  - Building RouterCalls at start and keeping them in the registration ties Shared to values built from the whole ServerState; the embedder holds only a Weak and builds the calls per call.
 review_level: standard
 budget:
   max_changed_lines: 1500

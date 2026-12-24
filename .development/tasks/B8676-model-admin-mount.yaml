@@ -31,8 +31,8 @@ description: >-
   `pub fn root_redirect(&self) -> Option<&str>`, the ROOT_REDIRECT_URL target when docs_url is not Some("/"), else
   None; and `pub fn serves_root(&self) -> bool`, true when openapi_url is Some("/"), or openapi_url is set and
   docs_url or redoc_url is Some("/"), or root_redirect() is Some. In crates/betterlite-server-base/src/docs_routes.rs
-  add_root_redirect (L174-L183) reads root_redirect() in place of its own two checks, so the redirect rule has one
-  home. Make app/edge.rs `fn docs_urls` pub(crate) (change nothing else in edge.rs) so admin.rs resolves the same
+  add_root_redirect (L174-L183) and the route directory's docs() (app/edge/route_directory/registration.rs L211-L224)
+  read root_redirect() in place of their own two checks, so the redirect rule has one home. Make app/edge.rs `fn docs_urls` pub(crate) (change nothing else in edge.rs) so admin.rs resolves the same
   DocsUrls from process_environment() that edge::mount_public mounts.
 
 
@@ -47,7 +47,8 @@ description: >-
   and on its own line: home_routes() only when `!docs.serves_root()`; adaptive_router_routes over a RootRouteState whose
   AdaptiveRouterSnapshots impl (a struct in models.rs over `shared.router` and B10634's `shared.strategies`) answers an
   empty list while that slot is unset or the RouterHandle holds no router, and otherwise B10634's `LiveStrategies::adaptive_snapshots()`,
-  read per request, so a router or a deployment the database sync installs later answers too; reload_routes::routes
+  read per request, so a router installed after mount answers too (deployments the database sync adds register once
+  B10635 lands); reload_routes::routes
   over `ReloadRoutesState { config: shared.model_sync.reload_config, catalog: shared.model_sync.catalog_reload,
   beta_headers: shared.model_sync.beta_headers, reloads: shared.periodic_reloads, clock: Arc::new(Utc::now) }` (the
   reload values B10636 hands to Shared are the timer checks' own instances, and B10636 makes
@@ -68,10 +69,12 @@ description: >-
   schedule_model_cost_map_reload, cancel_model_cost_map_reload (DELETE), get_model_cost_map_reload_status,
   get_model_cost_map_source, reload_anthropic_beta_headers, schedule_anthropic_beta_headers_reload,
   cancel_anthropic_beta_headers_reload (DELETE), get_anthropic_beta_headers_reload_status, and model_streaming_metrics,
-  model_metrics, model_metrics_slow_responses, model_metrics_exceptions. The catalog probe lists home whenever
-  anything answers "/", as LiteLLM's /routes lists home behind the docs page, so the two route_directory boot tests
-  that read "/" (root_redirect_yields_to_swagger_and_openapi_has_priority and
-  redoc_at_root_prevents_duplicate_redirect in tests/boot.rs) expect "home" first.
+  model_metrics, model_metrics_slow_responses, model_metrics_exceptions. The catalog probe lists a registration whenever
+  any route answers its path, and LiteLLM's /routes lists home too while the docs page shadows it. mounted() includes
+  ADMIN before docs(urls), so the two route_directory boot tests that read "/"
+  (root_redirect_yields_to_swagger_and_openapi_has_priority and redoc_at_root_prevents_duplicate_redirect in
+  tests/boot.rs) expect ["home", "swagger_ui_html", "openapi"] and ["home", "redoc_html"]. check_inventory
+  (tests/catalog.rs) walks ADMIN as a group and needs no change.
 
 
   Tests in app/admin/models/tests.rs (module `app::admin::models::tests`) build a ServerState with
@@ -106,6 +109,7 @@ scope:
     - crates/betterlite-server/src/app/admin/models.rs
     - crates/betterlite-server/src/app/admin/models/**
     - crates/betterlite-server/src/app/edge.rs
+    - crates/betterlite-server/src/app/edge/route_directory/registration.rs
     - crates/betterlite-server/src/app/edge/route_directory/registration/admin.rs
     - crates/betterlite-server/src/app/edge/route_directory/tests/boot.rs
     - crates/betterlite-server-ops/src/root_routes.rs
