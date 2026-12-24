@@ -50,12 +50,12 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
-fn runtime() -> Arc<RegionalRuntime> {
+fn runtime(catalog: ModelCatalog) -> Arc<RegionalRuntime> {
     Arc::new(
         RegionalRuntime::new(
             &config(),
             &client(),
-            Arc::new(ModelCatalog::default()),
+            Arc::new(catalog),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),
@@ -80,7 +80,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         global_drop_params: false,
         provider_affinity_header: None,
         anthropic: None,
-        regional: Some(runtime()),
+        regional: Some(runtime(ModelCatalog::default())),
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-compatible")),
@@ -198,18 +198,7 @@ fn compatible_slugs(
 fn reasoning_runtime(costs: &str) -> Arc<RegionalRuntime> {
     let catalog =
         ModelCatalog::parse(costs.as_bytes(), UnknownFields::Reject).expect("the model cost map");
-    Arc::new(
-        RegionalRuntime::new(
-            &config(),
-            &client(),
-            Arc::new(catalog),
-            LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::default(),
-            },
-        )
-        .expect("the runtime"),
-    )
+    runtime(catalog)
 }
 
 fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deployment {
