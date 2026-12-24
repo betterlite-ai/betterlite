@@ -78,7 +78,9 @@ where
             .groups
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        ordered(&groups, groups.keys().map(String::as_str))
+        let callbacks = ordered(&groups, groups.keys().map(String::as_str));
+        drop(groups);
+        callbacks
             .into_iter()
             .map(|callback| -> Arc<dyn CallbackLogger> { Arc::new(self.held(callback)) })
             .collect()
