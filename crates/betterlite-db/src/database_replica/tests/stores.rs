@@ -143,14 +143,9 @@ async fn routed_routing_keeps_use_writer_reads_on_the_writer() {
         token_alias(WriterPinnedClient::Writer(pinned)).await,
         writer
     );
-    stores
-        .availability
-        .writer_unavailable
-        .store(true, Ordering::SeqCst);
-    stores
-        .availability
-        .reader_unavailable
-        .store(true, Ordering::SeqCst);
+    let flags = &stores.availability;
+    flags.writer_unavailable.store(true, Ordering::SeqCst);
+    flags.reader_unavailable.store(true, Ordering::SeqCst);
     let degraded = stores.routing(&[TOKEN_TABLE_ATTRIBUTE]);
     assert!(
         degraded
