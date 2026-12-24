@@ -6,7 +6,7 @@ use betterlite_core::api::genai::chat_call::{
     CompletionCall, CompletionExecutor, CompletionOutput,
 };
 use betterlite_http::error::HttpError;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::stream::chunk::Chunk;
@@ -28,6 +28,10 @@ pub enum AdapterError {
     NoDeployment,
     #[error("the blocking chat completion is not served on the router path")]
     Blocking,
+    #[error("the {name} argument cannot reach a chat deployment")]
+    Unsupported { name: &'static str },
+    #[error(transparent)]
+    Base(#[from] DeploymentError),
     #[error(transparent)]
     Chat(#[from] ChatError),
 }
@@ -49,7 +53,7 @@ impl CompletionExecutor for ChatAdapter {
         let executor = Arc::clone(&self.executor);
         let chosen = self.deployment.clone();
         async move {
-            let deployment = chosen.ok_or(AdapterError::NoDeployment)?;
+            let deployment = called(chosen.ok_or(AdapterError::NoDeployment)?, &call)?;
             if call.request.stream {
                 let response = executor.stream(&deployment, &call.request).await?;
                 return Ok(CompletionOutput::Stream(chunks(response.body_stream())));
@@ -58,6 +62,39 @@ impl CompletionExecutor for ChatAdapter {
             Ok(CompletionOutput::Response(Box::new(outcome.response)))
         }
     }
+}
+
+// handler.py's completion kwargs on the router's pick: the call's base, key and organization replace the configured ones
+fn called(
+    mut deployment: ChatDeployment,
+    call: &CompletionCall,
+) -> Result<ChatDeployment, AdapterError> {
+    // the chat executor writes its own headers, so a caller's extra header is refused instead of dropped
+    if call
+        .forwarded
+        .extra_headers
+        .as_ref()
+        .is_some_and(|headers| !headers.is_empty())
+    {
+        return Err(AdapterError::Unsupported {
+            name: "extra_headers",
+        });
+    }
+    let Some(params) = &call.litellm_params else {
+        return Ok(deployment);
+    };
+    if let Some(api_base) = &params.api_base
+        && *api_base != deployment.api_base
+    {
+        deployment.override_base(api_base)?;
+    }
+    if let Some(api_key) = &params.api_key {
+        deployment.api_key = Some(api_key.clone());
+    }
+    if let Some(organization) = &params.organization {
+        deployment.organization = Some(organization.clone());
+    }
+    Ok(deployment)
 }
 
 struct ChunkSource {

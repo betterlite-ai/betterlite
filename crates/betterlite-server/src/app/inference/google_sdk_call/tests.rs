@@ -44,11 +44,12 @@ use crate::stream_chunks::StreamItem;
 
 const CONFIG: &str = include_str!("fixtures/config.yaml");
 const GEMINI_ANSWER: &str = include_str!("fixtures/gemini_answer.json");
-const GEMINI_STREAM: &str = include_str!("fixtures/gemini_stream.sse");
+// git refuses a blank line at a file's end, so the blank line that ends the last event is added here
+const GEMINI_STREAM: &str = concat!(include_str!("fixtures/gemini_stream.sse"), "\n");
 const GEMINI_DENIED: &str = include_str!("fixtures/gemini_denied.json");
 const CHAT_ANSWER: &str = include_str!("fixtures/chat_answer.json");
-const CHAT_STREAM: &str = include_str!("fixtures/chat_stream.sse");
-const CHAT_BROKEN: &str = include_str!("fixtures/chat_broken.sse");
+const CHAT_STREAM: &str = concat!(include_str!("fixtures/chat_stream.sse"), "\n");
+const CHAT_BROKEN: &str = concat!(include_str!("fixtures/chat_broken.sse"), "\n");
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const CONTENTS: &str = r#"[{"role":"user","parts":[{"text":"hi"}]}]"#;
@@ -227,8 +228,48 @@ async fn adapter_answers_a_chat_completion_in_google_shape() {
     assert!(body.contains_key("candidates"), "{text}");
     assert!(text.contains("bridged"), "{text}");
     assert_eq!(text_of(&hidden, "model_id"), Some("oracle-one"));
+    // the call's api_base (no /v1) and api_key replace the deployment's, as litellm.acompletion's kwargs do
     let sent = parts.openai.finish().unwrap();
-    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
+    let head = sent.head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer studio-key"), "{head}");
+    assert!(!head.contains("openai-organization"), "{head}");
+}
+
+#[tokio::test]
+async fn adapter_sends_the_callers_organization() {
+    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
+    let parts = upstreams(idle(), openai);
+    let mut fields = data("openai/oracle-model", Some("oracle-one"), &parts.openai);
+    fields.insert("organization".to_owned(), JsonValue::from("org-7"));
+    run(&parts, fields, Entry::Await).await.unwrap();
+    let head = parts.openai.finish().unwrap().head.to_ascii_lowercase();
+    assert!(head.contains("openai-organization: org-7"), "{head}");
+}
+
+#[rstest]
+#[case::refused(r#"{"x-trace":"t-1"}"#, true)]
+#[case::empty("{}", false)]
+#[tokio::test]
+async fn adapter_refuses_extra_headers_by_name(#[case] headers: &str, #[case] refused: bool) {
+    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
+    let parts = upstreams(idle(), openai);
+    let mut fields = data("openai/oracle-model", Some("oracle-one"), &parts.openai);
+    fields.insert(
+        "extra_headers".to_owned(),
+        serde_json::from_str(headers).unwrap(),
+    );
+    let answer = run(&parts, fields, Entry::Await).await;
+    assert_eq!(answer.is_err(), refused);
+    if refused {
+        let (status, message) = failure(answer);
+        assert_eq!(status, Some(500));
+        assert!(message.contains("extra_headers"), "{message}");
+        assert!(matches!(
+            parts.openai.finish(),
+            Err(FixtureError::NoRequest)
+        ));
+    }
 }
 
 #[rstest]

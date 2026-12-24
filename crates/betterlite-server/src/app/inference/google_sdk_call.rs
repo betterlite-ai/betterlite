@@ -17,6 +17,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::TracingSink;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::error::RedactionError;
@@ -113,20 +114,14 @@ impl GoogleSdkCall {
             .and_then(|info| info.get("id"))
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
+        let adapter = ChatAdapter {
+            executor: Arc::clone(&self.executor),
+            deployment: routed_deployment(&self.executor, &data),
+        };
         let call = genai_call(data)?;
         let timeout = call
             .timeout()
             .map_err(|error| plain_error(&error.to_string()))?;
-        let adapter = ChatAdapter {
-            executor: Arc::clone(&self.executor),
-            deployment: model_id.as_deref().and_then(|id| {
-                self.executor
-                    .deployments
-                    .iter()
-                    .find(|deployment| deployment.model_id == id)
-                    .cloned()
-            }),
-        };
         let sink = TracingSink;
         let env = logging_env(&self.session.redactor, &sink);
         let mut log = LogContext {
@@ -144,6 +139,25 @@ impl GoogleSdkCall {
         }
         answered(answer, hidden)
     }
+}
+
+// The router's pick, or the configured row a clientside credential copied it from (router.py's original_model_id)
+fn routed_deployment(executor: &ChatExecutor, data: &JsonMap) -> Option<ChatDeployment> {
+    let info = data
+        .get("litellm_metadata")?
+        .as_object()?
+        .get("model_info")?
+        .as_object()?;
+    ["id", "original_model_id"]
+        .into_iter()
+        .filter_map(|key| info.get(key).and_then(JsonValue::as_str))
+        .find_map(|id| {
+            executor
+                .deployments
+                .iter()
+                .find(|deployment| deployment.model_id == id)
+        })
+        .cloned()
 }
 
 // **data bound the way Python binds keyword arguments: the named ones by name, the rest as kwargs

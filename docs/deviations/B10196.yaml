@@ -6,6 +6,9 @@ deviations:
   - what: The chat adapter reaches a model_list deployment through the OpenAI-compatible chat executor only, so a chat-only deployment the executor cannot send (an Anthropic or Azure one, say) fails with the executor's error, and a call with no deployment (the direct branch) answers a 500. A chat stream that breaks midway ends the Google stream instead of raising.
     why: The server has no general litellm.acompletion; B3489's CompletionExecutor answers a stream of plain chunks with no error item.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/google_genai/adapters/handler.py#L57-L104
+  - what: The chat adapter applies the call's api_base, api_key and organization to the deployment, but answers a 500 that names extra_headers when the call carries any, where litellm.acompletion sends them. It also drops the call's api_version, max_retries, metadata and proxy_server_request.
+    why: B3489's chat executor writes its own headers and takes only a deployment and a request, so a header is refused instead of being dropped without a word. The executor takes no per-call retry count, it serves no Azure deployment that would read api_version, and metadata and proxy_server_request only feed LiteLLM's callbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/google_genai/adapters/handler.py#L38-L49
   - what: Vertex credentials are loaded again on every generation call, where LiteLLM's GenAI config caches them per credentials and project.
     why: B10183's session keeps B7844's lookup; the server's credential cache lives inside the Vertex embedding executor.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_llm_base.py#L470-L520

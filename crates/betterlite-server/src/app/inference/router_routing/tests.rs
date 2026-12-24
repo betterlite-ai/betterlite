@@ -45,7 +45,13 @@ const FACTS: &str = include_str!("fixtures/facts.yaml");
 const WILDCARD: &str = include_str!("fixtures/wildcard.yaml");
 const REGION: &str = include_str!("fixtures/region.yaml");
 const GEMINI_ANSWER: &str = include_str!("../google_sdk_call/fixtures/gemini_answer.json");
-const GEMINI_STREAM: &str = include_str!("../google_sdk_call/fixtures/gemini_stream.sse");
+// git refuses a blank line at a file's end, so the blank line that ends the last event is added here
+const GEMINI_STREAM: &str = concat!(
+    include_str!("../google_sdk_call/fixtures/gemini_stream.sse"),
+    "\n"
+);
+const CHAT_ANSWER: &str = include_str!("../google_sdk_call/fixtures/chat_answer.json");
+const CHAT: &str = include_str!("fixtures/chat.yaml");
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
@@ -217,6 +223,23 @@ async fn agenerate_content_stream_answers_the_frames() {
             .line
             .contains("streamGenerateContent")
     );
+}
+
+// a clientside key makes the router stamp a request-scoped id, and the chat call still reaches the configured row with the caller's key
+#[tokio::test]
+async fn a_caller_key_reaches_the_chat_deployment_the_router_copied() {
+    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
+    let state = installed(&CHAT.replace("{openai}", &openai.address.to_string()));
+    let routing = routing_for("agenerate_content", &state);
+    let mut data = request("chat");
+    data.insert("api_key".to_owned(), JsonValue::from("caller-key"));
+    let outcome = routing.route_call(data, false).await.unwrap();
+    let routed_id = model_id(&outcome).map(str::to_owned);
+    assert!(routed_id.is_some_and(|id| id != "chat-one"));
+    let sent = openai.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    let head = sent.head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer caller-key"), "{head}");
 }
 
 #[tokio::test]
