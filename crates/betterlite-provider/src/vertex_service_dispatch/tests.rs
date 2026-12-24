@@ -88,6 +88,7 @@ async fn batch_create_resolves_the_tuned_endpoint_before_the_post() {
     .unwrap();
     assert_eq!(batch(result).id, "777");
     let seen = fixture.transport.seen();
+    assert_eq!(seen.len(), 2);
     let calls: Vec<(Method, String, bool)> = seen
         .iter()
         .map(|call| (call.method.clone(), call.url.clone(), call.protected))
