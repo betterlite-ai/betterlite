@@ -88,6 +88,7 @@ pub(super) fn typed_body(
 }
 
 // is_background_response: a mapping reads its key, every other shape carries no such attribute.
+#[must_use]
 pub fn background(body: &Json) -> bool {
     object_value(body)
         .and_then(|fields| fields.get("background"))
