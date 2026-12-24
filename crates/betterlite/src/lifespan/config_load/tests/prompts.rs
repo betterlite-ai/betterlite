@@ -94,15 +94,13 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
     manager.add_litellm_callback(&with_model);
     manager.add_litellm_callback(&anonymous);
     drop(manager);
-    let added_registry = callbacks.read().unwrap();
-    assert_eq!(
-        added_registry
-            .list_identities(CallbackList::Callbacks)
-            .len(),
-        3
-    );
-    let modeled = added_registry
+    let added = callbacks
+        .read()
+        .unwrap()
         .list_identities(CallbackList::Callbacks)
+        .to_vec();
+    assert_eq!(added.len(), 3);
+    let modeled = added
         .iter()
         .find(|identity| identity.attributes.contains_key("prompt_template_model"))
         .expect("the modeled client has an identity");
@@ -117,13 +115,7 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
         modeled.attributes.get("prompt_id").map(Attribute::text),
         Some("greeting".to_owned())
     );
-    assert!(
-        added_registry
-            .list_identities(CallbackList::Callbacks)
-            .iter()
-            .any(|identity| identity.attributes.is_empty())
-    );
-    drop(added_registry);
+    assert!(added.iter().any(|identity| identity.attributes.is_empty()));
     let identity = callbacks
         .read()
         .unwrap()
@@ -131,30 +123,32 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
         .first()
         .expect("the prompt identity is registered")
         .clone();
-    let mut success_registry = callbacks.write().unwrap();
-    let _first = success_registry.register(
+    let _first = callbacks.write().unwrap().register(
         identity.clone(),
         CallbackSink::Tracing,
         CallbackList::Success,
     );
-    let _second = success_registry.register(
+    let _second = callbacks.write().unwrap().register(
         identity.clone(),
         CallbackSink::Tracing,
         CallbackList::Failure,
     );
     assert_eq!(
-        success_registry
+        callbacks
+            .read()
+            .unwrap()
             .list_identities(CallbackList::Success)
             .len(),
         1
     );
     assert_eq!(
-        success_registry
+        callbacks
+            .read()
+            .unwrap()
             .list_identities(CallbackList::Failure)
             .len(),
         1
     );
-    drop(success_registry);
     let mut remover = loaded.callbacks.lock().await;
     remover.remove_callback_from_all_lists(&client);
     drop(remover);

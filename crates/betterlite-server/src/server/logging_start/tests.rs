@@ -250,12 +250,16 @@ async fn registry_keeps_start_entries() {
             Attribute::Text("greeting".to_owned()),
         )]),
     };
-    let mut registry = outputs.callbacks.write().unwrap();
-    let prompt_registration =
-        registry.register(prompt, CallbackSink::Tracing, CallbackList::Callbacks);
-    let counter_registration =
-        SuccessCounter::register(&counter, &mut registry, CallbackList::Callbacks);
-    drop(registry);
+    let prompt_registration = outputs.callbacks.write().unwrap().register(
+        prompt,
+        CallbackSink::Tracing,
+        CallbackList::Callbacks,
+    );
+    let counter_registration = SuccessCounter::register(
+        &counter,
+        &mut outputs.callbacks.write().unwrap(),
+        CallbackList::Callbacks,
+    );
     assert_eq!(prompt_registration, Registration::Registered);
     assert_eq!(counter_registration, Registration::Registered);
     let booted = boot("{}", outputs).await.unwrap();
@@ -274,9 +278,11 @@ async fn registry_reaches_later_loggers() {
         .await
         .unwrap();
     let counter = Arc::new(SuccessCounter::default());
-    let mut registry = booted.state.shared.callbacks.write().unwrap();
-    let registration = SuccessCounter::register(&counter, &mut registry, CallbackList::Success);
-    drop(registry);
+    let registration = SuccessCounter::register(
+        &counter,
+        &mut booted.state.shared.callbacks.write().unwrap(),
+        CallbackList::Success,
+    );
     assert_eq!(registration, Registration::Registered);
     let wiring = Slot::wiring(&booted.state).unwrap();
     let handler = SuccessHandler::from(wiring.success.as_ref());
@@ -305,24 +311,26 @@ async fn registry_resolves_after_application() {
     let booted = boot("{}", StartupOutputs::in_memory().unwrap())
         .await
         .unwrap();
-    let mut registry = booted.state.shared.callbacks.write().unwrap();
-    let resolved = registry.register_configured(
-        "prometheus",
-        &CallbackVars::new(),
-        CallbackList::Callbacks,
-        FLAGS,
-    );
-    drop(registry);
+    let resolved = booted
+        .state
+        .shared
+        .callbacks
+        .write()
+        .unwrap()
+        .register_configured(
+            "prometheus",
+            &CallbackVars::new(),
+            CallbackList::Callbacks,
+            FLAGS,
+        );
     assert!(matches!(resolved, Ok(Registration::Registered)));
     let fresh = StartupOutputs::in_memory().unwrap();
-    let mut empty = fresh.callbacks.write().unwrap();
-    let unresolved = empty.register_configured(
+    let unresolved = fresh.callbacks.write().unwrap().register_configured(
         "prometheus",
         &CallbackVars::new(),
         CallbackList::Callbacks,
         FLAGS,
     );
-    drop(empty);
     assert!(matches!(
         unresolved,
         Err(RegistryError::UnavailableAdapter { name }) if name == "prometheus"
@@ -431,59 +439,23 @@ const BUDGETED_CALLBACKS: &str = "litellm_settings:\n  callbacks: [prometheus]\n
 #[tokio::test]
 async fn registry_lists_the_budget_limiter() {
     let state = started_state(&loaded(BUDGETED_CALLBACKS)).await;
-    let wiring = Slot::wiring(&state).unwrap();
-    let registry = wiring.success.registry.read().unwrap();
-    let classes: Vec<&str> = registry
-        .list_identities(CallbackList::Callbacks)
-        .iter()
-        .map(|identity| identity.class_name.as_str())
-        .collect();
+    let (classes, loggers) = handler_view(&state);
     let limiter = logger_identity("success").class_name;
-    let budget = classes
-        .iter()
-        .position(|class| *class == CALLBACK_NAME)
-        .unwrap();
-    let configured = classes
-        .iter()
-        .position(|class| *class == "prometheus")
-        .unwrap();
-    let first_limiter = classes.iter().position(|class| *class == limiter).unwrap();
+    let budget = position(&classes, CALLBACK_NAME).unwrap();
+    let configured = position(&classes, "prometheus").unwrap();
+    let first_limiter = position(&classes, &limiter).unwrap();
     // after the configured callbacks, before the proxy hooks _add_proxy_hooks appends
     assert!(configured < budget && budget < first_limiter, "{classes:?}");
-    assert_eq!(
-        classes
-            .iter()
-            .filter(|class| **class == CALLBACK_NAME)
-            .count(),
-        1
-    );
-    let held = registry
-        .loggers(CallbackPhase::Success)
-        .iter()
-        .filter(|logger| logger.callback_name() == CALLBACK_NAME)
-        .count();
-    assert_eq!(held, 1);
-    drop(registry);
-    wiring.pipeline.stop().await;
+    assert_eq!(listed(&classes, CALLBACK_NAME), 1);
+    assert_eq!(listed(&loggers, CALLBACK_NAME), 1);
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
 
 #[tokio::test]
 async fn registry_lists_the_budget_limiter_only_with_budgets() {
     let state = started_state(&loaded("litellm_settings:\n  callbacks: [prometheus]\n")).await;
-    let wiring = Slot::wiring(&state).unwrap();
-    let registry = wiring.success.registry.read().unwrap();
-    assert!(
-        registry
-            .list_identities(CallbackList::Callbacks)
-            .iter()
-            .all(|identity| identity.class_name != CALLBACK_NAME)
-    );
-    assert!(
-        registry
-            .loggers(CallbackPhase::Success)
-            .iter()
-            .all(|logger| logger.callback_name() != CALLBACK_NAME)
-    );
-    drop(registry);
-    wiring.pipeline.stop().await;
+    let (classes, loggers) = handler_view(&state);
+    assert_eq!(listed(&classes, CALLBACK_NAME), 0);
+    assert_eq!(listed(&loggers, CALLBACK_NAME), 0);
+    Slot::wiring(&state).unwrap().pipeline.stop().await;
 }
