@@ -67,7 +67,7 @@ async fn execute(
     let prepared = state
         .preparation
         .prepare(caller, &encoded)
-        .map_err(|failure| Box::new((failure, attached.clone())))?;
+        .map_err(|failure| Box::new((RerankFailure::from_intake(failure), attached.clone())))?;
     let hook_input = prepared.clone();
     let hooked = match state
         .hooks
