@@ -320,17 +320,18 @@ fn success_log_snapshot_keeps_only_the_metadata_buckets() {
 fn success_log_write_back_copies_a_hook_edit_into_both_param_copies() {
     let logging = logging_state("call-edit");
     let held: Json = serde_json::from_str(r#"{"user":"alice","key_alias":"k"}"#).unwrap();
-    {
-        let mut state = logging.lock().unwrap_or_else(PoisonError::into_inner);
-        state
-            .litellm_params
-            .insert("metadata".to_owned(), held.clone());
-        let mut call = IndexMap::new();
-        call.insert("metadata".to_owned(), held);
-        state
-            .model_call_details
-            .insert("litellm_params".to_owned(), Json::Object(call));
-    }
+    let mut call = IndexMap::new();
+    call.insert("metadata".to_owned(), held.clone());
+    logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .litellm_params
+        .insert("metadata".to_owned(), held);
+    logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .model_call_details
+        .insert("litellm_params".to_owned(), Json::Object(call));
     let before = metadata_snapshot(&object(r#"{"metadata":{"user":"alice"}}"#));
     let after = object(
         r#"{"metadata":{"user":"alice","standard_logging_guardrail_information":[{"guardrail_name":"g"}]}}"#,

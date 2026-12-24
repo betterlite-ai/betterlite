@@ -93,7 +93,7 @@ impl ProxyCallback for PostCallGuard {
         HookOverrides::default()
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "PostCallGuard"
     }
 
