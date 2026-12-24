@@ -115,7 +115,7 @@ fn affinity_for(names: &[&str]) -> DeploymentAffinity {
 #[test]
 fn no_flag_and_no_config_registers_nothing() {
     assert!(!configured(&section(None, None), &flags_of(&[]), false));
-    let named = &["prompt_caching", "enforce_model_rate_limits"];
+    let named: &[&str] = &["prompt_caching", "enforce_model_rate_limits"];
     assert!(!configured(
         &section(Some(named), Some(&[])),
         &flags_of(named),
