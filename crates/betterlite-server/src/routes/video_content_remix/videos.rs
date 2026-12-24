@@ -21,6 +21,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
+use super::creation::{Creator, Creators};
 use super::sdk::{Calls, rejected};
 
 // video_generation's declared arguments; every other key is one of its loose keywords
@@ -110,10 +111,13 @@ impl Calls {
         let (input, mut logging) = self.prepare::<Generation>(args.fields)?;
         let upload = args.uploads.into_iter().next();
         let request = input.request(upload.as_ref());
-        let mut providers = self.caller.providers.clone();
-        providers.upload = upload;
+        let mut hosted = self.hosted.clone();
+        hosted.openai.upload = upload;
         let caller = VideoGenerationCaller {
-            providers,
+            providers: Creators {
+                openai: Creator::OpenAi(hosted.openai.clone()),
+                hosted: Creator::Hosted(hosted),
+            },
             handler: TransportGenerationHandler,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                 .map_err(|error| rejected(error.to_string()))?,

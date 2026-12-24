@@ -40,6 +40,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::creation::HostedVllm;
 use super::openai::{Failure as TransformError, OpenAi};
 
 impl ClientSource for OpenAi {
@@ -81,6 +82,8 @@ pub(super) struct Calls {
     // get_llm_provider's tables, which a create or list call with no provider reads
     pub(super) catalog: Arc<ModelCatalog>,
     pub(super) drop_params: bool,
+    // the hosted vLLM create config, which keeps the OpenAI parts it inherits from the content caller
+    pub(super) hosted: HostedVllm,
 }
 
 #[derive(Deserialize)]

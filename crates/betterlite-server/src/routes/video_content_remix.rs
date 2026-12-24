@@ -1,3 +1,4 @@
+mod creation;
 mod deployments;
 mod openai;
 mod sdk;
@@ -19,6 +20,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
+use self::creation::HostedVllm;
 use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
 use self::sdk::Calls;
@@ -110,12 +112,18 @@ fn bind(
     output: PreCallOutput,
     key: &UserAPIKeyAuth,
 ) -> VideoContentRequest {
+    let url_policy = &state.config.sections.user_url_policy;
     let direct = Arc::new(Calls {
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
         now: state.virtual_key_auth.clock.now().fixed_offset(),
         catalog: Arc::clone(&state.shared.bundled_catalog),
         drop_params: state.config.sections.drop_params.policy.global_drop_params,
+        hosted: HostedVllm {
+            openai: caller.providers.clone(),
+            environment: state.shared.environment.clone(),
+            allowed_hosts: url_policy.user_url_allowed_hosts.clone(),
+        },
     });
     let sdk_calls = Arc::clone(&direct);
     let team = team_id(key).map(str::to_owned);

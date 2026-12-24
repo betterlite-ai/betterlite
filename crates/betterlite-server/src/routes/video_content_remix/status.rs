@@ -2,11 +2,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::video_generation_call::providers::{
-    VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
-};
-// ast-grep-ignore: no-long-names
-use betterlite_core::api::video_records::{VideoCreateOptionalRequestParams, VideoObject};
+use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
@@ -85,27 +81,6 @@ impl VideoStatusProviders for OpenAi {
     ) -> Result<Option<&StatusConfig<'_, Self>>, VideoSelectionError> {
         let tag = get_provider_video_config(None, provider)?;
         Ok((tag == Some(VideoConfigTag::OpenAi)).then(|| -> &StatusConfig<'_, Self> { self }))
-    }
-}
-
-impl VideoGenerationProviders for OpenAi {
-    type Config = Self;
-    type Source = Self;
-
-    fn video_config(&self, tag: &VideoConfigTag) -> Option<(&Self, &Self)> {
-        matches!(tag, VideoConfigTag::OpenAi).then_some((self, self))
-    }
-}
-
-impl VideoGenerationConfig for OpenAi {
-    fn map_openai_params(
-        &self,
-        // ast-grep-ignore: no-long-names
-        options: &VideoCreateOptionalRequestParams,
-        _model: &str,
-        _drop_params: bool,
-    ) -> Params {
-        openai_video_params(options)
     }
 }
 
