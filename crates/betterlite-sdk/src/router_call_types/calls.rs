@@ -1,3 +1,8 @@
+use super::CallRoute::{
+    Assistants, Container, Dispatch, Generic, Interactions, ManagedAgents, Moderation, NoRoute,
+    Passthrough, ResponsesById, ResponsesStream, Search, SyncGeneric, SyncManagedAgent,
+    SyncVectorStore, SyncVectorStoreFile, VectorStore, VectorStoreFile,
+};
 use super::{CallRoute, RouterCallType, RouterCallTypes, route_for};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError};
@@ -30,9 +35,7 @@ impl RouterCallTypes {
         let kind = RouterCallType::from_name(name)?;
         let provider = text(&args, CUSTOM_LLM_PROVIDER)?.map(str::to_owned);
         args.shift_remove(CUSTOM_LLM_PROVIDER);
-        let client = args
-            .shift_remove(CLIENT)
-            .filter(|value| *value != Json::Null);
+        let client = args.shift_remove(CLIENT).filter(|v| *v != Json::Null);
         self.call_with(kind, args, provider, client).await
     }
 
@@ -52,21 +55,21 @@ impl RouterCallTypes {
         };
         let executor = || self.executors.executor(name);
         match route {
-            CallRoute::NoRoute => Ok(GenericOutcome::Json(Json::Null)),
-            CallRoute::Assistants => self.assistants.assistants(request).await,
-            CallRoute::Dispatch => self.generic.dispatch(request).await,
-            CallRoute::Passthrough => self.generic.passthrough(request).await,
-            CallRoute::Search => self.search.search(request, executor()?).await,
-            CallRoute::Container => self.container.container(request, executor()?).await,
-            CallRoute::ResponsesStream => self.responses.responses(request, executor()?).await,
-            CallRoute::Moderation => {
+            NoRoute => Ok(GenericOutcome::Json(Json::Null)),
+            Assistants => self.assistants.assistants(request).await,
+            Dispatch => self.generic.dispatch(request).await,
+            Passthrough => self.generic.passthrough(request).await,
+            Search => self.search.search(request, executor()?).await,
+            Container => self.container.container(request, executor()?).await,
+            ResponsesStream => self.responses.responses(request, executor()?).await,
+            Moderation => {
                 self.prepare_moderation(&mut request.args).await?;
                 executor()?.call(request).await
             }
-            CallRoute::SyncManagedAgent
-            | CallRoute::ManagedAgents
-            | CallRoute::SyncVectorStoreFile => executor()?.call(request).await,
-            CallRoute::SyncVectorStore | CallRoute::VectorStore
+            SyncManagedAgent | ManagedAgents | SyncVectorStoreFile => {
+                executor()?.call(request).await
+            }
+            SyncVectorStore | VectorStore
                 if matches!(
                     kind,
                     RouterCallType::AvectorStoreSearch | RouterCallType::VectorStoreSearch
@@ -75,13 +78,8 @@ impl RouterCallTypes {
                 let context = self.search_context(&mut request.args)?;
                 self.by_model(route, request).with_context(context).await
             }
-            CallRoute::SyncVectorStore
-            | CallRoute::VectorStore
-            | CallRoute::VectorStoreFile
-            | CallRoute::ResponsesById
-            | CallRoute::Interactions
-            | CallRoute::SyncGeneric
-            | CallRoute::Generic => self.by_model(route, request).await,
+            SyncVectorStore | VectorStore | VectorStoreFile | ResponsesById | Interactions
+            | SyncGeneric | Generic => self.by_model(route, request).await,
         }
     }
 
@@ -107,12 +105,12 @@ impl RouterCallTypes {
     async fn by_model(&self, route: CallRoute, mut request: GenericRequest) -> Answer {
         let executor = self.executors.executor(&request.call_type)?;
         let args = &mut request.args;
-        if route == CallRoute::ResponsesById
+        if route == ResponsesById
             && let Some(model) = get_model_id_from_response_id(text(args, "response_id")?)
         {
             args.insert(MODEL.to_owned(), Json::Text(model));
         }
-        if route == CallRoute::Interactions {
+        if route == Interactions {
             let model = text(args, MODEL)?;
             if let Some(agent) = text(args, "agent")?
                 && Some(agent) == model
@@ -122,15 +120,12 @@ impl RouterCallTypes {
         }
         let optional_model = matches!(
             route,
-            CallRoute::Interactions
-                | CallRoute::SyncVectorStore
-                | CallRoute::VectorStore
-                | CallRoute::VectorStoreFile
+            Interactions | SyncVectorStore | VectorStore | VectorStoreFile
         );
         if optional_model && text(args, MODEL)?.is_none() {
             return executor.call(request).await;
         }
-        let blocking = matches!(route, CallRoute::SyncGeneric | CallRoute::SyncVectorStore);
+        let blocking = matches!(route, SyncGeneric | SyncVectorStore);
         self.generic.routed(request, executor, blocking).await
     }
 
@@ -149,38 +144,24 @@ fn bind(
     provider: Option<String>,
     client: Option<Json>,
 ) {
-    let managed = matches!(
-        route,
-        CallRoute::Interactions | CallRoute::ManagedAgents | CallRoute::SyncManagedAgent
-    );
+    let managed = matches!(route, Interactions | ManagedAgents | SyncManagedAgent);
     let files = matches!(
         kind,
         RouterCallType::AfileDelete | RouterCallType::AfileContent
     );
-    if managed
-        || files
-        || matches!(
-            route,
-            CallRoute::Assistants
-                | CallRoute::VectorStore
-                | CallRoute::SyncVectorStore
-                | CallRoute::VectorStoreFile
-                | CallRoute::SyncVectorStoreFile
-                | CallRoute::Container
-        )
+    let vector = matches!(
+        route,
+        VectorStore | SyncVectorStore | VectorStoreFile | SyncVectorStoreFile
+    );
+    if (managed || files || vector || matches!(route, Assistants | Container))
+        && let Some(value) = provider.or_else(|| managed.then(|| String::from("gemini")))
     {
-        let supplied = provider.or_else(|| managed.then(|| String::from("gemini")));
-        if let Some(value) = supplied {
-            args.entry(CUSTOM_LLM_PROVIDER.to_owned())
-                .or_insert(Json::Text(value));
-        }
+        args.entry(CUSTOM_LLM_PROVIDER.to_owned())
+            .or_insert(Json::Text(value));
     }
     if matches!(
         route,
-        CallRoute::Assistants
-            | CallRoute::SyncVectorStoreFile
-            | CallRoute::Generic
-            | CallRoute::Passthrough
+        Assistants | SyncVectorStoreFile | Generic | Passthrough
     ) && let Some(value) = client
     {
         args.insert(CLIENT.to_owned(), value);
