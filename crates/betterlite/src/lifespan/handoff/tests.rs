@@ -212,6 +212,18 @@ async fn handoff_outputs_model_sync_catalog_is_the_deployment_sync() {
 }
 
 #[tokio::test]
+async fn handoff_outputs_model_sync_eviction_is_the_deployment_sync() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let eviction = Arc::as_ptr(&outputs.model_sync.eviction);
+    let sync = Arc::as_ptr(&started.model_sync.deployment_sync);
+    assert!(ptr::addr_eq(eviction, sync));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_model_sync_read_through_is_empty_without_a_database() {
     let handoff = start_handoff(PLAIN).await;
     let outputs = handoff.started().outputs();
