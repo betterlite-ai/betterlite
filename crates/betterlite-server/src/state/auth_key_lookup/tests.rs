@@ -33,11 +33,11 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::{InstalledKeys, Slot};
-use crate::app::spend::cli_writer_store;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
 use crate::routes::tests::{ReplicaPair, state_for, state_over};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 const MASTER_KEY: &str = "secret-master-key";
 const MEMBER_ROUTE: &str = "/v1/models";
@@ -612,7 +612,7 @@ async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
         .central_ports
         .install(
             &state,
-            || cli_writer_store(&state),
+            || routed_stores(&state),
             &state.auth_key_lookup.tasks,
         )
         .expect("the central ports build");
