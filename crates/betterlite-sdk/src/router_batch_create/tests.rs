@@ -1,10 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::fmt::{Debug, Write as _};
+use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -98,7 +98,10 @@ impl Scenario {
     }
 
     fn step(&self, stage: Stage) -> Result<(), RouterError> {
-        self.events.lock().unwrap().push(stage);
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(stage);
         if self.fail == Some(stage) {
             return Err(RouterError::from(format!("failed at {stage:?}")));
         }
@@ -163,6 +166,27 @@ impl Scenario {
         }
     }
 
+    fn assert_update_target(&self, deployment: &Deployment, function_name: &str) {
+        assert_eq!(function_name, "_acreate_batch");
+        assert_eq!(deployment, &self.deployment);
+    }
+
+    fn assert_selection(&self, selection: &Selection<'_>) {
+        assert_eq!(selection.0, "jobs");
+        let messages: Json =
+            serde_json::from_str(r#"[{"role":"user","content":"files-api-fake-text"}]"#).unwrap();
+        assert_eq!(selection.1, &messages);
+        assert_eq!(selection.2, self.specific.as_deref());
+        assert!(!selection.3.contains_key("specific_deployment"));
+        assert!(!selection.3.contains_key("model"));
+        assert!(selection.3.contains_key("litellm_metadata"));
+    }
+
+    fn assert_updated(&self, deployment: &Deployment, request: &RequestMap) {
+        assert_eq!(deployment, &self.deployment);
+        assert_eq!(request.get("model_info"), Some(&self.effective_info));
+    }
+
     fn assert_counts(&self, total: u64, success: u64, fail: u64) {
         let mut wanted = BTreeMap::new();
         if total > 0 {
@@ -197,6 +221,25 @@ impl Scenario {
     }
 }
 
+fn assert_prepared(model: &str, request: &RequestMap, metadata_key: &str) {
+    assert_eq!(model, "jobs");
+    assert_eq!(
+        request.get("model"),
+        Some(&Json::Text(String::from("jobs")))
+    );
+    assert_eq!(
+        request.get("original_function"),
+        Some(&Json::Text(String::from("_acreate_batch")))
+    );
+    assert_eq!(metadata_key, "litellm_metadata");
+}
+
+fn assert_walk(request: &RequestMap, fallbacks: &Json) {
+    assert!(request.contains_key("litellm_metadata"));
+    let configured: Json = serde_json::from_str(r#"[{"jobs":["backup"]}]"#).unwrap();
+    assert_eq!(fallbacks, request.get("fallbacks").unwrap_or(&configured));
+}
+
 #[async_trait]
 impl GenericFallbacks for Scenario {
     fn update(
@@ -206,16 +249,7 @@ impl GenericFallbacks for Scenario {
         metadata_key: &str,
     ) -> Result<(), RouterError> {
         self.step(Stage::Prepare)?;
-        assert_eq!(model, "jobs");
-        assert_eq!(
-            request.get("model"),
-            Some(&Json::Text(String::from("jobs")))
-        );
-        assert_eq!(
-            request.get("original_function"),
-            Some(&Json::Text(String::from("_acreate_batch")))
-        );
-        assert_eq!(metadata_key, "litellm_metadata");
+        assert_prepared(model, request, metadata_key);
         request.insert(metadata_key.to_owned(), Json::Object(JsonObject::new()));
         Ok(())
     }
@@ -228,12 +262,7 @@ impl GenericFallbacks for Scenario {
         self.step(Stage::Walk)
             .map_err(|error| GenericError::from(error.class))?;
         let mut request = run.request;
-        assert!(request.contains_key("litellm_metadata"));
-        let configured: Json = serde_json::from_str(r#"[{"jobs":["backup"]}]"#).unwrap();
-        assert_eq!(
-            &run.fallbacks,
-            request.get("fallbacks").unwrap_or(&configured)
-        );
+        assert_walk(&request, &run.fallbacks);
         request.shift_remove("fallbacks");
         request.shift_remove("original_function");
         request.insert(ATTEMPTED_TARGETS.to_owned(), Json::List(Vec::new()));
@@ -248,14 +277,7 @@ impl Routing for Scenario {
             error.failed_deployment_id = Some(String::from("earlier"));
             error
         })?;
-        assert_eq!(selection.0, "jobs");
-        let messages: Json =
-            serde_json::from_str(r#"[{"role":"user","content":"files-api-fake-text"}]"#).unwrap();
-        assert_eq!(selection.1, &messages);
-        assert_eq!(selection.2, self.specific.as_deref());
-        assert!(!selection.3.contains_key("specific_deployment"));
-        assert!(!selection.3.contains_key("model"));
-        assert!(selection.3.contains_key("litellm_metadata"));
+        self.assert_selection(selection);
         Ok(self.deployment.clone())
     }
 
@@ -264,13 +286,12 @@ impl Routing for Scenario {
         deployment: &Deployment,
         request: &RequestMap,
     ) -> Result<(), RouterError> {
-        assert_eq!(deployment, &self.deployment);
-        assert_eq!(request.get("model_info"), Some(&self.effective_info));
+        self.assert_updated(deployment, request);
         self.step(Stage::Check)
     }
 
     async fn select_sync(&self, _: &Selection<'_>) -> Result<Deployment, RouterError> {
-        panic!("sync selection")
+        Err(RouterError::from("unexpected sync selection"))
     }
     fn model_names_contains(&self, _: &str) -> bool {
         panic!("model list")
@@ -279,7 +300,7 @@ impl Routing for Scenario {
         panic!("model id")
     }
     async fn check_sync(&self, _: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
-        panic!("sync check")
+        Err(RouterError::from("unexpected sync check"))
     }
     fn blocks(&self, _: &str, _: &Json, _: &RequestMap) -> bool {
         panic!("content policy")
@@ -293,17 +314,16 @@ impl GenericDeployments for Scenario {
         request: &mut RequestMap,
         function_name: &str,
     ) -> Result<(), RouterError> {
-        assert_eq!(function_name, "_acreate_batch");
-        assert_eq!(deployment, &self.deployment);
+        self.assert_update_target(deployment, function_name);
         request.insert(String::from("model_info"), self.effective_info.clone());
         self.step(Stage::Update)
     }
 }
 
 impl GenericProviders for Scenario {
-    fn provider(&self, params: &JsonObject) -> Option<String> {
+    fn provider(&self, litellm_params: &JsonObject) -> Option<String> {
         self.step(Stage::Lookup).ok()?;
-        assert_eq!(params, &self.deployment.litellm_params);
+        assert_eq!(litellm_params, &self.deployment.litellm_params);
         self.assert_counts(1, 0, 0);
         Some(String::from("inferred"))
     }
@@ -319,7 +339,7 @@ impl DeploymentSlot for Slot {
 
 impl DeploymentClients for Scenario {
     fn update(&self, _: &Deployment, _: &mut RequestMap) -> Result<(), RouterError> {
-        panic!("chat update")
+        Err(RouterError::from("unexpected chat update"))
     }
     fn sync_client(&self, _: &Deployment, _: &RequestMap) -> Json {
         panic!("sync client")
@@ -327,8 +347,7 @@ impl DeploymentClients for Scenario {
 
     fn async_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
         self.step(Stage::Client).unwrap();
-        assert_eq!(deployment, &self.deployment);
-        assert_eq!(request.get("model_info"), Some(&self.effective_info));
+        self.assert_updated(deployment, request);
         self.assert_counts(0, 0, 0);
         Json::Text(String::from("cached client"))
     }
@@ -339,8 +358,7 @@ impl DeploymentClients for Scenario {
         request: &RequestMap,
     ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         self.step(Stage::Acquire)?;
-        assert_eq!(deployment, &self.deployment);
-        assert_eq!(request.get("model_info"), Some(&self.effective_info));
+        self.assert_updated(deployment, request);
         if self.limited {
             return Ok(Some(Box::new(Slot(Arc::clone(&self.events)))));
         }
@@ -351,7 +369,10 @@ impl DeploymentClients for Scenario {
 #[async_trait]
 impl GenericCallExecutor for Scenario {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        self.calls.lock().unwrap().push(request);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request);
         self.assert_counts(1, 0, 0);
         if self.unknown {
             return Err(GenericError::UnknownCallType(String::from("acreate_batch")));
@@ -561,22 +582,22 @@ async fn failure_on_invalid_flag() {
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<(Level, String)>>>);
 
-struct Fields(String);
+struct Fields(Vec<String>);
 
 impl Visit for Fields {
     fn record_debug(&mut self, _: &Field, value: &dyn Debug) {
-        write!(self.0, "{value:?}").unwrap();
+        self.0.push(format!("{value:?}"));
     }
 }
 
 impl<S: Subscriber> Layer<S> for Logs {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut fields = Fields(String::new());
+        let mut fields = Fields(Vec::new());
         event.record(&mut fields);
         self.0
             .lock()
             .unwrap()
-            .push((*event.metadata().level(), fields.0));
+            .push((*event.metadata().level(), fields.0.join(" ")));
     }
 }
 
@@ -705,21 +726,21 @@ impl ErrorStamps for Unused {
 #[async_trait]
 impl FallbackRuns for Unused {
     fn update(&self, _: &str, _: &mut RequestMap) -> Result<(), RouterError> {
-        panic!("chat update")
+        Err(RouterError::from("unexpected chat update"))
     }
     async fn run(
         &self,
         _: Box<FallbackRun>,
         _: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
-        panic!("chat attempt")
+        Err(RouterError::from("unexpected chat attempt"))
     }
     async fn run_sync(
         &self,
         _: Box<FallbackRun>,
         _: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        panic!("sync attempt")
+        Err(RouterError::from("unexpected sync attempt"))
     }
 }
 
@@ -734,7 +755,7 @@ impl FallbackStreamHelpers for Unused {
         panic!("partial usage")
     }
     fn combine_usage(&self, _: &JsonObject, _: &JsonObject) -> Result<JsonObject, RouterError> {
-        panic!("combine usage")
+        Err(RouterError::from("unexpected combine usage"))
     }
     fn has_generated_content(&self, _: &[Json]) -> bool {
         panic!("generated content")
@@ -767,7 +788,7 @@ impl Compaction for Unused {
         _: RequestMap,
         _: &str,
     ) -> Result<RequestMap, RouterError> {
-        panic!("compaction")
+        Err(RouterError::from("unexpected compaction"))
     }
 }
 
@@ -779,7 +800,7 @@ impl Schedulers for Unused {
         _: i64,
         _: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
-        panic!("priority scheduling")
+        Err(RouterError::from("unexpected priority scheduling"))
     }
 }
 
@@ -803,7 +824,7 @@ impl PromptManagement for Unused {
         panic!("prompt lookup")
     }
     async fn factory(&self, _: PromptCalls<'_>, _: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        panic!("prompt factory")
+        Err(RouterError::from("unexpected prompt factory"))
     }
 }
 
@@ -821,7 +842,7 @@ impl SyncBridge for Unused {
         &self,
         _: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + '_>>,
     ) -> Result<SyncAnswer, RouterError> {
-        panic!("sync bridge")
+        Err(RouterError::from("unexpected sync bridge"))
     }
 }
 
@@ -835,14 +856,14 @@ impl CallTarget for Unused {
         _: RequestMap,
         _: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        panic!("chat call")
+        Err(CallError::from(plain_error("unexpected chat call")))
     }
     async fn retry(
         &self,
         _: RequestMap,
         _: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        panic!("chat retry")
+        Err(CallError::from(plain_error("unexpected chat retry")))
     }
 }
 
@@ -867,7 +888,7 @@ impl RefusalChecks for Unused {
 #[async_trait]
 impl MessagesCall for Unused {
     async fn call(&self, _: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
-        panic!("messages call")
+        Err(plain_error("unexpected messages call"))
     }
 }
 
@@ -877,6 +898,6 @@ impl MessagesEntry for Unused {
         &self,
         _: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
-        panic!("messages entry")
+        Err(GenericError::from(plain_error("unexpected messages entry")))
     }
 }

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
@@ -72,13 +72,20 @@ struct Recorder {
 #[async_trait]
 impl GenericCallExecutor for Recorder {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        self.calls.lock().unwrap().push(request);
-        if let Some(error) = self.error.lock().unwrap().take() {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request);
+        let pending = self
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(error) = pending {
             return Err(GenericError::from(error));
         }
-        Ok(GenericOutcome::Json(
-            serde_json::from_str(r#"{"id":"batch-1"}"#).unwrap(),
-        ))
+        let batch = RequestMap::from([(String::from("id"), Json::Text(String::from("batch-1")))]);
+        Ok(GenericOutcome::Json(Json::Object(batch)))
     }
 }
 
