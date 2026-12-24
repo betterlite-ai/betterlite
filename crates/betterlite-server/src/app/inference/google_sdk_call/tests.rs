@@ -236,6 +236,24 @@ async fn adapter_answers_a_chat_completion_in_google_shape() {
     assert!(!head.contains("openai-organization"), "{head}");
 }
 
+// the router's id finds the chat row first, and the call's model finds it when no id matches
+#[rstest]
+#[case::by_id("openai/unlisted-model", Some("oracle-one"))]
+#[case::by_model("openai/oracle-model", Some("request-scoped-id"))]
+#[case::by_model_without_an_id("openai/oracle-model", None)]
+#[tokio::test]
+async fn adapter_finds_the_deployment_by_id_then_by_model(
+    #[case] model: &str,
+    #[case] model_id: Option<&str>,
+) {
+    let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
+    let parts = upstreams(idle(), openai);
+    let fields = data(model, model_id, &parts.openai);
+    run(&parts, fields, Entry::Await).await.unwrap();
+    let sent = parts.openai.finish().unwrap();
+    assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
+}
+
 #[tokio::test]
 async fn adapter_sends_the_callers_organization() {
     let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
@@ -292,10 +310,10 @@ async fn adapter_stream_ends_when_the_chat_stream_ends(#[case] body: &str, #[cas
 #[case::awaited(Entry::Await)]
 #[case::streamed(Entry::AwaitStream)]
 #[tokio::test]
-async fn adapter_without_a_model_id_answers_the_acompletion_error(#[case] entry: Entry) {
+async fn adapter_without_a_matching_deployment_answers_the_acompletion_error(#[case] entry: Entry) {
     let openai = idle();
     let parts = upstreams(idle(), openai);
-    let fields = data("openai/oracle-model", None, &parts.openai);
+    let fields = data("openai/unlisted-model", Some("unlisted-id"), &parts.openai);
     let (status, message) = failure(run(&parts, fields, entry).await);
     assert_eq!(status, Some(500));
     assert!(
