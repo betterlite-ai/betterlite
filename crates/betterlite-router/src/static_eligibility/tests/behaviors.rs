@@ -858,19 +858,23 @@ async fn run_async_checks(
     let aliases = AliasMap::new();
     let groups = RoutingGroupIndex::default();
     let no_provider = |_model: &str| -> Option<String> { None };
-    let lookup = CatalogLookup {
-        catalog: &catalog,
-        model_group_alias: &aliases,
-        routing_groups: &groups,
-        inferred_provider: &no_provider,
-    };
     let request = JsonMap::new();
     let pre_call = PreCallChecks {
         deployment: &deployment,
         request: &request,
         checks: &checks,
     };
-    pre_call.run_async(cooldown, &lookup, cooldown_time).await
+    // run_async keeps only the lookup's Send parts, so the lookup, whose provider callback is not Sync, ends before the await
+    let pending = {
+        let lookup = CatalogLookup {
+            catalog: &catalog,
+            model_group_alias: &aliases,
+            routing_groups: &groups,
+            inferred_provider: &no_provider,
+        };
+        pre_call.run_async(cooldown, &lookup, cooldown_time)
+    };
+    pending.await
 }
 
 #[tokio::test]

@@ -14,7 +14,9 @@ use crate::routing_value_store::{
 };
 
 use self::error::{LeastBusyError, LeastBusyWarning, UnreadableCounts, UnwrittenCount};
-use self::guard::{InFlightCall, IncrementOutcome, Started, increment_outcome, unwritable};
+use self::guard::{
+    InFlightCall, IncrementOutcome, Started, increment_outcome, unwritable, write_shared,
+};
 use self::identity::{AttemptFacts, deployment_ref, request_count_key, request_count_keys};
 
 // IN_FLIGHT_COUNT_TTL_SECONDS: LiteLLM's one hour, counted from the call that created the counter
@@ -147,33 +149,13 @@ impl LeastBusy {
         }
     }
 
-    // increment_with_floor: the shared count, whose corrective write clamps a negative value back to zero
+    // increment_with_floor: the shared count, absent on a router without Redis
     #[must_use]
     pub async fn add_shared(&self, key: &RouteKey, delta: i64) -> Option<LeastBusyWarning> {
         let Some(store) = &self.shared else {
             return None;
         };
-        let ttl = Some(IN_FLIGHT_COUNT_TTL_SECONDS);
-        let landed = match store
-            .increment(key, &RouteIncrement::Counter(delta), ttl)
-            .await
-        {
-            Ok(Observed { value, .. }) => increment_outcome(&value),
-            Err(source) => return Some(unwritable(key, UnwrittenCount::Shared(source))),
-        };
-        let failed = match landed {
-            IncrementOutcome::Negative(count) => {
-                let floor = count.saturating_neg();
-                store
-                    .increment(key, &RouteIncrement::Counter(floor), ttl)
-                    .await
-                    .err()
-                    .map(UnwrittenCount::Shared)
-            }
-            IncrementOutcome::Counted => None,
-            IncrementOutcome::NotACount => Some(UnwrittenCount::NotACount),
-        };
-        failed.map(|cause| unwritable(key, cause))
+        write_shared(store, key, delta, Some(IN_FLIGHT_COUNT_TTL_SECONDS)).await
     }
 
     // the shared tier alone, reported as the store left it so a caller can log or probe it

@@ -1,7 +1,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::routing_value_store::{RouteKey, RouteValue};
+use crate::routing_state_store::RoutingStateStore;
+use crate::routing_value_store::{RouteIncrement, RouteKey, RouteValue};
+
+use crate::routing_state_store::error::Observed;
 
 use super::LeastBusy;
 use super::error::{LeastBusyWarning, UnwrittenCount};
@@ -61,6 +64,35 @@ pub(super) const fn increment_outcome(value: &RouteValue) -> IncrementOutcome {
         | RouteValue::SchedulerTuple(_)
         | RouteValue::Members(_) => IncrementOutcome::NotACount,
     }
+}
+
+// increment_with_floor: the corrective write that clamps a negative shared count is the second half of the floor
+pub(super) async fn write_shared(
+    store: &RoutingStateStore,
+    key: &RouteKey,
+    delta: i64,
+    ttl: Option<f64>,
+) -> Option<LeastBusyWarning> {
+    let landed = match store
+        .increment(key, &RouteIncrement::Counter(delta), ttl)
+        .await
+    {
+        Ok(Observed { value, .. }) => increment_outcome(&value),
+        Err(source) => return Some(unwritable(key, UnwrittenCount::Shared(source))),
+    };
+    let failed = match landed {
+        IncrementOutcome::Negative(count) => {
+            let floor = count.saturating_neg();
+            store
+                .increment(key, &RouteIncrement::Counter(floor), ttl)
+                .await
+                .err()
+                .map(UnwrittenCount::Shared)
+        }
+        IncrementOutcome::Counted => None,
+        IncrementOutcome::NotACount => Some(UnwrittenCount::NotACount),
+    };
+    failed.map(|cause| unwritable(key, cause))
 }
 
 pub(super) fn unwritable(key: &RouteKey, cause: UnwrittenCount) -> LeastBusyWarning {
