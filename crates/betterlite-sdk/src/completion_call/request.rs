@@ -6,18 +6,25 @@ use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::Dispatch;
+use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::operation::chat::{
-    ChatCall, ChatRequest as DispatchChatRequest, ChatResult, ChatStreamAnswer,
+    ChatCall, ChatCompletionAnswer, ChatRequest as DispatchChatRequest, ChatResult,
+    ChatStreamAnswer,
 };
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_http::error::HttpError;
+use betterlite_models::call_helpers::headers::{
+    AdditionalHeaders, HeaderSource, process_response_headers,
+};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use serde_json::Number;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
@@ -51,9 +58,17 @@ pub fn chat_operation(
     ids: &dyn IdSource,
 ) -> Result<Operation, CompletionCallError> {
     let request = ChatRequest::parse(body)?;
+    // _update_kwargs_with_deployment wrote the picked deployment's model_info, so a router attempt reaches it by id
+    let model_id = if let Some(Json::Object(info)) = call.kwargs.get("model_info")
+        && let Some(Json::Text(id)) = info.get("id")
+    {
+        id.clone()
+    } else {
+        call.model.clone()
+    };
     Ok(Operation::Chat(DispatchChatRequest {
         call_id: call_id(call, ids),
-        model_id: call.model.clone(),
+        model_id,
         request: Box::new(request),
         first_message_has_content: first_message_has_content(body),
         calls,
@@ -105,15 +120,44 @@ async fn outcome_of(
     let CallResult::Chat(chat) = result else {
         return Err(CompletionCallError::UnexpectedResult { entry: "non-chat" });
     };
+    let upstream = match &chat {
+        ChatResult::Completion(answer) => &answer.upstream_headers,
+        ChatResult::Stream(answer) => &answer.upstream_headers,
+    };
+    let pairs: IndexMap<String, String> = header_pairs(upstream).into_iter().collect();
+    // process_response_headers, as the provider handler hands them to the response and to the stream wrapper
+    let headers = process_response_headers(HeaderSource::Upstream(&pairs));
     match chat {
-        ChatResult::Completion(answer) => {
-            Ok(CallOutcome::Response(serde_json::from_slice(&answer.body)?))
-        }
-        ChatResult::Stream(answer) => stream_outcome(answer, body_bytes).await,
+        ChatResult::Completion(answer) => response_outcome(&answer, headers),
+        ChatResult::Stream(answer) => stream_outcome(answer, headers, body_bytes).await,
     }
+}
+// the provider handler's _hidden_params: the processed response headers and the call's own time
+fn response_outcome(
+    answer: &ChatCompletionAnswer,
+    headers: AdditionalHeaders,
+) -> Result<CallOutcome, CompletionCallError> {
+    let mut body: Json = serde_json::from_slice(&answer.body)?;
+    if let Json::Object(fields) = &mut body {
+        let millis = answer
+            .upstream_time
+            .as_secs_f64()
+            .mul_add(1000.0_f64, 0.0_f64);
+        let mut hidden = JsonObject::new();
+        hidden.insert(String::from("additional_headers"), Json::Object(headers));
+        let response_ms = Number::from_f64(millis).map_or(Json::Null, Json::Number);
+        hidden.insert(String::from("_response_ms"), response_ms);
+        if let Some(Json::Object(kept)) = fields.get_mut("_hidden_params") {
+            kept.extend(hidden);
+        } else {
+            fields.insert(String::from("_hidden_params"), Json::Object(hidden));
+        }
+    }
+    Ok(CallOutcome::Response(body))
 }
 async fn stream_outcome(
     answer: ChatStreamAnswer,
+    headers: AdditionalHeaders,
     body_bytes: usize,
 ) -> Result<CallOutcome, CompletionCallError> {
     let mut body = answer.body;
@@ -139,6 +183,7 @@ async fn stream_outcome(
         model_response: Json::List(chunks),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: headers,
     }))
 }
 fn append_payloads(

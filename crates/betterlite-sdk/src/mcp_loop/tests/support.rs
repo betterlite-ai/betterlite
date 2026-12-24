@@ -186,6 +186,7 @@ pub(crate) fn stream_reply(chunks: Vec<Json>) -> CallOutcome {
         model_response: Json::List(chunks),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: AdditionalHeaders::new(),
     })
 }
 

@@ -648,6 +648,7 @@ pub(super) fn chat_stream(chunks: Vec<Json>) -> CallOutcome {
         model_response: Json::List(chunks),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: JsonObject::new(),
     })
 }
 

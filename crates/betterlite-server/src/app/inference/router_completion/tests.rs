@@ -217,6 +217,7 @@ impl CallTarget for StandIn {
                 model_response: Json::List(vec![self.chunk.clone()]),
                 json_mode: false,
                 converted_from_mock: false,
+                additional_headers: JsonObject::new(),
             }));
         }
         Ok(CallOutcome::Response(self.answer.clone()))

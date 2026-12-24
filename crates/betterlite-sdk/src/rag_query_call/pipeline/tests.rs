@@ -697,6 +697,7 @@ async fn billing_stream_gets_the_extra_cost() {
         model_response: json("{}"),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: JsonObject::new(),
     }));
     let mut request = request(LAST_MESSAGE);
     request.stream = true;
@@ -728,6 +729,7 @@ async fn billing_zero_cost_adds_no_extra_cost() {
         model_response: json("{}"),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: JsonObject::new(),
     }));
     scripted.cost = None;
     let mut request = request(LAST_MESSAGE);

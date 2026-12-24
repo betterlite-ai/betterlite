@@ -229,6 +229,7 @@ async fn acompletion_over_the_adapters(#[case] streaming: bool) {
             model_response: Json::List(vec![chunk]),
             json_mode: false,
             converted_from_mock: false,
+            additional_headers: JsonObject::new(),
         })
     } else {
         CallOutcome::Response(json(r#"{"choices":[{"index":0,"finish_reason":"stop"}]}"#))

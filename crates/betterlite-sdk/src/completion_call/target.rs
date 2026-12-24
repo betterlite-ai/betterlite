@@ -21,6 +21,7 @@ use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock;
 use betterlite_core::operation::chat::ChatCall;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
@@ -124,6 +125,7 @@ impl CompletionTarget<'_> {
                 model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
                 json_mode: false,
                 converted_from_mock: true,
+                additional_headers: AdditionalHeaders::new(),
             }));
         }
         let response =

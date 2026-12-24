@@ -15,6 +15,7 @@ use self::native::NativeSession;
 use self::session::SessionCore;
 use self::stream::NativeChatStream;
 use async_trait::async_trait;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
@@ -84,6 +85,7 @@ impl CallTarget for RagCompletion {
                     model_response: Json::List(chunks),
                     json_mode: false,
                     converted_from_mock: false,
+                    additional_headers: AdditionalHeaders::new(),
                 }))
             }
         }

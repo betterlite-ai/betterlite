@@ -133,6 +133,7 @@ pub(crate) fn chat_stream(body: Json, converted_from_mock: bool) -> CallOutcome 
         model_response: body,
         json_mode: false,
         converted_from_mock,
+        additional_headers: IndexMap::new(),
     })
 }
 
