@@ -11,7 +11,7 @@ use constants::{
     REPLICATE_MODELS,
 };
 
-mod constants;
+pub mod constants;
 
 pub(super) struct Inference {
     pub identity: ProviderIdentity,

@@ -9,7 +9,6 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_config::sections::detailed_timing::DetailedTiming;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::api::request_destination::model::{
     InferenceModelKind, ModelDefaults, resolve_inference_model,
@@ -23,6 +22,10 @@ use betterlite_core::operation::moderation::{
     ModerationCall, ModerationCallInput, ModerationFailure, ModerationRequest as DispatchRequest,
     ModerationResult, route_error,
 };
+use betterlite_models::call_helpers::response_metadata::{
+    RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
+};
+use betterlite_models::decisions::{HiddenParams, Json as HiddenJson};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::moderation_execution::{ModerationError, send};
@@ -30,6 +33,7 @@ use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use uuid::Uuid;
 
+use crate::api::rerank_routes::success::object_of;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::pre_call::rewrites::resolve_call_id;
@@ -202,14 +206,24 @@ fn answered(
     call_id: &str,
     started: Instant,
 ) -> Response {
-    let mut hidden_params = JsonMap::new();
+    let mut timing = TimingMetrics::new();
     let response_ms = started.elapsed().as_secs_f64().mul_add(1000.0_f64, 0.0_f64);
-    hidden_params.insert(String::from("_response_ms"), JsonValue::from(response_ms));
-    // update_response_metadata writes the logging object's callback_duration_ms, 0.0 because betterlite runs no callbacks
-    hidden_params.insert(
-        String::from("callback_duration_ms"),
-        JsonValue::from(0.0_f64),
-    );
+    timing.insert(RESPONSE_MS.to_owned(), response_ms);
+    let stamp = ResponseStamp {
+        timing,
+        // the logging object's callback_duration_ms, 0.0 because betterlite runs no callbacks
+        callback_duration_ms: 0.0_f64,
+        phases: None,
+        call_id: Some(call_id),
+        api_base: Some(HiddenJson::Text(deployment.api_base.clone())),
+        model_id: Some(HiddenJson::Text(deployment.model_id.clone())),
+        // the handler reads no cost back and passes none to get_custom_headers
+        response_cost: HiddenJson::Null,
+        additional_headers: None,
+        model_name: Some(&deployment.litellm_model),
+    };
+    let mut stamped = HiddenParams::new();
+    stamp_response_metadata(&mut stamped, stamp);
     let input = CustomHeadersInput {
         key: KeyHeaderView::default(),
         call_id: Some(call_id.to_owned()),
@@ -219,7 +233,7 @@ fn answered(
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         model_region: None,
         response_cost: None,
-        hidden_params,
+        hidden_params: object_of(&stamped),
         fastest_batch: None,
         request_data: JsonMap::new(),
         timeout: None,

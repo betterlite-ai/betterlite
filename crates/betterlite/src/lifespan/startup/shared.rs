@@ -70,6 +70,8 @@ pub(super) struct Resolved {
     pub(super) environment: Arc<AsyncMutex<Env>>,
     // the one get_secret reader over the two Arcs above; the Redis credential choice and the startup Shared read through it
     pub(super) live_secrets: LiveSecrets,
+    // get_config resolves the file's os.environ/ references before environment_variables applies
+    pub(super) references: Env,
     pub(super) chat: ChatExecutor,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
@@ -91,6 +93,7 @@ pub(super) async fn resolve(
     )?;
     let environment =
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
+    let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
     let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
     let chat = chat_executor(&inputs.config, &inputs.environment, random)
@@ -113,6 +116,7 @@ pub(super) async fn resolve(
         secrets,
         environment,
         live_secrets,
+        references,
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,

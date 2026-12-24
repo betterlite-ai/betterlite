@@ -1,0 +1,25 @@
+name: policies-templates-suggest-no-tool-calls
+config: |
+  general_settings: {master_key: oracle-master}
+env: {OPENAI_API_KEY: oracle-key, OPENAI_API_BASE: "{{upstream}}"}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-suggest
+      object: chat.completion
+      created: 1700000000
+      model: gpt-suggest-upstream
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: null
+          finish_reason: stop
+      usage: {prompt_tokens: 50, completion_tokens: 20, total_tokens: 70}
+request:
+  method: POST
+  path: /policy/templates/suggest
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {description: Stop card numbers leaking, model: openai/gpt-suggest-upstream}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
