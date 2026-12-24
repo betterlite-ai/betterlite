@@ -16,6 +16,7 @@ impl From<&ModelSync> for SharedModelSync {
         Self {
             deployment_sync: Arc::clone(&group.sync_port),
             auto_router_catalog: Arc::<DeploymentSync>::clone(&group.deployment_sync),
+            eviction: Arc::<DeploymentSync>::clone(&group.deployment_sync),
             model_read_through: group.model_read_through.clone(),
             cost_map: Arc::clone(&group.cost_map),
             beta_headers: Arc::clone(&group.beta_headers),
