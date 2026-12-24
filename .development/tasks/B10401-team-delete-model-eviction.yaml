@@ -56,6 +56,7 @@ description: >-
   `handoff_outputs_model_sync_eviction_is_the_deployment_sync` (`std::ptr::addr_eq` on the Arcs).
 scope:
   paths:
+    - "crates/betterlite-server-management/src/team_delete/tests/models.rs"
     - crates/betterlite-server-management/src/model_team_assignment/types.rs
     - crates/betterlite-server-management/src/model_team_assignment/delete.rs
     - crates/betterlite-server-management/src/model_team_assignment/tests/support.rs
