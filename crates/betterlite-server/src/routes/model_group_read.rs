@@ -7,37 +7,30 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::model_group_read::info::get_access_group_info;
 use betterlite_server_management::model_group_read::list::list_access_groups;
 use serde::Serialize;
 
-use crate::app::spend::cli_writer_store;
 use crate::model_group_data::errors::HttpFailure;
 use crate::model_group_data::store::PostgresGroupData;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 const LIST_PATH: &str = "/access_group/list";
 const INFO_PATH: &str = "/access_group/{access_group}/info";
 
-// The proxy's writer pool, borrowed per request, so a pod without a database answers the 500 before any query.
+// The proxy's routed stores, borrowed per request, so a pod without a database answers the 500 before any query.
 struct GroupReadState {
-    store: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    stores: Option<RoutedStores>,
 }
 
 impl GroupReadState {
     fn database(&self) -> Option<PostgresGroupData<'_>> {
-        let store = self.store.as_deref()?;
+        let stores = self.stores.as_ref()?;
         Some(PostgresGroupData {
-            client: Some(PrismaClient {
-                writer: store,
-                reader: store,
-                availability: &self.availability,
-            }),
+            client: Some(stores.client()),
         })
     }
 }
@@ -50,8 +43,7 @@ struct ErrorDetail<'message> {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let read = Arc::new(GroupReadState {
-        store: cli_writer_store(state),
-        availability: Availability::default(),
+        stores: routed_stores(state),
     });
     Router::new()
         .route(LIST_PATH, get(list_route))

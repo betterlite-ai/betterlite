@@ -1,9 +1,13 @@
+use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use deadpool_postgres::Client;
 
 use crate::auxiliary_repository::repository::PrismaClient;
 use crate::database_replica::availability::Availability;
 use crate::database_replica::routing::RoutingDatabase;
+use crate::postgres_store::errors::DbError;
 use crate::postgres_store::session::PostgresStore;
 use crate::postgres_store::table_client::StoreTableClient;
 
@@ -43,6 +47,17 @@ impl RoutedStores {
         } else {
             &self.reader
         }
+    }
+
+    // a daily activity read takes both sides; a read target on the writer pool reads the writer session, so one pool never lends two
+    pub async fn sessions(&self) -> Result<(Client, Option<Client>), DbError> {
+        let writer = self.writer.session().await?;
+        let target = self.read_target();
+        if ptr::addr_eq(target, self.writer.as_ref()) {
+            return Ok((writer, None));
+        }
+        let reader = target.session().await?;
+        Ok((writer, Some(reader)))
     }
 
     // RoutingDatabase owns its flags, so each call copies the shared ones and the value never outlives the call

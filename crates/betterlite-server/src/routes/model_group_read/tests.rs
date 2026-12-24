@@ -6,15 +6,14 @@ use axum::body::to_bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 
 use super::{GroupReadState, info_route, list_route};
 
 fn read_state(store: Option<PostgresStore>) -> Arc<GroupReadState> {
     Arc::new(GroupReadState {
-        store: store.map(Arc::new),
-        availability: Availability::default(),
+        stores: store.map(|writer| RoutedStores::writer_only(Arc::new(writer))),
     })
 }
 
