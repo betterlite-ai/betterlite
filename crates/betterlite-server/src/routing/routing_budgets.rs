@@ -108,7 +108,7 @@ fn providers(state: &ServerState) -> Providers {
             global: proxy.global_use_litellm_proxy,
         },
         resolution: ProviderResolution {
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             known_model_names: config
                 .model_list
                 .iter()

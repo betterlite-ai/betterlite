@@ -208,7 +208,7 @@ async fn run(scenario: Scenario) {
         chat_executor(&config, &inputs.environment, StdRng::seed_from_u64(5)).expect("executor"),
     );
     let state_shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         inputs.environment.clone(),
     )

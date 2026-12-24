@@ -51,7 +51,7 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
 
 pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
     let sections = &state.config.sections;
-    let models = CompletionCatalog::new(&state.executor.bundled_catalog);
+    let models = CompletionCatalog::new(&state.executor.model_cost.load().catalog);
     let router = request_scheduler::build(&state.config).map(|scheduler| QueueRouter {
         scheduler,
         completion: Arc::new(ScheduledChat {

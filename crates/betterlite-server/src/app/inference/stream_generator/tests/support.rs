@@ -69,7 +69,7 @@ pub(super) fn server_state(yaml: &str) -> ServerState {
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
     let shared_state = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
     )

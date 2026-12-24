@@ -44,7 +44,7 @@ impl RouteState {
         Self {
             router,
             model_list_empty: state.config.model_list.is_empty(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             public_model_groups: settings.public_model_groups.clone(),
             infer_model_from_keys: settings.infer_model_from_keys,
             filters,

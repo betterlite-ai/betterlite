@@ -26,7 +26,8 @@ async fn server_drains_shared_counters() {
     Slot::install(&state, &tasks).await;
     let runtime = state.token_limits.as_ref().unwrap();
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&config, &client, &state.shared.bundled_catalog).unwrap();
+    let counter =
+        runtime_counter(&config, &client, &state.shared.model_cost.load().catalog).unwrap();
     drop(token_attempt(&state, Arc::new(counter)).unwrap());
     let (release, pending) = oneshot::channel();
     runtime.refunds.spawn(pending);

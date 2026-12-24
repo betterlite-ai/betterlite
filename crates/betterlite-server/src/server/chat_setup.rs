@@ -7,11 +7,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
 };
@@ -42,21 +43,25 @@ use crate::state::azure_runtime;
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
 pub(crate) use crate::server::error::ChatSetupError;
 
-// reads certificate files, so it runs before the async runtime starts
-pub fn chat_executor(
+// the test-only executor over a store no reload reaches keeps its old path
+pub use self::private_store::chat_executor;
+
+// reads certificate files, so it runs before the async runtime starts; the executor reads the live store it is given
+pub fn chat_executor_over(
     config: &Config,
     environment: &BTreeMap<String, String>,
     random: StdRng,
+    model_cost: Arc<CatalogStore>,
 ) -> Result<ChatExecutor, ChatSetupError> {
     reject_other_strategies(config)?;
     let defaults = openai_defaults(config);
-    // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
-    let catalog = BundledCatalog::default().get();
+    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
+    let snapshot = model_cost.load();
     let known_names = BTreeSet::new();
     let custom_providers = BTreeSet::new();
     let resolution = resolution_context(
         config,
-        &catalog,
+        &snapshot.catalog,
         environment,
         &known_names,
         &custom_providers,
@@ -82,7 +87,7 @@ pub fn chat_executor(
         mock_chat,
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        bundled_catalog: catalog,
+        model_cost,
     })
 }
 
@@ -279,6 +284,7 @@ fn outbound_client(
 
 mod anthropic_defaults;
 mod mock;
+mod private_store;
 pub(crate) mod provider_call;
 mod tests;
 pub mod vertex_embedding;

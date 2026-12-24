@@ -54,6 +54,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
+use betterlite_models::source::CatalogStore;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{NaiveDateTime, Utc};
@@ -365,7 +366,7 @@ async fn installs_the_runtime_once_and_maps_the_spend_policy() {
     let proxy_policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let shared = shared(
-        BundledCatalog::default().get(),
+        Arc::new(CatalogStore::bundled()),
         ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client"),
         BTreeMap::new(),
     )

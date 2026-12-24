@@ -29,6 +29,7 @@ use self::router::SharedModelListCache;
 
 mod budget;
 mod health;
+mod model_cost;
 mod redis;
 mod router;
 pub mod shutdown;

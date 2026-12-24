@@ -10,7 +10,6 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -41,12 +40,13 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
+        let snapshot = shared.model_cost.load();
         Self {
             service: build_cost_service(
                 config,
                 CostInputs {
                     environment: &shared.environment,
-                    bundled_catalog: &shared.bundled_catalog,
+                    bundled_catalog: &snapshot.catalog,
                     http: &shared.http,
                 },
                 TimeZoneDatabase::from_env(),
@@ -82,7 +82,6 @@ pub fn build_cost_service(
         known_model_names,
         custom_providers: BTreeSet::new(),
         environment: inputs.environment.clone(),
-        registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),

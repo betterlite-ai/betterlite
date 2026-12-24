@@ -350,7 +350,7 @@ async fn invitations_use_the_supplied_postgres_store() {
     let original = state_for(&config);
     let executor = Arc::clone(&original.executor);
     let mut values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

@@ -14,6 +14,8 @@ use betterlite_router::io_token_reservations::reservation::{
 use betterlite_router::io_token_reservations::service::IoTokenReservations;
 use betterlite_router::model_rate_limits::service::{IoTokenReservationHook, ModelRateLimits};
 use betterlite_router::prompt_affinity::service::{CountingGate, InjectionDefaults};
+use betterlite_router::routing_state::counter::RouterCounters;
+use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -24,6 +26,7 @@ use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
 use super::RouterServices;
+use super::rpm::windows::CacheWindows;
 use crate::routing::model_rate_limits::{self, ModelRateLimitStores};
 use crate::routing::prompt_affinity::facts::{self, CatalogFactsError};
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs};
@@ -47,11 +50,23 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
     let counter = Arc::new(runtime_counter(
         &state.config,
         &client,
-        &state.shared.bundled_catalog,
+        &state.shared.model_cost.load().catalog,
     )?);
     let inputs = prompt_affinity_inputs(state, Arc::clone(&counter))?;
-    let services = RouterServices::from_config(&state.config, inputs)?;
-    Ok(services.with_model_rate_limits(model_rate_limits_check(state, counter)))
+    let started = RouterServices::from_config(&state.config, inputs)?;
+    let services = started
+        .with_model_rate_limits(model_rate_limits_check(state, counter))
+        .with_usage_windows(Arc::new(CacheWindows {
+            cache: Arc::clone(&state.shared.cache),
+        }));
+    let Some(runtime) = &state.token_limits else {
+        return Ok(services);
+    };
+    Ok(
+        services.with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
+            &runtime.counters,
+        )),
+    )
 }
 
 fn prompt_affinity_inputs(
@@ -66,7 +81,7 @@ fn prompt_affinity_inputs(
             .minimum_token_override,
     };
     let policy = facts::cache_policy(&state.config, &state.shared.environment);
-    let catalog = Arc::clone(&state.shared.bundled_catalog);
+    let catalog = Arc::clone(&state.shared.model_cost.load().catalog);
     Ok(PromptAffinityInputs {
         cache: Arc::clone(&state.shared.cache),
         gate: Arc::new(CountingGate {
@@ -92,7 +107,7 @@ fn model_rate_limits_check(state: &ServerState, counter: Arc<Counter>) -> Option
     let reservations = IoTokenReservations {
         counter: io,
         estimator: Arc::new(TokenizerInputCounter { counter, pool }),
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
         clock: Arc::new(SystemTime::now),
     };
     let stores = ModelRateLimitStores {
