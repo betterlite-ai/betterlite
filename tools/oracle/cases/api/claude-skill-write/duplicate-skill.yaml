@@ -1,9 +1,9 @@
 name: claude-skill-write-duplicate-skill
-config: "general_settings: {master_key: oracle-master}"
+config: "general_settings: {master_key: oracle-skills-db-master}"
 env: {}
 upstream: []
 database:
-  seed: {users: [{user_id: alice}], keys: [{token: sk-alice-token, user_id: alice}], discovery_skills: catalog}
+  seed: {users: [{user_id: alice}, {user_id: bob}], keys: [{token: sk-alice-token, user_id: alice}, {token: sk-bob-token, user_id: bob}], discovery_skills: catalog}
 steps:
   - request:
       method: POST

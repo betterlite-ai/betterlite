@@ -1,5 +1,5 @@
 name: claude-skill-write-skill-delete-denied
-config: "general_settings: {master_key: oracle-master}"
+config: "general_settings: {master_key: oracle-skills-db-master}"
 env: {}
 upstream: []
 database:
