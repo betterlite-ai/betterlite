@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -10,7 +12,12 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::prometheus_query::daily_spend::PrometheusDailySpend;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -19,7 +26,9 @@ use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::spend::totals::prometheus::DailySpendSource;
+use crate::spend::totals::prometheus::{
+    DailySpendSource, ProductionDailySpend, daily_spend_source,
+};
 use crate::spend::totals::rows::{
     DailySpend, KeyDailySpend, KeySpend, ModelSpend, TeamSpend, TotalSpendRow, UserKeyDailySpend,
     UserModelSpend,
@@ -28,6 +37,8 @@ use crate::spend::totals::state::TotalsState;
 use crate::spend::totals::store::{TotalsStore, TotalsStoreError};
 
 type Fetched<Row> = Result<Vec<Row>, TotalsStoreError>;
+
+pub(super) const PROMETHEUS_DAYS: &str = r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1724025600,"1.5"],[1724112000,"2"]]}]}}"#;
 
 #[derive(Clone, Copy)]
 pub(super) enum FakeFailure {
@@ -252,11 +263,10 @@ pub(super) struct Reply {
     pub(super) body: Vec<u8>,
 }
 
-pub(super) async fn call(
-    uri: &str,
-    identity: Option<&Principal>,
-    state: TotalsState<FakePrometheus>,
-) -> Reply {
+pub(super) async fn call<S>(uri: &str, identity: Option<&Principal>, state: TotalsState<S>) -> Reply
+where
+    S: DailySpendSource + 'static,
+{
     let mut request = Request::builder()
         .method(Method::GET)
         .uri(uri)
@@ -434,4 +444,23 @@ pub(super) struct ValidationIssue {
     pub(super) kind: String,
     pub(super) loc: Vec<String>,
     pub(super) msg: String,
+}
+
+pub(super) fn prometheus_server() -> Serving {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        PROMETHEUS_DAYS,
+    );
+    serve(answer, Duration::ZERO).unwrap()
+}
+
+pub(super) fn outbound_client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+pub(super) fn production_source(address: SocketAddr) -> Arc<ProductionDailySpend> {
+    let environment = BTreeMap::from([("PROMETHEUS_URL".to_owned(), format!("http://{address}"))]);
+    daily_spend_source(&environment, &outbound_client()).unwrap()
 }
