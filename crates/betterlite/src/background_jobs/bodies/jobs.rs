@@ -35,7 +35,7 @@ where
     })
 }
 
-pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, StartTask) {
+pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
     let logs = Arc::clone(&inputs.spend_flush.logs);
     let update_spend = spend_update_job(
         Arc::clone(&inputs.spend_flush.redis_pass),
@@ -64,7 +64,7 @@ pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, StartTask)
     (
         update_spend,
         update_daily_tag_spend,
-        monitor_start(&inputs.spend_runtime, logs),
+        Some(monitor_start(&inputs.spend_runtime, logs)),
     )
 }
 
