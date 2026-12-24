@@ -38,6 +38,7 @@ pub fn record_response(logging: Option<&Mutex<LoggingState>>, response: Upstream
 }
 
 // LiteLLM keeps the streaming httpx response before its body is read, so the state gets the status and headers and the caller the body
+#[must_use]
 pub fn recorded_body_stream(
     logging: Option<&Mutex<LoggingState>>,
     response: StreamResponse,
