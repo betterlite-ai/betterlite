@@ -10,6 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
 
+use crate::app::callbacks::azure_content_safety;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
 use names::HookName;
@@ -89,9 +90,19 @@ pub fn hook_for(
             let hook: Arc<dyn ProxyCallback> = limiters.v3();
             Ok(Some(hook))
         }
+        // the arm reads litellm_settings.azure_content_safety_params, never its HookArgs
+        HookName::AzureContentSafety => {
+            let built = azure_content_safety::build(state).map_err(|source| {
+                RegistryError::AdapterBuild {
+                    name: name.into_str().to_owned(),
+                    source: Box::new(source),
+                }
+            })?;
+            let hook: Arc<dyn ProxyCallback> = built;
+            Ok(Some(hook))
+        }
         HookName::VectorStorePreCallHook
         | HookName::DetectPromptInjection
-        | HookName::AzureContentSafety
         | HookName::LakeraPromptInjection
         | HookName::AporiaPromptInjection
         | HookName::Presidio => Err(RegistryError::UnavailableAdapter {

@@ -147,7 +147,6 @@ const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, pro
 
 #[rstest]
 #[case::detect_prompt_injection("detect_prompt_injection")]
-#[case::azure_content_safety("azure_content_safety")]
 #[case::lakera_prompt_injection("lakera_prompt_injection")]
 #[case::aporia_prompt_injection("aporia_prompt_injection")]
 #[case::presidio("presidio")]
@@ -452,4 +451,18 @@ async fn a_stream_disconnect_drops_the_v3_stash_of_its_call() {
     };
     release.release_on_disconnect(&project_key()).await.unwrap();
     assert!(hook.stashes.is_empty());
+}
+
+#[tokio::test]
+async fn hook_azure_content_safety_builds_from_its_params() {
+    let state = state_with(
+        "litellm_settings:\n  callbacks: [prometheus, azure_content_safety]\n  azure_content_safety_params:\n    endpoint: https://safety.example.com\n    api_key: oracle-azure-key\n",
+    );
+    let hooks = configured_hooks(&state).unwrap();
+    let [(name, hook)] = hooks.as_slice() else {
+        panic!("only azure_content_safety registers a proxy hook");
+    };
+    assert_eq!(name, "azure_content_safety");
+    assert_eq!(hook.class_name(), "_PROXY_AzureContentSafety");
+    assert!(hook.enforces_request_content());
 }
