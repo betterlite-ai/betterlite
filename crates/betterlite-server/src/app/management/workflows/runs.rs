@@ -72,11 +72,8 @@ impl WorkflowRunStore for PostgresWorkflows {
         &self,
         run_id: &str,
     ) -> Result<Option<WorkflowRunRow>, StoreError> {
-        let events = format!(
-            "(SELECT COALESCE(jsonb_agg({EVENT_OBJECT}), '[]'::jsonb) FROM (SELECT *{LATEST_EVENT_SQL})"
-        );
         let sql = format!(
-            "SELECT ({RUN_OBJECT} || jsonb_build_object('events', {events}))::text{FIND_UNIQUE_SQL}"
+            "SELECT ({RUN_OBJECT} || jsonb_build_object('events', (SELECT COALESCE(jsonb_agg({EVENT_OBJECT}), '[]'::jsonb) FROM (SELECT *{LATEST_EVENT_SQL})))::text{FIND_UNIQUE_SQL}"
         );
         let mut found: Vec<WorkflowRunRow> = self.rows(&sql, &[&run_id]).await?;
         Ok(found.pop())

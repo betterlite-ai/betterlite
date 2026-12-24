@@ -6,6 +6,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use super::error::WorkflowTableError;
+use crate::workflow_runs::store::StoreError;
 
 // Prisma writes DateTime columns as UTC wall time, so each one reads back with its UTC offset
 pub(super) const RUN_OBJECT: &str = r#"jsonb_build_object('run_id', r."run_id", 'session_id', r."session_id", 'workflow_type', r."workflow_type", 'status', r."status", 'created_by', r."created_by", 'created_at', r."created_at" AT TIME ZONE 'UTC', 'updated_at', r."updated_at" AT TIME ZONE 'UTC', 'input', r."input", 'output', r."output", 'metadata', r."metadata")"#;
@@ -31,6 +32,22 @@ impl PostgresWorkflows {
         let client = self.store.session().await?;
         let found = client.query(sql, params).await?;
         decode_rows(&found)
+    }
+
+    // a run's events or messages, oldest first, at most take of them
+    pub(super) async fn run_rows<Decoded>(
+        &self,
+        object: &str,
+        from: &str,
+        run_id: &str,
+        take: u16,
+    ) -> Result<Vec<Decoded>, StoreError>
+    where
+        Decoded: DeserializeOwned,
+    {
+        let limit = i64::from(take);
+        let sql = format!("SELECT {object}::text{from}");
+        Ok(self.rows(&sql, &[&run_id, &limit]).await?)
     }
 }
 

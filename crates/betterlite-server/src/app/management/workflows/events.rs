@@ -114,9 +114,7 @@ impl WorkflowEventStore for PostgresWorkflows {
         run_id: &str,
         take: u16,
     ) -> Result<Vec<WorkflowEventRow>, StoreError> {
-        let limit = i64::from(take);
-        let sql = format!("SELECT {EVENT_OBJECT}::text{EVENTS_SQL}");
-        Ok(self.rows(&sql, &[&run_id, &limit]).await?)
+        self.run_rows(EVENT_OBJECT, EVENTS_SQL, run_id, take).await
     }
 
     async fn messages_for_run(
@@ -124,8 +122,7 @@ impl WorkflowEventStore for PostgresWorkflows {
         run_id: &str,
         take: u16,
     ) -> Result<Vec<WorkflowMessageRow>, StoreError> {
-        let limit = i64::from(take);
-        let sql = format!("SELECT {MESSAGE_OBJECT}::text{MESSAGES_SQL}");
-        Ok(self.rows(&sql, &[&run_id, &limit]).await?)
+        self.run_rows(MESSAGE_OBJECT, MESSAGES_SQL, run_id, take)
+            .await
     }
 }
