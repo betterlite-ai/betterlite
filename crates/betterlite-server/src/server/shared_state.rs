@@ -192,7 +192,7 @@ pub(crate) async fn shared_from_startup(
     tasks: &TaskTracker,
     reservations_enabled: bool,
 ) -> Result<Arc<Shared>, SharedStateError> {
-    let environment = startup.environment.lock().await.clone();
+    let environment = startup.live_secrets.environment.lock().await.clone();
     let values = SharedValues {
         model_cost: Arc::clone(&executor.model_cost),
         client: executor.client.clone(),

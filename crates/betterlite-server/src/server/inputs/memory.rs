@@ -148,7 +148,6 @@ fn memory_outputs(values: MemoryValues) -> StartupOutputs {
         prometheus_registry: values.prometheus_registry,
         in_flight: values.in_flight,
         shutdown: values.shutdown,
-        environment: Arc::clone(&values.services.live_secrets.environment),
         live_secrets: values.services.live_secrets,
         tool_calls: values.services.tool_calls,
     }
