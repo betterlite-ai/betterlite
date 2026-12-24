@@ -1,9 +1,7 @@
 use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::cooldown_decisions::decision::{
-    CooldownDecision, CooldownRequest, DeploymentFacts, MinuteSamples, decide,
-};
+use crate::cooldown_decisions::decision::{CooldownDecision, CooldownRequest, decide};
 use crate::cooldown_decisions::failure::{FailureFacts, Seconds};
 use crate::cooldown_decisions::policy::CooldownPolicy;
 use crate::cooldown_policy::counter::AllowedFailsStore;
@@ -16,6 +14,7 @@ use crate::cooldown_policy::prepared::{
 use crate::cooldown_state::cooldown::{ActiveCooldown, CooldownCache};
 use crate::cooldown_state::record::CooldownRecord;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
+use crate::router_runtime_settings::applied::AppliedSource;
 use crate::routing_read_batch::{RequestReads, RoutingReadBatch};
 use crate::routing_state::counter::RouterCounters;
 use crate::routing_state::delta::DeltaStore;
@@ -62,6 +61,8 @@ pub struct CooldownPolicyService<S: DeltaStore + 'static> {
     pub(super) cooldowns: CooldownCache,
     pub(super) fails: AllowedFailsStore,
     observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
+    // the installed router's runtime allowed_fails and cooldown_time over the settings above
+    pub(super) applied: RwLock<Option<Arc<dyn AppliedSource>>>,
 }
 
 impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
@@ -79,6 +80,7 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
             cooldowns,
             fails,
             observers: RwLock::new(observers),
+            applied: RwLock::new(None),
         }
     }
 
@@ -97,12 +99,13 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         source: CooldownSource<'_>,
     ) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call + use<'call, S>
     {
-        let resolution = prepare(self.counters.as_ref(), &self.settings, lookup, source);
+        let policy = self.effective_policy();
+        let resolution = prepare(self.counters.as_ref(), &policy, lookup, source);
         async move {
             let Some(prepared) = resolution? else {
                 return Ok(false);
             };
-            self.finish_cooldown(&prepared).await
+            self.finish_cooldown(&policy, &prepared).await
         }
     }
 
@@ -127,16 +130,10 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
     // the sync prelude names the counter, the store counts, and the second decide applies B369's thresholds to that count
     async fn finish_cooldown(
         &self,
+        policy: &CooldownPolicy,
         prepared: &PreparedCooldown,
     ) -> Result<bool, CooldownPolicyError> {
-        let decision = self
-            .decide_with_counter(
-                &prepared.facts,
-                &prepared.failure,
-                prepared.minute,
-                prepared.time_to_cooldown,
-            )
-            .await;
+        let decision = self.decide_with_counter(policy, prepared).await;
         if !decision.cooldown {
             return Ok(false);
         }
@@ -170,19 +167,17 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
 
     async fn decide_with_counter(
         &self,
-        facts: &DeploymentFacts,
-        failure: &FailureFacts,
-        minute: MinuteSamples,
-        time_to_cooldown: Option<Seconds>,
+        policy: &CooldownPolicy,
+        prepared: &PreparedCooldown,
     ) -> CooldownDecision {
         let request = CooldownRequest {
-            policy: &self.settings,
-            deployment: Some(facts),
-            failure,
-            minute,
+            policy,
+            deployment: Some(&prepared.facts),
+            failure: &prepared.failure,
+            minute: prepared.minute,
             allowed_fails_before: 0,
             local_fails: None,
-            time_to_cooldown,
+            time_to_cooldown: prepared.time_to_cooldown,
         };
         let first = decide(&request);
         let Some(counter) = first.counter.clone() else {

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+pub(crate) mod applied;
 mod cache;
 mod errors;
 mod flows;

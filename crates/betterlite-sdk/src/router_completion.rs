@@ -122,10 +122,16 @@ impl RouterCompletion {
     // initial_kwargs.get(key, self.key): a request may carry its own chain, and an explicit null is one.
     pub(crate) fn fallback_run(&self, request: RequestMap) -> FallbackRun {
         let settings = self.settings.as_ref();
-        let window = &settings.context_window_fallbacks;
+        // self.fallbacks is what update_settings last set, the startup value until then
+        let router = self.parts.fallbacks.router_chains();
+        let ordinary = router.fallbacks.as_ref().unwrap_or(&settings.fallbacks);
+        let window = router
+            .context_window_fallbacks
+            .as_ref()
+            .unwrap_or(&settings.context_window_fallbacks);
         let policy = &settings.content_policy_fallbacks;
         FallbackRun {
-            fallbacks: chain(&request, "fallbacks", &settings.fallbacks),
+            fallbacks: chain(&request, "fallbacks", ordinary),
             context_window_fallbacks: chain(&request, "context_window_fallbacks", window),
             content_policy_fallbacks: chain(&request, "content_policy_fallbacks", policy),
             include_fallback_errors: matches!(

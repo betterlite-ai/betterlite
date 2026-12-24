@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::cooldown_state::CooldownStateSettings;
 use betterlite_config::sections::model_visibility::Settings as ListingSettings;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::cooldown_decisions::config::{cooldown_policy, cooldown_settings};
+use betterlite_router::cooldown_decisions::config::cooldown_settings;
 use betterlite_router::cooldown_policy::direct::SendLookup;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
-use betterlite_router::cooldown_state::settings::Settings as RouterSettings;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::Clock;
@@ -26,7 +26,7 @@ pub struct RouterHealthWriter {
     counters: Arc<RouterCounters<RoutingStateStore>>,
     cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
     router: Arc<RouterHandle>,
-    settings: RouterSettings,
+    state: CooldownStateSettings,
     listing: ListingSettings,
     clock: Clock,
 }
@@ -45,8 +45,10 @@ impl HealthStateWriter for RouterHealthWriter {
         };
         // one catalog snapshot for the whole write, taken before the await so no catalog lock is held across it
         let snapshot = router.catalog_snapshot();
+        // the health check write sets the cooldown with the router's cooldown_time as update_settings left it
+        let settings = cooldown_settings(&self.state, self.cooldowns.cooldown_time().0);
         let state = RouterState {
-            settings: &self.settings,
+            settings: &settings,
             health_states: &self.health,
             counters: self.counters.as_ref(),
             cooldowns: self.cooldowns.as_ref(),
@@ -66,18 +68,12 @@ impl HealthStateWriter for RouterHealthWriter {
 pub fn health_writer(state: &ServerState) -> Option<Arc<dyn HealthStateWriter>> {
     let runtime = state.token_limits.as_ref()?;
     let sections = &state.config.sections;
-    // the Runtime built the same policy, so this only fails for a config the Runtime already refused
-    let policy = cooldown_policy(&sections.cooldown_decisions)
-        .inspect_err(|error| {
-            tracing::warn!(%error, "the health loop writes no router state without a cooldown policy");
-        })
-        .ok()?;
     Some(Arc::new(RouterHealthWriter {
         health: Arc::clone(&runtime.health),
         counters: Arc::clone(&runtime.counters),
         cooldowns: Arc::clone(&runtime.cooldowns),
         router: Arc::clone(&state.shared.router),
-        settings: cooldown_settings(&sections.cooldown_state, policy.cooldown_time.0),
+        state: (*sections.cooldown_state).clone(),
         listing: sections.model_visibility,
         clock: wall_clock(),
     }))

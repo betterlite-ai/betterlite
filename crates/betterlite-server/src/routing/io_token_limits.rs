@@ -9,6 +9,7 @@ use betterlite_router::io_token_limits::Attempt;
 use betterlite_router::io_token_reservations::counter::DualIoCounter;
 use betterlite_router::io_token_reservations::estimate::TokenizerInputCounter;
 use betterlite_router::io_token_reservations::service::IoTokenReservations;
+use betterlite_router::router_runtime_settings::applied::{AppliedSettings, AppliedSource};
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreError, local_store};
@@ -20,6 +21,7 @@ use tokio_util::task::TaskTracker;
 
 use super::model_rate_limits::{ModelRateLimitStores, build};
 use super::routing_value_store::{shared_store, wall_clock};
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
 mod tests;
@@ -43,8 +45,22 @@ pub struct Runtime {
     pub refunds: TaskTracker,
 }
 
+// The installed router's runtime router_settings, which the cooldown service reads on every decision
+pub struct RouterApplied {
+    pub router: Arc<RouterHandle>,
+}
+
+impl AppliedSource for RouterApplied {
+    fn applied(&self) -> Arc<AppliedSettings> {
+        let Some(router) = self.router.get() else {
+            return Arc::new(AppliedSettings::default());
+        };
+        router.applied_settings()
+    }
+}
+
 impl Runtime {
-    pub fn new(config: &Config) -> Result<Self, RuntimeError> {
+    pub fn new(config: &Config, router: Arc<RouterHandle>) -> Result<Self, RuntimeError> {
         let remote = shared_store(
             config,
             "invalid shared counter settings",
@@ -56,6 +72,7 @@ impl Runtime {
             counters,
             cooldowns,
         } = RouterCaches::new(config, remote.clone(), wall_clock())?;
+        cooldowns.attach_applied(Arc::new(RouterApplied { router }));
         let health = DeploymentHealthCache::new(
             config.sections.cooldown_state.staleness_threshold,
             Arc::new(StoreHealth {

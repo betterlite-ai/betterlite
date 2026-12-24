@@ -180,6 +180,14 @@ impl MemoryHealth {
     pub(crate) fn read_count(&self) -> usize {
         self.reads.load(Ordering::Relaxed)
     }
+
+    fn record(&self, snapshot: &HealthSnapshot, ttl_seconds: f64) {
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((snapshot.clone(), ttl_seconds));
+        *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
+    }
 }
 
 impl SharedHealth for MemoryHealth {
@@ -198,13 +206,7 @@ impl SharedHealth for MemoryHealth {
         snapshot: &'store HealthSnapshot,
         ttl_seconds: f64,
     ) -> HealthWriteFuture<'store> {
-        Box::pin(async move {
-            self.writes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((snapshot.clone(), ttl_seconds));
-            *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
-        })
+        Box::pin(async move { self.record(snapshot, ttl_seconds) })
     }
 }
 

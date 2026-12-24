@@ -31,8 +31,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PromptCalls,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge, SyncChunkStream,
+    RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge, SyncChunkStream,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -468,6 +468,7 @@ pub(super) struct FakeFallbacks {
     pub async_reply: Mutex<Option<Json>>,
     pub sync_answer: Mutex<Option<Result<SyncAnswer, RouterError>>>,
     pub run_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    pub chains: Mutex<RouterChains>,
 }
 
 #[async_trait]
@@ -506,6 +507,10 @@ impl FallbackRuns for FakeFallbacks {
             return answer;
         }
         attempt.call(run.request).await
+    }
+
+    fn router_chains(&self) -> RouterChains {
+        lock(&self.chains).clone()
     }
 }
 
@@ -814,6 +819,7 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         async_reply: Mutex::new(None),
         sync_answer: Mutex::new(None),
         run_gate: Mutex::new(None),
+        chains: Mutex::new(RouterChains::default()),
     })
 }
 
