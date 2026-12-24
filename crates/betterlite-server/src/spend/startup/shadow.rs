@@ -48,7 +48,7 @@ impl SpendCounter for ShadowSpendCounter {
     }
 }
 
-// B4085's JobSpendReader over the read callable: a job's budget gate reads the counter its attempts advance.
+// The JobSpendReader over the read callable: a job's budget gate reads the counter its attempts advance.
 pub struct ShadowSpendReader {
     pub read: ShadowRead,
 }

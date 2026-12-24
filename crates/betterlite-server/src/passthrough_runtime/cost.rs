@@ -152,7 +152,7 @@ impl PriceMap for B068Costs {
             custom_pricing: None,
             router_model_id: None,
         };
-        self.price(&request).ok()
+        ResponseCostService::completion_cost(self, &request).ok()
     }
 }
 
