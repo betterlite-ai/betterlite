@@ -1,4 +1,4 @@
-# the input and output Prisma AIRS scans answer the same scan id: the id header lists it once, the metadata header keeps both entries in stage order
+# one Prisma AIRS guardrail scans the prompt and the answer and both scans return the same scan id: the id header lists it once, the metadata header keeps one entry per stage in stage order
 name: guardrails-framework-http-prisma-scan-stage-dedup
 config: |
   general_settings: {master_key: oracle-master}
@@ -9,17 +9,10 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
   guardrails:
-    - guardrail_name: prisma-input
+    - guardrail_name: prisma-scan
       litellm_params:
         guardrail: panw_prisma_airs
-        mode: pre_call
-        api_base: "{{upstream}}"
-        api_key: oracle-prisma-key
-        profile_name: oracle-profile
-    - guardrail_name: prisma-output
-      litellm_params:
-        guardrail: panw_prisma_airs
-        mode: post_call
+        mode: [pre_call, post_call]
         api_base: "{{upstream}}"
         api_key: oracle-prisma-key
         profile_name: oracle-profile
@@ -34,7 +27,7 @@ request:
     x-litellm-trace-id: oracle-trace-prisma-dedup
   body:
     model: chat
-    guardrails: [prisma-input, prisma-output]
+    guardrails: [prisma-scan]
     messages:
       - {role: user, content: List three prime numbers.}
 upstream:
