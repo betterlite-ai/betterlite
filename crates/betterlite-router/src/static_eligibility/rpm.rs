@@ -41,8 +41,7 @@ fn integer_rpm(deployment: &DeploymentSpec) -> Option<i64> {
     }
 }
 
-// The RPM CHECK of _pre_call_checks: a deployment whose integer rpm is at or below its larger count leaves the pool.
-// `usage` answers Skipped when the router's routing strategy skips the check.
+// The RPM CHECK of _pre_call_checks: an integer rpm at or below the larger count drops the deployment, and Skipped keeps it.
 pub fn filter_rpm<C>(
     deployments: Vec<DeploymentSpec>,
     usage: C,
