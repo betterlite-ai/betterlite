@@ -79,7 +79,7 @@ impl ProxyHooks for HooksAdapter {
         auth: &UserAPIKeyAuth,
         response: Json,
     ) -> Result<Json, PassThroughError> {
-        let value = serde_json::to_value(&response).map_err(|error| PassThroughError::Hook {
+        let value = serde_json::to_value(response).map_err(|error| PassThroughError::Hook {
             source: HookError {
                 message: error.to_string(),
             },

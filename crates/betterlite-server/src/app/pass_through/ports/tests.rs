@@ -2,3 +2,4 @@
 
 mod logging;
 mod tokens;
+mod vertex;
