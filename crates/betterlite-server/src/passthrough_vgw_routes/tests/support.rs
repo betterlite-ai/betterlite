@@ -25,6 +25,7 @@ use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use indexmap::IndexMap;
@@ -37,7 +38,7 @@ use super::super::{CatalogSource, VgwRouteDeps, router};
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
+use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
@@ -521,9 +522,9 @@ impl Fixture {
             deployments: Vec::new(),
             resolve_provider: Arc::new(|_model, _provider| None),
             credentials: CredentialSnapshot::new(Vec::new()),
-            secrets: PassThroughSecrets {
-                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            secrets: LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
             },
             vertex_by_deployment_key: BTreeMap::new(),
             default_vertex_config: None,

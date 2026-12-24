@@ -151,6 +151,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cache_settings: values.startup.cache_settings,
         cache_writes: values.startup.cache_writes,
         secrets: values.startup.secrets,
+        live_secrets: values.startup.live_secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,

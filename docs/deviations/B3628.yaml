@@ -27,9 +27,6 @@ deviations:
   - what: The NVIDIA route's open_sse_before_first_byte call lives in the NvidiaRelayPort implementation rather than in betterlite-server-passthrough; this crate builds the relay call record and passes it on.
     why: deny.toml bans betterlite-server-base for betterlite-server-passthrough, so this crate cannot call B7324's open_sse_before_first_byte, and betterlite-server depends on this crate, so the dependency cannot be reversed. The port carries the keepalive interval, so the implementation opens SSE with the same ping a streaming LiteLLM call uses.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2119-L2131
-  - what: The Deepgram API base is read from the pass-through router's environment lookup instead of B8500's get_secret_str("DEEPGRAM_API_BASE"), so an os.environ/-prefixed name or a managed secret is not resolved here.
-    why: The router carries an EnvironmentLookup rather than the raw environment map get_secret_str needs, and betterlite-secret-managers is not a dependency of the passthrough crate. A plain DEEPGRAM_API_BASE value behaves the same.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3212-L3215
   - what: An error from B1542's Deepgram target builder closes the WebSocket with 1011 and the text `the Deepgram listen target could not be built`, where LiteLLM lets the exception escape the handler.
     why: B1542 returns a typed error instead of raising. The route has to close the accepted socket with a reason, and 1011 matches Starlette's unhandled-error close.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3212

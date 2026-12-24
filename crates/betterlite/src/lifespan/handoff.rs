@@ -2,6 +2,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
 use betterlite_server::state::shared::SharedModelSync;
 
@@ -39,6 +40,7 @@ impl Started {
             cache_settings: Arc::clone(&self.cache.settings),
             cache_writes: Arc::clone(&self.cache_writes),
             secrets: Arc::clone(&self.secrets),
+            live_secrets: LiveSecrets::from(self),
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
@@ -78,6 +80,16 @@ impl ServeApp {
             host: address.host.to_owned(),
             port: address.port,
             startup: self.startup,
+        }
+    }
+}
+
+// the one live reader every get_secret read goes through: start's lookup over the environment map the overlay writes
+impl From<&Started> for LiveSecrets {
+    fn from(started: &Started) -> Self {
+        Self {
+            lookup: Arc::clone(&started.secrets),
+            environment: Arc::clone(&started.environment),
         }
     }
 }

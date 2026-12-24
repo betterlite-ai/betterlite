@@ -14,9 +14,8 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_passthrough::pass_through_credentials::{
-    CredentialError, PassThroughSecrets, ProviderResolver,
-};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_passthrough::pass_through_credentials::{CredentialError, ProviderResolver};
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -73,9 +72,9 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInputs<'_> {
-    let secrets = PassThroughSecrets {
-        environment: Arc::new(AsyncMutex::new(process_env)),
+    let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(process_env)),
     };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
