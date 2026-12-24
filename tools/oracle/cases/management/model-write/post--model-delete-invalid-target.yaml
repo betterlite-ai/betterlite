@@ -2,11 +2,20 @@ name: stored-model-post--model-delete-invalid-target
 config: |
   general_settings:
     master_key: oracle-master
-env: {STORE_MODEL_IN_DB: "true", LITELLM_ENVIRONMENT: production}
+    store_model_in_db: true
+env: {LITELLM_ENVIRONMENT: production}
 upstream: []
 database:
   seed:
     dashboard: {logs: []}
+    users: [{user_id: ordinary}, {user_id: scoped}, {user_id: operator}]
+    teams: [{team_id: blue, models: [team-delete]}, {team_id: red, models: [original]}]
+    memberships: [{team_id: blue, user_id: scoped}, {team_id: red, user_id: operator}]
+    keys:
+      - {token: sk-ordinary-token, user_id: ordinary, role: internal_user}
+      - {token: sk-team-token, user_id: scoped, team_id: blue, role: internal_user}
+      - {token: sk-model-operator, user_id: operator, team_id: red, role: proxy_admin}
+    access_groups: [{access_group_id: model-grant, access_group_name: grant, access_model_names: [original]}]
 steps:
   - request:
       method: POST
@@ -14,7 +23,7 @@ steps:
       headers:
         content-type: application/json
         authorization: Bearer oracle-master
-      body: {id: saved}
+      body: {id: stored-missing-delete}
     compare:
       headers: [content-type, location, set-cookie]
       headers_present: []
