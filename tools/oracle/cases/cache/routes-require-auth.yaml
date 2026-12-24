@@ -1,0 +1,9 @@
+# the /cache router sits behind user_api_key_auth
+name: cache-routes-require-auth
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /cache/ping, headers: {}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

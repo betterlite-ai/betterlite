@@ -42,7 +42,7 @@ async fn an_uninitialized_cache_answers_503() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         body.detail,
-        "Service Unhealthy (Cache not initialized. litellm.cache is None)"
+        "Service Unhealthy (503: Cache not initialized. litellm.cache is None)"
     );
 }
 
@@ -58,7 +58,7 @@ async fn a_non_redis_cache_answers_503() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         body.detail,
-        "Service Unhealthy (Cache type local does not support flushing)"
+        "Service Unhealthy (500: Cache type local does not support flushing)"
     );
 }
 

@@ -1,0 +1,15 @@
+# nothing listens on port 1, so FLUSHALL fails
+name: cache-flushall-redis-failure
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      host: 127.0.0.1
+      port: 1
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/flushall, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "the text after Service Unhealthy ( is the Redis client error"}]}

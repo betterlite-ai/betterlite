@@ -13,15 +13,16 @@ use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_redis::redis_cache::RedisCache;
 
+use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use crate::proxy_router::handle::RouterHandle;
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
-// litellm.cache, the global /cache/settings replaces while requests read it
+// litellm.cache, the global /cache/settings replaces while requests read it, with the redis kwargs it was opened with
 #[derive(Default)]
 pub struct ResponseCacheSlot {
-    held: RwLock<Option<Arc<Cache>>>,
+    pub(crate) held: RwLock<Option<LiveCache>>,
 }
 
 impl ResponseCacheSlot {
@@ -30,7 +31,21 @@ impl ResponseCacheSlot {
         self.held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|live| Arc::clone(&live.cache))
+    }
+
+    // the /cache routes show vars(litellm.cache.cache), and the Cache keeps no redis kwargs of its own
+    #[must_use]
+    pub fn live(&self) -> Option<LiveCache> {
+        self.held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|live| LiveCache {
+                cache: Arc::clone(&live.cache),
+                redis: live.redis.clone(),
+            })
     }
 }
 

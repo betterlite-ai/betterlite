@@ -1,0 +1,9 @@
+# a target without a type is no Redis target, so the test refuses it without connecting
+name: cache-settings-test-post-type-absent
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/settings/test, headers: {Authorization: Bearer oracle-master, content-type: application/json}, body: {cache_settings: {host: localhost}}}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

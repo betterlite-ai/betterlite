@@ -19,6 +19,7 @@ use tokio::task::block_in_place;
 use super::ResponseCacheReinit;
 use super::failure::{build_failure, runtime_missing, wiring_failure};
 use super::params::{ParsedParams, RedisTtlUpdate, parse, redis_ttl_update};
+use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit, CacheReinitError};
 use crate::coord_redis_boot::attach::{UsageAttach, UsageCaches, attach_usage_redis};
 use crate::coord_redis_boot::build::build_from_env;
@@ -66,6 +67,7 @@ impl ResponseCacheReinit {
         handle: &Handle,
     ) -> Result<OpenedCache, CacheReinitError> {
         let dependencies = self.dependencies();
+        let redis = settings.redis.clone();
         let opened = block_in_place(|| {
             handle.block_on(Cache::open(
                 settings,
@@ -82,7 +84,10 @@ impl ResponseCacheReinit {
             .slot
             .held
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(cache));
+            .unwrap_or_else(PoisonError::into_inner) = Some(LiveCache {
+            cache: Arc::new(cache),
+            redis,
+        });
         Ok(OpenedCache {
             class,
             redis_backed,

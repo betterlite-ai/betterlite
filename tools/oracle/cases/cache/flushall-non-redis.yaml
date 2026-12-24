@@ -1,0 +1,12 @@
+name: cache-flushall-non-redis
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/flushall, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

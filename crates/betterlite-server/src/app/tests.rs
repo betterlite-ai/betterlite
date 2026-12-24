@@ -34,7 +34,7 @@ use crate::server::{ServerError, application as build_application};
 use crate::state::{ServerState, logging_wiring};
 
 #[must_use]
-fn master_key_config() -> Config {
+pub(crate) fn master_key_config() -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }

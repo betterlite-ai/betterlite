@@ -1,0 +1,9 @@
+# only a Redis target can be tested
+name: cache-settings-test-post-type-local
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/settings/test, headers: {Authorization: Bearer oracle-master, content-type: application/json}, body: {cache_settings: {type: local}}}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

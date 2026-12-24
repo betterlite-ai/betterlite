@@ -1,0 +1,8 @@
+name: cache-redis-info-uninitialized
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /cache/redis/info, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -409,3 +409,26 @@ async fn reinit_dual_config_slot_reports_and_replaces_its_redis() {
         .expect("the replaced redis");
     assert!(Arc::ptr_eq(&held, &redis));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_slot_keeps_the_redis_kwargs_the_cache_opened_with() {
+    let refused = refused_port();
+    let port = refused.address.port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    runtime
+        .init_cache(&cache_params(&format!(
+            r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}}}"#
+        )))
+        .expect("the redis cache opens");
+    let live = runtime.slot.live().expect("the slot holds the cache");
+    assert_eq!(live.redis.host.as_deref(), Some("127.0.0.1"));
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    assert!(Arc::ptr_eq(&live.cache, &cache));
+    runtime
+        .init_cache(&cache_params(r#"{"type": "local"}"#))
+        .expect("the local cache opens");
+    let replaced = runtime.slot.live().expect("the slot holds the new cache");
+    assert!(replaced.redis.host.is_none());
+    assert_eq!(replaced.cache.cache_type, LiteLlmCacheType::Local);
+}

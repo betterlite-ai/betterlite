@@ -1,5 +1,6 @@
 use betterlite_auth::auxiliary_routes;
 
+use crate::app::cache_secrets::routes::CACHE_PATHS;
 use crate::app::edge::route_directory;
 
 // The diagnostics keep the master-key check and only need admitting past the route table
@@ -20,4 +21,5 @@ pub(super) fn admits(route: &str) -> bool {
         || route == DEBUG_REPORT_PATH
         || route == route_directory::PATH
         || route == super::CALLBACK_LOGS_PATH
+        || CACHE_PATHS.contains(&route)
 }
