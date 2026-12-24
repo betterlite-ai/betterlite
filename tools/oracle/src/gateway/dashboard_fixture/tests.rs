@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use betterlite_oracle_runner::helpers::sync_litellm;
 use rstest::rstest;
 use tempfile::TempDir;
 
@@ -27,6 +28,7 @@ fn ui_path(specification: &GatewaySpec) -> PathBuf {
 #[case::ready(READY, "login/index.html")]
 #[case::flat(FLAT, "connect.html")]
 fn independent_copies(#[case] source: &str, #[case] page: &str) {
+    sync_litellm(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
     let directory = TempDir::new().unwrap();
     let input = GatewayInput {
         options: &Options {
