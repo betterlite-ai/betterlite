@@ -341,7 +341,7 @@ async fn provider_401_is_a_call_failure_with_status_401() {
     let fields = data("gemini/gemini-2.0-flash", Some("gemini-one"), &parts.gemini);
     let (status, message) = failure(run(&parts, fields, Entry::Await).await);
     assert_eq!(status, Some(401));
-    assert!(message.contains("API key not valid"), "{message}");
+    assert_eq!(message, "gemini: the Vertex AI credentials were rejected");
 }
 
 #[test]

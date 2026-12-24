@@ -18,7 +18,6 @@ model_list:
   - model_name: paused
     model_info:
       id: paused-one
-      blocked: true
     litellm_params:
       model: gemini/gemini-1.5-pro
       api_base: http://127.0.0.1:1

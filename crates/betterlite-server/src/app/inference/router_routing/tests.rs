@@ -15,6 +15,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -56,7 +58,7 @@ const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
 
-fn installed(source: &str) -> Arc<ServerState> {
+fn configured(source: &str) -> Arc<ServerState> {
     let variables = BTreeMap::new();
     let config = ConfigLoader {
         lookup: variables.clone(),
@@ -70,17 +72,43 @@ fn installed(source: &str) -> Arc<ServerState> {
         variables,
     )
     .unwrap();
-    let state = Arc::new(ServerState::new(
+    Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
         Arc::new(memory),
-    ));
+    ))
+}
+
+fn installed(source: &str) -> Arc<ServerState> {
+    let state = configured(source);
     assert!(
         state
             .shared
             .router
             .install_from_config(&state.config, false, RouterConstruction::default())
             .unwrap()
+    );
+    state
+}
+
+// the config loader keeps no team or blocked model_info keys, so the router rows get them here
+fn facts() -> Arc<ServerState> {
+    let state = configured(FACTS);
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let team = &mut parts.entries[1].model_info;
+    team.insert("team_id".to_owned(), Json::Text("team-a".to_owned()));
+    team.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("team-gemini".to_owned()),
+    );
+    parts.entries[2]
+        .model_info
+        .insert("blocked".to_owned(), Json::Bool(true));
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
     );
     state
 }
@@ -251,6 +279,9 @@ async fn a_router_rate_limit_answers_a_call_failure_with_its_cooldown() {
     let routing = routing_for("agenerate_content", &state);
     let mut data = request("primary");
     data.insert("allowed_model_region".to_owned(), JsonValue::from("apac"));
+    // the router runs its pre-call checks only when the call carries messages or input
+    let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    data.insert("messages".to_owned(), messages);
     let failure = call_failure(routing.route_call(data, false).await);
     assert_eq!(failure.status, Some(429));
     assert_eq!(failure.cooldown.map(f64::to_bits), Some(5.0_f64.to_bits()));
@@ -335,12 +366,13 @@ fn ask(routing: &dyn MessagesRouting, fact: Fact, model: &str) -> bool {
 #[case::serving(Fact::Blocked, "primary", false)]
 #[case::group_rows(Fact::Lookup, "primary", true)]
 #[case::no_rows(Fact::Lookup, "mystery", false)]
-fn router_facts_answer_from_the_installed_router(
+#[tokio::test]
+async fn router_facts_answer_from_the_installed_router(
     #[case] fact: Fact,
     #[case] model: &str,
     #[case] expected: bool,
 ) {
-    let state = installed(FACTS);
+    let state = facts();
     let routing = routing_for("agenerate_content", &state);
     assert_eq!(ask(routing.as_ref(), fact, model), expected);
 }
@@ -352,8 +384,9 @@ fn router_facts_answer_from_the_installed_router(
 #[case::team_public(Fact::TeamPublic, "team-gemini")]
 #[case::blocked(Fact::Blocked, "paused")]
 #[case::lookup(Fact::Lookup, "primary")]
-fn router_facts_answer_no_while_the_handle_is_empty(#[case] fact: Fact, #[case] model: &str) {
-    let state = installed(FACTS);
+#[tokio::test]
+async fn router_facts_answer_no_while_the_handle_is_empty(#[case] fact: Fact, #[case] model: &str) {
+    let state = facts();
     let routing = router_routing(
         "agenerate_content",
         Arc::new(RouterHandle::default()),
@@ -371,8 +404,12 @@ fn router_facts_answer_no_while_the_handle_is_empty(#[case] fact: Fact, #[case] 
 #[rstest]
 #[case::own_team("team-a", Some("team-gemini"))]
 #[case::other_team("team-b", None)]
-fn map_team_model_names_the_team_model(#[case] team_id: &str, #[case] expected: Option<&str>) {
-    let state = installed(FACTS);
+#[tokio::test]
+async fn map_team_model_names_the_team_model(
+    #[case] team_id: &str,
+    #[case] expected: Option<&str>,
+) {
+    let state = facts();
     let routing = routing_for("agenerate_content", &state);
     assert_eq!(
         routing
@@ -385,7 +422,11 @@ fn map_team_model_names_the_team_model(#[case] team_id: &str, #[case] expected: 
 #[rstest]
 #[case::named_groups(FACTS, false)]
 #[case::wildcard(WILDCARD, true)]
-fn has_default_or_pattern_follows_the_starred_names(#[case] source: &str, #[case] expected: bool) {
+#[tokio::test]
+async fn has_default_or_pattern_follows_the_starred_names(
+    #[case] source: &str,
+    #[case] expected: bool,
+) {
     let state = installed(source);
     let routing = routing_for("agenerate_content", &state);
     assert_eq!(routing.has_default_or_pattern(), expected);
