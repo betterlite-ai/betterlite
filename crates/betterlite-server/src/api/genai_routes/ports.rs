@@ -1,38 +1,50 @@
+use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use betterlite_core::api::genai_chat_output::GenAiOutputError;
+use axum::http::request::Parts;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::arguments::json::{Json, Object};
+use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::auth_identity::AuthContext;
+use crate::api::llm_api_exception::LlmApiAnswer;
 
 // what api::genai_routes::routes needs of the proxy: the request pipeline, the adapter and the internal counter
-#[derive(Clone)]
-pub struct GenaiRoutesState {
-    pub generation: Arc<dyn GenerateContentDispatch>,
+pub struct GenaiRoutesState<K> {
+    pub generation: Arc<dyn GenerateContentDispatch<K>>,
     pub translator: Arc<dyn TranslateContents>,
     pub token_counter: Arc<dyn TokenCounter>,
     // general_settings.include_call_id_in_error_body: openai_exception_handler copies x-litellm-call-id into the error body
     pub include_call_id_in_error_body: bool,
 }
 
-// one call of Processor.base_process_llm_request: the body after the model and stream fields are set, the path model, the caller and the request headers
-pub struct GenerateContentCall<'call> {
-    pub model: &'call str,
-    pub data: &'call Object,
-    pub context: &'call AuthContext,
-    pub headers: &'call HeaderMap,
+impl<K> Clone for GenaiRoutesState<K> {
+    fn clone(&self) -> Self {
+        Self {
+            generation: Arc::clone(&self.generation),
+            translator: Arc::clone(&self.translator),
+            token_counter: Arc::clone(&self.token_counter),
+            include_call_id_in_error_body: self.include_call_id_in_error_body,
+        }
+    }
 }
 
-// what the pipeline answers: a JSON document or the provider's raw SSE chunks
+// one call of Processor.base_process_llm_request: the body after the model and stream fields are set, the path model, the caller and the request the pre-call step reads
+pub struct GenerateContentCall<'call, K> {
+    pub model: &'call str,
+    pub data: &'call Object,
+    pub key: &'call K,
+    pub request: &'call Parts,
+}
+
+// what the pipeline answers: a JSON document or the generator's SSE bytes
 pub enum GenerationBody {
     Json(Json),
-    Events(BoxStream<'static, Result<Vec<u8>, GenAiOutputError>>),
+    Events(BoxStream<'static, Result<Bytes, io::Error>>),
 }
 
 pub struct GenerationAnswer {
@@ -42,16 +54,16 @@ pub struct GenerationAnswer {
 
 // base_process_llm_request under route_type agenerate_content and agenerate_content_stream
 #[async_trait]
-pub trait GenerateContentDispatch: Send + Sync {
+pub trait GenerateContentDispatch<K>: Send + Sync {
     async fn generate(
         &self,
-        call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>>;
+        call: GenerateContentCall<'_, K>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer>;
 
     async fn stream(
         &self,
-        call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>>;
+        call: GenerateContentCall<'_, K>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer>;
 }
 
 // GoogleGenAIAdapter.translate_generate_content_to_completion().get("messages", [])

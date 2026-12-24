@@ -8,12 +8,12 @@ mod tests;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{any, post};
 use betterlite_prompts::arguments::json::Object;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::api::llm_api_exception::LlmApiAnswer;
 
 use self::operation::Operation;
 use self::ports::{GenaiRoutesState, GenerateContentCall, TokenCountRequest};
@@ -30,9 +30,12 @@ enum Pipeline {
 }
 
 // the six POST routes: both prefixes reach one handler, and a wrong method on a known suffix is Starlette's 405
-pub fn routes(state: GenaiRoutesState) -> Router {
+pub fn routes<K>(state: GenaiRoutesState<K>) -> Router
+where
+    K: Clone + Send + Sync + 'static,
+{
     // any() adds the fallback for every other method and skips axum's own Allow header, so the 404 stays bare
-    let models = post(handle).merge(any(method_not_allowed));
+    let models = post(handle::<K>).merge(any(method_not_allowed));
     Router::new()
         .route(V1BETA_MODELS, models.clone())
         .route(MODELS, models)
@@ -41,13 +44,17 @@ pub fn routes(state: GenaiRoutesState) -> Router {
         .with_state(state)
 }
 
-async fn handle(
-    State(state): State<GenaiRoutesState>,
-    Extension(context): Extension<AuthContext>,
+// B003's key auth inserts the caller's key; a request without one never reaches the pipeline
+async fn handle<K>(
+    State(state): State<GenaiRoutesState<K>>,
+    Extension(key): Extension<K>,
     Path(rest): Path<String>,
-    headers: HeaderMap,
+    request: Parts,
     body: Bytes,
-) -> Response {
+) -> Response
+where
+    K: Clone + Send + Sync + 'static,
+{
     let Some((model, operation)) = operation::split(&rest) else {
         return response::not_found();
     };
@@ -61,8 +68,8 @@ async fn handle(
             let call = GenerateContentCall {
                 model,
                 data: &data,
-                context: &context,
-                headers: &headers,
+                key: &key,
+                request: &request,
             };
             dispatch(&state, call, Pipeline::Generate).await
         }
@@ -72,8 +79,8 @@ async fn handle(
             let call = GenerateContentCall {
                 model,
                 data: &data,
-                context: &context,
-                headers: &headers,
+                key: &key,
+                request: &request,
             };
             dispatch(&state, call, Pipeline::Stream).await
         }
@@ -89,9 +96,9 @@ async fn method_not_allowed(Path(rest): Path<String>) -> Response {
     }
 }
 
-async fn dispatch(
-    state: &GenaiRoutesState,
-    call: GenerateContentCall<'_>,
+async fn dispatch<K>(
+    state: &GenaiRoutesState<K>,
+    call: GenerateContentCall<'_, K>,
     pipeline: Pipeline,
 ) -> Response {
     let outcome = match pipeline {
@@ -100,11 +107,14 @@ async fn dispatch(
     };
     match outcome {
         Ok(answer) => response::generation(answer),
-        Err(exception) => error::failure_response(&exception, state.include_call_id_in_error_body),
+        Err(LlmApiAnswer::Proxy(exception)) => {
+            error::failure_response(&exception, state.include_call_id_in_error_body)
+        }
+        Err(LlmApiAnswer::Status(answer)) => answer.into_response(),
     }
 }
 
-async fn count_tokens(state: &GenaiRoutesState, model: &str, data: &Object) -> Response {
+async fn count_tokens<K>(state: &GenaiRoutesState<K>, model: &str, data: &Object) -> Response {
     let contents = match request::contents(data) {
         Ok(contents) => contents,
         Err(exception) => {

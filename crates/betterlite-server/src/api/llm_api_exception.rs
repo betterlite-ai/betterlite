@@ -1,1 +1,214 @@
+mod answer;
+pub mod convert;
+mod tests;
 
+use std::collections::BTreeMap;
+
+use axum::http::Uri;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::{allowed_response_headers, is_unsafe_header_name};
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
+use betterlite_redact::structured::Payload;
+use bytes::Bytes;
+
+use crate::api::anthropic_messages_routes::errors::diagnostics::{
+    MessagesDiagnostics as _, TracingDiagnostics,
+};
+use crate::api::proxy_diagnostics::BugReportNotices;
+use crate::api::response_tail::header_input;
+use crate::auth::auth_headers::lowercased_headers;
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::KeyHeaderView;
+use crate::failure_hook::hook::FailureKey;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
+// ast-grep-ignore: no-long-names - ProxyLogging owns this hook name
+use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as header_hook;
+use crate::proxy_logging::state::{FailureCall as HookCall, ProxyLogging};
+use crate::sse_error_frames::exception_detail_parts;
+
+use self::answer::answer;
+
+const CLIENT_DISCONNECT_STATUS: u16 = 499;
+const CLIENT_DISCONNECT_DETAIL: &str = "Client disconnected the request";
+const RETRY_AFTER: &str = "retry-after";
+
+// The exception a route's except clause caught, in the four shapes _handle_llm_api_exception tells apart
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum LlmApiFailure {
+    #[error("{}", .0.message)]
+    Proxy(Box<ProxyException>),
+    #[error("{status}: {detail}")]
+    Http {
+        status: u16,
+        detail: JsonValue,
+        headers: BTreeMap<String, String>,
+    },
+    #[error("the provider answered status {status}")]
+    Upstream {
+        status: u16,
+        body: Bytes,
+        headers: BTreeMap<String, String>,
+    },
+    #[error("{}", .0.message)]
+    Other(Box<PlainFailure>),
+}
+
+// Any other exception: the attributes _handle_llm_api_exception reads off it with getattr
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlainFailure {
+    // None when the exception carries no status_code, which is what lets the bug report notice fire
+    pub status: Option<u16>,
+    pub message: String,
+    pub error_type: Option<String>,
+    pub param: Option<String>,
+    pub openai_code: Option<String>,
+    pub provider_specific_fields: BTreeMap<String, Payload>,
+    pub headers: BTreeMap<String, String>,
+    pub response_headers: BTreeMap<String, String>,
+    pub timeout: Option<f64>,
+    pub attribute_error: bool,
+    pub cooldown_seconds: Option<f64>,
+}
+
+// What the handler raises: a ProxyException, or the HTTPException an httpx.HTTPStatusError becomes
+#[derive(Debug, Clone, PartialEq)]
+pub enum LlmApiAnswer {
+    Proxy(Box<ProxyException>),
+    Status(StatusAnswer),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusAnswer {
+    pub status: u16,
+    pub detail: JsonValue,
+    pub headers: BTreeMap<String, String>,
+}
+
+// The processor's state when the route failed: its key, its data, the call id and what the headers need
+pub struct FailureCall<'call> {
+    pub key: &'call UserAPIKeyAuth,
+    pub data: JsonMap,
+    pub call_id: Option<&'call str>,
+    pub model_id: Option<&'call str>,
+    pub version: Option<&'call str>,
+    pub redactor: &'call Redactor,
+    pub notices: &'call BugReportNotices,
+    pub timing: DetailedTiming,
+}
+
+// _handle_llm_api_exception with _apply_router_cooldown_retry_after, for every route that runs base_process_llm_request
+pub async fn handle_llm_api_exception(
+    caught: LlmApiFailure,
+    mut call: FailureCall<'_>,
+    proxy_logging: &ProxyLogging,
+) -> LlmApiAnswer {
+    let disconnected = matches!(
+        &caught,
+        LlmApiFailure::Http { status: CLIENT_DISCONNECT_STATUS, detail: JsonValue::String(text), .. }
+            if text == CLIENT_DISCONNECT_DETAIL
+    );
+    TracingDiagnostics.log_exception(call.call_id, &caught.to_string(), disconnected);
+    let path = request_path(&call.data);
+    let failure = replaced(caught, &mut call, path.as_deref(), proxy_logging).await;
+    let mut headers = failure_headers(&failure, &call);
+    let snapshot = call
+        .data
+        .get("proxy_server_request")
+        .and_then(|request| request.get("headers"))
+        .and_then(|request_headers| {
+            serde_json::from_value::<BTreeMap<String, String>>(request_headers.clone()).ok()
+        });
+    let callback = header_hook(
+        proxy_logging,
+        &call.data,
+        call.key,
+        &JsonValue::Null,
+        snapshot.as_ref(),
+    )
+    .await;
+    headers.extend(callback);
+    headers.retain(|name, _| !is_unsafe_header_name(name));
+    if let LlmApiFailure::Other(plain) = &failure
+        && let Some(seconds) = plain.cooldown_seconds.filter(|seconds| *seconds > 0.0_f64)
+    {
+        headers.insert(RETRY_AFTER.to_owned(), seconds.ceil().to_string());
+    }
+    answer(failure, headers, &call, path.as_deref())
+}
+
+// urlparse(str(proxy_server_request["url"])).path
+fn request_path(data: &JsonMap) -> Option<String> {
+    let url = data.get("proxy_server_request")?.get("url")?.as_str()?;
+    url.parse::<Uri>().ok().map(|uri| uri.path().to_owned())
+}
+
+// post_call_failure_hook may hand back an HTTPException that replaces the caught exception
+async fn replaced(
+    failure: LlmApiFailure,
+    call: &mut FailureCall<'_>,
+    path: Option<&str>,
+    proxy_logging: &ProxyLogging,
+) -> LlmApiFailure {
+    let raised = match &failure {
+        LlmApiFailure::Proxy(exception) => ProxyHookError::Proxy(exception.clone()),
+        LlmApiFailure::Http { status, detail, .. } => ProxyHookError::Http {
+            status: *status,
+            detail: exception_detail_parts(detail).0,
+        },
+        LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
+            ProxyHookError::Other(failure.to_string())
+        }
+    };
+    let hook = HookCall {
+        request_data: &mut call.data,
+        error: &raised,
+        auth: call.key,
+        key: FailureKey {
+            request_route: path.map(str::to_owned),
+            team_id: team_id(call.key).map(str::to_owned),
+            logged_key_metadata: JsonMap::new(),
+        },
+        error_type: None,
+        route: path,
+        traceback: None,
+        logging: None,
+    };
+    match post_call_failure_hook(proxy_logging, hook).await {
+        Some(replacement) => LlmApiFailure::Http {
+            status: replacement.status,
+            detail: JsonValue::String(replacement.detail),
+            headers: BTreeMap::new(),
+        },
+        None => failure,
+    }
+}
+
+// getattr(e, "headers") or the provider's response headers through get_response_headers, with the custom headers over them
+fn failure_headers(failure: &LlmApiFailure, call: &FailureCall<'_>) -> BTreeMap<String, String> {
+    let empty = BTreeMap::new();
+    let (own, received, timeout) = match failure {
+        LlmApiFailure::Proxy(exception) => (&exception.headers, &empty, None),
+        LlmApiFailure::Http { headers, .. } => (headers, &empty, None),
+        LlmApiFailure::Upstream { headers, .. } => (&empty, headers, None),
+        LlmApiFailure::Other(plain) => (&plain.headers, &plain.response_headers, plain.timeout),
+    };
+    let mut headers = allowed_response_headers(own, received);
+    if let Ok(view) = KeyHeaderView::from_key(call.key) {
+        let zero = Some(JsonValue::from(0_i64));
+        let mut input = header_input(view, call.call_id, &JsonMap::new(), &call.data, zero);
+        if let Some(id) = call.model_id {
+            input.model_id = Some(id.to_owned());
+        }
+        input.version = call.version.map(str::to_owned);
+        input.timeout = timeout;
+        input.read_timing_from_logging = false;
+        headers.extend(lowercased_headers(&custom_headers(&input, call.timing)));
+    }
+    headers
+}
