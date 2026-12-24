@@ -14,6 +14,8 @@ use betterlite_router::io_token_reservations::reservation::{
 use betterlite_router::io_token_reservations::service::IoTokenReservations;
 use betterlite_router::model_rate_limits::service::{IoTokenReservationHook, ModelRateLimits};
 use betterlite_router::prompt_affinity::service::{CountingGate, InjectionDefaults};
+use betterlite_router::routing_state::counter::RouterCounters;
+use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -55,7 +57,11 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
     let Some(runtime) = &state.token_limits else {
         return Ok(services);
     };
-    Ok(services.with_rpm_counters(Arc::clone(&runtime.counters)))
+    Ok(
+        services.with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
+            &runtime.counters,
+        )),
+    )
 }
 
 fn prompt_affinity_inputs(
