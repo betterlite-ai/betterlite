@@ -39,7 +39,7 @@ where
     if complete == Some(true) {
         return steps::assemble(run.wrapper, &run.request, run.logging.as_ref(), &outcome);
     }
-    run.update_metadata(&outcome);
+    run.update_metadata(&mut outcome).await;
     match &run.wrapper.cache {
         None => Ok(outcome),
         Some(cache) => Ok(cache.wrap_streaming_result(outcome, &run.call_type)),
@@ -72,7 +72,7 @@ pub(super) async fn finish<E>(
 where
     E: RuleEvaluator + Send + Sync,
 {
-    let hooked = success_hook(run, outcome).await?;
+    let mut hooked = success_hook(run, outcome).await?;
     if let Some(cache) = run.wrapper.cache.as_ref().map(Arc::clone) {
         cache
             .store(&run.call_kwargs, &hooked, &run.call_type, CacheMode::Async)
@@ -82,7 +82,7 @@ where
         log_success(run, &hooked);
         return Ok(combine_embedding(run, hooked));
     }
-    run.update_metadata(&hooked);
+    run.update_metadata(&mut hooked).await;
     log_success(run, &hooked);
     Ok(hooked)
 }
