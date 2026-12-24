@@ -32,7 +32,7 @@ struct Routing {
 }
 
 // LiteLLM's litellm.acompletion for the bridge: the direct SDK call, never the router, so model_list gives it nothing
-pub(crate) struct A2aCompletion {
+pub struct A2aCompletion {
     pub(crate) client: Arc<Client>,
 }
 
