@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 
 use crate::fallback_attempts::error::FallbackError;
@@ -27,13 +28,24 @@ pub trait HopSource {
 // Router.fallback_access_check: a denial skips the target before any provider call.
 #[async_trait]
 pub trait FallbackAccessCheck: Send + Sync {
-    async fn authorized(&self, model_group: &str, request: &JsonMap) -> bool;
+    // the caller comes from authentication, never from a key the request body names
+    async fn authorized(
+        &self,
+        model_group: &str,
+        request: &JsonMap,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> bool;
 }
 
 // Router.fallback_budget_check: an over-budget target is skipped before any provider call.
 #[async_trait]
 pub trait FallbackBudgetCheck: Send + Sync {
-    async fn within_budget(&self, model_group: &str, request: &JsonMap) -> bool;
+    async fn within_budget(
+        &self,
+        model_group: &str,
+        request: &JsonMap,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> bool;
 }
 
 // the handler name a Python kwargs value carries through its __name__, which the probe sends as text

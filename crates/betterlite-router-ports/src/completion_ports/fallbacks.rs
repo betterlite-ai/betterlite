@@ -92,6 +92,7 @@ impl FallbacksAdapter {
             retry,
             access: self.config.access.as_deref(),
             budget: self.config.budget.as_deref(),
+            caller: None,
             observers: &[],
         }
     }

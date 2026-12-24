@@ -116,6 +116,7 @@ async fn scenario(
         retry,
         access: Some(&checks),
         budget: Some(&checks),
+        caller: None,
         observers: &[],
     };
     let answer = fallback_run(&mut source, &mut successors, &mut kwargs, &fallback, random).await;

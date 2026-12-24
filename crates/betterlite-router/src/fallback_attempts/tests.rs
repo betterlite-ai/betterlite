@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::sections::fallback_plans::chains::{
     FallbackChainEntry, FallbackTarget, ParameterizedTarget,
@@ -50,6 +51,8 @@ use crate::routing_timeouts::seconds::Seconds;
 mod behaviors;
 #[path = "tests/boundaries.rs"]
 mod boundaries;
+#[path = "tests/callers.rs"]
+mod callers;
 
 const CATALOG: &str = r#"{"gpt-4": {"litellm_provider": "openai"}}"#;
 const GROUP: &str = "gpt-4o";
@@ -179,7 +182,12 @@ pub(super) struct Accesses {
 
 #[async_trait]
 impl FallbackAccessCheck for Accesses {
-    async fn authorized(&self, model_group: &str, _request: &JsonMap) -> bool {
+    async fn authorized(
+        &self,
+        model_group: &str,
+        _request: &JsonMap,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> bool {
         self.allowed.lock().unwrap().push(model_group.to_owned());
         !self.denied.iter().any(|denied| denied == model_group)
     }
@@ -193,7 +201,12 @@ pub(super) struct Budgets {
 
 #[async_trait]
 impl FallbackBudgetCheck for Budgets {
-    async fn within_budget(&self, model_group: &str, _request: &JsonMap) -> bool {
+    async fn within_budget(
+        &self,
+        model_group: &str,
+        _request: &JsonMap,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> bool {
         self.checked.lock().unwrap().push(model_group.to_owned());
         !self.over.iter().any(|over| over == model_group)
     }
@@ -231,6 +244,7 @@ pub(super) const fn observed(observers: &[Arc<dyn FallbackObserver>]) -> Service
     Services {
         access: None,
         budget: None,
+        caller: None,
         observers,
     }
 }
@@ -435,6 +449,7 @@ impl Harness {
 pub(super) struct Services<'services> {
     pub access: Option<&'services dyn FallbackAccessCheck>,
     pub budget: Option<&'services dyn FallbackBudgetCheck>,
+    pub caller: Option<&'services UserAPIKeyAuth>,
     pub observers: &'services [Arc<dyn FallbackObserver>],
 }
 
@@ -503,6 +518,7 @@ where
         retry,
         access: services.access,
         budget: services.budget,
+        caller: services.caller,
         observers: services.observers,
     };
     fallback_run(driver.source, driver.resolver, request, &run, driver.random).await

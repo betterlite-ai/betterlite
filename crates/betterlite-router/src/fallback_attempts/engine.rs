@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_models::decisions::Json;
@@ -44,6 +45,8 @@ pub struct FallbackRun<'run> {
     pub retry: RetrySettings<'run>,
     pub access: Option<&'run dyn FallbackAccessCheck>,
     pub budget: Option<&'run dyn FallbackBudgetCheck>,
+    // the authenticated key of the route, which both checks decide on for every hop
+    pub caller: Option<&'run UserAPIKeyAuth>,
     pub observers: &'run [Arc<dyn FallbackObserver>],
 }
 

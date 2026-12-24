@@ -136,6 +136,7 @@ async fn repeated_target_is_checked_before_it_is_skipped() {
     let services = Services {
         access: Some(&access),
         budget: Some(&budget),
+        caller: None,
         observers: &[],
     };
     let mut request = request(GROUP);
@@ -166,6 +167,7 @@ async fn repeat_of_failed_group_never_reaches_the_checks() {
     let services = Services {
         access: Some(&access),
         budget: Some(&budget),
+        caller: None,
         observers: &[],
     };
     let mut request = request(GROUP);
@@ -199,6 +201,7 @@ async fn parameterized_retarget_of_the_failed_group_is_attempted() {
     let services = Services {
         access: Some(&access),
         budget: None,
+        caller: None,
         observers: &[],
     };
     let mut request = request(GROUP);
@@ -231,6 +234,7 @@ async fn provider_scoped_retarget_of_its_group_is_attempted() {
     let services = Services {
         access: None,
         budget: Some(&budget),
+        caller: None,
         observers: &[],
     };
     let mut request = request(GROUP);

@@ -299,6 +299,7 @@ impl Harness {
             retry,
             access: None,
             budget: None,
+            caller: None,
             observers: &[],
         };
         run_search_with_fallbacks(route, call_params, &run, successors, random).await
