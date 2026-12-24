@@ -6,11 +6,11 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 
 use super::key::ContentKey;
-use super::ports::{ContentHooks, ContentOpener};
+use super::ports::{CatalogSlot, ContentHooks, ContentOpener};
 use crate::pre_call_step::PreCall;
 
 pub(crate) struct FileContentState<Catalog, Grants> {
-    pub(crate) catalog: Option<Arc<Catalog>>,
+    pub(crate) catalog: Arc<dyn CatalogSlot<Catalog>>,
     pub(crate) grants: Arc<Grants>,
     pub(crate) opener: Arc<dyn ContentOpener>,
     pub(crate) hooks: Arc<dyn ContentHooks>,

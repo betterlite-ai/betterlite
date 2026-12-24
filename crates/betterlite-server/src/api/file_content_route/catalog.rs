@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -9,8 +10,6 @@ use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
 use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
@@ -19,79 +18,54 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use betterlite_router_ports::proxy_router::error::ProxyRouterError;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
+use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::key_context::errors::model_exception;
 
-const ENTRY_KEY: &str = "__betterlite_config_entry";
 static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
 
+// The installed router as the content route's catalog; a row keeps its resolved key, and only provider_secret hands it out.
 pub(crate) struct ConfigCatalog {
-    pub(super) router: Result<ProxyRouter, ProxyRouterError>,
-    pub(super) secrets: Vec<Option<SecretString>>,
-}
-
-impl ConfigCatalog {
-    pub(crate) fn from_config(config: &Config, construction: RouterConstruction) -> Self {
-        let mut parts = RouterParts::from_config(config, false, construction);
-        for (index, entry) in parts.entries.iter_mut().enumerate() {
-            if !entry.model_info.contains_key("id") {
-                let id = generate_model_id(&entry.model_name, &entry.litellm_params);
-                entry.model_info.insert("id".to_owned(), Json::Text(id));
-            }
-            entry.litellm_params.shift_remove("api_key");
-            entry
-                .extra
-                .insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
-        }
-        let router = ProxyRouter::build(parts);
-        let secrets = config
-            .model_list
-            .iter()
-            .map(|deployment| deployment.litellm_params.api_key.clone())
-            .collect();
-        Self { router, secrets }
-    }
+    pub(crate) router: Arc<ProxyRouter>,
 }
 
 impl CredentialSource for ConfigCatalog {
     type Error = ProxyException;
 
+    // docs/deviations/B1033.yaml row 4: a credential never travels in the request data, so the fields drop what redact_deployment drops
     fn credentials_with_provider(
         &self,
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
-        let router = self.router.as_ref().map_err(|error| failed(error))?;
-        resolve_credentials(
-            &router.catalog_snapshot(),
+        let resolved = resolve_credentials(
+            &self.router.catalog_snapshot(),
             model_id,
             team_id,
             &NO_CREDENTIALS,
         )
-        .map(|credentials| credentials.map(|entry| entry.fields))
-        .map_err(|error| failed(&error))
+        .map_err(|error| failed(&error))?;
+        Ok(resolved.map(|credentials| {
+            let mut fields = credentials.fields;
+            for field in CREDENTIAL_FIELDS {
+                fields.shift_remove(field);
+            }
+            fields
+        }))
     }
 
     fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {
-        let selected = credential_deployment(
-            &self.router.as_ref().ok()?.catalog_snapshot(),
-            model_id,
-            team_id,
-        )
-        .ok()
-        .flatten()?;
-        let Some(Json::Text(entry)) = selected.deployment.extra.get(ENTRY_KEY) else {
-            return None;
-        };
-        let index: usize = entry.parse().ok()?;
-        self.secrets.get(index)?.clone()
+        let selected = credential_deployment(&self.router.catalog_snapshot(), model_id, team_id)
+            .ok()
+            .flatten()?;
+        match selected.deployment.litellm_params.get("api_key")? {
+            Json::Text(key) => Some(SecretString::from(key.clone())),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        }
     }
 }
 
@@ -109,9 +83,8 @@ pub(crate) fn failed(error: &dyn Display) -> ProxyException {
 
 impl CredentialCatalog for ConfigCatalog {
     fn model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
-        let router = self.router.as_ref().map_err(|error| failed(error))?;
-        let snapshot = router.catalog_snapshot();
-        router
+        let snapshot = self.router.catalog_snapshot();
+        self.router
             .catalog_queries(&snapshot)
             .lookup
             .get_model_names(team_id)
@@ -119,9 +92,8 @@ impl CredentialCatalog for ConfigCatalog {
     }
 
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
-        let router = self.router.as_ref().map_err(|error| failed(error))?;
-        let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let snapshot = self.router.catalog_snapshot();
+        let queries = self.router.catalog_queries(&snapshot);
         queries
             .access_groups
             .get_model_access_groups(&queries.lookup, None, None, None)
@@ -131,8 +103,6 @@ impl CredentialCatalog for ConfigCatalog {
     fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
         Ok(self
             .router
-            .as_ref()
-            .map_err(|error| failed(error))?
             .catalog_snapshot()
             .models
             .iter()
@@ -144,8 +114,7 @@ impl CredentialCatalog for ConfigCatalog {
     }
 
     fn resolved_model_info(&self, model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
-        let router = self.router.as_ref().map_err(|error| failed(error))?;
-        credential_deployment(&router.catalog_snapshot(), model_id, None)
+        credential_deployment(&self.router.catalog_snapshot(), model_id, None)
             .map(|selected| selected.map(|entry| entry.deployment.model_info))
             .map_err(|error| failed(&error))
     }

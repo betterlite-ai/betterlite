@@ -13,16 +13,11 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
 };
@@ -46,6 +41,8 @@ use super::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
+use crate::proxy_router::tests::{STORED_SECRET, install_stored};
+use crate::routes::model_info_shared::tests::{install_live_router, loaded_state, state_of};
 use crate::routes::tests::state_for;
 use crate::routes::tool_policy;
 use crate::state::ServerState;
@@ -61,6 +58,13 @@ model_list:
   - model_name: second
     litellm_params: {model: openai/gpt-4o-mini, api_key: sk-second}
     model_info: {id: id-second}
+";
+
+// A proxy whose deployments all come from the installed router, with the database /v2/model/info requires.
+const DATABASE_ONLY_CONFIG: &str = "
+general_settings:
+  master_key: oracle-master
+  database_url: postgresql://user:password@127.0.0.1:1/betterlite
 ";
 
 const NO_DB_CONFIG: &str = "
@@ -126,15 +130,6 @@ fn object(entries: Vec<(&str, Json)>) -> JsonObject {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
-}
-
-fn state_of(source: &str) -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .expect("config");
-    state_for(&config)
 }
 
 fn key_caller() -> AuthContext {
@@ -416,7 +411,7 @@ async fn v2_without_database_answers_500() {
 
 #[tokio::test]
 async fn v2_empty_router_answers_before_database() {
-    let state = state_of("");
+    let state = loaded_state("");
     let master = master_caller();
     let (status, body) = call(
         &state,
@@ -597,7 +592,7 @@ async fn v2_agent_rows_failure_keeps_the_models() {
 fn router_source_reads_the_router_discovery_cache() {
     let state = state_of(CONFIG);
     let world = Arc::new(World::new(&state));
-    let router = world.router.as_ref().expect("router");
+    let router = world.routers.get().expect("router");
     let catalog = router.catalog_snapshot();
     let index = catalog.id_index.get("id-first").copied().expect("id index");
     router.discovery.store(
@@ -614,6 +609,7 @@ fn router_source_reads_the_router_discovery_cache() {
     );
     let view = RequestWorld {
         world: Arc::clone(&world),
+        router: Some(router),
         tasks: TaskTracker::new(),
         agents: None,
     };
@@ -682,8 +678,9 @@ impl CustomSecretManager for RouteManager {
     }
 }
 
+// The model info routes build no router now, so only the tool policy routes read the manager when they mount.
 #[test]
-fn model_info_and_tool_policy_read_the_installed_manager() {
+fn tool_policy_reads_the_installed_manager() {
     let mut config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -701,16 +698,6 @@ fn model_info_and_tool_policy_read_the_installed_manager() {
         hosted_keys: None,
         writer: None,
     }));
-    let world = World::new(&state);
-    assert!(!world.rows().is_empty());
-    assert!(
-        recorder
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|key| key == PTU_COST_ATTRIBUTION_ENV_VAR)
-    );
     let _routes = tool_policy::routes(&state);
     assert!(recorder.0.lock().unwrap().iter().any(|key| key == "WRITER"));
 }
@@ -729,42 +716,66 @@ fn first_row() -> JsonObject {
     ])
 }
 
-fn install_live_router(state: &ServerState, limit: &Json) {
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    parts.entries[0]
-        .model_info
-        .insert("max_input_tokens".to_owned(), limit.clone());
-    let lookups = SelfHostedLookups {
-        client: state.shared.client.clone(),
-        credentials: SelfHostedCredentials::from_config(&state.config),
-    };
-    let live = ProxyRouter::build_live(parts, lookups).expect("the live router builds");
-    assert!(state.shared.router.install(live));
-}
-
-// The request view reads the router handle on each enrichment after it was built, so the live router's metadata answers.
+// A router installed after the routes mounted serves the next request: the view read before it holds none, the one after enriches from it.
 #[tokio::test]
 async fn live_router_model_info_answers_enrichment() {
-    let state = state_of(NO_DB_CONFIG);
+    let state = loaded_state(NO_DB_CONFIG);
     let world = Arc::new(World::new(&state));
-    let view = RequestWorld {
+    let before = RequestWorld {
         world: Arc::clone(&world),
+        router: world.routers.get(),
         tasks: TaskTracker::new(),
         agents: None,
     };
-    let row = first_row();
-    let before = view
-        .enrich(row.clone(), false)
-        .await
-        .expect("enriched before install");
+    assert!(before.rows().is_empty());
     let limit = Json::Number(Number::from(4096_u64));
-    let before_model_info = object_field(&before, "model_info");
-    assert_ne!(before_model_info.get("max_input_tokens"), Some(&limit));
     install_live_router(&state, &limit);
-    let after = view
-        .enrich(row, false)
+    let after = RequestWorld {
+        router: world.routers.get(),
+        world,
+        tasks: TaskTracker::new(),
+        agents: None,
+    };
+    let enriched = after
+        .enrich(first_row(), false)
         .await
         .expect("enriched after install");
-    let after_model_info = object_field(&after, "model_info");
-    assert_eq!(after_model_info.get("max_input_tokens"), Some(&limit));
+    let model_info = object_field(&enriched, "model_info");
+    assert_eq!(model_info.get("max_input_tokens"), Some(&limit));
+}
+
+// A deployment only the installed router holds lists on /v2/model/info and answers its modelId.
+#[tokio::test]
+async fn live_rows_list_and_find_a_router_only_deployment() {
+    let state = loaded_state(DATABASE_ONLY_CONFIG);
+    let id = install_stored(&state);
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(fields_of(&body)), vec!["stored"]);
+    let by_id = format!("/v2/model/info?modelId={id}");
+    let (found_status, found) = call(&state, Some(&master), &by_id).await;
+    assert_eq!(found_status, StatusCode::OK);
+    assert_eq!(names(fields_of(&found)), vec!["stored"]);
+}
+
+// The v2 row of a deployment without model_info.id carries the id the live router generated and the row's description.
+#[tokio::test]
+async fn live_rows_carry_the_generated_id_and_description() {
+    let state = loaded_state(DATABASE_ONLY_CONFIG);
+    let id = install_stored(&state);
+    let (status, body) = call(&state, Some(&master_caller()), "/v2/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    let row = fields_of(&data_rows(fields_of(&body))[0]);
+    let model_info = object_field(row, "model_info");
+    assert_eq!(model_info.get("id"), Some(&text(&id)));
+    assert_eq!(
+        model_info.get("description"),
+        Some(&text("synced from the database"))
+    );
+    let params = object_field(row, "litellm_params");
+    assert_eq!(params.get("organization"), Some(&text("org-a")));
+    assert_eq!(params.get("api_key"), None);
+    let answer = serde_json::to_string(&body).expect("body text");
+    assert!(!answer.contains(STORED_SECRET));
 }

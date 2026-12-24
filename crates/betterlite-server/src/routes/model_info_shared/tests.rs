@@ -1,12 +1,70 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
 use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
+use serde::Deserialize;
 
 use super::{SpecOfRowError, spec_of_row};
+use crate::proxy_router::tests::router_over;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+// A test config's model_list as startup reads it, with every raw key the typed config leaves out.
+#[derive(Deserialize)]
+struct FileModels {
+    #[serde(default)]
+    model_list: Vec<ModelEntry>,
+}
+
+// The config file loaded, with no router in the handle yet, as a proxy before startup installs one.
+pub(crate) fn loaded_state(source: &str) -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .expect("config");
+    state_for(&config)
+}
+
+// The routes build no router, so a test installs the one startup builds from the file's raw model_list.
+pub(crate) fn state_of(source: &str) -> Arc<ServerState> {
+    let state = loaded_state(source);
+    let models: FileModels = serde_saphyr::from_str(source).expect("the model_list decodes");
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, models.model_list))
+    );
+    state
+}
+
+// The live router startup installs, its first deployment carrying the given max_input_tokens.
+pub(crate) fn install_live_router(state: &ServerState, limit: &Json) {
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries[0]
+        .model_info
+        .insert("max_input_tokens".to_owned(), limit.clone());
+    let lookups = SelfHostedLookups {
+        client: state.shared.client.clone(),
+        credentials: SelfHostedCredentials::from_config(&state.config),
+    };
+    let live = ProxyRouter::build_live(parts, lookups).expect("the live router builds");
+    assert!(state.shared.router.install(live));
+}
 
 #[test]
 fn the_spec_carries_only_the_top_level_extras() {

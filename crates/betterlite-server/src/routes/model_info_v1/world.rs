@@ -14,14 +14,12 @@ use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::proxy_router::handle::RouterHandle;
-use crate::routes::model_info_shared::{build_router, lay_over};
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 
-// Everything model_info_v1 answers from: the mounted router, the infer flag, the health setting and the proxy's shared state.
+// Everything model_info_v1 answers from: the proxy's router handle, the infer flag, the health setting and the proxy's shared state.
 pub(super) struct World {
-    pub(super) router: Option<Arc<ProxyRouter>>,
-    pub(super) live_router: Arc<RouterHandle>,
+    pub(super) routers: Arc<RouterHandle>,
     pub(super) infer_model_from_keys: bool,
     pub(super) health: HealthSettings,
     pub(super) filters: ListingFilters,
@@ -34,8 +32,7 @@ impl World {
         let config = &state.config;
         let settings = &config.sections.model_info_v1;
         Self {
-            router: build_router(config, lay_over, &state.shared),
-            live_router: Arc::clone(&state.shared.router),
+            routers: Arc::clone(&state.shared.router),
             infer_model_from_keys: settings.infer_model_from_keys,
             health: config.sections.model_visibility,
             filters: ListingFilters::new(
@@ -47,14 +44,35 @@ impl World {
         }
     }
 
+    // B1216's reads, present only when a database is configured.
+    pub(super) fn team_reads(&self) -> Option<PostgresScopeReads<'_>> {
+        let store = self.store.as_deref()?;
+        Some(PostgresScopeReads {
+            client: Some(PrismaClient {
+                writer: store,
+                reader: store,
+                availability: &self.availability,
+            }),
+        })
+    }
+}
+
+// One request's view: the world and the router it read from the handle once, so a row and its enrichment come from one router.
+pub(super) struct RequestWorld {
+    pub(super) world: Arc<World>,
+    pub(super) router: Option<Arc<ProxyRouter>>,
+}
+
+impl RequestWorld {
+    pub(super) fn loaded_router(&self) -> Result<&Arc<ProxyRouter>, ModelInfoError> {
+        self.router
+            .as_ref()
+            .ok_or_else(|| ModelInfoError::error(StatusCode::INTERNAL_SERVER_ERROR, ROUTER_MISSING))
+    }
+
     // Router.model_list and get_model_list_from_model_alias: the rows and alias rows every listing branch reads.
     pub(super) fn rows(&self) -> Result<(Vec<JsonObject>, Vec<JsonObject>), ModelInfoError> {
-        let Some(router) = &self.router else {
-            return Err(ModelInfoError::error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ROUTER_MISSING,
-            ));
-        };
+        let router = self.loaded_router()?;
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
         let rows = snapshot
@@ -76,29 +94,12 @@ impl World {
 
     // Router.get_deployment: the id index answers the last row registered under the id.
     pub(super) fn deployment(&self, model_id: &str) -> Result<Option<JsonObject>, ModelInfoError> {
-        let Some(router) = &self.router else {
-            return Err(ModelInfoError::error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ROUTER_MISSING,
-            ));
-        };
+        let router = self.loaded_router()?;
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
         let found = queries.lookup.get_deployment(model_id).map_err(|error| {
             ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
         })?;
         Ok(found.map(DeploymentSpec::to_json))
-    }
-
-    // B1216's reads, present only when a database is configured.
-    pub(super) fn team_reads(&self) -> Option<PostgresScopeReads<'_>> {
-        let store = self.store.as_deref()?;
-        Some(PostgresScopeReads {
-            client: Some(PrismaClient {
-                writer: store,
-                reader: store,
-                availability: &self.availability,
-            }),
-        })
     }
 }

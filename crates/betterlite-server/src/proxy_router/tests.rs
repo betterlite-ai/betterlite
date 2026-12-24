@@ -10,8 +10,10 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -22,6 +24,7 @@ use super::handle::RouterHandle;
 use super::router::ProxyRouter;
 use super::source::{self, ProxyRouterModelInfo};
 use crate::model_info_search::enrich::{ModelInfoCatalog as _, RouterSource as _};
+use crate::state::ServerState;
 
 const OPENAI_KEY: &str = "OPENAI_KEY";
 
@@ -62,6 +65,15 @@ router_settings:
       routing_strategy: simple-shuffle
 "#;
 
+// A deployment only the installed router holds: no model_info.id, an organization the generated id covers, and a key no row may show.
+const STORED_DEPLOYMENT: &str = "
+- model_name: stored
+  litellm_params: {model: openai/gpt-4o, api_key: sk-stored-secret, organization: org-a}
+  model_info: {description: synced from the database}
+";
+
+pub(crate) const STORED_SECRET: &str = "sk-stored-secret";
+
 // An openai deployment the bundled cost map does not know; B10259 still registers its backend key.
 const UNCATALOGED_CONFIG: &str = "
 model_list:
@@ -93,6 +105,27 @@ pub(crate) fn load_config() -> Config {
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
     let parts = RouterParts::from_config(config, cache_enabled, RouterConstruction::default());
     ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+// A router over a config's settings and the given deployments, every raw key kept, as startup and the database sync build one.
+pub(crate) fn router_over(config: &Config, entries: Vec<ModelEntry>) -> ProxyRouter {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    parts.entries = entries;
+    ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+// The router a database sync installs over the state's config, holding STORED_DEPLOYMENT only; answers the id that router generated.
+pub(crate) fn install_stored(state: &ServerState) -> String {
+    let entries: Vec<ModelEntry> =
+        serde_saphyr::from_str(STORED_DEPLOYMENT).expect("the stored deployment decodes");
+    let id = generate_model_id(&entries[0].model_name, &entries[0].litellm_params);
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+    id
 }
 
 // The deployment id of one backend model, as a team row and the views name it.
