@@ -102,66 +102,52 @@ impl Arguments {
     }
 }
 
-// acreate_container's keywords: name, expires_after and file_ids beside the shared ones
-pub(super) fn create_call(map: RequestMap) -> Result<ContainerCreateCall, ContainerSdkError> {
-    let mut args = Arguments { map };
-    Ok(ContainerCreateCall {
-        // name is acreate_container's one required parameter, so a call without it fails before the SDK runs
-        name: args
-            .typed(NAME, TEXT)?
-            .ok_or_else(|| ContainerSdkError::Argument {
-                key: String::from(NAME),
-                expected: TEXT,
-            })?,
-        expires_after: args.typed::<Object>(EXPIRES_AFTER, OBJECT)?,
-        file_ids: args.typed(FILE_IDS, TEXTS)?,
-        timeout: Some(
-            args.typed(TIMEOUT, SECONDS)?
-                .unwrap_or(DEFAULT_TIMEOUT_SECONDS),
-        ),
-        api_key: args.typed::<String>(API_KEY, TEXT)?.map(SecretString::from),
-        api_base: args.typed(API_BASE, TEXT)?,
-        api_version: args.typed(API_VERSION, TEXT)?,
-        custom_llm_provider: args.provider()?,
-        extra_headers: args.typed::<BTreeMap<String, String>>(EXTRA_HEADERS, STRINGS)?,
-        extra_query: args.query()?,
-        extra_body: args.typed::<BTreeMap<String, String>>(EXTRA_BODY, STRINGS)?,
-        mock_response: args.typed::<Json>(MOCK_RESPONSE, OBJECT)?,
-        litellm_metadata: args.typed::<IndexMap<String, ModelValue>>(LITELLM_METADATA, OBJECT)?,
-        litellm_call_id: args.typed(LITELLM_CALL_ID, TEXT)?,
-        extra: args.map,
-    })
+// each builder reads its call's own keywords, then the ones every container call shares, so `extra` keeps only what none of them took
+macro_rules! container_calls {
+    ($($name:ident($args:ident) -> $call:ident { $($field:ident: $value:expr),* $(,)? })*) => {$(
+        pub(super) fn $name(map: RequestMap) -> Result<$call, ContainerSdkError> {
+            let mut $args = Arguments { map };
+            Ok($call {
+                $($field: $value,)*
+                api_key: $args.typed::<String>(API_KEY, TEXT)?.map(SecretString::from),
+                api_base: $args.typed(API_BASE, TEXT)?,
+                api_version: $args.typed(API_VERSION, TEXT)?,
+                custom_llm_provider: $args.provider()?,
+                extra_headers: $args.typed::<BTreeMap<String, String>>(EXTRA_HEADERS, STRINGS)?,
+                extra_query: $args.query()?,
+                mock_response: $args.typed::<Json>(MOCK_RESPONSE, OBJECT)?,
+                litellm_call_id: $args.typed(LITELLM_CALL_ID, TEXT)?,
+                extra: $args.map,
+            })
+        }
+    )*};
 }
 
-// alist_containers' keywords: after, limit and order beside the shared ones
-pub(super) fn list_call(map: RequestMap) -> Result<ContainerListCall, ContainerSdkError> {
-    let mut args = Arguments { map };
-    Ok(ContainerListCall {
+container_calls! {
+    // acreate_container's keywords: name, expires_after and file_ids beside the shared ones
+    create_call(args) -> ContainerCreateCall {
+        // name is acreate_container's one required parameter, so a call without it fails before the SDK runs
+        name: args.typed(NAME, TEXT)?.ok_or_else(|| ContainerSdkError::Argument {
+            key: String::from(NAME),
+            expected: TEXT,
+        })?,
+        expires_after: args.typed::<Object>(EXPIRES_AFTER, OBJECT)?,
+        file_ids: args.typed(FILE_IDS, TEXTS)?,
+        timeout: Some(args.typed(TIMEOUT, SECONDS)?.unwrap_or(DEFAULT_TIMEOUT_SECONDS)),
+        extra_body: args.typed::<BTreeMap<String, String>>(EXTRA_BODY, STRINGS)?,
+        litellm_metadata: args.typed::<IndexMap<String, ModelValue>>(LITELLM_METADATA, OBJECT)?,
+    }
+    // alist_containers' keywords: after, limit and order beside the shared ones
+    list_call(args) -> ContainerListCall {
         after: args.typed(AFTER, TEXT)?,
         limit: args.typed(LIMIT, INTEGER)?,
         order: args.typed(ORDER, TEXT)?,
-        timeout: Some(
-            args.typed(TIMEOUT, SECONDS)?
-                .unwrap_or(DEFAULT_TIMEOUT_SECONDS),
-        ),
-        api_key: args.typed::<String>(API_KEY, TEXT)?.map(SecretString::from),
-        api_base: args.typed(API_BASE, TEXT)?,
-        api_version: args.typed(API_VERSION, TEXT)?,
-        custom_llm_provider: args.provider()?,
-        extra_headers: args.typed::<BTreeMap<String, String>>(EXTRA_HEADERS, STRINGS)?,
-        extra_query: args.query()?,
+        timeout: Some(args.typed(TIMEOUT, SECONDS)?.unwrap_or(DEFAULT_TIMEOUT_SECONDS)),
         extra_body: args.typed::<BTreeMap<String, String>>(EXTRA_BODY, STRINGS)?,
-        mock_response: args.typed::<Json>(MOCK_RESPONSE, OBJECT)?,
         litellm_metadata: args.typed::<IndexMap<String, ModelValue>>(LITELLM_METADATA, OBJECT)?,
-        litellm_call_id: args.typed(LITELLM_CALL_ID, TEXT)?,
-        extra: args.map,
-    })
-}
-
-// the keywords every call on one container takes: the retrieve and delete calls and the file functions
-pub(super) fn item_call(map: RequestMap) -> Result<ContainerFileCall, ContainerSdkError> {
-    let mut args = Arguments { map };
-    Ok(ContainerFileCall {
+    }
+    // the keywords every call on one container takes: the retrieve and delete calls and the file functions
+    item_call(args) -> ContainerFileCall {
         container_id: args.typed(CONTAINER_ID, TEXT)?,
         file_id: args.typed(FILE_ID, TEXT)?,
         after: args.typed(AFTER, TEXT)?,
@@ -169,17 +155,8 @@ pub(super) fn item_call(map: RequestMap) -> Result<ContainerFileCall, ContainerS
         order: args.typed(ORDER, TEXT)?,
         file: None,
         timeout: Some(args.file_timeout()?),
-        api_key: args.typed::<String>(API_KEY, TEXT)?.map(SecretString::from),
-        api_base: args.typed(API_BASE, TEXT)?,
-        api_version: args.typed(API_VERSION, TEXT)?,
-        custom_llm_provider: args.provider()?,
-        extra_headers: args.typed::<BTreeMap<String, String>>(EXTRA_HEADERS, STRINGS)?,
-        extra_query: args.query()?,
         extra_body: args.typed::<Object>(EXTRA_BODY, OBJECT)?,
-        mock_response: args.typed::<Json>(MOCK_RESPONSE, OBJECT)?,
-        litellm_call_id: args.typed(LITELLM_CALL_ID, TEXT)?,
-        extra: args.map,
-    })
+    }
 }
 
 // the JSON map of the route's data, as the generic call and the executors read it
