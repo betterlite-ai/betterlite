@@ -7,8 +7,8 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_server_mcp::search_tool_routes::state::{PortFuture, TeamObjectLookup};
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 // _team_object_from_db: get_team_object over the auth path's own lookup, so the list shares its cache and read throttle
 pub(super) struct CentralTeams {
@@ -26,7 +26,7 @@ impl TeamObjectLookup for CentralTeams {
             let tracker = &state.shared.http.tracker;
             let installed = state.virtual_key_auth.central_ports.install(
                 state,
-                || cli_writer_store(state),
+                || routed_stores(state),
                 tracker,
             );
             // the ports fail only when their in-memory caches cannot be made, so no team source is left to read
