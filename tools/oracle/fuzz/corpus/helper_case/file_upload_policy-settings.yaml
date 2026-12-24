@@ -1,0 +1,12 @@
+kind: helper
+name: file-upload-policy-settings-seed
+call:
+  file_upload_policy:
+    function: settings
+    env: {FILE_TEST_KEY: k}
+    steps:
+      - {action: set, config: [{custom_llm_provider: openai, api_key: os.environ/FILE_TEST_KEY}]}
+      - {action: get, provider: openai}
+      - {action: get, provider: vertex_ai}
+env: {}
+compare: {ignore: []}

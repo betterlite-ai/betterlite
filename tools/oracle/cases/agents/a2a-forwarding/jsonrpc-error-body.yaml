@@ -1,0 +1,11 @@
+kind: helper
+name: a2a-forwarding-jsonrpc-error-body
+call:
+  b4788:
+    operation: jsonrpc_error
+    request_id: req-1
+    code: -32601
+    message: Method not found
+env: {}
+compare:
+  ignore: []

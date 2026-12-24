@@ -19,6 +19,7 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -380,9 +381,9 @@ async fn daily_activity_reads_the_tag_table() {
         client.batch_execute(DAILY_TAG_ROW_SQL).await.unwrap();
     };
     let activity = DatabaseTagDailyActivity {
-        store: Arc::new(PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        }),
+        })),
     };
     let page = activity
         .daily_activity(TagDailyActivityRequest {

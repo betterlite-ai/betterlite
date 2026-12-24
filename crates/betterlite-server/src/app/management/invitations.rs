@@ -4,6 +4,7 @@ mod stream;
 
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
@@ -25,7 +26,7 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
     let store = shared.db.as_ref()?;
     let settings = &state.end_user_identity.validation.settings;
     let lookup = user_lookup(
-        Some(store),
+        Some(&RoutedStores::writer_only(Arc::clone(store))),
         &shared.auth_cache,
         settings,
         &shared.cache_writes.tasks,

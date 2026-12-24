@@ -18,13 +18,13 @@ use betterlite_models::model_metadata_resolution::{MetadataEnvironment, Metadata
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::provider_metadata_factory::selection::MetadataQuery;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
 use futures_util::FutureExt as _;
 
-use super::parameters::OpenAiParameters;
 use super::router::ProxyRouter;
 
 mod tests;
@@ -167,7 +167,7 @@ async fn full_model_info(
     };
     let fireworks = fireworks_catalog(cost_map, request.custom_llm_provider, request.model);
     let generation = keys.generation;
-    let parameters = OpenAiParameters {
+    let parameters = ChatParams {
         resolution,
         cost_map,
     };

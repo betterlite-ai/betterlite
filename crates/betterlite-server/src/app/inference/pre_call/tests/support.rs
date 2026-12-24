@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -15,6 +16,7 @@ use betterlite_guardrails::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailSpanSink,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use http::Request;
 use http::request::Parts;
 use rand::SeedableRng as _;
@@ -36,6 +38,7 @@ use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::proxy_logging::state::CallbackEntry;
+use crate::proxy_router::router::ProxyRouter;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -89,6 +92,17 @@ pub(super) fn cli_server_state(yaml: &str, cli: SharedCli) -> Arc<ServerState> {
         Arc::new(executor),
         Arc::new(state_shared),
     ))
+}
+
+// the router the server's config builds, for the checks that read a live router
+pub(super) fn config_router(state: &ServerState) -> Arc<ProxyRouter> {
+    let built = ProxyRouter::build(RouterParts::from_config(
+        &state.config,
+        false,
+        RouterConstruction::default(),
+    ))
+    .expect("the config router builds");
+    Arc::new(built)
 }
 
 struct NoPipelines;

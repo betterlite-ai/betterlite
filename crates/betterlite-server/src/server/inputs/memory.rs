@@ -105,6 +105,7 @@ impl StartupOutputs {
         let values = memory_values()?;
         Ok(Self {
             db: None,
+            routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
             cli: SharedCli::default(),
