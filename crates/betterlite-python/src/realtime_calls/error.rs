@@ -16,6 +16,8 @@ use pyo3::exceptions::PyException;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::cost::settings::SettingsError as CostSettingsError;
+
 create_exception!(betterlite_native, NativeRealtimeError, PyException);
 
 // One failure as main.py's raise_native_error reads it: the class name and the fields that class takes
@@ -74,4 +76,6 @@ pub(crate) enum SessionError {
     Truncator(#[source] Base64Error),
     #[error("the logging worker could not be started: {0}")]
     Worker(#[source] WorkerError),
+    #[error("the realtime cost settings are invalid: {0}")]
+    Cost(#[source] CostSettingsError),
 }

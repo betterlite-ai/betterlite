@@ -566,31 +566,38 @@ class NoClose(TextWebSocket):
         pass
 
 
+class RealtimeCall(Protocol):
+    def __call__(
+        self, *, model: str, websocket: FakeSocket, api_base: str, api_key: str
+    ) -> Coroutine[None, None, None]: ...
+
+
 # one session against a local stand-in: the test configures it, this runs or cancels the call
 async def websocket_session(
     fake: FakeSocket,
     stand_in: StandIn,
-    model: str = MODEL,
-    api_key: str = GOOD_KEY,
+    route: tuple[str, str] = (MODEL, GOOD_KEY),
     *,
     cancel: bool = False,
+    call: RealtimeCall = _arealtime,
 ) -> StandIn:
+    model, api_key = route
     async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        call = _arealtime(
+        session = call(
             model=model,
             websocket=fake,
             api_base=bound_url(server),
             api_key=api_key,
         )
         if cancel:
-            task = asyncio.create_task(call)
+            task = asyncio.create_task(session)
             await asyncio.wait_for(stand_in.connected.wait(), TIMEOUT)
             await asyncio.wait_for(fake.waiting.wait(), TIMEOUT)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            await asyncio.wait_for(call, TIMEOUT)
+            await asyncio.wait_for(session, TIMEOUT)
         await asyncio.wait_for(stand_in.finished.wait(), TIMEOUT)
     return stand_in
 
@@ -646,7 +653,7 @@ def test_realtime_websocket_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SSL_VERIFY", "false")
     fake = FakeSocket()
     stand_in = StandIn(reply=SETUP_COMPLETE, close_after_reply=True)
-    asyncio.run(websocket_session(fake, stand_in, model=GEMINI_MODEL, api_key=GEMINI_KEY))
+    asyncio.run(websocket_session(fake, stand_in, (GEMINI_MODEL, GEMINI_KEY)))
     assert len(stand_in.paths) == 1
     assert stand_in.paths[0].startswith(LIVE_PATH)
     assert f"key={GEMINI_KEY}" in stand_in.paths[0]
@@ -659,3 +666,88 @@ def test_realtime_websocket_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
             case object():
                 continue
     assert created, "the client received no session.created"
+
+
+COST_ROUTE: Final = ("openai/gpt-realtime", GOOD_KEY)
+PRINT_PAYLOAD: Final = "LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD"
+POLL_SECONDS: Final = 0.05
+SESSION_CREATED: Final[dict[str, JsonValue]] = {
+    "type": "session.created",
+    "event_id": "event-1",
+    "session": {"id": SESSION_ID, "object": "realtime.session", "model": "gpt-realtime"},
+}
+RESPONSE_DONE: Final[dict[str, JsonValue]] = {
+    "type": "response.done",
+    "event_id": "event-2",
+    "response": {
+        "id": "resp-1",
+        "object": "realtime.response",
+        "status": "completed",
+        "output": [],
+        "usage": {
+            "total_tokens": 15,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "input_token_details": {"text_tokens": 10, "audio_tokens": 0},
+            "output_token_details": {"text_tokens": 5, "audio_tokens": 0},
+        },
+    },
+}
+COST_EVENTS: Final = (json.dumps(SESSION_CREATED), json.dumps(RESPONSE_DONE))
+
+
+class PrintedPayload(TypedDict):
+    response_cost: float
+
+
+PRINTED: Final[TypeAdapter[PrintedPayload]] = TypeAdapter(PrintedPayload)
+
+
+# a provider that opens the session with its model, answers one response with usage, then closes
+class PricedStandIn(StandIn):
+    @override
+    async def answer(self, connection: ServerConnection) -> None:
+        for frame in COST_EVENTS:
+            await connection.send(frame)
+        await connection.close(CLOSE_CODE, CLOSE_REASON)
+
+
+# the success log runs on a worker after the socket closes; a second payload fails the parse
+async def printed_payload(capfd: pytest.CaptureFixture[str], earlier: str) -> PrintedPayload:
+    printed = earlier
+    async with asyncio.timeout(TIMEOUT):
+        while '"response_cost"' not in printed or not printed.endswith("\n"):
+            await asyncio.sleep(POLL_SECONDS)
+            printed += capfd.readouterr().out
+    return PRINTED.validate_json(printed)
+
+
+class RealtimeModule(Protocol):
+    def __getattr__(self, name: str) -> RealtimeCall: ...
+
+
+REFERENCE_REALTIME: RealtimeModule = importlib.import_module("litellm")
+REFERENCE_AREALTIME: Final = REFERENCE_REALTIME._arealtime  # noqa: SLF001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L348-L360
+
+
+async def session_costs(
+    capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[PrintedPayload, PrintedPayload]:
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE)
+    silent = capfd.readouterr().out
+    monkeypatch.setenv(PRINT_PAYLOAD, "1")
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE)
+    ours = await printed_payload(capfd, silent)
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE, call=REFERENCE_AREALTIME)
+    theirs = await printed_payload(capfd, "")
+    return ours, theirs
+
+
+# the Rust payload is written to file descriptor 1, so capfd reads it; capsys would stay empty
+def test_realtime_websocket_cost(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(PRINT_PAYLOAD, raising=False)
+    ours, theirs = asyncio.run(session_costs(capfd, monkeypatch))
+    assert theirs["response_cost"] > 0
+    assert ours["response_cost"] == pytest.approx(theirs["response_cost"])
