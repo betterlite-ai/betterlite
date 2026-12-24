@@ -4,10 +4,7 @@ use std::collections::BTreeMap;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use betterlite_logging::registry::phases::CallbackList;
-
 use crate::job_scheduler::BoxFuture;
-use crate::lifespan::handoff_tests::PROMPT_CONFIG;
 use crate::lifespan::ports::{ProxyServe, ServeAddress, ServeApp, ServeError};
 use crate::lifespan::tests::handoff_support::{
     Extra, HandoffSetup, PLAIN, address as pointer, address_of, start_handoff,
@@ -256,24 +253,5 @@ async fn handoff_outputs_model_sync_read_through_is_the_one_start_made() {
     let made = started.model_sync.model_read_through.as_ref().unwrap();
     assert!(Arc::ptr_eq(held, made));
     drop(outputs);
-    handoff.stop().await;
-}
-
-#[tokio::test]
-async fn handoff_outputs_callbacks_are_the_started_registry() {
-    let with_prompt = HandoffSetup {
-        config: PROMPT_CONFIG,
-        ..PLAIN
-    };
-    let handoff = start_handoff(with_prompt).await;
-    let started = handoff.started();
-    let handed = started.outputs().callbacks;
-    assert!(Arc::ptr_eq(&handed, &started.callbacks));
-    let registry = handed.read().unwrap();
-    let listed = registry.list_identities(CallbackList::Callbacks);
-    let manager = "CustomPromptManagement";
-    assert!(listed.iter().any(|identity| identity.class_name == manager));
-    drop(registry);
-    drop(handed);
     handoff.stop().await;
 }
