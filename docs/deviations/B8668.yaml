@@ -1,0 +1,12 @@
+task: B8668
+deviations:
+  - what: >-
+      /guardrails/apply_guardrail and /apply_guardrail run with catalog_apply's NoHooks and NoSpans, so the proxy's
+      common_processing_pre_call_logic, post_call_failure_hook, post_call_success_hook and the logging object's success
+      and failure handlers do not run around the guardrail call yet.
+    why: >-
+      betterlite-server has no ApplyHooks adapter over ProxyLogging yet (B8801 owns the pre-call step, B004, B014 and
+      B124 the hooks and the logging object). The answer for a guardrail that passes, changes or blocks the text is the
+      same; only the callbacks and logging side effects are missing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L2378-L2453
+kept_bugs: []
