@@ -1,14 +1,9 @@
 name: claude-skill-write-skill-delete-owner
-config: |
-  general_settings:
-    master_key: oracle-master
+config: "general_settings: {master_key: oracle-master}"
 env: {}
 upstream: []
 database:
-  seed:
-    users: [{user_id: alice}, {user_id: bob}]
-    keys: [{token: sk-alice-token, user_id: alice}, {token: sk-bob-token, user_id: bob}]
-    discovery_skills: catalog
+  seed: {users: [{user_id: alice}, {user_id: bob}], keys: [{token: sk-alice-token, user_id: alice}, {token: sk-bob-token, user_id: bob}], discovery_skills: catalog}
 request:
   method: DELETE
   path: /v1/skills/first?custom_llm_provider=anthropic

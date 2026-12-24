@@ -1,7 +1,5 @@
 name: claude-skill-write-auth-missing
-config: |
-  general_settings:
-    master_key: oracle-master
+config: "general_settings: {master_key: oracle-master}"
 env: {}
 upstream: []
 request:
@@ -9,9 +7,5 @@ request:
   path: /v1/skills/first?custom_llm_provider=litellm_proxy
   headers: {content-type: application/json}
   body: null
-compare:
-  headers: [content-type]
-  headers_present: []
-  upstream_headers: []
-  ignore:
-    - {pointer: /error/message, why: betterlite writes its own error message}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [],
+  ignore: [{pointer: /error/message, why: error wording differs}]}

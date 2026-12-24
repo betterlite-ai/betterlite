@@ -1,14 +1,9 @@
 name: claude-skill-write-invalid-skill-search
-config: |
-  general_settings:
-    master_key: oracle-master
+config: "general_settings: {master_key: oracle-master}"
 env: {}
 upstream: []
 database:
-  seed:
-    users: [{user_id: alice}]
-    keys: [{token: sk-alice-token, user_id: alice}]
-    discovery_skills: catalog
+  seed: {users: [{user_id: alice}], keys: [{token: sk-alice-token, user_id: alice}], discovery_skills: catalog}
 # Writes ignore invalid list-only search controls. B995 owns the GET route.
 request:
   method: POST
@@ -16,11 +11,6 @@ request:
   headers: {authorization: Bearer sk-alice-token}
   body_kind: multipart
   body: {parts: [{name: display_title, text: Daily}]}
-compare:
-  headers: [content-type]
-  headers_present: []
-  upstream_headers: []
-  ignore:
-    - {pointer: /id, why: the stores allocate independent UUIDs}
-    - {pointer: /created_at, why: insert times differ between databases}
-    - {pointer: /updated_at, why: update times differ between databases}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [],
+  ignore: [{pointer: /id, why: independent UUIDs}, {pointer: /created_at, why: insert times differ},
+           {pointer: /updated_at, why: update times differ}]}
