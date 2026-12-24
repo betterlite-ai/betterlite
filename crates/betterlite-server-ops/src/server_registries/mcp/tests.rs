@@ -12,6 +12,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::mcp_client_resources::types::Prompt;
+use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
@@ -25,6 +26,8 @@ use betterlite_mcp::server_build::Decryptor as _;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
+use betterlite_server_mcp::mcp::server_admin::ports::McpRegistryAdmin as _;
+use betterlite_server_mcp::mcp::server_writes::DeletedServer;
 use betterlite_server_mcp::mcp::upstream_discovery::DiscoveryError;
 use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
 use secrecy::SecretString;
@@ -236,4 +239,75 @@ async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
             .unwrap()
             .is_empty()
     );
+}
+
+fn server_row(url: &str) -> McpServerTable {
+    serde_json::from_value(json!({
+        "server_id": "github-id",
+        "server_name": "github",
+        "url": url,
+        "transport": "http",
+    }))
+    .unwrap()
+}
+
+async fn registered_urls(registry: &McpRegistry) -> Vec<Option<String>> {
+    registry
+        .servers
+        .read()
+        .await
+        .get_registry()
+        .iter()
+        .map(|server| server.fields.url.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_admin_add_and_update_change_the_registered_server() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    registry
+        .add(&server_row("https://one.example.com/mcp"))
+        .await
+        .unwrap();
+    assert_eq!(
+        registered_urls(&registry).await,
+        [Some("https://one.example.com/mcp".to_owned())]
+    );
+    registry
+        .update(&server_row("https://two.example.com/mcp"))
+        .await
+        .unwrap();
+    assert_eq!(
+        registered_urls(&registry).await,
+        [Some("https://two.example.com/mcp".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn mcp_admin_remove_drops_the_deleted_server() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    registry
+        .add(&server_row("https://one.example.com/mcp"))
+        .await
+        .unwrap();
+    let deleted = DeletedServer {
+        server_id: "github-id".to_owned(),
+        server_name: Some("github".to_owned()),
+    };
+    registry.remove(&deleted).await.unwrap();
+    assert!(registered_urls(&registry).await.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_admin_reload_replaces_the_servers_with_the_database_rows() {
+    let loaded = config();
+    let registry = registry(&loaded);
+    registry
+        .add(&server_row("https://one.example.com/mcp"))
+        .await
+        .unwrap();
+    registry.reload().await.unwrap();
+    assert!(registered_urls(&registry).await.is_empty());
 }
