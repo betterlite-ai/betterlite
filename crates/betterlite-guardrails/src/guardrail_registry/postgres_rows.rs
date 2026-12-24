@@ -74,6 +74,7 @@ pub(super) const DELETE: &str = concat!(
 
 pub struct DatabaseGuardrailRows {
     store: Arc<OnceLock<Arc<PostgresStore>>>,
+    reader: Arc<OnceLock<Arc<PostgresStore>>>,
     availability: Arc<Availability>,
     publish: PublishChange<TableError>,
 }
@@ -82,11 +83,13 @@ impl DatabaseGuardrailRows {
     #[must_use]
     pub const fn new(
         store: Arc<OnceLock<Arc<PostgresStore>>>,
+        reader: Arc<OnceLock<Arc<PostgresStore>>>,
         availability: Arc<Availability>,
         publish: PublishChange<TableError>,
     ) -> Self {
         Self {
             store,
+            reader,
             availability,
             publish,
         }
@@ -95,9 +98,11 @@ impl DatabaseGuardrailRows {
     // proxy_server reads the global prisma client at each call, and startup fills the slot after guardrails load
     fn client(&self) -> Option<PrismaClient<'_>> {
         let store = self.store.get()?;
+        // startup fills the reader slot right after the store slot, so a read between the two stays on the writer
+        let reader = self.reader.get().unwrap_or(store);
         Some(PrismaClient {
             writer: store.as_ref(),
-            reader: store.as_ref(),
+            reader: reader.as_ref(),
             availability: self.availability.as_ref(),
         })
     }

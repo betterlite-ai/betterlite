@@ -1,0 +1,50 @@
+# The publish form's POST /model_group/make_public sent by non-admin sessions: LiteLLM's route gate answers an internal user 401 and a proxy_admin_viewer 403 before the handler, and an internal user whose key lists the route reaches the handler's own 403; the admin's hub read still marks only the configured public group.
+name: ui-model-hub-non-admin-publish-denied
+# Both groups read mode, limits and prices from the cost map, as in vscode/model-group-info.
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    public_model_groups: [hub-chat]
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
+    - model_name: hub-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key}
+env:
+  STORE_MODEL_IN_DB: "True"
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}, {user_id: ui-member}, {user_id: ui-viewer}, {user_id: ui-routed}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-member, user_id: ui-member, role: internal_user}
+      - {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}
+      - {token: sk-ui-routed, user_id: ui-routed, role: internal_user, allowed_routes: [/model_group/make_public]}
+steps:
+  # the form sends the already-public group with the one the user ticked
+  - request:
+      method: POST
+      path: &publish /model_group/make_public
+      headers: {content-type: application/json, authorization: Bearer sk-ui-member}
+      body: &groups {model_groups: [hub-chat, hub-embed]}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: *publish
+      headers: {content-type: application/json, authorization: Bearer sk-ui-viewer}
+      body: *groups
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request:
+      method: POST
+      path: *publish
+      headers: {content-type: application/json, authorization: Bearer sk-ui-routed}
+      body: *groups
+    compare: *same
+  - request: {method: GET, path: /model_group/info, headers: {authorization: Bearer sk-ui-admin}, body: null}
+    compare: *same

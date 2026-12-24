@@ -8,9 +8,7 @@ use axum::http::{Method, Request, Uri};
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -35,7 +33,7 @@ pub(super) struct Creation<'call> {
 
 impl Creation<'_> {
     async fn rows(&self, sql: &str, values: &[String]) -> Result<Vec<Row>, CollaboratorError> {
-        let client = self.backend.store.session().await?;
+        let client = self.backend.stores.writer.session().await?;
         Ok(client
             .query(sql, &[&values])
             .await
@@ -125,10 +123,11 @@ impl Collaborators for Creation<'_> {
     }
 
     async fn billable_count(&self) -> Result<u64, Self::Error> {
-        let client = self.backend.store.session().await?;
+        let reader = self.backend.stores.read_target().session().await?;
+        let writer = self.backend.stores.writer.session().await?;
         let repository = UserRepository {
-            db: Some(&client),
-            writer_db: Some(&client),
+            db: Some(&reader),
+            writer_db: Some(&writer),
             use_writer: true,
         };
         let count = repository.count_billable_users().await?;
@@ -139,13 +138,7 @@ impl Collaborators for Creation<'_> {
         &self,
         fields: &mut BTreeMap<String, JsonData>,
     ) -> Result<(), Self::Error> {
-        let availability = Availability::default();
-        let prisma = PrismaClient {
-            writer: self.backend.store.as_ref(),
-            reader: self.backend.store.as_ref(),
-            availability: &availability,
-        };
-        set_object_permission(fields, Some(prisma), &[]).await?;
+        set_object_permission(fields, Some(self.backend.stores.client()), &[]).await?;
         Ok(())
     }
 

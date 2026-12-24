@@ -1,0 +1,31 @@
+name: oobabooga-embedding
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    # unlike chat, the embedding arm forwards this key as a Token header
+    - model_name: oobabooga-embedding
+      litellm_params: {model: oobabooga/test-embed, api_base: "{{upstream}}", api_key: oobabooga-embed-key}
+      model_info: {id: oobabooga-embedding-id}
+env: {}
+request:
+  method: POST
+  path: /embeddings
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: oobabooga-embedding-call}
+  body: {model: oobabooga-embedding, input: [first webui sentence, second webui sentence]}
+upstream:
+  # two vectors come back; the response keeps only the first and counts usage from its length
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-oobabooga-embedding-1}
+    body:
+      object: list
+      data:
+        - {object: embedding, embedding: [0.1, 0.2, 0.3], index: 0}
+        - {object: embedding, embedding: [0.4, 0.5, 0.6], index: 1}
+      model: test-embed
+      usage: {prompt_tokens: 9, total_tokens: 9}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

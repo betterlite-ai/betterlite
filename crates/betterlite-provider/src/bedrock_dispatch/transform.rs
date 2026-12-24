@@ -45,7 +45,7 @@ use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
-pub(super) type Environment<'call> = CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>;
+pub(crate) type Environment<'call> = CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>;
 pub(crate) struct Inputs<'call> {
     pub runtime: &'call BedrockRuntime,
     pub index: usize,
