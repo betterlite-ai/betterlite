@@ -22,30 +22,31 @@ steps:
         model: luna
         state: "Customer wrote: I was charged twice for order 4411."
         questions:
+          frustration: {type: score, criteria: [calm, angry]}
           is_refund:
             type: noul
             criteria: {"true": "The customer asks for money back", "false": "Anything else"}
-          urgency: {type: choice, criteria: {low: "can wait a week", high: "needs action today"}}
-          frustration: {type: score, criteria: [calm, angry]}
           tone: {type: choice, instructions: "Is the message polite?", criteria: {polite: null, rude: null}}
+          urgency: {type: choice, criteria: {low: "can wait a week", high: "needs action today"}}
     upstream:
       - status: 200
         headers: {content-type: application/json}
         body:
           model: gpt-6-luna-2026-05-14
+          # OpenAI pairs answers with questions by index, and the request map goes out in sorted key order.
           answers:
-            - {type: predicate, name: is_refund, probability: 0.88}
-            - {type: refusal, name: urgency}
             - type: choice
               name: frustration
               choice: calm
               probabilities: [{value: calm, probability: 0.6}, {value: angry, probability: 0.4}]
               confidence: 0.6
+            - {type: predicate, name: is_refund, probability: 0.88}
             - type: choice
               name: tone
               choice: polite
               probabilities: [{value: polite, probability: 0.83}, {value: rude, probability: 0.17}]
               confidence: 0.83
+            - {type: refusal, name: urgency}
           usage:
             input_tokens: 240
             input_tokens_details: {cached_tokens: 32, cache_write_tokens: 0}
