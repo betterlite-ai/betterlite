@@ -10,7 +10,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::errors::DbError;
@@ -647,8 +647,7 @@ impl Harness {
 
     pub(crate) fn model_sync(&self, store: &Arc<PostgresStore>) -> DeploymentModelSync {
         DeploymentModelSync {
-            store: Arc::clone(store),
-            availability: Arc::new(Availability::default()),
+            stores: RoutedStores::writer_only(Arc::clone(store)),
             router: Arc::clone(&self.handle),
             sync: Arc::clone(&self.sync),
             lock: self.lock.clone(),
