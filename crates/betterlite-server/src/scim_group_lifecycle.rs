@@ -79,12 +79,12 @@ async fn create(
     State(engine): State<Arc<Engine>>,
     Json(group): Json<Group>,
 ) -> Result<Response, GroupError> {
-    let store = engine
-        .server
-        .shared
-        .db
-        .as_deref()
+    let stores = engine
+        .users
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
+    let store = stores.writer.as_ref();
     let id = group
         .id
         .as_ref()
@@ -100,7 +100,7 @@ async fn create(
     {
         return Err(GroupError::Duplicate(id));
     }
-    let members = engine.admit(store, &group).await?;
+    let members = engine.admit(stores, &group).await?;
     let config = &engine.server.config.sections.scim_role_settings;
     let defaults = TeamDefaults::Dictionary(&config.default_team_params);
     let request = defaults::team_request(defaults, &id, &group.display_name, &members)?;
@@ -147,14 +147,14 @@ async fn replace(
     Path(id): Path<String>,
     Json(group): Json<Group>,
 ) -> Result<Response, GroupError> {
-    let store = engine
-        .server
-        .shared
-        .db
-        .as_deref()
+    let stores = engine
+        .users
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
+    let store = stores.writer.as_ref();
     let mut existing = ScimLookups { store }.check_team_exists(&id).await?;
-    let members = engine.admit(store, &group).await?;
+    let members = engine.admit(stores, &group).await?;
     let current: BTreeSet<_> = team_member_user_ids(&existing).into_iter().collect();
     let updated: BTreeSet<_> = members.into_iter().collect();
     let mut metadata = existing.fields.base.metadata.take().unwrap_or_default();
