@@ -8,12 +8,12 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -25,6 +25,7 @@ use crate::api::genai_routes::ports::{
     TranslateContents as _,
 };
 use crate::api::genai_routes::routes;
+use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
@@ -36,18 +37,18 @@ const PROVIDER: &str = r#"{"totalTokens":41,"promptTokensDetails":[{"modality":"
 struct NoGeneration;
 
 #[async_trait]
-impl GenerateContentDispatch for NoGeneration {
+impl GenerateContentDispatch<AuthContext> for NoGeneration {
     async fn generate(
         &self,
-        _call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        _call: GenerateContentCall<'_, AuthContext>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         panic!("countTokens called generateContent")
     }
 
     async fn stream(
         &self,
-        _call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        _call: GenerateContentCall<'_, AuthContext>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         panic!("countTokens called streamGenerateContent")
     }
 }
@@ -78,7 +79,7 @@ fn gemini(status: &str, body: &str) -> (Arc<ServerState>, Serving) {
 
 async fn post(state: &Arc<ServerState>, path: &str, body: &str) -> (StatusCode, Json) {
     let call = GoogleSdkCall::new(state, &state.shared.environment).unwrap();
-    let router = routes(GenaiRoutesState {
+    let router = routes::<AuthContext>(GenaiRoutesState {
         generation: Arc::new(NoGeneration),
         translator: ContentTranslator::new(Arc::new(call)),
         token_counter: ProxyTokenCounter::new(state),

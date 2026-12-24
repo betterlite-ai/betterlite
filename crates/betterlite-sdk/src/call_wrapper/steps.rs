@@ -101,7 +101,9 @@ pub(super) async fn update_metadata<E>(
     call: &CallView<'_>,
     times: CallTimes,
     outcome: &mut CallOutcome,
-) {
+) where
+    E: Sync,
+{
     if logging.is_none() {
         return;
     }

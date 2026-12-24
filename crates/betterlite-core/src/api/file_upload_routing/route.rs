@@ -119,7 +119,7 @@ where
     };
     let executed =
         executed_batch_input_model(deps.router, deps.grants, deps.probe, &selection).await?;
-    let storage = explicit.or(executed.is_some().then_some(LITELLM_DB_BACKEND_NAME));
+    let storage = explicit.or_else(|| executed.is_some().then_some(LITELLM_DB_BACKEND_NAME));
     let Some(target_storage) = storage else {
         return provider_upload(&deps, request).await;
     };
@@ -166,11 +166,8 @@ where
     let legacy = deps.files.batch_loadbalancing && request.is_router_model;
     if legacy && let Some(model) = request.router_model {
         let balancer = deps.balancer.ok_or(RouteError::RouterMissing)?;
-        let file = balancer
-            .acreate_file(model, &upload)
-            .await
-            .map_err(RouteError::Router)?;
-        return Ok(RoutedFile::Provider(file));
+        let file = balancer.acreate_file(model, &upload).await;
+        return file.map(RoutedFile::Provider).map_err(RouteError::Router);
     }
     let provider = request.custom_llm_provider;
     let team =
