@@ -48,12 +48,15 @@ impl ConnectedArms for LoggerCatalog {
 }
 
 // a with_* builder hands its startup value to the arm through the catalog's own build closure
-fn connect<S: Send + Sync + 'static>(
+fn connect<S>(
     mut catalog: LoggerCatalog,
     callback: CallbackName,
     startup: S,
     arm: ConnectedArm<S>,
-) -> LoggerCatalog {
+) -> LoggerCatalog
+where
+    S: Send + Sync + 'static,
+{
     let dispatch = Arc::clone(&catalog.build);
     catalog.build = Arc::new(
         move |name: CallbackName,
