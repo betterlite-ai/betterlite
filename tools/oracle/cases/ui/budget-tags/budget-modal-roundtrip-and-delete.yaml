@@ -18,7 +18,7 @@ steps:
       ignore: []
       expected_difference:
         - {pointer: /meta/total_count, reference: 0, rust: 0, why: No budget exists yet, link: &list "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/budgets.py#L125-L136"}
-  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: keep-team, max_budget: 3, budget_duration: 24h}}
+  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: keep-team, max_budget: 3.5, budget_duration: 24h}}
     compare: &row
       headers: [content-type]
       headers_present: []
@@ -47,7 +47,7 @@ steps:
         - {pointer: /data/0/max_budget, reference: 12.35, rust: 12.35, why: The rounded amount is stored as sent, link: *list}
         - {pointer: /data/0/tpd_limit, reference: 100000, rust: 100000, why: The batch token limit is listed, link: *list}
   # the edit modal with its panel open: rpm 20 becomes 30, 99.999 rounds to 100 and the reset moves to weekly
-  - request: {method: POST, path: /budget/update, headers: *admin, body: {budget_id: edit-team, tpm_limit: 2000, rpm_limit: 30, tpd_limit: 100000, max_budget: 100, budget_duration: 7d}}
+  - request: {method: POST, path: /budget/update, headers: *admin, body: {budget_id: edit-team, tpm_limit: 2000, rpm_limit: 30, tpd_limit: 100000, max_budget: 100.25, budget_duration: 7d}}
     compare: *row
   - request: *page
     compare:
@@ -57,7 +57,7 @@ steps:
       ignore: *two_rows
       expected_difference:
         - {pointer: /data/0/rpm_limit, reference: 30, rust: 30, why: The edited limit is stored, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L179-L201"}
-        - {pointer: /data/0/max_budget, reference: 100, rust: 100, why: The edited amount is stored, link: *update}
+        - {pointer: /data/0/max_budget, reference: 100.25, rust: 100.25, why: The edited amount is stored, link: *update}
         - {pointer: /data/0/budget_duration, reference: 7d, rust: 7d, why: The edited window is stored, link: *update}
   # the row action deletes by id, the field name budget_delete reads
   - request: {method: POST, path: /budget/delete, headers: *admin, body: {id: edit-team}}

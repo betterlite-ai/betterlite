@@ -113,7 +113,7 @@ steps:
         - {pointer: /meta/total_count, reference: 1, rust: 1, why: One budget row carries the generated id, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/budgets.py#L125-L136"}
         - {pointer: /data/0/budget_duration, reference: 30d, rust: 30d, why: The tag create passed its window to the budget row, link: *list_source}
   # edit with the budget section open: model names from the edit form's picker, tpm_limit and rpm_limit are not sent
-  - request: {method: POST, path: /tag/update, headers: *admin, body: {name: finance, description: Finance and audit traffic, models: [alpha-chat, beta-chat], max_budget: 40, budget_duration: 7d}}
+  - request: {method: POST, path: /tag/update, headers: *admin, body: {name: finance, description: Finance and audit traffic, models: [alpha-chat, beta-chat], max_budget: 40.5, budget_duration: 7d}}
     compare: *config
   - request: *info
     compare:
@@ -129,7 +129,7 @@ steps:
         - {pointer: /finance/litellm_budget_table/budget_reset_at, why: the new window's reset comes from each server's own clock}
       expected_difference:
         - {pointer: /finance/models, reference: [alpha-chat, beta-chat], rust: [alpha-chat, beta-chat], why: The edit replaced the model list, link: &update_source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L428-L462"}
-        - {pointer: /finance/litellm_budget_table/max_budget, reference: 40, rust: 40, why: The edit updated the linked budget, link: *update_source}
+        - {pointer: /finance/litellm_budget_table/max_budget, reference: 40.5, rust: 40.5, why: The edit updated the linked budget, link: *update_source}
   # second save: description and models emptied, Max Budget and Reset Budget cleared
   - request: {method: POST, path: /tag/update, headers: *admin, body: {name: finance, description: "", models: [], max_budget: null, budget_duration: null}}
     compare: *config

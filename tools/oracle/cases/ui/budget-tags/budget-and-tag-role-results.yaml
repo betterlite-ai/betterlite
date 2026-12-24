@@ -24,7 +24,7 @@ steps:
       method: POST
       path: /budget/new
       headers: &admin {authorization: Bearer sk-role-admin, content-type: application/json}
-      body: {budget_id: shared-budget, max_budget: 10, budget_duration: 30d}
+      body: {budget_id: shared-budget, max_budget: 10.5, budget_duration: 30d}
     compare: &timed
       headers: [content-type]
       headers_present: []
@@ -52,7 +52,7 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: [{pointer: /error/message, why: &message betterlite writes its own error message}]
-  - request: {method: POST, path: /budget/update, headers: *viewer, body: {budget_id: shared-budget, tpm_limit: null, rpm_limit: null, tpd_limit: null, max_budget: 10, budget_duration: 30d}}
+  - request: {method: POST, path: /budget/update, headers: *viewer, body: {budget_id: shared-budget, tpm_limit: null, rpm_limit: null, tpd_limit: null, max_budget: 10.5, budget_duration: 30d}}
     compare: *auth_error
   - request: {method: POST, path: /budget/delete, headers: *viewer, body: {id: shared-budget}}
     compare: *auth_error
