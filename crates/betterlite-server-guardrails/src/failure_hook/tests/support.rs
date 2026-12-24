@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
@@ -198,7 +199,7 @@ impl LoggingFactory for FakeFactory {
         route: &str,
         call_id: &str,
         request_data: &JsonMap,
-    ) -> Arc<dyn FailureLogging> {
+    ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
         self.journal
             .record(format!("create:{route}:{call_id}:{}", request_data.len()));
         let logging = Arc::new(FakeLogging::new(
@@ -213,7 +214,7 @@ impl LoggingFactory for FakeFactory {
             .lock()
             .expect("created lock")
             .push(Arc::clone(&logging));
-        logging
+        Ok(logging)
     }
 }
 

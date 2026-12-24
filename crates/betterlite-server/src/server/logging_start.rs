@@ -101,7 +101,7 @@ pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), 
     Ok(())
 }
 
-fn success_inputs(config: &Config) -> Result<SuccessInputs, SuccessInputsError> {
+pub(crate) fn success_inputs(config: &Config) -> Result<SuccessInputs, SuccessInputsError> {
     Ok(SuccessInputs {
         payload: PayloadBuilderConfig {
             sources: Arc::new(PayloadSources::default()),

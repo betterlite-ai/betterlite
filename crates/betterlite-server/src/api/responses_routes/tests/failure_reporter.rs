@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::{
     failure_hook::{
@@ -35,7 +36,12 @@ use tokio_util::task::TaskTracker;
 // ModifyResponse needs no proxy-only logging, and this fixture installs no alert sinks.
 struct Unused;
 impl LoggingFactory for Unused {
-    fn create_logging(&self, _: &str, _: &str, _: &Object) -> Arc<dyn FailureLogging> {
+    fn create_logging(
+        &self,
+        _: &str,
+        _: &str,
+        _: &Object,
+    ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
         panic!("unexpected logging")
     }
 }
