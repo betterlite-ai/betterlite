@@ -116,10 +116,8 @@ pub(super) fn ports(
     tool_calls: &Arc<ToolCallStore>,
 ) -> Result<ClassPorts, OfflineError> {
     let environment = BTreeMap::<String, String>::new();
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load("{}")?;
+    let lookup = environment.clone();
+    let config = ConfigLoader { lookup }.load("{}")?;
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), &client, Arc::clone(secrets))?;
     let (clock, executor) = credential_parts(&config, &client, &aws);

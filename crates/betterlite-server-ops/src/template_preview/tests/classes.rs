@@ -128,12 +128,20 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let secrets = Arc::new(AwsSecrets::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
-    (client, aws)
+    let tls = TlsPolicy {
+        verification: Verification::Enabled,
+        ca_file: None,
+        certificate: None,
+        http2: false,
+        ecdh_curve: None,
+        user_agent: "preview".to_owned(),
+    };
+    (client, aws, tls)
 }
 
 // the preview's tests read no tool call, so every key gets the open view
@@ -151,18 +159,11 @@ fn tool_calls() -> Arc<dyn CallerToolCalls> {
 }
 
 fn ports() -> ClassPorts {
-    let (client, aws) = outbound();
+    let (client, aws, tls) = outbound();
     ClassPorts {
         stream_parts: load_stream_parts(Uuid::new_v4).unwrap(),
         client,
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: "preview".to_owned(),
-        },
+        tls,
         token: PreCallToken("preview".to_owned()),
         secrets: Arc::new(Offline),
         embedder: Arc::default(),

@@ -127,12 +127,20 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let secrets = Arc::new(AwsSecrets::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
-    (client, aws)
+    let tls = TlsPolicy {
+        verification: Verification::Enabled,
+        ca_file: None,
+        certificate: None,
+        http2: false,
+        ecdh_curve: None,
+        user_agent: "betterlite".to_owned(),
+    };
+    (client, aws, tls)
 }
 
 const fn fixed_id() -> Uuid {
@@ -239,17 +247,10 @@ pub(in crate::guardrail_dispatch) fn code_hosts(
 }
 
 pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
-    let (client, aws) = outbound();
+    let (client, aws, tls) = outbound();
     ClassPortInputs {
         client,
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: "betterlite".to_owned(),
-        },
+        tls,
         token: PreCallToken("test-token".to_owned()),
         secrets: Arc::new(TestSecrets {
             presidio: true,
