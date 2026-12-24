@@ -1,5 +1,6 @@
 pub mod call;
 pub mod error;
+pub mod http;
 mod provider;
 mod resolution;
 mod timeout;

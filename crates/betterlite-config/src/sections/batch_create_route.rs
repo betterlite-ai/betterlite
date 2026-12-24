@@ -32,22 +32,33 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let batch_loadbalancing = match self.litellm_settings.loadbalancing {
-            JsonValue::Bool(enabled) => enabled,
-            // the proxy resolves an os.environ/ reference before the setting is read; an unset variable leaves it off
-            JsonValue::String(text) => match text
-                .strip_prefix("os.environ/")
-                .and_then(|name| Some((name, lookup.lookup(name)?)))
-            {
-                Some((name, value)) => betterlite_env::flag(name, &value)?.unwrap_or(false),
-                None => false,
-            },
-            JsonValue::Null | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
-                false
-            }
-        };
+        let flag = loadbalancing_flag(self.litellm_settings.loadbalancing, lookup)?;
         Ok(Settings {
-            batch_loadbalancing,
+            batch_loadbalancing: flag == Some(true),
         })
+    }
+}
+
+// litellm.enable_loadbalancing_on_batch_endpoints as the batch routes read it: a bool, or the bool an os.environ/ reference names
+pub(crate) fn loadbalancing_flag<L>(
+    value: JsonValue,
+    lookup: &L,
+) -> Result<Option<bool>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    match value {
+        JsonValue::Bool(enabled) => Ok(Some(enabled)),
+        // the proxy resolves an os.environ/ reference before the setting is read; an unset variable leaves it unset
+        JsonValue::String(text) => match text
+            .strip_prefix("os.environ/")
+            .and_then(|name| Some((name, lookup.lookup(name)?)))
+        {
+            Some((name, found)) => Ok(betterlite_env::flag(name, &found)?),
+            None => Ok(None),
+        },
+        JsonValue::Null | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            Ok(None)
+        }
     }
 }

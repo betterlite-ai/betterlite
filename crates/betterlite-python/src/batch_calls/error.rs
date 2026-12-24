@@ -1,32 +1,16 @@
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
 use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
+use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
-use betterlite_openai::batches::records::MissingBatchField;
-use betterlite_openai::batches::sdk::TimeoutError;
 use pyo3::PyErr;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyRuntimeError, PyValueError};
 
 use super::convert::{ConvertError, SettingsError};
-use super::payload::{ErrorPayload, create_error_payload, read_error_payload};
+use super::payload::{ErrorPayload, create_error_payload, error_payload};
 
 create_exception!(betterlite_native, NativeBatchError, PyException);
-
-// what one provider entry point reports when its executor ran and failed, or the build has none
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum DispatchFailure {
-    #[error("{message}")]
-    Status { status: u16, message: String },
-    #[error("{0}")]
-    Connection(String),
-    #[error(transparent)]
-    Request(#[from] MissingBatchField),
-    #[error(transparent)]
-    Timeout(#[from] TimeoutError),
-    #[error("retrieving a batch from provider `{provider}` is not available in this build")]
-    Unsupported { provider: String },
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SessionError {
@@ -79,7 +63,12 @@ pub(crate) fn payload_for(
 ) -> Option<ErrorPayload> {
     match error {
         BatchError::Create(inner) => Some(create_error_payload(inner, provider, model)),
-        BatchError::Read(inner) => Some(read_error_payload(inner, provider, model)),
+        BatchError::Read(inner) => Some(error_payload(
+            inner.status(),
+            inner.to_string(),
+            provider,
+            model,
+        )),
         BatchError::Encode { .. } => None,
     }
 }

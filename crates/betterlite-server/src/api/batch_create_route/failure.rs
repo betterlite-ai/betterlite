@@ -15,7 +15,7 @@ use crate::messages_call::steps::CallStepError;
 use crate::pre_call::failure::PreCallFailure;
 
 // an exception create_batch raises other than an HTTPException: a 500 unless it carries its own status
-pub(super) fn raised(error: &dyn Display, status: Option<u16>) -> TuningError {
+pub(in crate::api) fn raised(error: &dyn Display, status: Option<u16>) -> TuningError {
     TuningError::Raised {
         class: "Exception",
         message: error.to_string(),
@@ -24,7 +24,7 @@ pub(super) fn raised(error: &dyn Display, status: Option<u16>) -> TuningError {
 }
 
 // the pre-call stage's raises: a ProxyException as it is, the limiter's ProxyRateLimitError and any other HTTPException by its detail
-pub(super) fn pre_call_error(failure: PreCallFailure) -> TuningError {
+pub(in crate::api) fn pre_call_error(failure: PreCallFailure) -> TuningError {
     match failure {
         PreCallFailure::Proxy(exception) => TuningError::Proxy(exception),
         PreCallFailure::RateLimited(limited) => TuningError::Http {
@@ -48,7 +48,7 @@ pub(super) fn missing_param(error: &CallStepError) -> TuningError {
 }
 
 // an HTTPException whose detail is {"error": text}, kept as the message str() prints
-pub(super) fn detail_error(status: u16, text: &dyn Display) -> TuningError {
+pub(in crate::api) fn detail_error(status: u16, text: &dyn Display) -> TuningError {
     TuningError::Http {
         status,
         detail: format!("{{'error': '{text}'}}"),
@@ -64,7 +64,7 @@ pub(super) fn route_error(error: &BatchCreateRouteError) -> TuningError {
 }
 
 // validate_managed_id_requirement's HTTPException carries its message as the detail
-pub(super) fn managed_error(error: &FileUploadOptionsError) -> TuningError {
+pub(in crate::api) fn managed_error(error: &FileUploadOptionsError) -> TuningError {
     TuningError::Http {
         status: error.status(),
         detail: error.to_string(),

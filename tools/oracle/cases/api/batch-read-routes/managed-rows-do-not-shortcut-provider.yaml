@@ -1,0 +1,31 @@
+name: batch-read-managed-rows-do-not-shortcut-provider
+# a unified provider batch id goes through the router to the provider, and the answer names the id's deployment
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    require_managed_files: false
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-read
+      model_info:
+        id: deploy_a
+env: {}
+request:
+  method: GET
+  path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ
+  body: null
+  headers:
+    authorization: Bearer oracle-master
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: in_progress, created_at: 1700000000}
+compare:
+  headers: [content-type, x-litellm-model-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization]
+  ignore: []

@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
@@ -39,7 +40,7 @@ const CREATE: &str =
 const NO_FILES_API: &str = r#"{"detail":"Not Found"}"#;
 const TEAM_KEY: &str = r#"{"api_key":"sk-team","team_id":"team-1","team_metadata":{"enforced_batch_output_expires_after":{"anchor":"created_at"}}}"#;
 
-type Seen = Arc<Mutex<Vec<String>>>;
+pub(in crate::api) type Seen = Arc<Mutex<Vec<String>>>;
 
 struct Limited;
 
@@ -75,6 +76,18 @@ fn config(models: &str) -> Config {
     .expect("the batch-create config loads")
 }
 
+// the booted proxy with its router installed from the same config, as startup does
+pub(in crate::api) fn routed_state(config: &Config) -> Arc<ServerState> {
+    let server = state_for(config);
+    let installed = server
+        .shared
+        .router
+        .install_from_config(config, false, RouterConstruction::default())
+        .expect("the router installs");
+    assert!(installed, "the config lists models");
+    server
+}
+
 fn deployment(name: &str, model: &str, api_base: &str) -> String {
     format!(
         "model_list:\n  - model_name: {name}\n    litellm_params:\n      model: {model}\n      api_base: {api_base}\n      api_key: sk-batch-create\n"
@@ -95,11 +108,14 @@ fn with_file(input_file_id: &str, model: Option<&str>) -> String {
     )
 }
 
-fn seen_lines(seen: &Seen) -> Vec<String> {
+pub(in crate::api) fn seen_lines(seen: &Seen) -> Vec<String> {
     seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-async fn upstream(status: StatusCode, body: &'static str) -> (String, Seen, JoinSet<()>) {
+pub(in crate::api) async fn upstream(
+    status: StatusCode,
+    body: &'static str,
+) -> (String, Seen, JoinSet<()>) {
     let seen = Seen::default();
     let record = Arc::clone(&seen);
     let application = Router::new().fallback(move |request: Incoming| {
@@ -134,7 +150,7 @@ async fn upstream(status: StatusCode, body: &'static str) -> (String, Seen, Join
     (format!("http://{address}/v1"), seen, tasks)
 }
 
-async fn answer_of(response: Response) -> (StatusCode, JsonValue) {
+pub(in crate::api) async fn answer_of(response: Response) -> (StatusCode, JsonValue) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 65_536)
         .await
@@ -182,7 +198,7 @@ async fn send_as(route: BatchCreateRouteState, key: &str, body: &str) -> (Status
     answer_of(response).await
 }
 
-fn error_text<'body>(body: &'body JsonValue, field: &str) -> &'body str {
+pub(in crate::api) fn error_text<'body>(body: &'body JsonValue, field: &str) -> &'body str {
     body["error"][field].as_str().unwrap_or_default()
 }
 
@@ -209,7 +225,7 @@ async fn native_batch_create_route() {
 #[tokio::test]
 async fn managed_batch_create_route() {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, BATCH).await;
-    let server = state_for(&config(&deployment(
+    let server = routed_state(&config(&deployment(
         "batch-model",
         "openai/gpt-4o",
         &api_base,

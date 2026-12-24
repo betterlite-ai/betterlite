@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -44,8 +45,6 @@ pub(super) enum CreateError {
     Input(Box<BatchCreateRouteError>),
     #[error(transparent)]
     Provider(Box<BatchProviderCreateError>),
-    #[error(transparent)]
-    Encode(Box<ResponseRewriteError>),
 }
 
 impl CreateError {
@@ -54,7 +53,6 @@ impl CreateError {
         match self {
             Self::Input(error) => error.as_ref().status(),
             Self::Provider(error) => error.as_ref().status_code(),
-            Self::Encode(_) => 500,
         }
     }
 }
@@ -65,15 +63,7 @@ impl ProviderCreate {
         let sections = &server.config.sections;
         Self {
             settings: sections.batch_provider_create.clone(),
-            transport: BatchTransport {
-                client: server.shared.client.clone(),
-                xai: sections.xai_identity.clone(),
-                limits: WireDecodeLimits {
-                    max_json_bytes: limits.max_json_bytes,
-                    max_event_bytes: limits.max_event_bytes,
-                    max_items: limits.max_items,
-                },
-            },
+            transport: batch_transport(server, limits),
             tables: CatalogTables::new(Arc::clone(&server.shared.bundled_catalog)),
             secrets: server.shared.live_secrets.clone(),
             limits,
@@ -103,36 +93,94 @@ impl ProviderCreate {
     }
 }
 
-// the acreate_batch call type Router._acreate_batch runs over the deployment's merged map
-pub(super) struct CreateExecutor {
-    pub(super) provider: Arc<ProviderCreate>,
+// the pooled client and decode bounds every batch provider call shares
+pub(in crate::api) fn batch_transport(server: &ServerState, limits: ApiLimits) -> BatchTransport {
+    BatchTransport {
+        client: server.shared.client.clone(),
+        xai: server.config.sections.xai_identity.clone(),
+        limits: WireDecodeLimits {
+            max_json_bytes: limits.max_json_bytes,
+            max_event_bytes: limits.max_event_bytes,
+            max_items: limits.max_items,
+        },
+    }
 }
 
 #[async_trait]
-impl GenericCallExecutor for CreateExecutor {
+impl ProviderBatchCall for ProviderCreate {
+    type Error = CreateError;
+
+    async fn call_provider(
+        &self,
+        data: &JsonObject,
+        provider: &str,
+    ) -> Result<BatchObject, CreateError> {
+        Box::pin(self.create(data, provider)).await
+    }
+
+    fn failure_status(error: &CreateError) -> u16 {
+        error.status()
+    }
+}
+
+// one provider call over a deployment's merged map, the call a batch route hands the router
+#[async_trait]
+pub(in crate::api) trait ProviderBatchCall: Send + Sync {
+    type Error: Display + Send + Sync;
+
+    async fn call_provider(
+        &self,
+        data: &JsonObject,
+        provider: &str,
+    ) -> Result<BatchObject, Self::Error>;
+
+    fn failure_status(error: &Self::Error) -> u16;
+}
+
+// the call type Router runs over each deployment's merged map, acreate_batch or aretrieve_batch by its provider call
+pub(in crate::api) struct BatchExecutor<Provider> {
+    pub(in crate::api) provider: Arc<Provider>,
+}
+
+#[async_trait]
+impl<Provider> GenericCallExecutor for BatchExecutor<Provider>
+where
+    Provider: ProviderBatchCall + 'static,
+{
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let args = &request.args;
         let provider = text_of(args, PROVIDER).unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
-        let created = Box::pin(self.provider.create(args, &provider)).await;
-        let answer = created.and_then(|batch| {
-            transcode::<BatchObject, Json>(&batch)
-                .map_err(|error| CreateError::Encode(Box::new(error)))
-        });
-        match answer {
+        let batch = match Box::pin(self.provider.call_provider(args, &provider)).await {
+            Ok(batch) => batch,
+            Err(error) => {
+                let status = Provider::failure_status(&error);
+                return Err(GenericError::from(provider_class(
+                    &error, status, args, &provider,
+                )));
+            }
+        };
+        match transcode::<BatchObject, Json>(&batch) {
             Ok(json) => Ok(GenericOutcome::Json(json)),
-            Err(error) => Err(GenericError::from(provider_class(&error, args, &provider))),
+            Err(error) => Err(GenericError::from(provider_class(
+                &error, 500, args, &provider,
+            ))),
         }
     }
 }
 
-// the exception the router's retry and cooldown checks read, typed from the status the create failed with
-fn provider_class(error: &CreateError, args: &JsonObject, provider: &str) -> ErrorClass {
+// the exception the router's retry and cooldown checks read, typed from the status the provider call failed with
+fn provider_class(
+    error: &dyn Display,
+    status: u16,
+    args: &JsonObject,
+    provider: &str,
+) -> ErrorClass {
     let message = error.to_string();
     map_openai_exception(&OpenaiExceptionInput {
         model: text_of(args, MODEL).unwrap_or_default(),
         custom_llm_provider: provider.to_owned(),
         error_str: message.clone(),
-        status_code: Some(error.status()),
+        status_code: Some(status),
         status_code_is_synthesized: false,
         message: Some(message),
         body: None,
@@ -164,15 +212,20 @@ impl RouterCreateError {
         let Self::Router(error) = self else {
             return None;
         };
-        let GenericError::Failed(failure) = error.as_ref() else {
-            return None;
-        };
-        match &failure.cause {
-            FailureCause::Class(class)
-            | FailureCause::Messages { class, .. }
-            | FailureCause::Hop { class, .. } => Some(class.metadata().status_code),
-            FailureCause::Passthrough(_) | FailureCause::Argument { .. } => None,
-        }
+        generic_status(error)
+    }
+}
+
+// the status of the exception a router call raised, when it raised a typed class
+pub(in crate::api) fn generic_status(error: &GenericError) -> Option<u16> {
+    let GenericError::Failed(failure) = error else {
+        return None;
+    };
+    match &failure.cause {
+        FailureCause::Class(class)
+        | FailureCause::Messages { class, .. }
+        | FailureCause::Hop { class, .. } => Some(class.metadata().status_code),
+        FailureCause::Passthrough(_) | FailureCause::Argument { .. } => None,
     }
 }
 

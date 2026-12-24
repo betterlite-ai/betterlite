@@ -1,19 +1,18 @@
+pub(super) mod access;
 mod branches;
-mod failure;
+pub(super) mod failure;
 mod probe;
-mod provider;
-mod tests;
+pub(super) mod provider;
+pub(super) mod reply;
+pub(super) mod tests;
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::metadata::sanitize_metadata;
 use betterlite_core::api::batch_create_route::{
@@ -30,39 +29,32 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_create::RouterBatchCreate;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 
-use self::failure::{
-    hook_error, managed_error, missing_param, pre_call_error, raised, route_error,
-};
+use self::access::ModelAccess;
+use self::failure::{managed_error, missing_param, pre_call_error, raised, route_error};
 use self::probe::FilesGetter;
-use self::provider::{CreateExecutor, ProviderCreate};
+use self::provider::{BatchExecutor, ProviderCreate};
+use self::reply::BatchReply;
 use super::batch_list_route::request::request_body;
-use super::file_content_route::catalog::{ConfigCatalog, ContentGrants};
 use super::fine_tuning_reply;
-use super::fine_tuning_routes::ports::{TuningError, caught};
-use super::proxy_endpoint_support::{handle_exception_on_proxy, is_known_model};
+use super::fine_tuning_routes::ports::TuningError;
+use super::proxy_endpoint_support::is_known_model;
 use super::vector_file_resolution::{KeyFacts, header_text, last_query_value};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::batch_create::batch_create;
 use crate::auth::auth_identity::AuthContext;
-use crate::failure_hook::hook::FailureKey;
-use crate::failure_hook::ports::RequestStatus;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::messages_call::steps::required_param_missing;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput};
-use crate::proxy_logging::state::{FailureCall, route_hooks};
 use crate::state::ServerState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const CALL_ID: &str = "litellm_call_id";
 
 // What create_batch reads besides the request: the pre-call step, the router, the credential catalog and the one provider create
 pub(crate) struct BatchCreateRouteState {
     server: Arc<ServerState>,
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    catalog: ConfigCatalog,
-    grants: ContentGrants<'static, ConfigCatalog>,
+    access: ModelAccess,
     router: Option<RouterBatchCreate>,
     provider: Arc<ProviderCreate>,
     probe: HttpFilesApiProbe<FilesGetter>,
@@ -72,21 +64,16 @@ pub(crate) struct BatchCreateRouteState {
 impl BatchCreateRouteState {
     pub(crate) fn new(server: &Arc<ServerState>) -> Self {
         let provider = Arc::new(ProviderCreate::new(server));
-        let executor: Arc<dyn GenericCallExecutor> = Arc::new(CreateExecutor {
+        let executor: Arc<dyn GenericCallExecutor> = Arc::new(BatchExecutor {
             provider: Arc::clone(&provider),
         });
         let router = batch_create(server, executor)
             .inspect_err(|error| tracing::warn!(%error, "the batch create router did not build"))
             .ok();
-        let construction =
-            RouterConstruction::read(&server.shared.secrets, &server.shared.environment);
         Self {
             server: Arc::clone(server),
             pre_call: pre_call_step(server),
-            catalog: ConfigCatalog::from_config(&server.config, construction),
-            grants: ContentGrants::Configured {
-                max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
-            },
+            access: ModelAccess::new(server),
             router,
             provider,
             probe: HttpFilesApiProbe {
@@ -143,7 +130,12 @@ impl Call<'_> {
     async fn run(&self, body: JsonObject) -> Response {
         let fields = match transcode::<JsonObject, JsonMap>(&body) {
             Ok(fields) => fields,
-            Err(error) => return self.fail(&raised(&error, None), JsonMap::new()).await,
+            Err(error) => {
+                return self
+                    .reply()
+                    .fail(&raised(&error, None), JsonMap::new())
+                    .await;
+            }
         };
         let input = PreCallInput {
             data: fields,
@@ -156,11 +148,16 @@ impl Call<'_> {
         };
         let mut data = match self.route.pre_call.pre_call(input).await {
             Ok(output) => output.data,
-            Err(error) => return self.fail(&pre_call_error(error.failure), error.data).await,
+            Err(error) => {
+                return self
+                    .reply()
+                    .fail(&pre_call_error(error.failure), error.data)
+                    .await;
+            }
         };
         match Box::pin(self.created(&mut data)).await {
             Ok(response) => response,
-            Err(error) => self.fail(&error, data).await,
+            Err(error) => self.reply().fail(&error, data).await,
         }
     }
 
@@ -224,48 +221,17 @@ impl Call<'_> {
         data: &mut JsonMap,
         batch: &BatchObject,
     ) -> Result<Response, TuningError> {
-        let logging = &self.route.server.shared.proxy_logging;
         let answer: JsonValue = transcode(batch).map_err(|error| raised(&error, None))?;
-        let body = route_hooks::post_call_success_hook(logging, data, self.key, answer)
-            .await
-            .map_err(hook_error)?;
-        let call_id = data
-            .get(CALL_ID)
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default();
-        route_hooks::update_request_status(logging, call_id, RequestStatus::Success).await;
-        let timing = self.route.server.config.sections.detailed_timing;
-        let hidden = JsonMap::new();
-        let headers = fine_tuning_reply::success_headers(VERSION, timing, self.key, &hidden)
-            .map_err(|error| raised(&error, None))?;
-        Ok((headers, Json(body)).into_response())
+        let reply = self.reply();
+        let body = reply.hooked(data, answer).await?;
+        reply.answered(data, body, &JsonMap::new()).await
     }
 
-    // post_call_failure_hook, then handle_exception_on_proxy's ProxyException with the request's call id
-    async fn fail(&self, error: &TuningError, mut data: JsonMap) -> Response {
-        let server = &self.route.server;
-        let call_id = data.get(CALL_ID).and_then(JsonValue::as_str);
-        let notices = &*server.proxy_diagnostics.notices;
-        let exception = handle_exception_on_proxy(caught(error), call_id, notices, None);
-        let failure = ProxyHookError::Proxy(Box::new(exception.clone()));
-        let path = self.parts.uri.path();
-        let hook = FailureCall {
-            request_data: &mut data,
-            error: &failure,
-            auth: self.key,
-            key: FailureKey {
-                request_route: Some(path.to_owned()),
-                team_id: team_id(self.key).map(str::to_owned),
-                logged_key_metadata: JsonMap::new(),
-            },
-            error_type: None,
-            route: Some(path),
-            traceback: None,
-            logging: None,
-        };
-        // create_batch awaits the failure hook and raises its own exception whatever the hook answers
-        let logging = &server.shared.proxy_logging;
-        let _replacement = route_hooks::post_call_failure_hook(logging, hook).await;
-        fine_tuning_reply::exception_response(&exception)
+    fn reply(&self) -> BatchReply<'_> {
+        BatchReply {
+            server: &self.route.server,
+            key: self.key,
+            parts: self.parts,
+        }
     }
 }

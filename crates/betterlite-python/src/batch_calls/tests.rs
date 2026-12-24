@@ -19,6 +19,7 @@ use betterlite_core::api::batch_provider_create::{
 use betterlite_core::api::batch_provider_read::call::{
     AnthropicBatchReadCall, BatchProviderReadCall,
 };
+use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{BatchProviderReadInput, BatchReadDispatch};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
@@ -34,10 +35,9 @@ use secrecy::ExposeSecret;
 use serde::Deserialize;
 
 use super::convert::{CallMode, HiddenParams, parse};
-use super::error::{DispatchFailure, payload_for};
+use super::error::payload_for;
 use super::register;
 use super::session::BatchCore;
-use super::transport::BatchDispatch;
 
 const BATCH: &str = r#"{"id":"batch-1","completion_window":"24h","created_at":0,"endpoint":"/v1/chat/completions","input_file_id":"file-1","object":"batch","status":"validating"}"#;
 const CREATE: &str = r#"{"completion_window":"24h","endpoint":"/v1/chat/completions","input_file_id":"file-1","custom_llm_provider":"openai","model":"gpt-4o"}"#;
@@ -145,14 +145,6 @@ const fn decode_limits() -> WireDecodeLimits {
 
 fn transport() -> BatchTransport {
     BatchTransport {
-        client: proxied(),
-        xai: xai_identity::Settings::default(),
-        limits: decode_limits(),
-    }
-}
-
-fn dispatch() -> BatchDispatch {
-    BatchDispatch {
         client: proxied(),
         xai: xai_identity::Settings::default(),
         limits: decode_limits(),
@@ -344,7 +336,7 @@ fn dispatch_refuses_an_unwired_read_provider() {
         max_retries: None,
         is_async: false,
     }));
-    let outcome = get_runtime().block_on(dispatch().retrieve(&call));
+    let outcome = get_runtime().block_on(transport().retrieve(&call));
     match outcome {
         Err(DispatchFailure::Unsupported { provider }) => {
             assert_eq!(provider, "anthropic");

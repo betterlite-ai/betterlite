@@ -1,0 +1,32 @@
+name: batch-read-batch-output-file-rewrite
+# a model-encoded batch id reads with that model's credentials, and the answer's batch and file ids carry the model again
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-read
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, output_file_id: file-out, error_file_id: file-err, completion_window: 24h, status: completed, created_at: 1700000000}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, output_file_id: null, error_file_id: "", completion_window: 24h, status: completed, created_at: 1700000000}
+steps:
+  - request:
+      method: GET
+      path: /v1/batches/batch_bGl0ZWxsbTpiYXRjaF9hO21vZGVsLGJhdGNoLW1vZGVs
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: GET
+      path: /v1/batches/batch_bGl0ZWxsbTpiYXRjaF9hO21vZGVsLGJhdGNoLW1vZGVs
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}

@@ -1,0 +1,28 @@
+name: batch-read-executed-batch-unavailable
+# an executed-batch unified id needs the enterprise managed_files hook, so without it the route answers 404 and calls no provider
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    require_managed_files: false
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-read
+      model_info:
+        id: deploy_a
+env: {}
+request:
+  method: GET
+  path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6bGl0ZWxsbV9iYXRjaF9taXNzaW5n
+  body: null
+  headers:
+    authorization: Bearer oracle-master
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore: []

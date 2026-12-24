@@ -10,6 +10,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_create::http::BatchTransport;
 use betterlite_core::api::batch_provider_create::transports::BatchCreateTransport;
 use betterlite_core::api::batch_provider_create::{BatchProviderCreate, BatchProviderCreateInput};
+use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{
     BatchProviderRead, BatchProviderReadInput, BatchReadDispatch,
 };
@@ -31,8 +32,7 @@ use super::convert::{
     BatchAnswer, CallMode, HiddenParams, SessionWire, create_input, create_payload, parse,
     read_input, read_payload, section_settings,
 };
-use super::error::{BatchError, DispatchFailure, SessionError, batch_error};
-use super::transport::BatchDispatch;
+use super::error::{BatchError, SessionError, batch_error};
 
 // One Python batch session owns its environment snapshot, the section settings resolved once, and the pooled client.
 pub(crate) struct BatchCore {
@@ -78,14 +78,6 @@ impl BatchCore {
 
     fn transport(&self) -> BatchTransport {
         BatchTransport {
-            client: self.client.clone(),
-            xai: self.xai_profile.clone(),
-            limits: self.decode_limits,
-        }
-    }
-
-    fn dispatch(&self) -> BatchDispatch {
-        BatchDispatch {
             client: self.client.clone(),
             xai: self.xai_profile.clone(),
             limits: self.decode_limits,
@@ -211,7 +203,7 @@ impl BatchOperation for ReadCall {
         input: Self::Input,
         mode: CallMode,
     ) -> Result<String, BatchError> {
-        core.retrieve_with(input, mode, core.dispatch()).await
+        core.retrieve_with(input, mode, core.transport()).await
     }
 }
 

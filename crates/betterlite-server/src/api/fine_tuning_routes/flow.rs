@@ -108,6 +108,7 @@ impl<K: PreCallKey> Flow<'_, K> {
             self.state.detailed_timing,
             self.auth,
             &job.hidden,
+            None,
         )
         .map_err(|error| Failure::Refused(raised("TypeError", error.to_string())))?;
         Ok((headers, Json(job.job)).into_response())

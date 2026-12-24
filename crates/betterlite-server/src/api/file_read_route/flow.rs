@@ -159,6 +159,7 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
             self.state.detailed_timing,
             self.auth,
             &self.hidden,
+            None,
         )
         .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
         response.headers_mut().extend(headers);
