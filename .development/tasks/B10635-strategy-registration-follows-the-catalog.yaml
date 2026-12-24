@@ -1,0 +1,107 @@
+id: B10635
+title: Deployments the database sync adds, updates or deletes register, release and finalize the live strategy routers
+description: >-
+  B10634 registers the strategy routers of the loaded config once at server start. LiteLLM also builds them for
+  deployments that come from the database: _add_deployment runs the auto, complexity, quality and adaptive router
+  init for each new deployment, upsert_deployment and set_model_list end with _finalize_adaptive_router_if_configured
+  (router.py L9329-L9365, called at L9609 and L9978), and delete_deployment unregisters the strategy of the removed
+  deployment (L9303-L9327). betterlite's database path never reaches the registration:
+  crates/betterlite/src/deployment_sync/router_port/catalog.rs LiveRuntime answers participates_in_adaptive false and
+  keeps an empty finalize_adaptive (L101-L106), and build.rs installs a router from the database deployments without
+  any strategy pass. This task hands B10634's slot to the deployment sync and fills those effects.
+
+
+  1. One declarations parser. declarations(config) (crates/betterlite-router/src/strategy_registration/declarations.rs)
+  reads sixteen config sections that betterlite-config builds index-aligned with model_list. A database deployment
+  needs the same reading, so give betterlite-config one `pub fn model_list_sections(entries: &[serde_json::Value], lookup)
+  -> Result<Sections, ConfigError>` (the entries as a config document holds them; betterlite-config cannot name a router type) in sections.rs that runs RawSections' own parse and convert over a document
+  holding only that model_list, and split declarations into `declarations(config)` calling a new `pub fn
+  declarations_of(sections: &Sections, model_list: &[ModelDeployment]) -> Result<Declarations, RegistrationError>`. The catalog's
+  specs become that model_list in catalog order. Never parse a strategy key a second time.
+
+
+  2. The slot. lifespan/router_boot.rs creates the `Arc<OnceLock<Arc<LiveStrategies>>>` beside the RouterHandle, and
+  Started, StartupOutputs and Shared carry it the way they carry the handle (B10375's pattern), so
+  server/shared_state.rs takes `values.startup.strategies` in place of B10634's own OnceLock. sync_ports passes it to
+  HandleRouter::new. While the slot is unset (the first database load runs before server start), the port skips the
+  strategy effects, and B10634's start then registers from the installed router's catalog through declarations_of
+  instead of from the config alone, so a deployment the first load installed is registered once.
+
+
+  3. The effects (router_port/catalog.rs, router_port/build.rs). With the slot set: admit runs the strategy upsert after
+  the provider check (CatalogEffects documents admit as _add_deployment's provider check and strategy initialisation),
+  with the replaced deployment's Release when the spec replaces one, so a build error rejects the deployment as
+  _add_deployment's raise does; released calls the registration's release and drains the Retired tasks on the runtime;
+  participates_in_adaptive is B8350's joins_adaptive_routing over the spec's litellm_params; finalize_adaptive runs the
+  registration's finalize_adaptive over declarations_of the catalog about to be published. The router construction's
+  RouterEffects (crates/betterlite-router-ports/src/proxy_router/construction.rs) stays as it is: the config router
+  is registered by B10634's start and the database first load by the start or by build.rs's install.
+
+
+  Tests. strategy_registration::tests in betterlite-router named `declarations_of_`: a one-entry model_list of an
+  adaptive deployment and the same entry in a loaded config give the same marker and facts. deployment_sync::router_port::tests
+  in crates/betterlite named `strategies_`: upserting an auto_router/adaptive_router deployment through the live port
+  adds one adaptive snapshot; deleting it removes it; upserting a complexity router with adaptive on adds its
+  placement snapshot; a second upsert of an existing adaptive deployment keeps its learned cells (the idempotent
+  finalize); with the slot unset the upsert installs the deployment and registers nothing.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-router/src/strategy_registration/declarations.rs
+    - crates/betterlite-router/src/strategy_registration/tests.rs
+    - crates/betterlite-server/src/routing/strategy_registration.rs
+    - crates/betterlite-server/src/routing/strategy_registration/**
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/memory.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/proxy_logging/hook_ports/tests.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
+    - crates/betterlite/src/lifespan/tests/handoff_support.rs
+    - crates/betterlite/src/lifespan/sync_wiring/deployment.rs
+    - crates/betterlite/src/deployment_sync/router_port.rs
+    - crates/betterlite/src/deployment_sync/router_port/catalog.rs
+    - crates/betterlite/src/deployment_sync/router_port/build.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9303-L9365
+    why: The strategy release of a removed deployment and the finalize pass.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9237-L9250
+    why: _deployment_participates_in_adaptive_routing, the check that gates the finalize on a write.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9609
+    why: set_model_list ends with the finalize pass.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9978
+    why: upsert_deployment ends with the finalize pass.
+dod:
+  - text: A database deployment and a config deployment give the same strategy declaration through one parser.
+    proof: [declarations-tests, catalog-strategy-regressions]
+  - text: Upserts, deletes and the first database load register, release and finalize the live strategy routers through Shared's one slot, and skip them while the slot is unset.
+    proof: [catalog-strategy-tests]
+checks:
+  optional: []
+  commands:
+    - id: declarations-tests
+      why: a database deployment reads a strategy key differently from the same entry in a config
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy_registration::tests::declarations_of_/)'
+    - id: catalog-strategy-tests
+      why: a database upsert or delete leaves the live strategy routers stale, or a re-upsert loses learned state
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::tests::strategies_/)'
+    - id: catalog-strategy-regressions
+      why: the declarations split, the slot hand-over or the new effects broke the registry, the start registration, the router port or the lifespan hand-over
+      run: grep -q 'pub fn declarations_of' crates/betterlite-router/src/strategy_registration/declarations.rs && cargo nextest run --locked -p betterlite-router -p betterlite-server -p betterlite --no-tests=fail -E 'test(/^strategy_registration::/) | test(/^routing::strategy_registration::/) | test(/^deployment_sync::router_port::/) | test(/^lifespan::handoff/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The live registration, its start step and the adaptive snapshots: B10634. The budget side of registered and released: B10442. The cost map side of upserts: B10606."
+pitfalls:
+  - The first database load runs before server start sets the slot; registering only in the effects misses every deployment that load installed.
+  - finalize_adaptive must stay idempotent; rebuilding an adaptive router that exists drops its learned cells, which LiteLLM's hot reload keeps.
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
