@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -25,29 +24,34 @@ use crate::api::genai_routes::ports::{
     TranslateContents as _,
 };
 use crate::api::genai_routes::routes;
+use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
+use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
 const TURNS: &str =
     r#"[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"world"}]}]"#;
 const PROVIDER: &str = r#"{"totalTokens":41,"promptTokensDetails":[{"modality":"TEXT","tokenCount":17},{"modality":"IMAGE","tokenCount":24}]}"#;
+// the body Starlette answers an exception the route leaves uncaught with
+const UNCAUGHT: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
 
 struct NoGeneration;
 
 #[async_trait]
-impl GenerateContentDispatch for NoGeneration {
+impl GenerateContentDispatch<AuthContext> for NoGeneration {
     async fn generate(
         &self,
-        _call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        _call: GenerateContentCall<'_, AuthContext>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         panic!("countTokens called generateContent")
     }
 
     async fn stream(
         &self,
-        _call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        _call: GenerateContentCall<'_, AuthContext>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         panic!("countTokens called streamGenerateContent")
     }
 }
@@ -78,7 +82,7 @@ fn gemini(status: &str, body: &str) -> (Arc<ServerState>, Serving) {
 
 async fn post(state: &Arc<ServerState>, path: &str, body: &str) -> (StatusCode, Json) {
     let call = GoogleSdkCall::new(state, &state.shared.environment).unwrap();
-    let router = routes(GenaiRoutesState {
+    let router = routes::<AuthContext>(GenaiRoutesState {
         generation: Arc::new(NoGeneration),
         translator: ContentTranslator::new(Arc::new(call)),
         token_counter: ProxyTokenCounter::new(state),
@@ -109,21 +113,17 @@ fn translates_user_and_model_turns_into_chat_messages() {
     assert_eq!(messages, expected);
 }
 
-#[test]
-fn translation_failure_keeps_the_session_error_text() {
+#[tokio::test]
+async fn translation_failure_answers_the_uncaught_500() {
     let state = state_for(&empty_config());
-    let call = GoogleSdkCall::new(&state, &state.shared.environment).unwrap();
-    let contents = Json::List(vec![Json::Bool(false)]);
-    let error = call
-        .session
-        .translate_contents("flash", &contents)
-        .unwrap_err();
-    let translator = ContentTranslator::new(Arc::new(call));
-    let exception = translator.messages("flash", &contents).unwrap_err();
-    assert_eq!(exception.code, "500");
-    assert_eq!(exception.message, error.to_string());
-    assert_eq!(exception.error_type, "internal_server_error");
-    assert_eq!(exception.param, None);
+    let (status, answer) = post(
+        &state,
+        "/models/flash:countTokens",
+        r#"{"contents":[false]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(answer, serde_json::from_str::<Json>(UNCAUGHT).unwrap());
 }
 
 #[tokio::test]
@@ -225,25 +225,20 @@ async fn disabled_count_keeps_the_proxy_exception() {
     assert_eq!(answer, expected);
 }
 
+#[rstest]
+#[case::provider_refusal("403 Forbidden", "private upstream detail")]
+#[case::invalid_modality(
+    "200 OK",
+    r#"{"totalTokens":1,"promptTokensDetails":[{"modality":"UNKNOWN","tokenCount":1}]}"#
+)]
 #[tokio::test]
-async fn provider_failure_uses_the_utility_status_without_leaking_the_body() {
-    let (state, upstream) = gemini("403 Forbidden", "private upstream detail");
+async fn a_count_failure_answers_the_uncaught_500(
+    #[case] status_line: &str,
+    #[case] reply_body: &str,
+) {
+    let (state, upstream) = gemini(status_line, reply_body);
     let (status, answer) = post(&state, "/models/flash:countTokens", "{}").await;
     upstream.finish().unwrap();
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let text = serde_json::to_string(&answer).unwrap();
-    assert!(text.contains("internal_server_error"));
-    assert!(!text.contains("private upstream detail"));
-}
-
-#[tokio::test]
-async fn invalid_provider_modality_is_a_count_failure() {
-    let (state, upstream) = gemini(
-        "200 OK",
-        r#"{"totalTokens":1,"promptTokensDetails":[{"modality":"UNKNOWN","tokenCount":1}]}"#,
-    );
-    let (status, answer) = post(&state, "/models/flash:countTokens", "{}").await;
-    upstream.finish().unwrap();
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(serde_json::to_string(&answer).unwrap().contains("UNKNOWN"));
+    assert_eq!(answer, serde_json::from_str::<Json>(UNCAUGHT).unwrap());
 }
