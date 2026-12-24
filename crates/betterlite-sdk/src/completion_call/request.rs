@@ -58,21 +58,24 @@ pub fn chat_operation(
     ids: &dyn IdSource,
 ) -> Result<Operation, CompletionCallError> {
     let request = ChatRequest::parse(body)?;
-    // _update_kwargs_with_deployment wrote the picked deployment's model_info, so a router attempt reaches it by id
-    let model_id = if let Some(Json::Object(info)) = call.kwargs.get("model_info")
-        && let Some(Json::Text(id)) = info.get("id")
-    {
-        id.clone()
-    } else {
-        call.model.clone()
-    };
     Ok(Operation::Chat(DispatchChatRequest {
         call_id: call_id(call, ids),
-        model_id,
+        model_id: dispatch_model_id(&call.kwargs, &call.model),
         request: Box::new(request),
         first_message_has_content: first_message_has_content(body),
         calls,
     }))
+}
+// _update_kwargs_with_deployment wrote the picked deployment's model_info, so a router attempt reaches it by id
+#[must_use]
+pub fn dispatch_model_id(kwargs: &JsonObject, model: &str) -> String {
+    if let Some(Json::Object(info)) = kwargs.get("model_info")
+        && let Some(Json::Text(id)) = info.get("id")
+    {
+        id.clone()
+    } else {
+        model.to_owned()
+    }
 }
 #[must_use]
 pub fn call_id(call: &PreparedCall, ids: &dyn IdSource) -> String {
