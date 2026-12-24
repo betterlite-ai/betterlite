@@ -12,7 +12,7 @@ use super::forward::{EXTENDED_CARD, PUSH_CONFIG_SET, dumped, forward_task, hook_
 use super::ports::SendRequest;
 use super::prepare::{Prepared, prepare};
 use super::request::read_call;
-use super::streams::{message_stream, request_metadata, resubscribe, sent_id};
+use super::streams::{message_stream, relay, request_metadata, resubscribe, sent_id};
 use super::{A2aRouteState, A2aServices, AuthFailure, Invocation};
 
 const METHOD_NOT_FOUND: i64 = -32_601;
@@ -29,17 +29,31 @@ const FORWARDED: [&str; 8] = [
 ];
 
 // invoke_agent_a2a's try block: read the call, check the agent, run the pre-call step, then route on the method
-pub async fn invoke<P: A2aServices>(
+pub async fn invoke<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
     bytes: &[u8],
-) -> Result<Response, Halt<AuthFailure<P>>> {
+) -> Result<Response, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let rpc = read_call::<AuthFailure<P>>(call, bytes)?;
     let prepared = Box::pin(prepare(state, call, &rpc)).await?;
     match rpc.method.as_str() {
         SEND => Box::pin(send_message(state, call, rpc.params, prepared)).await,
-        "message/stream" => message_stream(state, call, rpc.params, prepared),
-        "tasks/resubscribe" => resubscribe(state, call, rpc.params, prepared),
+        "message/stream" => relay(
+            state,
+            call,
+            prepared.served,
+            message_stream(call, rpc.params, prepared),
+        ),
+        "tasks/resubscribe" => {
+            let served = prepared.served;
+            match resubscribe(call, rpc.params, prepared) {
+                Ok(stream) => relay(state, call, served, stream),
+                Err(answer) => Ok(answer),
+            }
+        }
         method if FORWARDED.contains(&method) => {
             Box::pin(forward_task(state, call, rpc, &prepared)).await
         }
@@ -52,12 +66,15 @@ pub async fn invoke<P: A2aServices>(
 }
 
 // the success log waits until the success hook ran, so guardrail results reach the spend log
-async fn send_message<P: A2aServices>(
+async fn send_message<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
     params: AgentJson,
     mut prepared: Prepared,
-) -> Result<Response, Halt<AuthFailure<P>>> {
+) -> Result<Response, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let send_params = match build_message_send_params(&params) {
         Ok(send_params) => send_params,
         Err(error) => {

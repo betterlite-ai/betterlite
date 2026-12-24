@@ -25,12 +25,15 @@ pub const EXTENDED_CARD: &str = "agent/getAuthenticatedExtendedCard";
 const PUSH_CONFIG_KEY: &str = "pushNotificationConfig";
 
 // tasks/get, tasks/list, tasks/cancel, the push notification configs and the extended card go to the agent as JSON-RPC
-pub async fn forward_task<P: A2aServices>(
+pub async fn forward_task<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
     rpc: RpcCall,
     prepared: &Prepared,
-) -> Result<Response, Halt<AuthFailure<P>>> {
+) -> Result<Response, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let Some(agent_url) = prepared.agent_url.as_deref() else {
         return Ok(no_url(call));
     };
@@ -57,11 +60,14 @@ pub async fn forward_task<P: A2aServices>(
 }
 
 // post_call_success_hook gets the response as its JSON and may hand back a changed one
-pub async fn hook_success<P: A2aServices>(
+pub async fn hook_success<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
     response: &LiteLLMSendMessageResponse,
-) -> Result<AgentJson, InvokeError<AuthFailure<P>>> {
+) -> Result<AgentJson, InvokeError<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let encoded = serde_json::to_value(response).map_err(InvokeError::<AuthFailure<P>>::Data)?;
     let hooked = state
         .success

@@ -64,11 +64,14 @@ struct Checked {
 }
 
 // the caller identity is read before the step, and the forwarded headers and guardrails come from the step's data
-pub async fn prepare<P: A2aServices>(
+pub async fn prepare<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
     rpc: &RpcCall,
-) -> Result<Prepared, Halt<AuthFailure<P>>> {
+) -> Result<Prepared, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let checked = check_agent(state, call, rpc).await?;
     fill_body::<AuthFailure<P>>(&mut call.data, &checked.agent.agent_id, &checked.model)?;
     let caller = caller_identity(&call.key).map_err(InvokeError::<AuthFailure<P>>::Caller)?;
@@ -87,11 +90,14 @@ pub async fn prepare<P: A2aServices>(
     })
 }
 
-async fn check_agent<P: A2aServices>(
+async fn check_agent<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
     rpc: &RpcCall,
-) -> Result<Checked, Halt<AuthFailure<P>>> {
+) -> Result<Checked, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let Some(agent) = state.agents.agent(&call.agent_id).await else {
         let message = format!("Agent '{}' not found", call.agent_id);
         let body = Json(jsonrpc_error(&call.body_id, SERVER_ERROR, &message));
@@ -203,10 +209,13 @@ where
 }
 
 // common_processing_pre_call_logic with route type asend_message; a failure reports the data as the step held it
-async fn pre_call<P: A2aServices>(
+async fn pre_call<P>(
     state: &A2aRouteState<P>,
     call: &mut Invocation,
-) -> Result<LoggingState, Halt<AuthFailure<P>>> {
+) -> Result<LoggingState, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let input = PreCallInput {
         data: mem::take(&mut call.data),
         request: &call.parts,
@@ -228,13 +237,16 @@ async fn pre_call<P: A2aServices>(
     }
 }
 
-async fn forward_headers<P: A2aServices>(
+async fn forward_headers<P>(
     state: &A2aRouteState<P>,
     call: &Invocation,
     agent: &AgentResponse,
     litellm_params: &AgentParams,
     caller: HeaderPairs,
-) -> Result<Option<HeaderPairs>, InvokeError<AuthFailure<P>>> {
+) -> Result<Option<HeaderPairs>, InvokeError<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let merged = agent_headers(agent, &lowercase_headers(&call.parts.headers));
     let provider = litellm_params.get(PROVIDER_KEY).and_then(AgentJson::as_str);
     let backend_auth =

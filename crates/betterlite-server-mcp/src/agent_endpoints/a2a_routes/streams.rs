@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_a2a::agent_card::ProtocolVersion;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_proxy::agent_endpoints::a2a_stream::event_source::EventSourceRequest;
@@ -20,15 +20,16 @@ use super::{A2aRouteState, A2aServices, AuthFailure, Invocation};
 
 const RESUBSCRIBE: &str = "tasks/resubscribe";
 
+// the two agent streams the invoke route relays: message/stream to the agent's SDK, tasks/resubscribe to its SSE URL
+pub enum StreamRequest {
+    Message(Box<MessageStreamRequest>),
+    Subscription(EventSourceRequest),
+}
+
 // _handle_stream_message: B4789 relays the agent's events through the shared generator with this request's hooks
-pub fn message_stream<P: A2aServices>(
-    state: &A2aRouteState<P>,
-    call: &Invocation,
-    params: AgentJson,
-    prepared: Prepared,
-) -> Result<Response, Halt<AuthFailure<P>>> {
-    let hooks = request_hooks(state, call)?;
-    let request = MessageStreamRequest {
+#[must_use]
+pub fn message_stream(call: &Invocation, params: AgentJson, prepared: Prepared) -> StreamRequest {
+    StreamRequest::Message(Box::new(MessageStreamRequest {
         request_id: sent_id(&call.body_id),
         params,
         api_base: prepared.agent_url,
@@ -37,31 +38,19 @@ pub fn message_stream<P: A2aServices>(
         metadata: Some(request_metadata(&call.data)),
         proxy_server_request: call.data.get("proxy_server_request").cloned(),
         agent_extra_headers: prepared.forwarding,
-    };
-    let converter = ServedEvents {
-        version: prepared.served,
-    };
-    let relayed = relay_message_stream(
-        &state.upstream,
-        &converter,
-        Some(&hooks),
-        request,
-        state.keepalive_seconds,
-    );
-    Ok(sse_response(relayed))
+    }))
 }
 
-// tasks/resubscribe: the agent's SSE answer goes through the same generator, so agent guardrails see it too
-pub fn resubscribe<P: A2aServices>(
-    state: &A2aRouteState<P>,
+// tasks/resubscribe: the agent's SSE answer goes through the same generator, so agent guardrails see it too; without an agent URL it answers no_url
+#[must_use]
+pub fn resubscribe(
     call: &Invocation,
     params: AgentJson,
     prepared: Prepared,
-) -> Result<Response, Halt<AuthFailure<P>>> {
+) -> Result<StreamRequest, Response> {
     let Some(agent_url) = prepared.agent_url else {
-        return Ok(no_url(call));
+        return Err(no_url(call));
     };
-    let hooks = request_hooks(state, call)?;
     let converted = converted_params(params, prepared.served, RESUBSCRIBE);
     let request = EventSourceRequest {
         agent_url,
@@ -69,17 +58,7 @@ pub fn resubscribe<P: A2aServices>(
         request_id: (!call.body_id.is_null()).then(|| call.body_id.clone()),
         extra_headers: prepared.forwarding.unwrap_or_default(),
     };
-    let converter = ServedEvents {
-        version: prepared.served,
-    };
-    let relayed = relay_task_subscription(
-        &state.client,
-        &converter,
-        Some(&hooks),
-        request,
-        state.keepalive_seconds,
-    );
-    Ok(sse_response(relayed))
+    Ok(StreamRequest::Subscription(request))
 }
 
 // SendMessageRequest(id=request_id if request_id is not None else "") for both the send and the stream
@@ -100,18 +79,42 @@ pub fn request_metadata(data: &JsonMap) -> AgentJson {
         .unwrap_or_else(|| AgentJson::Object(JsonMap::new()))
 }
 
-fn request_hooks<P: A2aServices>(
+// both streams go through the served version's converter and this request's hooks
+pub fn relay<P>(
     state: &A2aRouteState<P>,
     call: &Invocation,
-) -> Result<A2aStreamHooks<UserAPIKeyAuth, P::Hooks>, InvokeError<AuthFailure<P>>> {
+    served: ProtocolVersion,
+    stream: StreamRequest,
+) -> Result<Response, Halt<AuthFailure<P>>>
+where
+    P: A2aServices,
+{
     let request_data = serde_json::from_value(AgentJson::Object(call.data.clone()))
         .map_err(InvokeError::<AuthFailure<P>>::Data)?;
-    Ok(A2aStreamHooks {
+    let hooks = A2aStreamHooks {
         generator: Arc::clone(&state.generator),
         key: call.key.clone(),
         request_data,
         parts: call.parts.clone(),
-    })
+    };
+    let converter = ServedEvents { version: served };
+    let relayed = match stream {
+        StreamRequest::Message(request) => relay_message_stream(
+            &state.upstream,
+            &converter,
+            Some(&hooks),
+            *request,
+            state.keepalive_seconds,
+        ),
+        StreamRequest::Subscription(request) => relay_task_subscription(
+            &state.client,
+            &converter,
+            Some(&hooks),
+            request,
+            state.keepalive_seconds,
+        ),
+    };
+    Ok(sse_response(relayed))
 }
 
 // the relay's own headers are the keepalive pair, and it only goes out with pings

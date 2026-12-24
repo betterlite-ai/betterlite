@@ -27,12 +27,15 @@ const INTERFACES_KEY: &str = "supportedInterfaces";
 pub const CARD_FIELD: &str = "agent_card_params";
 
 // get_agent_card: an HTTPException passes through, any other error is logged and answers 500 with its text
-pub async fn agent_card<P: A2aServices>(
+pub async fn agent_card<P>(
     state: &A2aRouteState<P>,
     agent_id: &str,
     key: &UserAPIKeyAuth,
     parts: &Parts,
-) -> Response {
+) -> Response
+where
+    P: A2aServices,
+{
     match proxied_card(state, agent_id, key, parts).await {
         Ok(card) => Json(card).into_response(),
         Err(error) => match error.into_http() {
@@ -50,12 +53,15 @@ pub async fn agent_card<P: A2aServices>(
     }
 }
 
-async fn proxied_card<P: A2aServices>(
+async fn proxied_card<P>(
     state: &A2aRouteState<P>,
     agent_id: &str,
     key: &UserAPIKeyAuth,
     parts: &Parts,
-) -> Result<JsonObject, InvokeError<Infallible>> {
+) -> Result<JsonObject, InvokeError<Infallible>>
+where
+    P: A2aServices,
+{
     let Some(agent) = state.agents.agent(agent_id).await else {
         return Err(InvokeError::Http {
             status: 404,

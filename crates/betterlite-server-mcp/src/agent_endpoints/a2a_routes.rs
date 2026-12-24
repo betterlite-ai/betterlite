@@ -13,14 +13,16 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Extension, Path, Request, State};
+use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
+use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::agents::json::AgentJson;
+use betterlite_error::envelope::DetailBody;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -35,7 +37,7 @@ use betterlite_server_management::pre_call::step_port::PreCall;
 use betterlite_server_management::shared_stream::generator::SharedStreamGenerator;
 use betterlite_server_management::sse_data_generator::types::StreamHooks;
 
-use self::error::{Halt, InvokeError, detail_response, failure_response};
+use self::error::{Halt, InvokeError, failure_response};
 use self::ports::{AgentFinder, AgentGate, AgentSend, FailureHook, SuccessHook};
 
 pub const CARD_PATH: &str = "/a2a/{agent_id}/.well-known/agent-card.json";
@@ -92,7 +94,10 @@ pub struct Invocation {
     pub body_id: AgentJson,
 }
 
-pub fn routes<P: A2aServices>(state: A2aRouteState<P>) -> Router {
+pub fn routes<P>(state: A2aRouteState<P>) -> Router
+where
+    P: A2aServices,
+{
     Router::new()
         .route(CARD_PATH, get(get_agent_card::<P>))
         .route(LEGACY_CARD_PATH, get(get_agent_card::<P>))
@@ -107,16 +112,25 @@ fn caller_key(caller: Option<Extension<AuthContext>>) -> Result<UserAPIKeyAuth, 
     let Some(Extension(context)) = caller else {
         return Err(unauthenticated());
     };
-    default_management_auth(context.principal.source_key.0.as_ref())
-        .map_err(|error| detail_response(500, AgentJson::String(error.to_string())))
+    default_management_auth(context.principal.source_key.0.as_ref()).map_err(|error| {
+        let detail = AgentJson::String(error.to_string());
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(DetailBody { detail }),
+        )
+            .into_response()
+    })
 }
 
-async fn get_agent_card<P: A2aServices>(
+async fn get_agent_card<P>(
     State(state): State<Arc<A2aRouteState<P>>>,
     Path(agent_id): Path<String>,
     caller: Option<Extension<AuthContext>>,
     request: Request,
-) -> Response {
+) -> Response
+where
+    P: A2aServices,
+{
     let (parts, _body) = request.into_parts();
     match caller_key(caller) {
         Ok(key) => card::agent_card(&state, &agent_id, &key, &parts).await,
@@ -124,12 +138,15 @@ async fn get_agent_card<P: A2aServices>(
     }
 }
 
-async fn invoke_agent_a2a<P: A2aServices>(
+async fn invoke_agent_a2a<P>(
     State(state): State<Arc<A2aRouteState<P>>>,
     Path(agent_id): Path<String>,
     caller: Option<Extension<AuthContext>>,
     request: Request,
-) -> Response {
+) -> Response
+where
+    P: A2aServices,
+{
     let key = match caller_key(caller) {
         Ok(key) => key,
         Err(refused) => return refused,
