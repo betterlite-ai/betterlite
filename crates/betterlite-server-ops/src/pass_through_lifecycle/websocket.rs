@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -24,6 +24,7 @@ use uuid::Uuid;
 use self::call::{CallStart, RelayCall, RelayView};
 use self::finish::final_close;
 use self::session::{Session, VERTEX_LIVE_MARKER};
+use crate::config_overlay_port::runtime_overrides::url_policy::LiveProviderHosts;
 use crate::pass_through_lifecycle::request_prep::errors::PassThroughError;
 use crate::pass_through_lifecycle::request_prep::logging::LoggingObjectFactory;
 use crate::pass_through_lifecycle::request_prep::types::{PreCallInput, ProxyHooks};
@@ -134,6 +135,7 @@ pub struct WebSocketDeps {
     pub binder: Arc<dyn ReservationBinder>,
     pub connector: Arc<dyn UpstreamConnector>,
     pub redactor: Arc<Redactor>,
+    pub destinations: LiveProviderHosts,
 }
 
 // the three errors LiteLLM lets escape; every other problem is handled inside the relay
@@ -149,7 +151,7 @@ pub enum WebSocketRelayError {
 
 pub struct WebSocketRelay {
     deps: WebSocketDeps,
-    callbacks: RequestSetupOptions<(), PlaintextDecryption, BTreeMap<String, String>>,
+    callbacks: RwLock<RequestSetupOptions<(), PlaintextDecryption, BTreeMap<String, String>>>,
 }
 
 impl WebSocketRelay {
@@ -167,7 +169,10 @@ impl WebSocketRelay {
             decryption: PlaintextDecryption,
             environment: BTreeMap::<String, String>::new(),
         };
-        Self { deps, callbacks }
+        Self {
+            deps,
+            callbacks: RwLock::new(callbacks),
+        }
     }
 
     pub async fn relay(

@@ -33,6 +33,7 @@ use super::super::super::request_prep::types::{
 use super::super::errors::HandlerFailure;
 use super::super::{HandlerDeps, HandlerSettings, PassThroughHandler, ReplyBody};
 use super::collaborators::*;
+use crate::config_overlay_port::runtime_overrides::url_policy::LiveProviderHosts;
 use betterlite_server_passthrough::pass_through_logging::success_completion::testing::{
     SilentEarlyExits, completion,
 };
@@ -204,6 +205,7 @@ impl Harness {
                 config: RequestSettings::default(),
                 logs: Arc::<RecordingFactory>::clone(&self.factory),
                 redactor: Arc::new(Redactor::new(16).unwrap()),
+                destinations: LiveProviderHosts::default(),
             }),
             sender: UpstreamSender { client: client() },
             hooks: Arc::<RecordingHooks>::clone(&self.hooks),

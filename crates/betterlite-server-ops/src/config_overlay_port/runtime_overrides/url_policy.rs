@@ -31,6 +31,7 @@ impl UserUrlPolicySource for LiveUserUrlPolicy {
 }
 
 // provider_url_destination_allowed_hosts for the tenant destination check: a stored row's list, else the config file's
+#[derive(Default)]
 pub struct LiveProviderHosts {
     pub overrides: Arc<RuntimeOverrides>,
     pub startup: Vec<AllowedDestination>,

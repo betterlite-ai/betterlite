@@ -48,6 +48,7 @@ use super::super::types::{
     FailureCause, IncomingBody, IncomingRequest, PassThroughArgs, PreCallInput, PreparedRequest,
     ProxyHooks, ResponseView,
 };
+use crate::config_overlay_port::runtime_overrides::url_policy::LiveProviderHosts;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_passthrough::passthrough::callbacks::TeamCallbackWiring;
@@ -524,6 +525,7 @@ impl Harness {
             config: Settings::default(),
             logs,
             redactor: Arc::new(Redactor::new(16).unwrap()),
+            destinations: LiveProviderHosts::default(),
         })
         .prepare(args, req, auth)
     }

@@ -48,7 +48,11 @@ pub(super) fn setup(
     let (key, parent_span) = key_record(call.auth).map_err(SessionFailure::from)?;
     let client_headers = call.client.headers();
     let headers = upstream_headers(call.args, &client_headers, parent_span.as_ref());
-    let wiring = resolve_team_callback_wiring(&relay.callbacks, &key.principal, ROUTE_DESCRIPTION);
+    let wiring = resolve_team_callback_wiring(
+        &relay.deps.destinations.refresh(&relay.callbacks),
+        &key.principal,
+        ROUTE_DESCRIPTION,
+    );
     let payload = PassthroughLogPayload {
         url: call.args.target.clone(),
         request_method: Some(WEBSOCKET_METHOD.to_owned()),
