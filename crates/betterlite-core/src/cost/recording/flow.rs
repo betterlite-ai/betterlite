@@ -174,7 +174,7 @@ where
                 &self.log.model_call_details,
                 "custom_llm_provider",
             )?,
-            base_model: identity::metadata::base_model(self.log)?,
+            base_model: identity::metadata::base_model(&self.log.litellm_params)?,
             prompt: identity::prompt(self.log),
             data_residency: identity::text_field(&self.log.litellm_params, "data_residency")?,
             vertex_location: identity::vertex_location(

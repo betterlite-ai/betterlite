@@ -6,6 +6,8 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::routing::RoutingDatabase;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
@@ -47,8 +49,9 @@ impl ConfigParamInvalidator for NoopInvalidation {
     }
 }
 
+// built per call, since the routing database copies the shared reader and writer flags when it is made
 struct ConfigParamTables<'store> {
-    client: StoreTableClient<'store>,
+    routing: RoutingDatabase<StoreTableClient<'store>>,
     clock: SystemWriteClock,
     jitter: ZeroJitter,
     pause: TokioPause,
@@ -57,12 +60,9 @@ struct ConfigParamTables<'store> {
 }
 
 impl<'store> ConfigParamTables<'store> {
-    fn new(database: &'store DatabaseHandle) -> Self {
+    fn new(stores: &'store RoutedStores) -> Self {
         Self {
-            client: StoreTableClient {
-                store: database.store.as_ref(),
-                attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE],
-            },
+            routing: stores.routing(&[CONFIG_ATTRIBUTE, USER_ATTRIBUTE]),
             clock: SystemWriteClock,
             jitter: ZeroJitter,
             pause: TokioPause,
@@ -80,22 +80,25 @@ impl<'store> ConfigParamTables<'store> {
             invalidator: &self.invalidation,
         };
         TableOps {
-            database: Some(WriterPinnedClient::Writer(&self.client)),
+            database: Some(WriterPinnedClient::Routed(&self.routing)),
             ports,
             settings: TableSettings::default(),
         }
     }
 }
 
+// get_generic_data reads the config row through prisma_client.db, so the rows read the replica while it is up
 pub struct DatabaseConfigParamStore {
-    database: DatabaseHandle,
+    stores: RoutedStores,
 }
 
 impl DatabaseConfigParamStore {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this store over the one database handle
-    pub const fn new(database: DatabaseHandle) -> Self {
-        Self { database }
+    pub fn new(database: DatabaseHandle) -> Self {
+        Self {
+            stores: RoutedStores::from(&database),
+        }
     }
 }
 
@@ -104,21 +107,21 @@ impl ConfigParamStore for DatabaseConfigParamStore {
     type ClientError = Infallible;
 
     async fn find_param(&self, param_name: &str) -> Result<Option<ConfigParamRow>, TableOpsError<Infallible>> {
-        let tables = ConfigParamTables::new(&self.database);
+        let tables = ConfigParamTables::new(&self.stores);
         let operations = tables.operations();
         let store = TableConfigParamStore { operations: &operations };
         store.find_param(param_name).await
     }
 
     async fn find_params(&self, param_names: &[String]) -> Result<Vec<ConfigParamRow>, TableOpsError<Infallible>> {
-        let tables = ConfigParamTables::new(&self.database);
+        let tables = ConfigParamTables::new(&self.stores);
         let operations = tables.operations();
         let store = TableConfigParamStore { operations: &operations };
         store.find_params(param_names).await
     }
 
     async fn user_row(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, TableOpsError<Infallible>> {
-        let tables = ConfigParamTables::new(&self.database);
+        let tables = ConfigParamTables::new(&self.stores);
         let operations = tables.operations();
         let store = TableConfigParamStore { operations: &operations };
         store.user_row(user_id).await

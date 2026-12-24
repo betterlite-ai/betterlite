@@ -17,6 +17,7 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::json_body::decode_body;
 use betterlite_server_management::scim_access_reconciliation::cleanup::postgres::PostgresScimUserReferences;
@@ -55,7 +56,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let (add, audit) = team_member_writes::enrollment(state);
     let engine = Engine {
         server: Arc::clone(state),
-        store: state.shared.db.clone(),
+        stores: state.shared.db.clone().map(RoutedStores::writer_only),
         teams: Arc::clone(&add),
         audit,
     };

@@ -5,7 +5,7 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, ModelGroupAlias};
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -20,15 +20,15 @@ use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use betterlite_server_spend::budget_api::store::BudgetStore;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::routed_stores;
 
 // The collaborators one /team/update request reads, resolved once when the router is built.
 pub(crate) struct TeamUpdateRouteState {
     pub(super) server: Arc<ServerState>,
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) budget: Option<Arc<dyn BudgetStore>>,
     pub(super) access: Option<TeamAccess>,
     pub(super) global_model_aliases: BTreeMap<String, String>,
@@ -47,10 +47,10 @@ pub(crate) struct TeamUpdateRouteState {
 #[cfg_attr(test, mutants::skip)]
 impl TeamUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
-        let store = cli_writer_store(state);
+        let stores = routed_stores(state);
         let parts = audit_sink::Slot::parts(state);
-        let budget = store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
+        let budget = stores.as_ref().map(|routed| -> Arc<dyn BudgetStore> {
+            Arc::new(PostgresBudgetStore::new(Arc::clone(&routed.writer)))
         });
         let access = state
             .auth_key_validation
@@ -68,8 +68,8 @@ impl TeamUpdateRouteState {
         }
         Self {
             server: Arc::clone(state),
-            audit: store.as_ref().map(|_writer| Arc::clone(&parts.sink)),
-            store,
+            audit: stores.as_ref().map(|_routed| Arc::clone(&parts.sink)),
+            stores,
             budget,
             access,
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),

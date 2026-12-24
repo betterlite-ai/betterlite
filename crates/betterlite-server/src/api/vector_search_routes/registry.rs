@@ -26,8 +26,8 @@ use betterlite_core::api::vector_store_registry::error::VectorStoreRegistryError
 use betterlite_core::api::vector_store_registry::store::VectorStoreCredentials;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::studio_dispatch::file_search::FileSearch;
 use betterlite_server_management::key_info::access_support::{empty_team_lookup, team_lookup};
@@ -72,7 +72,7 @@ pub(crate) struct Stores {
 
 impl Stores {
     #[rustfmt::skip]
-    pub(crate) fn new(state: &Arc<ServerState>, db: Option<Arc<PostgresStore>>) -> Result<Self, RegistryError> {
+    pub(crate) fn new(state: &Arc<ServerState>, db: Option<RoutedStores>) -> Result<Self, RegistryError> {
         let (registry, credentials) = load_registry(state)?;
         let tasks = &state.auth_key_lookup.tasks;
         let settings = &state.end_user_identity.validation.settings;
@@ -82,12 +82,13 @@ impl Stores {
             .ok_or(RegistryError::Access)?;
         let users = user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
         let mut teams = empty_team_lookup();
-        if let Some(store) = &db {
-            teams = team_lookup(store, settings.deadline_seconds, tasks.clone());
+        if let Some(stores) = &db {
+            teams = team_lookup(&stores.writer, settings.deadline_seconds, tasks.clone());
             if let Some(database) = &mut teams.database {
-                let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(store, settings, tasks));
-                database.permission_reader = Arc::clone(&reader);
-                database.permission_writer = reader;
+                let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, false));
+                let writer: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, true));
+                database.permission_reader = reader;
+                database.permission_writer = writer;
             }
             teams.permission_cache = Arc::<GatewayCache>::clone(&cache);
         }
@@ -98,7 +99,7 @@ impl Stores {
                 settings: studio::settings(&state.config, &state.shared.environment),
                 local: LocalTimeContext { zone: TimeZone::UTC },
             },
-            database: db.map(PostgresVectorDatabase::new),
+            database: db.map(|stores| PostgresVectorDatabase::new(stores.writer)),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
             deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),

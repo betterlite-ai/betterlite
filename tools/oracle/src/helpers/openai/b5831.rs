@@ -4,6 +4,7 @@ use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
 use betterlite_openai::reasoning_models::DropParams;
+use betterlite_openai::text_completion_transport::error::TransformError;
 use betterlite_openai::together_ai_chat::{
     LookupFailed, OptionMapping, TogetherAiChatConfig, TogetherCapabilities, TogetherFlag,
 };
@@ -116,8 +117,12 @@ fn messages_step(step: &ChatMessagesStep) -> Value {
     serde_json::to_value(messages).unwrap_or(Value::Null)
 }
 
-const fn completion_kind(error: &TogetherCompletionError) -> &'static str {
-    match error {
+// a prompt the shared projection refuses reads as the prompt kind, as Together's own prompt error does
+const fn completion_kind(error: &TransformError) -> &'static str {
+    let TransformError::Together(together) = error else {
+        return "prompt";
+    };
+    match together {
         TogetherCompletionError::Integers => "integers",
         TogetherCompletionError::MultiplePrompts => "multiple_prompts",
         TogetherCompletionError::Prompt(_) => "prompt",
