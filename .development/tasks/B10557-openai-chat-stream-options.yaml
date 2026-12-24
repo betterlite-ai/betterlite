@@ -82,6 +82,9 @@ description: >-
   set their own stream_options before the provider.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/login/session.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/tests.rs"
+    - "crates/betterlite-server/src/app/inference/response_cache/facade.rs"
     - "crates/betterlite-server/src/app/inference/pre_call/tests.rs"
     - "crates/betterlite-server/src/app/inference/pre_call/adapters/tests.rs"
     - "crates/betterlite-server/src/app/inference/pre_call/adapters.rs"
