@@ -66,7 +66,7 @@ struct JournalLogger {
 
 #[async_trait]
 impl CallbackLogger for JournalLogger {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "journal"
     }
 
@@ -140,12 +140,12 @@ async fn deployment_listener_hears_a_second_dispatch_on_the_same_state_no_more()
     let mut context = CorrelationContext::default();
     run_async_handler(&mut state, &mut record, &mut context, &registry, &harness).await;
     run_async_handler(&mut state, &mut record, &mut context, &registry, &harness).await;
-    let heard: Vec<String> = journal
+    let heard = journal
         .entries()
         .into_iter()
         .filter(|entry| entry.starts_with("listener"))
-        .collect();
-    assert_eq!(heard.len(), 1);
+        .count();
+    assert_eq!(heard, 1);
 }
 
 // failure_handler_helper_fn could not build the payload's details, so neither LiteLLM's callbacks nor the listener run
