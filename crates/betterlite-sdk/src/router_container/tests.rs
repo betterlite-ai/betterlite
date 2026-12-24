@@ -333,6 +333,19 @@ async fn executor_names_a_bad_argument(#[case] map: JsonValue, #[case] key: &str
 }
 
 #[tokio::test]
+async fn executor_create_needs_a_name() {
+    let sdk = Arc::new(FakeSdk::default());
+    let map = json!({"file_ids": ["file-1"]});
+    let Err(GenericError::Failed(failure)) =
+        run_executor(ContainerRouteType::Create, &sdk, map).await
+    else {
+        panic!("a create call without a name fails");
+    };
+    assert!(matches!(&failure.cause, FailureCause::Argument { key, .. } if key == "name"));
+    assert!(sdk.recorded().is_empty());
+}
+
+#[tokio::test]
 async fn executor_keeps_the_sdk_class() {
     let sdk = Arc::new(FakeSdk {
         calls: Mutex::new(Vec::new()),

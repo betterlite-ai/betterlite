@@ -106,7 +106,13 @@ impl Arguments {
 pub(super) fn create_call(map: RequestMap) -> Result<ContainerCreateCall, ContainerSdkError> {
     let mut args = Arguments { map };
     Ok(ContainerCreateCall {
-        name: args.typed(NAME, TEXT)?.unwrap_or_default(),
+        // name is acreate_container's one required parameter, so a call without it fails before the SDK runs
+        name: args
+            .typed(NAME, TEXT)?
+            .ok_or_else(|| ContainerSdkError::Argument {
+                key: String::from(NAME),
+                expected: TEXT,
+            })?,
         expires_after: args.typed::<Object>(EXPIRES_AFTER, OBJECT)?,
         file_ids: args.typed(FILE_IDS, TEXTS)?,
         timeout: Some(
