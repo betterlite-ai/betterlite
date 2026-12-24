@@ -1,13 +1,127 @@
 pub mod pending_classifier;
 mod tests;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, Weak};
+
+use arc_swap::ArcSwap;
 use betterlite_config::types::Config;
+use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
+use betterlite_router::adaptive_persistence::load::cells_snapshot;
+use betterlite_router::bandit_math::sampler::QualitySampler;
+use betterlite_router::router_predicates::kinds::deployment_tags;
+use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::semantic_router::service::RouteEmbedder;
-use betterlite_router::strategy_registration::StrategyRegistration;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::strategy_registration::error::RegistrationError;
+use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
+use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
+use rand::make_rng;
+use rand::rngs::StdRng;
+use tokio::sync::Mutex as AsyncMutex;
 
 use self::pending_classifier::pending_classifier;
+use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
+use crate::routing::routing_value_store::wall_clock;
+use crate::server::ServerError;
+use crate::state::ServerState;
+
+// the one router's strategy registries; the state is weak because Shared holds this registration
+pub struct LiveStrategies {
+    pub registration: StrategyRegistration<RouterRouteEmbedder>,
+    state: Weak<ServerState>,
+    // each adaptive router's _state_loaded flag, so an entry adopts its persisted cells once
+    loaded: AsyncMutex<BTreeSet<StrategyKey>>,
+}
+
+impl LiveStrategies {
+    // proxy_startup_event's load_state_from_db pass, and the flusher's lazy load for routers registered later
+    pub async fn load_persisted(&self) -> Result<(), AdaptivePersistenceError> {
+        let Some(state) = self.state.upgrade() else {
+            return Ok(());
+        };
+        let mut loaded = self.loaded.lock().await;
+        let published = self.registration.published.load_full();
+        for (model_name, tagged) in &published.adaptive.entries {
+            for entry in tagged {
+                let key = StrategyKey {
+                    model_name: model_name.clone(),
+                    tags: entry.tags.clone(),
+                };
+                if loaded.contains(&key) {
+                    continue;
+                }
+                let sampler = (self.registration.ports.sampler)();
+                let Some(parts) = entry.strategy.persistence_parts(sampler) else {
+                    continue;
+                };
+                if let Some(service) = state.adaptive_persistence.service(&state, parts).await? {
+                    entry.strategy.adopt_cells(&cells_snapshot(&service));
+                }
+                loaded.insert(key);
+            }
+        }
+        drop(loaded);
+        Ok(())
+    }
+}
+
+// Router(model_list=...) at proxy start: one registration over the loaded config, then the persisted adaptive state
+pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    let live = Arc::new(LiveStrategies {
+        registration: StrategyRegistration {
+            ports: Ports {
+                embedder: Arc::new(RouterRouteEmbedder {
+                    state: Arc::downgrade(state),
+                }),
+                // B10455 and B10489 fill the classifier completions; register_configured skips a router that needs one
+                classifier: None,
+                capability: None,
+                clock: wall_clock(),
+                // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
+                sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),
+                plugins: tier_plugins(state),
+            },
+            published: ArcSwap::from_pointee(Registries::default()),
+            writes: Mutex::new(()),
+        },
+        state: Arc::downgrade(state),
+        loaded: AsyncMutex::new(BTreeSet::new()),
+    });
+    register_configured(&live.registration, &state.config)
+        .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
+    live.load_persisted()
+        .await
+        .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))?;
+    if state.shared.strategies.set(live).is_err() {
+        tracing::warn!(
+            "the strategy registration slot is already set; this start's registration was not kept"
+        );
+    }
+    Ok(())
+}
+
+// each complexity router's own plugins under its slot: the name and tags of the catalog deployment with that id
+fn tier_plugins(state: &ServerState) -> BTreeMap<StrategyKey, TierPlugins> {
+    let mut plugins = BTreeMap::new();
+    let Some(router) = state.shared.router.get() else {
+        return plugins;
+    };
+    let snapshot = router.catalog_snapshot();
+    let queries = router.catalog_queries(&snapshot);
+    for (id, own) in &router.tier_plugins {
+        // startup keys the plugins by the ids it pinned, so a miss is a deployment the catalog did not build
+        let Ok(Some(deployment)) = queries.lookup.get_deployment(id) else {
+            continue;
+        };
+        let key = StrategyKey {
+            model_name: deployment.model_name.clone(),
+            tags: deployment_tags(&deployment.to_json()),
+        };
+        plugins.insert(key, own.clone());
+    }
+    plugins
+}
 
 // the startup strategy pass; a router whose classifier cannot call its model stays unregistered and answers as before
 pub fn register_configured<E>(

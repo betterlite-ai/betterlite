@@ -10,6 +10,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_models::reload::ReloadOutcome;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
@@ -316,6 +317,7 @@ async fn inputs_model_sync_is_the_outputs_group() {
     ));
     assert!(Arc::ptr_eq(&held.cost_map, &group.cost_map));
     assert!(Arc::ptr_eq(&held.beta_headers, &group.beta_headers));
+    assert!(Arc::ptr_eq(&held.catalog_reload, &group.catalog_reload));
     assert!(Arc::ptr_eq(&held.spend_lock, &group.spend_lock));
     assert!(Arc::ptr_eq(&held.lock_events, &group.lock_events));
 }
@@ -347,4 +349,20 @@ async fn inputs_spend_runtime_shares_the_lifespan_slot() {
     assert!(slot.get().is_none());
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
+}
+
+#[tokio::test]
+async fn inputs_model_sync_offline_catalog_reload_reads_the_offline_cost_map() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = &outputs.model_sync;
+    assert!(group.reload_config.is_none());
+    assert!(Arc::ptr_eq(
+        &group.catalog_reload.current(),
+        &group.cost_map.current.load()
+    ));
+    let ReloadOutcome::Reloaded(snapshot) = group.catalog_reload.reload().await else {
+        panic!("the offline cost map is local and reloads without a network");
+    };
+    assert!(Arc::ptr_eq(&group.cost_map.current.load(), &snapshot));
+    assert!(Arc::ptr_eq(&group.catalog_reload.current(), &snapshot));
 }

@@ -1,0 +1,30 @@
+# One adaptive_router deployment gives one snapshot; a fresh router has learned nothing, so the whole body compares.
+name: model-admin-adaptive-router-snapshot
+config: |
+  model_list:
+    - model_name: smart-router
+      litellm_params:
+        model: auto_router/adaptive_router
+        adaptive_router_config:
+          available_models: [fast, strong]
+    - model_name: fast
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: oracle-key
+    - model_name: strong
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+env: {}
+request:
+  method: GET
+  path: /adaptive_router/state
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -230,3 +230,32 @@ async fn handoff_outputs_model_sync_read_through_is_the_one_start_made() {
     drop(outputs);
     handoff.stop().await;
 }
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_catalog_reload_is_the_timer_source() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let routes = Arc::as_ptr(&outputs.model_sync.catalog_reload);
+    let timer = Arc::as_ptr(&started.model_sync.reload_sources.cost_map);
+    assert!(ptr::addr_eq(routes, timer));
+    assert!(outputs.model_sync.reload_config.is_none());
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_reload_config_is_the_one_start_made() {
+    let with_database = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_database).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let held = outputs.model_sync.reload_config.as_ref().unwrap();
+    let made = started.config_sync.reload_config.as_ref().unwrap();
+    assert!(Arc::ptr_eq(held, made));
+    drop(outputs);
+    handoff.stop().await;
+}
