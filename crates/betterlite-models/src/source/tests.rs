@@ -1,8 +1,15 @@
 #![cfg(test)]
 
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::Arc;
+
 use rstest::rstest;
 
-use super::{CatalogProvenance, CatalogSource, SourceKind};
+use super::{CatalogProvenance, CatalogSnapshot, CatalogSource, CatalogStore, SourceKind};
+use crate::catalog::{BundledCatalog, CatalogError};
+
+const RESERVED_KEYS: [&str; 2] = ["sample_spec", "fallback_generalizations"];
 
 #[rstest]
 #[case::local(true, "https://catalog.test/model.json", CatalogSource::Local)]
@@ -29,4 +36,68 @@ fn a_fresh_provenance_reports_no_load() {
     assert!(provenance.etag.is_none());
     assert!(provenance.fallback_reason.is_none());
     assert!(provenance.url.is_none());
+}
+
+#[test]
+fn catalog_store_seeded_from_a_snapshot_answers_it() {
+    let snapshot = Arc::new(CatalogSnapshot::default());
+    let store = CatalogStore::from(Arc::clone(&snapshot));
+    assert!(Arc::ptr_eq(&store.load(), &snapshot));
+}
+
+#[test]
+fn catalog_store_swap_reaches_every_clone_of_the_store() {
+    let store = Arc::new(CatalogStore::default());
+    let reader = Arc::clone(&store);
+    let before = reader.load();
+    let next = Arc::new(CatalogSnapshot::default());
+    store.store(Arc::clone(&next));
+    assert!(!Arc::ptr_eq(&before, &next));
+    assert!(Arc::ptr_eq(&reader.load(), &next));
+    assert!(Arc::ptr_eq(&store.load(), &next));
+}
+
+#[test]
+fn catalog_store_bundled_snapshot_pairs_the_catalog_with_its_raw_map() {
+    let provenance = CatalogProvenance {
+        kind: SourceKind::Remote,
+        url: Some("https://catalog.test/model.json".to_owned()),
+        is_env_forced: false,
+        fallback_reason: Some("fallback".to_owned()),
+        loaded_at: None,
+        source_revision: None,
+        etag: None,
+    };
+    let snapshot = CatalogSnapshot::bundled(&mut BundledCatalog::default(), provenance.clone());
+    let raw: BTreeSet<&str> = snapshot
+        .cost_map
+        .entries
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !RESERVED_KEYS.contains(name))
+        .collect();
+    let catalog: BTreeSet<&str> = snapshot
+        .catalog
+        .entries
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(!catalog.is_empty());
+    assert_eq!(raw, catalog);
+    assert_eq!(snapshot.provenance, provenance);
+}
+
+#[rstest]
+#[case::asset_error(|| Err(CatalogError::Asset(io::Error::other("missing asset"))))]
+#[case::rejected_field(|| Ok(br#"{"model":{"new_field":true}}"#.to_vec()))]
+fn catalog_store_bundled_snapshot_of_a_failed_asset_is_empty_on_both_halves(
+    #[case] asset: fn() -> Result<Vec<u8>, CatalogError>,
+) {
+    let mut bundled = BundledCatalog {
+        asset,
+        cached: None,
+    };
+    let snapshot = CatalogSnapshot::bundled(&mut bundled, CatalogProvenance::default());
+    assert!(snapshot.catalog.entries.is_empty());
+    assert!(snapshot.cost_map.entries.is_empty());
 }

@@ -17,7 +17,7 @@ use crate::fetch_policy::response::FetchResponse;
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource};
 use crate::fetch_policy::revision::git_blob_id;
 use crate::reload::{CatalogService, FetchLimits, NoRuntimeRegistrations, RuntimeRegistrations};
-use crate::source::{CatalogClock, CatalogSource, CatalogStore};
+use crate::source::{CatalogClock, CatalogSource};
 
 pub(crate) const URL: &str = "https://catalog.test/model.json";
 pub(crate) const MOMENT: &str = "2026-01-02T03:04:05Z";
@@ -81,7 +81,7 @@ pub(crate) fn build(
         }),
         clock: fixed_clock(),
         registrations,
-        current: CatalogStore::default(),
+        current: Arc::default(),
     })
 }
 

@@ -100,7 +100,9 @@ where
 fn failure_reason(error: &AdoptionError) -> String {
     match error {
         AdoptionError::Integrity { .. } => "Remote data failed integrity validation".to_owned(),
-        AdoptionError::Encoding { .. } | AdoptionError::Load { .. } => {
+        AdoptionError::Encoding { .. }
+        | AdoptionError::Load { .. }
+        | AdoptionError::CostMap { .. } => {
             format!("Remote data failed to load: {error}")
         }
     }

@@ -51,7 +51,8 @@ pub struct CatalogService<F = fn() -> Result<Vec<u8>, CatalogError>> {
     pub bundled: Mutex<BundledCatalog<F>>,
     pub clock: CatalogClock,
     pub registrations: Arc<dyn RuntimeRegistrations>,
-    pub current: CatalogStore,
+    // the one store the server holds; requests read it per call and every reload swaps it
+    pub current: Arc<CatalogStore>,
 }
 
 impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
@@ -67,7 +68,11 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         source: BundledSource<'_>,
         loaded_at: DateTime<Utc>,
     ) -> Arc<CatalogSnapshot> {
-        let catalog = self.bundled_catalog();
+        let mut bundled = match self.bundled.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let revision = bundled.get().revision.clone();
         let provenance = match source {
             BundledSource::Local => CatalogProvenance {
                 kind: SourceKind::Local,
@@ -75,7 +80,7 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
                 is_env_forced: true,
                 fallback_reason: None,
                 loaded_at: Some(loaded_at),
-                source_revision: catalog.revision.clone(),
+                source_revision: revision,
                 etag: None,
             },
             BundledSource::Fallback { url, reason } => CatalogProvenance {
@@ -84,14 +89,11 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
                 is_env_forced: false,
                 fallback_reason: Some(reason),
                 loaded_at: Some(loaded_at),
-                source_revision: catalog.revision.clone(),
+                source_revision: revision,
                 etag: None,
             },
         };
-        Arc::new(CatalogSnapshot {
-            catalog,
-            provenance,
-        })
+        Arc::new(CatalogSnapshot::bundled(&mut *bundled, provenance))
     }
 
     fn adopt_bundled(

@@ -2,7 +2,10 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
 
-use crate::catalog::ModelCatalog;
+use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use crate::model_metadata_resolution::names::ModelCostMap;
+
+pub mod derived;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SourceKind {
@@ -45,13 +48,46 @@ pub type CatalogClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 #[derive(Clone, Debug, Default)]
 pub struct CatalogSnapshot {
     pub catalog: Arc<ModelCatalog>,
+    // LiteLLM's raw litellm.model_cost entries, parsed from the same bytes as the catalog
+    pub cost_map: Arc<ModelCostMap>,
     pub provenance: CatalogProvenance,
+}
+
+impl CatalogSnapshot {
+    // BundledCatalog::get turns an asset error into an empty catalog without a revision, so the raw map stays empty too
+    pub fn bundled<F>(bundled: &mut BundledCatalog<F>, provenance: CatalogProvenance) -> Self
+    where
+        F: Fn() -> Result<Vec<u8>, CatalogError>,
+    {
+        let catalog = bundled.get();
+        let cost_map = if catalog.revision.is_some() {
+            (bundled.asset)()
+                .ok()
+                .and_then(|bytes| ModelCostMap::parse(&bytes).ok())
+                .unwrap_or_default()
+        } else {
+            ModelCostMap::default()
+        };
+        Self {
+            catalog,
+            cost_map: Arc::new(cost_map),
+            provenance,
+        }
+    }
 }
 
 // Readers take the whole snapshot or the previous one; a replacement never leaves a mixed pair
 #[derive(Default)]
 pub struct CatalogStore {
     current: RwLock<Arc<CatalogSnapshot>>,
+}
+
+impl From<Arc<CatalogSnapshot>> for CatalogStore {
+    fn from(snapshot: Arc<CatalogSnapshot>) -> Self {
+        Self {
+            current: RwLock::new(snapshot),
+        }
+    }
 }
 
 impl CatalogStore {
@@ -63,7 +99,8 @@ impl CatalogStore {
         }
     }
 
-    pub(crate) fn store(&self, snapshot: Arc<CatalogSnapshot>) {
+    // production code swaps the map only through CatalogService; a test swaps it here the way a reload does
+    pub fn store(&self, snapshot: Arc<CatalogSnapshot>) {
         match self.current.write() {
             Ok(mut guard) => *guard = snapshot,
             Err(poisoned) => *poisoned.into_inner() = snapshot,
