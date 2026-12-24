@@ -1,8 +1,8 @@
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_http::user_url::error::{SsrfError, UrlParseError};
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
-use serde_json::Value;
 use thiserror::Error;
 
 use crate::openai_base_config::Headers;
@@ -49,11 +49,6 @@ pub enum HostedVllmVideoError {
     },
     #[error("a media reference is not valid JSON")]
     MediaJson {
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("a form value cannot be written as JSON text")]
-    FormJson {
         #[source]
         source: serde_json::Error,
     },
@@ -106,7 +101,7 @@ pub fn get_complete_url(
 // the caller's options, kept in its order since the form parts go out in it, and the admin allowlist for their media references
 #[derive(Debug, Clone, Copy)]
 pub struct VideoFormRequest<'request> {
-    pub params: &'request IndexMap<String, Value>,
+    pub params: &'request IndexMap<String, Json>,
     pub allowed_hosts: &'request [String],
 }
 
@@ -129,7 +124,7 @@ pub fn transform_video_create_request<'media>(
     fields.insert(String::from("model"), model.to_owned());
     fields.insert(String::from("prompt"), prompt.to_owned());
     for (name, value) in request.params {
-        if EXCLUDED_FORM_KEYS.contains(&name.as_str()) || value.is_null() {
+        if EXCLUDED_FORM_KEYS.contains(&name.as_str()) || matches!(value, Json::Null) {
             continue;
         }
         let rendered = form::form_value(name, value, request.allowed_hosts)?;

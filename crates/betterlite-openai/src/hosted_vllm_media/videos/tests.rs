@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_http::user_url::error::SsrfError;
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -44,11 +45,8 @@ fn secret(value: &str) -> SecretString {
     SecretString::from(value.to_owned())
 }
 
-fn options(value: Value) -> IndexMap<String, Value> {
-    let Value::Object(fields) = value else {
-        panic!("test options must be an object");
-    };
-    fields.into_iter().collect()
+fn options(value: Value) -> IndexMap<String, Json> {
+    serde_json::from_value(value).expect("test options must be an object")
 }
 
 fn create(value: Value) -> VideoCreate {
@@ -240,8 +238,13 @@ fn the_form_renders_bools_and_containers_as_json_text() {
 
 #[test]
 fn the_form_sends_model_and_prompt_first_then_the_options_in_their_given_order() {
-    let params: IndexMap<String, Value> = serde_json::from_str(
-        r#"{"width": 8, "model": "other", "extra_params": {"seed": 7}, "generate_sound": false}"#,
+    let params: IndexMap<String, Json> = serde_json::from_str(
+        r#"{
+            "width": 8,
+            "model": "other",
+            "extra_params": {"seed": 7, "motion": {"steps": 4, "loop": true}},
+            "generate_sound": false
+        }"#,
     )
     .expect("the options are JSON");
     let request = VideoFormRequest {
@@ -254,6 +257,10 @@ fn the_form_sends_model_and_prompt_first_then_the_options_in_their_given_order()
     assert_eq!(
         form.fields.keys().map(String::as_str).collect::<Vec<_>>(),
         ["model", "prompt", "width", "extra_params", "generate_sound"]
+    );
+    assert_eq!(
+        form.fields.get("extra_params").map(String::as_str),
+        Some(r#"{"seed": 7, "motion": {"steps": 4, "loop": true}}"#)
     );
 }
 

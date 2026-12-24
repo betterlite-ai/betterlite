@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
 };
@@ -17,8 +16,6 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-use indexmap::IndexMap;
-use serde_json::Value;
 
 use super::openai::{Failure, OpenAi, form_parts, params_api_key};
 
@@ -76,14 +73,13 @@ impl HostedVllm {
         optional_params: &Params,
         context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), Failure> {
-        let params: IndexMap<String, Value> = transcode(optional_params)?;
         let media = self
             .openai
             .upload
             .as_ref()
             .map(|upload| MediaBody::Bytes(upload.bytes.as_slice()));
         let request = VideoFormRequest {
-            params: &params,
+            params: optional_params,
             allowed_hosts: &self.allowed_hosts,
         };
         let form = videos::transform_video_create_request(

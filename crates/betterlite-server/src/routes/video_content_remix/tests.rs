@@ -449,7 +449,10 @@ async fn hosted_vllm_form() {
         litellm_params: &params,
         headers: &headers,
     };
-    let extra = IndexMap::from([("seed".to_owned(), Json::Number(Number::from(7_u64)))]);
+    let extra = IndexMap::from([
+        ("seed".to_owned(), Json::Number(Number::from(7_u64))),
+        ("frames".to_owned(), Json::Number(Number::from(16_u64))),
+    ]);
     let options = Params::from([
         ("width".to_owned(), Json::Number(Number::from(64_u64))),
         ("generate_sound".to_owned(), Json::Bool(false)),
@@ -466,7 +469,10 @@ async fn hosted_vllm_form() {
     assert_eq!(fields.get("model").cloned(), text("omni"));
     assert_eq!(fields.get("width").cloned(), text("64"));
     assert_eq!(fields.get("generate_sound").cloned(), text("false"));
-    assert_eq!(fields.get("extra_params").cloned(), text("{\"seed\": 7}"));
+    assert_eq!(
+        fields.get("extra_params").cloned(),
+        text("{\"seed\": 7, \"frames\": 16}")
+    );
     assert!(files.is_empty());
     assert_eq!(base, "http://vllm.test/v1/videos");
 }

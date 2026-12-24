@@ -6,24 +6,20 @@ use betterlite_http::user_url::error::SsrfError;
 use betterlite_http::user_url::split::{parse_ipv6, urlparse};
 use betterlite_logging::python_json;
 use betterlite_models::decisions::Json;
-use serde::Deserialize as _;
-use serde_json::Value;
 
 use super::HostedVllmVideoError;
 
 // _serialize_form_value: a string is itself and every other value the text of Python's json.dumps
-fn serialize_form_value(value: &Value) -> Result<String, HostedVllmVideoError> {
-    if let Value::String(text) = value {
-        return Ok(text.clone());
+fn serialize_form_value(value: &Json) -> String {
+    if let Json::Text(text) = value {
+        return text.clone();
     }
-    let json =
-        Json::deserialize(value).map_err(|source| HostedVllmVideoError::FormJson { source })?;
-    Ok(python_json::dumps(&json))
+    python_json::dumps(value)
 }
 
 // _maybe_json: a string that starts with { or [ is a JSON reference, and a broken one is an error rather than a literal
-fn maybe_json(value: &Value) -> Result<Cow<'_, Value>, HostedVllmVideoError> {
-    let Some(text) = value.as_str() else {
+fn maybe_json(value: &Json) -> Result<Cow<'_, Json>, HostedVllmVideoError> {
+    let Json::Text(text) = value else {
         return Ok(Cow::Borrowed(value));
     };
     let stripped = text.trim();
@@ -38,17 +34,17 @@ fn maybe_json(value: &Value) -> Result<Cow<'_, Value>, HostedVllmVideoError> {
 // _form_value: the reference fields are checked for an unsafe media URL before they are written
 pub(super) fn form_value(
     key: &str,
-    value: &Value,
+    value: &Json,
     allowed_hosts: &[String],
 ) -> Result<String, HostedVllmVideoError> {
     reject_unsafe_media_urls(key, value, allowed_hosts)?;
-    serialize_form_value(value)
+    Ok(serialize_form_value(value))
 }
 
 // _reject_unsafe_media_urls: only the three reference fields carry media URLs, and a bare string URL is checked too
 fn reject_unsafe_media_urls(
     field_name: &str,
-    value: &Value,
+    value: &Json,
     allowed_hosts: &[String],
 ) -> Result<(), HostedVllmVideoError> {
     let url_key = match field_name {
@@ -59,28 +55,28 @@ fn reject_unsafe_media_urls(
     };
     let parsed = maybe_json(value)?;
     match parsed.as_ref() {
-        Value::Array(items) => items
+        Json::List(items) => items
             .iter()
             .try_for_each(|item| reject_unsafe_urls_in_item(url_key, item, allowed_hosts)),
-        Value::Object(_) => reject_unsafe_urls_in_item(url_key, &parsed, allowed_hosts),
-        Value::String(url) => reject_unsafe_media_url(url, allowed_hosts),
-        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+        Json::Object(_) => reject_unsafe_urls_in_item(url_key, &parsed, allowed_hosts),
+        Json::Text(url) => reject_unsafe_media_url(url, allowed_hosts),
+        Json::Null | Json::Bool(_) | Json::Number(_) => Ok(()),
     }
 }
 
 // _reject_unsafe_urls_in_item: a reference item that is not an object carries no URL to check
 fn reject_unsafe_urls_in_item(
     url_key: &str,
-    item: &Value,
+    item: &Json,
     allowed_hosts: &[String],
 ) -> Result<(), HostedVllmVideoError> {
-    let Value::Object(fields) = item else {
+    let Json::Object(fields) = item else {
         return Ok(());
     };
-    fields
-        .get(url_key)
-        .and_then(Value::as_str)
-        .map_or(Ok(()), |url| reject_unsafe_media_url(url, allowed_hosts))
+    let Some(Json::Text(url)) = fields.get(url_key) else {
+        return Ok(());
+    };
+    reject_unsafe_media_url(url, allowed_hosts)
 }
 
 // _is_host_allowlisted: an entry is a bare host or host:port, lowercased with any trailing dot ignored, and an IPv6 host stays bracketed
