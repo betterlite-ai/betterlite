@@ -45,13 +45,12 @@ use url::Url;
 
 use super::chat_setup::chat_executor;
 use super::component::serve_component;
-use super::connections::{
-    Background, CONNECTION_DRAIN_TIMEOUT, configure_connection_builder, serve_connection,
-};
+use super::connections::{Background, CONNECTION_DRAIN_TIMEOUT};
 use super::filter::ComponentRoutes;
 use super::inputs::{ServerInputs, StartupOutputs};
+use super::listener::{ListenerOptions, Listening};
 use super::shared_state::{shared_from_process, shared_from_startup};
-use super::{OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, serve};
+use super::{Bound, OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, serve};
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::proxy_logging::state::install_semantic_filter;
 use crate::state::logging_wiring;
@@ -157,32 +156,6 @@ async fn http_pool_tests_behavior(#[case] release: Option<Duration>, #[case] war
     );
 }
 
-// the server answers one request per connection, so a client that asks for keep-alive still reads to the end
-#[tokio::test]
-async fn a_connection_closes_after_its_first_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let router = Router::new().route("/", get(|| async { "ok" }));
-    let mut serving = JoinSet::new();
-    serving.spawn(async move {
-        let (stream, remote) = listener.accept().await.unwrap();
-        serve_connection(configure_connection_builder(), router, stream, remote).await;
-    });
-    let mut client = TcpStream::connect(address).await.unwrap();
-    client
-        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")
-        .await
-        .unwrap();
-    let mut raw = String::new();
-    timeout(Duration::from_secs(5), client.read_to_string(&mut raw))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
-    assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
-    serving.join_next().await.unwrap().unwrap();
-}
-
 static NO_ROUTES: phf::Set<&'static str> = phf::phf_set! { "/unrouted" };
 
 // no database backs these servers, so a reservation would have nothing to settle against
@@ -197,6 +170,7 @@ fn inputs(mut config: Config, chat: ChatExecutor, port: u16) -> ServerInputs {
         host: "127.0.0.1".to_owned(),
         port,
         startup: StartupOutputs::in_memory().unwrap(),
+        listener: ListenerOptions::default(),
     }
 }
 
@@ -235,7 +209,7 @@ fn empty_config() -> Config {
     .unwrap()
 }
 
-fn log_file() -> (TempDir, PathBuf, DefaultGuard) {
+pub(crate) fn log_file() -> (TempDir, PathBuf, DefaultGuard) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("log");
     let subscriber = tracing_subscriber::fmt()
@@ -263,11 +237,17 @@ async fn shared_values_signal_starts_the_shared_shutdown() {
         outbound: shared.http.clone(),
         tasks: TaskTracker::new(),
     };
+    let bound = Bound {
+        host: "127.0.0.1",
+        socket: listener,
+        listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
+            .unwrap(),
+    };
     let (_folder, path, _guard) = log_file();
     let (served, ()) = tokio::join!(
         timeout(
             Duration::from_secs(30),
-            serve(router, serving_shared, background, "127.0.0.1", listener),
+            serve(router, serving_shared, background, bound),
         ),
         async {
             wait_until_listening(&path).await;
@@ -291,11 +271,17 @@ async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
         outbound: shared.http.clone(),
         tasks: TaskTracker::new(),
     };
+    let bound = Bound {
+        host: "127.0.0.1",
+        socket: listener,
+        listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
+            .unwrap(),
+    };
     let (_folder, path, _guard) = log_file();
     let (served, ()) = tokio::join!(
         timeout(
             Duration::from_secs(30),
-            serve(router, serving_shared, background, "127.0.0.1", listener),
+            serve(router, serving_shared, background, bound),
         ),
         async {
             wait_until_listening(&path).await;

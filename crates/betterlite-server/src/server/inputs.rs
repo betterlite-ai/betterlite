@@ -48,6 +48,7 @@ use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
+use crate::server::listener::ListenerOptions;
 use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
@@ -114,4 +115,5 @@ pub struct ServerInputs {
     pub host: String,
     pub port: u16,
     pub startup: StartupOutputs,
+    pub listener: ListenerOptions,
 }

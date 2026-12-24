@@ -1,0 +1,18 @@
+task: B9550
+deviations:
+- what: "A keep-alive timeout of 0 or less answers each response with `connection: close` and closes, where uvicorn closes the idle connection right after the response without that header."
+  why: hyper's header_read_timeout of zero would also cut the first request's headers, so betterlite closes after each response instead and says so in the header.
+  link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/protocols/http/h11_impl.py#L317-L326
+- what: The keep-alive timeout also limits how long a client may take to send a request's headers, the first request's included; uvicorn has no header read timeout.
+  why: hyper 1.12 has one timer for both, and an unbounded header read lets a slow client hold one of the 1024 connection slots forever (bounded-inputs).
+  link: https://docs.rs/hyper/1.12.0/hyper/server/conn/http1/struct.Builder.html#method.header_read_timeout
+- what: Over TLS betterlite offers rustls' cipher suites (TLS 1.3 and TLS 1.2 ECDHE with AEAD), so a client that only speaks OpenSSL's older TLS 1.2 suites fails the handshake.
+  why: rustls implements only those suites; uvicorn uses the OpenSSL defaults of the Python build.
+  link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/config.py#L119-L138
+- what: An encrypted private key stops startup with an error naming the key file, where uvicorn's load_cert_chain asks for the passphrase on the terminal.
+  why: LiteLLM passes no ssl_keyfile_password, and a server started by a supervisor has no terminal to answer the prompt.
+  link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/config.py#L119-L138
+- what: A certificate or key file error reads from rustls-pki-types and std::io, not from Python's ssl module.
+  why: Python exception wording is not part of the contract; the exit happens at the same point, before the server listens.
+  link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/config.py#L119-L138
+kept_bugs: []

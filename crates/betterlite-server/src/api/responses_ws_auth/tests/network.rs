@@ -19,8 +19,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_a
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::admission_control::in_flight::InFlightRequests;
 use crate::routes::{router, tests::state_for};
-use crate::server::connections::{configure_connection_builder, serve_connection};
+use crate::server::connections::serve_connection;
+use crate::server::listener::{ListenerOptions, Listening};
 use crate::state::ServerState;
 use crate::virtual_key_auth::websocket::{
     SocketAnswer, SocketException, SocketRequest, authenticate,
@@ -79,7 +81,9 @@ async fn connect(
     let url = format!("ws://{}{path}", listener.local_addr().unwrap());
     tasks.spawn(async move {
         let (stream, remote) = listener.accept().await.unwrap();
-        serve_connection(configure_connection_builder(), app, stream, remote).await;
+        let in_flight = Arc::new(InFlightRequests::new(Arc::default()));
+        let listening = Listening::prepare(&ListenerOptions::default(), in_flight).unwrap();
+        serve_connection(listening, app, stream, remote).await;
     });
     let mut request = url.into_client_request().unwrap();
     if protocol == "beta" {
@@ -111,7 +115,9 @@ async fn ordinary_response_closes() {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         let (stream, remote) = listener.accept().await.unwrap();
-        serve_connection(configure_connection_builder(), app, stream, remote).await;
+        let in_flight = Arc::new(InFlightRequests::new(Arc::default()));
+        let listening = Listening::prepare(&ListenerOptions::default(), in_flight).unwrap();
+        serve_connection(listening, app, stream, remote).await;
     });
     let mut client = TcpStream::connect(address).await.unwrap();
     client

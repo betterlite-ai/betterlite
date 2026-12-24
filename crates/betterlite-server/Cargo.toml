@@ -113,9 +113,10 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["timeout", "util"] }
-tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs", "set-header"] }
+tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = "2.5.8"
@@ -147,7 +148,6 @@ signal-hook = { version = "0.4.6", default-features = false }
 temp-env = { version = "0.3.6", features = ["async_closure"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 tower = { workspace = true, features = ["util"] }
 zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }

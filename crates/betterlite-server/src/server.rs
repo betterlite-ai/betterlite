@@ -6,11 +6,9 @@ use crate::proxy_logging::translations::registry::{install_translations, transla
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
-use crate::server::connections::{
-    Background, accept_connection, configure_connection_builder, drain_connections,
-    serve_connection,
-};
+use crate::server::connections::{Background, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
+use crate::server::listener::Listening;
 use crate::shutdown::build_shutdown_signal;
 use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -27,7 +25,7 @@ use inputs::ServerInputs;
 use logging_start::start_logging;
 use shared_state::shared_from_startup;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
@@ -37,7 +35,7 @@ pub type ServerError = startup_error::ServerError;
 const MAX_CONNECTIONS: usize = 1024;
 const OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-// what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
+// what run builds before it binds: Shared from the lifespan's values, the listener settings and the tracker it drains at shutdown
 struct Prepared {
     config: Config,
     chat: ChatExecutor,
@@ -45,9 +43,12 @@ struct Prepared {
     port: u16,
     shared: Arc<Shared>,
     tasks: TaskTracker,
+    listening: Listening,
 }
 
 async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
+    // a TLS file that can't be read stops startup before anything else starts
+    let listening = Listening::prepare(&inputs.listener, Arc::clone(&inputs.startup.in_flight))?;
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
@@ -66,6 +67,7 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
         port: inputs.port,
         shared,
         tasks,
+        listening,
     })
 }
 
@@ -95,7 +97,12 @@ async fn launch(
         outbound: shared.http.clone(),
         tasks: prepared.tasks,
     };
-    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    let bound = Bound {
+        host: &prepared.host,
+        socket: listener,
+        listening: prepared.listening,
+    };
+    let served = Box::pin(serve(layered, shared, background, bound)).await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
@@ -107,50 +114,49 @@ async fn bind(host: &str, port: u16) -> Result<TcpListener, ServerError> {
         .map_err(|source| ServerError::Bind { address, source })
 }
 
+// the bound socket, the host it was asked for and what its connections share
+struct Bound<'host> {
+    host: &'host str,
+    socket: TcpListener,
+    listening: Listening,
+}
+
 async fn serve(
     application: Router,
     shared: Arc<Shared>,
     background: Background,
-    host: &str,
-    listener: TcpListener,
+    bound: Bound<'_>,
 ) -> Result<(), ServerError> {
     let shutdown_signal = build_shutdown_signal()?;
     // a server started with port 0 listens on the port the kernel chose
-    let bound = listener
+    let address = bound
+        .socket
         .local_addr()
         .map_err(|source| ServerError::ListenerAddress { source })?;
-    tracing::info!(host, port = bound.port(), "betterlite server listening");
-    let mut connections = JoinSet::new();
-    let connection_builder = configure_connection_builder();
+    tracing::info!(
+        host = bound.host,
+        port = address.port(),
+        "betterlite server listening"
+    );
     // the accept loop stops on the signal flag; the signal also starts the shared shutdown
     let shutting_down = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&shutting_down);
-    connections.spawn(async move {
+    let signalled = Arc::clone(&shared.shutdown);
+    let mut signals = JoinSet::new();
+    signals.spawn(async move {
         shutdown_signal.wait(flag).await;
-        shared.shutdown.start_shutdown();
+        signalled.start_shutdown();
     });
-    while !shutting_down.load(Ordering::Acquire) {
-        while let Some(result) = connections.try_join_next() {
-            if let Err(error) = result {
-                tracing::error!(error = ?error, "HTTP connection task stopped");
-            }
-        }
-        let Some((stream, remote_address)) = accept_connection(&listener).await else {
-            continue;
-        };
-        // The set also holds the shutdown signal task, so this admits MAX_CONNECTIONS connections.
-        if connections.len() > MAX_CONNECTIONS {
-            tracing::warn!(address = ?remote_address, "HTTP connection limit reached");
-            continue;
-        }
-        connections.spawn(serve_connection(
-            connection_builder.clone(),
-            application.clone(),
-            stream,
-            remote_address,
-        ));
-    }
-    drain_connections(&mut connections).await;
+    serve_until_stopped(
+        bound.socket,
+        application,
+        bound.listening,
+        &shutting_down,
+        &shared.shutdown,
+    )
+    .await;
+    // a stop at the request limit leaves the signal task waiting
+    signals.shutdown().await;
     background.drain().await;
     Ok(())
 }
