@@ -32,7 +32,7 @@ pub(crate) async fn routed_body(
     request: RequestMap,
     stream_error: &str,
 ) -> Result<Json, RouterError> {
-    match Box::pin(completion.acompletion(request)).await? {
+    match Box::pin(completion.acompletion(request, None, None)).await? {
         AsyncAnswer::Response(body) => Ok(*body),
         AsyncAnswer::Stream(_) => Err(RouterError::from(stream_error)),
     }

@@ -31,9 +31,9 @@ use crate::router_completion::ports::{
     ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PromptCalls,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge, SyncChunkStream,
+    AsyncAnswer, AsyncAttempt, AttemptScope, CallCounts, Deployment, DeploymentSlot, FallbackRun,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge, SyncChunkStream,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -218,6 +218,7 @@ pub(super) struct FakeRouting {
     pub model_names: Mutex<Vec<String>>,
     pub model_ids: Mutex<Vec<String>>,
     pub selections: Mutex<Vec<String>>,
+    pub callers: Mutex<Vec<Option<UserAPIKeyAuth>>>,
     pub checks: Mutex<Vec<String>>,
     pub sync_checks: Mutex<Vec<String>>,
 }
@@ -238,6 +239,7 @@ impl FakeRouting {
 
     fn record(&self, selection: &Selection<'_>) {
         lock(&self.selections).push(selection.0.to_owned());
+        lock(&self.callers).push(selection.4.cloned());
     }
 }
 
@@ -607,6 +609,7 @@ pub(super) struct ScriptTarget {
     pub name: &'static str,
     pub body: Json,
     pub seen: Mutex<Vec<RequestMap>>,
+    pub handles: Mutex<Vec<Option<LoggingHandle>>>,
     pub queue: Mutex<VecDeque<Result<CallOutcome, CallError>>>,
     pub failures: Mutex<BTreeSet<String>>,
     pub streams: Mutex<BTreeMap<String, Vec<Json>>>,
@@ -619,6 +622,7 @@ impl ScriptTarget {
             name,
             body: Json::Object(object(&[("ok", Json::Bool(true))])),
             seen: Mutex::new(Vec::new()),
+            handles: Mutex::new(Vec::new()),
             queue: Mutex::new(VecDeque::new()),
             failures: Mutex::new(BTreeSet::new()),
             streams: Mutex::new(BTreeMap::new()),
@@ -657,9 +661,10 @@ impl CallTarget for ScriptTarget {
     async fn call(
         &self,
         request: RequestMap,
-        _logging: Option<&LoggingHandle>,
+        logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         lock(&self.seen).push(request.clone());
+        lock(&self.handles).push(logging.cloned());
         if model_of(&request).is_some_and(|name| lock(&self.hanging).contains(name)) {
             pending::<()>().await;
         }
@@ -827,6 +832,7 @@ fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
         model_names: Mutex::new(Vec::new()),
         model_ids: Mutex::new(Vec::new()),
         selections: Mutex::new(Vec::new()),
+        callers: Mutex::new(Vec::new()),
         checks: Mutex::new(Vec::new()),
         sync_checks: Mutex::new(Vec::new()),
     })
@@ -931,7 +937,9 @@ impl Harness {
     // one attempt over a fresh compaction handle, as with_fallbacks begins one per call
     pub(super) async fn attempt(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let compaction = self.router.parts.compaction.begin("chat");
-        self.router.acompletion_attempt(request, &compaction).await
+        self.router
+            .acompletion_attempt(request, &compaction, &AttemptScope::default())
+            .await
     }
 
     pub(super) fn new(settings: RouterSettings, deployment: Deployment) -> Self {

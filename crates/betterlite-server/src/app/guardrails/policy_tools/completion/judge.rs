@@ -68,7 +68,7 @@ impl JudgeRouter for LiveJudgeRouter {
             .completion
             .as_ref()
             .map_err(|error| JudgeFault::RouterSetup(Arc::clone(error)))?;
-        let answer = Box::pin(service.acompletion(call_arguments(call)))
+        let answer = Box::pin(service.acompletion(call_arguments(call), None, None))
             .await
             .map_err(|error| JudgeFault::Router(Box::new(error)))?;
         let body = answer_body(answer).await.ok_or(JudgeFault::Streamed)?;

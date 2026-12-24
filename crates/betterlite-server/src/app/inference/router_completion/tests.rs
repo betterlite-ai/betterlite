@@ -324,7 +324,12 @@ async fn acompletion_returns_the_target_answer() {
     assert!(install_router(&state, false));
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         object_fields(&body).get("id"),
         Some(&Json::Text(String::from("answer")))
@@ -347,7 +352,12 @@ async fn failure_on_first_deployment_retries_on_the_second() {
     assert!(install_router(&state, false));
     let target = stand_in(Some("openai/gpt-4o"));
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-two"));
     let headers = response_headers(&body);
     assert_eq!(
@@ -371,7 +381,12 @@ async fn failure_uses_the_configured_default_fallback() {
     assert!(install_router(&state, false));
     let target = stand_in(Some("openai/gpt-4o"));
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-backup"));
     assert_eq!(
         target.seen_models(),
@@ -388,7 +403,10 @@ async fn stream_request_returns_the_wrapped_stream() {
     assert!(install_router(&state, false));
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let AsyncAnswer::Stream(stream) = completion.acompletion(stream_request()).await.unwrap()
+    let AsyncAnswer::Stream(stream) = completion
+        .acompletion(stream_request(), None, None)
+        .await
+        .unwrap()
     else {
         panic!("the completion answered a response");
     };
@@ -419,7 +437,7 @@ async fn empty_router_fails_with_no_models_configured_on_proxy() {
     let state = base_state();
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("the completion answered without a router");
     };
     assert_eq!(error.to_string(), "No models configured on proxy");
@@ -443,12 +461,17 @@ async fn router_installed_after_assembly_is_read_on_the_next_call() {
     let state = base_state();
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("the completion answered without a router");
     };
     assert_eq!(error.to_string(), "No models configured on proxy");
     assert!(install_router(&state, false));
-    let body = response_body(completion.acompletion(chat_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(chat_request(), None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(hidden_model_id(&body), Some("dep-one"));
     assert_eq!(target.seen_models(), vec![String::from("openai/gpt-4o")]);
 }
@@ -459,7 +482,12 @@ async fn integer_priority_runs_through_the_scheduler_queue() {
     assert!(install_router(&state, false));
     let target = stand_in(None);
     let completion = assembled(&state, &target);
-    let body = response_body(completion.acompletion(priority_request()).await.unwrap());
+    let body = response_body(
+        completion
+            .acompletion(priority_request(), None, None)
+            .await
+            .unwrap(),
+    );
     let headers = response_headers(&body);
     assert_eq!(headers.get(PRIORITIZATION_HEADER), Some(&Json::Bool(true)));
     assert_eq!(
