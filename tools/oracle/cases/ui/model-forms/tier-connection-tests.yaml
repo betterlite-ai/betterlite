@@ -1,0 +1,102 @@
+# The auto-router connection tester probes every tier model group, the embedding model when semantic matching is on and the classifier model with its reasoning effort, each by public name with the fixed "test from litellm" text and no max_tokens.
+name: ui-model-forms-tier-connection-tests
+config: |
+  model_list:
+    - model_name: forms-simple
+      litellm_params: {model: openai/forms-simple-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: forms-complex
+      litellm_params: {model: openai/forms-complex-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: forms-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: forms-classifier
+      litellm_params: {model: openai/o3-mini, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings:
+    num_retries: 0
+env: {}
+database: {seed: {}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-forms-simple
+      object: chat.completion
+      created: 1700000000
+      model: forms-simple-upstream
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Reachable., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-forms-complex
+      object: chat.completion
+      created: 1700000000
+      model: forms-complex-upstream
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Reachable., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [0.1, 0.2, 0.3], index: 0}], model: text-embedding-3-small, usage: {prompt_tokens: 4, total_tokens: 4}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-forms-classifier
+      object: chat.completion
+      created: 1700000000
+      model: o3-mini
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: SIMPLE, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, completion_tokens_details: {reasoning_tokens: 0}}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: &session {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model: forms-simple
+        messages: [{role: user, content: test from litellm}]
+    compare: &chat
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the tester never reads the completion id}
+        - {pointer: /created, why: the tester never reads the completion timestamp}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: *session
+      body:
+        model: forms-complex
+        messages: [{role: user, content: test from litellm}]
+    compare: *chat
+  # semantic keyword matching names an embedding model, probed with the same text as input
+  - request:
+      method: POST
+      path: /v1/embeddings
+      headers: *session
+      body: {model: forms-embed, input: test from litellm}
+    compare: {headers: [content-type, x-litellm-model-group], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}
+  # the LLM classifier's reasoning effort is spread ahead of model and messages
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: *session
+      body:
+        reasoning_effort: low
+        model: forms-classifier
+        messages: [{role: user, content: test from litellm}]
+    compare: *chat

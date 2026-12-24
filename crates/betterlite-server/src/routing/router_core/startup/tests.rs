@@ -5,6 +5,7 @@ use std::ptr::from_ref;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
@@ -27,12 +28,16 @@ use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::prompt_affinity::prefix::prompt_caching_cache_key;
 use betterlite_router::prompt_affinity::service::{FilterRequest, SuccessEvent};
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::{
     RouteIncrement, RouteKey, RouteValue, RoutingValueStore, StoreRead,
 };
+use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use betterlite_router::usage_routing::window::window_keys;
 use betterlite_tokenizer::reservation::RequestBody;
+use chrono::Utc;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -562,4 +567,65 @@ async fn the_model_rate_limit_check_reads_the_runtimes_shared_store() {
         panic!("expected a rate limit, got {error:?}");
     };
     assert_eq!(exceeded.channel, RateLimitChannel::Tpm);
+}
+
+#[tokio::test]
+async fn the_route_services_read_the_runtimes_request_counter() {
+    let mut state = state_with("model_list: []\n", &BTreeMap::new());
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime
+        .counters
+        .write("dep-a", 3, Some(Duration::from_secs(60)));
+    let services = startup_services(&state).unwrap();
+    assert_eq!(
+        services.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 3,
+            window: 0
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-b", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+    state.token_limits = None;
+    let without_runtime = startup_services(&state).unwrap();
+    assert_eq!(
+        without_runtime.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+#[tokio::test]
+async fn the_route_services_read_the_group_window_from_the_router_cache() {
+    let state = state_with("model_list: []\n", &BTreeMap::new());
+    let now = Utc::now();
+    let window = Json::Object(IndexMap::from([(
+        "dep-a".to_owned(),
+        Json::Number(Number::from(4_i64)),
+    )]));
+    let next = now
+        .checked_add_signed(chrono::TimeDelta::minutes(1))
+        .unwrap();
+    let (_tokens, this_minute) = window_keys("g", now);
+    let (_next_tokens, next_minute) = window_keys("g", next);
+    let cache = &state.shared.cache;
+    cache.set_cache(&this_minute, &window, CacheOptions::default());
+    cache.set_cache(&next_minute, &window, CacheOptions::default());
+    let services = startup_services(&state).unwrap();
+    assert_eq!(
+        services.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 4
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-b", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+    assert_eq!(
+        services.rpm_counts("dep-a", "other"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
 }
