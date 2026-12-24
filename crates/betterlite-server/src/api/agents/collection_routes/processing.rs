@@ -4,8 +4,7 @@ use axum::response::Response;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::pre_call::failure::PreCallFailure;
-use crate::pre_call::key::PreCallKey;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::pre_call::route_type::RouteType;
 
 // the five managed agent operations, one per LiteLLM handler; the processing picks its SDK call by this
@@ -44,8 +43,8 @@ pub struct AgentCall<'call, K> {
 
 // LiteLLM's base_process_llm_request and _handle_llm_api_exception; the route wraps its call in the same try/except
 #[async_trait]
-pub trait AgentRequestProcessing<K: PreCallKey>: Send + Sync {
-    async fn process(&self, call: AgentCall<'_, K>) -> Result<Response, PreCallFailure>;
+pub trait AgentRequestProcessing<K>: Send + Sync {
+    async fn process(&self, call: AgentCall<'_, K>) -> Result<Response, LlmApiFailure>;
 
-    async fn handle_exception(&self, failure: PreCallFailure, data: &JsonMap, key: &K) -> Response;
+    async fn handle_exception(&self, failure: LlmApiFailure, data: &JsonMap, key: &K) -> Response;
 }

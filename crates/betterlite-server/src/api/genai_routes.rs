@@ -9,11 +9,11 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, State};
 use axum::http::request::Parts;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use axum::routing::{any, post};
 use betterlite_prompts::arguments::json::Object;
 
-use crate::api::llm_api_exception::LlmApiAnswer;
+use crate::api::llm_api_exception::response::failure_response;
 
 use self::operation::Operation;
 use self::ports::{GenaiRoutesState, GenerateContentCall, TokenCountRequest};
@@ -110,10 +110,7 @@ where
     };
     match outcome {
         Ok(answer) => response::generation(answer),
-        Err(LlmApiAnswer::Proxy(exception)) => {
-            error::failure_response(&exception, state.include_call_id_in_error_body)
-        }
-        Err(LlmApiAnswer::Status(answer)) => answer.into_response(),
+        Err(answer) => answer.response(state.include_call_id_in_error_body),
     }
 }
 
@@ -121,13 +118,13 @@ async fn count_tokens<K>(state: &GenaiRoutesState<K>, model: &str, data: &Object
     let contents = match request::contents(data) {
         Ok(contents) => contents,
         Err(exception) => {
-            return error::failure_response(&exception, state.include_call_id_in_error_body);
+            return failure_response(&exception, state.include_call_id_in_error_body);
         }
     };
     let messages = match state.translator.messages(model, &contents) {
         Ok(messages) => messages,
         Err(exception) => {
-            return error::failure_response(&exception, state.include_call_id_in_error_body);
+            return failure_response(&exception, state.include_call_id_in_error_body);
         }
     };
     let request = TokenCountRequest {
@@ -137,6 +134,6 @@ async fn count_tokens<K>(state: &GenaiRoutesState<K>, model: &str, data: &Object
     };
     match state.token_counter.count_tokens(&request, true).await {
         Ok(counted) => response::token_count(counted),
-        Err(exception) => error::failure_response(&exception, state.include_call_id_in_error_body),
+        Err(exception) => failure_response(&exception, state.include_call_id_in_error_body),
     }
 }

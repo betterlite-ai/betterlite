@@ -14,43 +14,22 @@ use super::answers::{json_answer, stream_answer};
 use super::direct::DirectCall;
 use super::{GoogleGeneration, RouteKind};
 use crate::api::genai_routes::ports::{GenerateContentCall, GenerationAnswer};
-use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
+use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
 };
+use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_routing::router_routing;
-use crate::custom_headers::input::CustomHeadersError;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
-use crate::server::ServerError;
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GENERATION_CONFIG: &str = "generationConfig";
 const CONFIG: &str = "config";
 const CALL_ID: &str = "litellm_call_id";
-
-// What the pipeline itself can fail on, which LiteLLM would raise as a plain exception with no status
-#[derive(Debug, thiserror::Error)]
-pub(super) enum GenerationError {
-    #[error("a JSON value the pipeline carries could not be converted: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    KeyFields(#[from] CustomHeadersError),
-    #[error("the logging wiring could not start: {0}")]
-    Wiring(#[source] Box<ServerError>),
-}
-
-impl From<GenerationError> for LlmApiFailure {
-    fn from(error: GenerationError) -> Self {
-        Self::from(Raised {
-            status: None,
-            message: error.to_string(),
-        })
-    }
-}
 
 // What _handle_llm_api_exception reads off the processor when a step fails: self.data as it stands, the call id and the logging object
 pub(super) struct Held {
@@ -117,7 +96,7 @@ impl GoogleGeneration {
     ) -> Result<PreCallOutput, LlmApiFailure> {
         let body = serde_json::to_value(call.data)
             .and_then(serde_json::from_value::<JsonMap>)
-            .map_err(GenerationError::from)?;
+            .map_err(PipelineError::from)?;
         let input = PreCallInput {
             data: body,
             request: call.request,

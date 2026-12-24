@@ -10,12 +10,12 @@ use betterlite_core::agents::json::AgentJson as JsonValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::request_body_safety::scan_object;
 use crate::error_body::denial_response;
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::state::ServerState;
 
@@ -37,7 +37,7 @@ pub(super) async fn agent<K>(
     request: Request,
 ) -> Response
 where
-    K: PreCallKey + Clone + Send + Sync + 'static,
+    K: Clone + Send + Sync + 'static,
 {
     let versions = request
         .extensions()
@@ -66,7 +66,7 @@ async fn serve<K>(
     request: Request,
 ) -> Response
 where
-    K: PreCallKey,
+    K: Send + Sync,
 {
     let (parts, request_body) = request.into_parts();
     let query_params = merge::query_values(parts.uri.query());
@@ -99,7 +99,7 @@ async fn create_data<K>(
     state: &AgentCollectionState<K>,
 ) -> Result<JsonMap, Box<Response>>
 where
-    K: PreCallKey,
+    K: Send + Sync,
 {
     let limit = state.limits.max_json_bytes;
     let bytes = match read_body(request_body, limit).await {
@@ -152,7 +152,7 @@ fn template_refusal(parts: &Parts, data: &JsonMap) -> Option<Response> {
 }
 
 // everything the guarded part of a route reads once its data is built
-struct Guarded<'call, K: PreCallKey> {
+struct Guarded<'call, K> {
     state: &'call AgentCollectionState<K>,
     context: &'call AuthContext,
     key: &'call K,
@@ -163,7 +163,7 @@ struct Guarded<'call, K: PreCallKey> {
 // the guard runs before the pre-call and the call, so its 401 never enters the exception mapping
 async fn guarded<K>(call: Guarded<'_, K>, data: JsonMap) -> Response
 where
-    K: PreCallKey,
+    K: Send + Sync,
 {
     let Guarded {
         state,
@@ -189,7 +189,7 @@ where
         Err(error) => {
             return state
                 .processing
-                .handle_exception(error.failure, &error.data, key)
+                .handle_exception(LlmApiFailure::from(error.failure), &error.data, key)
                 .await;
         }
     };
@@ -204,7 +204,7 @@ async fn processed<K>(
     output: PreCallOutput,
 ) -> Response
 where
-    K: PreCallKey,
+    K: Send + Sync,
 {
     let PreCallOutput { data, logging } = output;
     let call = AgentCall {
