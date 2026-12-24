@@ -1,0 +1,58 @@
+# a post_call Ovalix checkpoint rewrites the model's answer through modified_data.content, and the client gets the rewritten text
+name: guardrails-m-z-vendor-http-ovalix-correct-response
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ovalix-response
+      litellm_params:
+        guardrail: ovalix
+        mode: post_call
+        tracker_api_base: "{{upstream}}"
+        tracker_api_key: oracle-ovalix-key
+        application_id: oracle-app
+        post_checkpoint_id: oracle-post-checkpoint
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-1
+  body:
+    model: chat
+    guardrails: [ovalix-response]
+    messages:
+      - {role: user, content: Who handles the refund?}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-ovalix-response
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Write to jane.doe@example.com for the refund., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 9, total_tokens: 15}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action_type: allow
+      modified_data: {content: "Write to [EMAIL] for the refund."}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

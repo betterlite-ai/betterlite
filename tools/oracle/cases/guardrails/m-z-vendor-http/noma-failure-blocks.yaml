@@ -1,0 +1,40 @@
+# a 500 from the Noma scan with block_failures at its default true fails the request with the scan's own status and body, and the model is never called
+name: guardrails-m-z-vendor-http-noma-failure-blocks
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: noma-strict
+      litellm_params:
+        guardrail: noma
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-noma-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-1
+  body:
+    model: chat
+    guardrails: [noma-strict]
+    messages:
+      - {role: user, content: Summarize the incident report.}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: scanner unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-noma-request-id]
+  ignore: []
