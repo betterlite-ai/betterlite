@@ -552,10 +552,13 @@ async fn db_override_default_internal_user_params_lookup() {
     db.close().await;
 }
 
-// new_team reads litellm.default_team_params per call, so a stored row reaches the next /team/new
+// new_team reads litellm.default_team_params per call, so a stored row reaches the next /team/new; the switch keeps the admin caller off the roster
 #[tokio::test]
 async fn db_override_default_team_params() {
-    let db = Database::open("litellm_settings:\n  default_team_params:\n    tpm_limit: 30\n").await;
+    let db = Database::open(
+        "  disable_auto_add_proxy_admin_to_teams: true\nlitellm_settings:\n  default_team_params:\n    tpm_limit: 30\n",
+    )
+    .await;
     store(&db, "default_team_params", r#"{"tpm_limit": 70}"#);
     let router = team_routes(&db.state).layer(Extension(db.tasks.clone()));
     let (status, _) = post(
