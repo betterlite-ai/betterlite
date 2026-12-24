@@ -8,6 +8,7 @@ use super::json_value::JsonValue;
 use super::urls::is_valid_url;
 
 pub mod transport;
+pub mod user_url_transport;
 use transport::{
     HttpMethod, HttpReply, OutboundHttp, OutboundRequest, RequestBody, TransportFailure,
 };
