@@ -1,0 +1,24 @@
+# UI settings and SSO readiness answer 401 without a key and their bodies with the master key; the UI settings echo the three URL variables.
+name: sso-status-debug-settings-and-readiness-require-auth
+config: |
+  general_settings:
+    master_key: sk-b8771-status-auth
+env:
+  PROXY_BASE_URL: https://proxy.example
+  PROXY_LOGOUT_URL: https://idp.example/logout
+  LITELLM_UI_API_DOC_BASE_URL: https://docs.example
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/get/ui_settings, headers: {}, body: null}
+    compare: &denied
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request: {method: GET, path: /sso/readiness, headers: {}, body: null}
+    compare: *denied
+  - request: {method: GET, path: /sso/get/ui_settings, headers: &key {authorization: Bearer sk-b8771-status-auth}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/readiness, headers: *key, body: null}
+    compare: *json
