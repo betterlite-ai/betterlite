@@ -26,11 +26,8 @@ use super::{Detail, StatusCode, call, rstest};
 )]
 #[tokio::test]
 async fn router_preview_validation_boundaries(#[case] text: &str, #[case] status: u16) {
-    let result = call(
-        text,
-        text.contains("jev") || text.contains("embedding_model"),
-    )
-    .await;
+    let throttle = text.contains("jev") || text.contains("embedding_model");
+    let result = Box::pin(call(text, throttle)).await;
     if status == 200 {
         result.unwrap();
         return;

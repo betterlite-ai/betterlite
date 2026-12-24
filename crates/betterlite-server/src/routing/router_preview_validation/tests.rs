@@ -13,7 +13,7 @@ fn replays_the_preview_config_corpus(#[files("fuzz/corpus/preview_config/*")] pa
     if path.ends_with("router-preview-validation-valid.json") {
         result.unwrap();
     } else if path.ends_with("router-preview-validation-invalid.json") {
-        assert!(matches!(result, Err(preview::error::Error::Json(_))));
+        assert!(matches!(result, Err(preview::error::PreviewError::Json(_))));
     }
 }
 

@@ -3,14 +3,13 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_inference::router_preview_validation::{
-    Availability, Request, Verdict, authorize, availability,
-    error::Error,
+    Availability, Verdict, authorize, availability,
     fixtures::{Teams, catalog},
     parse, validate,
 };
+use futures_executor::block_on;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tokio::runtime::Builder;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +37,11 @@ pub(crate) fn run(
         view: None,
     };
     let invalid = |message| OperationError::InvalidRequest { message };
-    match (input.parse(), &input.user) {
+    let mut body = input.body.as_bytes().to_vec();
+    if input.pad {
+        body.resize(body.len().max(0x0010_0001), b' ');
+    }
+    match (parse(&body), &input.user) {
         (Err(error), _) => output.status = error.rejection().status.as_u16(),
         (Ok(request), None) => {
             let Some(config) = request.complexity_router_config else {
@@ -55,11 +58,7 @@ pub(crate) fn run(
             };
             let rows = catalog(r#"{"code_keywords":["custom"]}"#)
                 .map_err(|error| invalid(error.to_string()))?;
-            let runtime = Builder::new_current_thread()
-                .build()
-                .map_err(|error| invalid(error.to_string()))?;
-            let grant =
-                runtime.block_on(authorize(&actor, request.team_id.as_deref(), Some(&Teams)));
+            let grant = block_on(authorize(&actor, request.team_id.as_deref(), Some(&Teams)));
             let baseline = JsonData::Object(BTreeMap::new());
             match grant.and_then(|scope| {
                 availability(&actor, &scope, &request, rows.as_deref(), Some(&baseline))
@@ -70,15 +69,4 @@ pub(crate) fn run(
         }
     }
     Ok(ProbeOutput::RouterPreviewValidation(output))
-}
-
-impl Input {
-    fn parse(&self) -> Result<Request, Error> {
-        if !self.pad {
-            return parse(self.body.as_bytes());
-        }
-        let mut bytes = self.body.as_bytes().to_vec();
-        bytes.resize(0x0010_0001, b' ');
-        parse(&bytes)
-    }
 }

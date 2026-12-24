@@ -17,7 +17,7 @@ use betterlite_server_management::model_write_fields::teams::TeamRows;
 use serde::{Deserialize, Serialize};
 
 use self::catalog::AutoRouterCatalogEntry;
-use self::error::Error;
+use self::error::PreviewError;
 
 pub mod calls;
 pub mod catalog;
@@ -35,9 +35,9 @@ pub struct Request {
     pub saved_model_id: Option<String>,
     pub complexity_router_config: Option<JsonObject>,
 }
-pub fn parse(bytes: &[u8]) -> Result<Request, Error> {
+pub fn parse(bytes: &[u8]) -> Result<Request, PreviewError> {
     if bytes.len() > MAX_BYTES {
-        return Err(Error::TooLarge);
+        return Err(PreviewError::TooLarge);
     }
     Ok(serde_json::from_slice(bytes)?)
 }
@@ -53,17 +53,17 @@ pub async fn authorize(
     caller: &TeamCaller,
     team_id: Option<&str>,
     teams: Option<&dyn TeamRows>,
-) -> Result<Access, Error> {
+) -> Result<Access, PreviewError> {
     if caller.user_role == Some(UserRole::ProxyAdmin) {
         return Ok(Access::Proxy);
     }
-    let id = team_id.ok_or(Error::TeamRequired(caller.user_role))?;
+    let id = team_id.ok_or(PreviewError::TeamRequired(caller.user_role))?;
     let team = teams
-        .ok_or(Error::Database)?
+        .ok_or(PreviewError::Database)?
         .find_team(id)
         .await
         .map_err(Box::new)?
-        .ok_or_else(|| Error::UnknownTeam(id.to_owned()))?;
+        .ok_or_else(|| PreviewError::UnknownTeam(id.to_owned()))?;
     let base = &team.fields.base;
     if is_team_admin(caller, base) {
         return Ok(Access::TeamAdmin);
@@ -81,7 +81,7 @@ pub async fn authorize(
         || base.blocked
         || !member_has_permission(caller, base, KeyManagementRoute::AutoRouterManage.value())
     {
-        return Err(Error::Member(MemberRouterError::TeamDenied));
+        return Err(PreviewError::Member(MemberRouterError::TeamDenied));
     }
     Ok(Access::Member(Box::new(team)))
 }
@@ -147,20 +147,20 @@ pub fn availability(
     request: &Request,
     rows: Option<&[AutoRouterCatalogEntry]>,
     baseline: Option<&JsonData>,
-) -> Result<Availability, Error> {
-    let catalog = rows.ok_or(Error::Unavailable)?;
+) -> Result<Availability, PreviewError> {
+    let catalog = rows.ok_or(PreviewError::Unavailable)?;
     let mut owned = None;
     let mut tuned = false;
     if let Some(id) = &request.saved_model_id {
         let saved = catalog
             .iter()
             .find(|row| row.model_id == *id)
-            .ok_or(Error::Missing)?;
+            .ok_or(PreviewError::Missing)?;
         if !matches!(access, Access::Proxy)
             && (saved.team_id != request.team_id
                 || (matches!(access, Access::Member(_)) && saved.created_by != caller.user_id))
         {
-            return Err(Error::Foreign);
+            return Err(PreviewError::Foreign);
         }
         let raw = &saved.deployment.litellm_params.complexity_router_config;
         let config: Json = serde_json::from_value(serde_json::to_value(raw)?)?;

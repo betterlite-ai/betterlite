@@ -26,8 +26,8 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_inference::{
     auto_router_access::AutoRouterServices,
     router_preview_validation::{
-        Access, MAX_BYTES, authorize, availability, calls::authorize_member, error::Error, parse,
-        validate,
+        Access, MAX_BYTES, authorize, availability, calls::authorize_member, error::PreviewError,
+        parse, validate,
     },
 };
 use betterlite_server_management::{
@@ -86,12 +86,12 @@ async fn run(
     key: &UserAPIKeyAuth,
     uri: &Uri,
     body: Body,
-) -> Result<Response, Error> {
+) -> Result<Response, PreviewError> {
     let bytes = to_bytes(body, MAX_BYTES)
         .await
-        .map_err(|_source| Error::TooLarge)?;
+        .map_err(|_source| PreviewError::TooLarge)?;
     let request = parse(&bytes)?;
-    let caller = TeamCaller::try_from(key).map_err(|_source| Error::NoAccess)?;
+    let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
     let shared = &state.shared;
     let teams = shared.db.clone().map(|writer| WriterTeamRows { writer });
     let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
@@ -133,8 +133,8 @@ async fn validation(
     key: &UserAPIKeyAuth,
     access: Access,
     input: Option<JsonObject>,
-) -> Result<Response, Error> {
-    let config = input.ok_or(Error::MissingConfig)?;
+) -> Result<Response, PreviewError> {
+    let config = input.ok_or(PreviewError::MissingConfig)?;
     let verdict = validate(config.clone());
     if verdict.valid
         && let Access::Member(team) = access
@@ -149,9 +149,9 @@ async fn check(
     key: &UserAPIKeyAuth,
     team: &LiteLLMTeamTable,
     config: &JsonObject,
-) -> Result<(), Error> {
-    let router = state.shared.router.get().ok_or(Error::NoAccess)?;
-    let ports = build(state).map_err(|_source| Error::NoAccess)?;
+) -> Result<(), PreviewError> {
+    let router = state.shared.router.get().ok_or(PreviewError::NoAccess)?;
+    let ports = build(state).map_err(|_source| PreviewError::NoAccess)?;
     let shared = &ports.central.collaborators;
     let models = ModelAccessContext {
         view: Some(shared.view.as_ref()),

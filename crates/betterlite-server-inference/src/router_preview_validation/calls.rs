@@ -1,4 +1,4 @@
-use super::error::Error;
+use super::error::PreviewError;
 use crate::auto_router_access::{AutoRouterServices, authorize_member_router};
 use betterlite_auth::auth_key_budgets::{
     Admission, effective_budgets, key_budget::virtual_key_max_budget_check,
@@ -34,7 +34,7 @@ fn params(config: &JsonObject) -> JsonObject {
 pub fn scoped_actor(
     key: &UserAPIKeyAuth,
     team: &LiteLLMTeamTable,
-) -> Result<(UserAPIKeyAuth, JsonObject), Error> {
+) -> Result<(UserAPIKeyAuth, JsonObject), PreviewError> {
     let mut caller = MemberRouterCaller::read(key)?;
     let base = &team.fields.base;
     let org = base
@@ -58,7 +58,7 @@ pub async fn authorize_member(
     key: &UserAPIKeyAuth,
     team: &LiteLLMTeamTable,
     services: &AutoRouterServices<'_>,
-) -> Result<UserAPIKeyAuth, Error> {
+) -> Result<UserAPIKeyAuth, PreviewError> {
     let (scoped, kwargs) = scoped_actor(key, team)?;
     let base = &team.fields.base;
     let info = JsonObject::from_iter([
@@ -83,10 +83,10 @@ pub async fn authorize_calls(
     models: &ModelAccessContext<'_>,
     deps: &ResolvedDeps<'_>,
     budget: &Admission<'_>,
-) -> Result<(), Error> {
+) -> Result<(), PreviewError> {
     for field in ["plugins", "classifier_plugin"] {
         if !matches!(config.get(field), None | Some(Json::Null)) {
-            return Err(Error::Plugin(field));
+            return Err(PreviewError::Plugin(field));
         }
     }
     let jev = text(config.get("classifier_type")) == Some("jev");
@@ -107,7 +107,7 @@ pub async fn authorize_calls(
         let budgets = effective_budgets(key, budget.now)?;
         virtual_key_max_budget_check(key, &budgets, budget).await?;
         if jev && key.request_quota_view().throttle_pct.is_some() {
-            return Err(Error::Throttled);
+            return Err(PreviewError::Throttled);
         }
     }
     Ok(())

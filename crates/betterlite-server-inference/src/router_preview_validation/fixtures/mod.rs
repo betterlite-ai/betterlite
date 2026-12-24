@@ -1,5 +1,5 @@
 use super::catalog::{AutoRouterCatalogEntry, build_auto_router_catalog};
-use super::{calls::authorize_calls, error::Error};
+use super::{calls::authorize_calls, error::PreviewError};
 use async_trait::async_trait;
 use betterlite_auth::auth_key_budgets::{Admission, money::Money};
 use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
@@ -24,17 +24,17 @@ use std::{collections::BTreeMap, future::pending};
 pub struct Teams;
 #[async_trait]
 impl TeamRows for Teams {
-    async fn find_team(&self, id: &str) -> Result<Option<LiteLLMTeamTable>, TeamQueryError> {
-        match id {
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamQueryError> {
+        match team_id {
             "pending" => pending().await,
             "missing" => Ok(None),
             _ => {
                 let permission = ["/auto_router/manage"];
                 let spec = TeamSpec {
-                    team_id: id,
+                    team_id,
                     members: &["me", "other"],
-                    blocked: id == "blocked",
-                    permissions: (id != "closed").then_some(&permission),
+                    blocked: team_id == "blocked",
+                    permissions: (team_id != "closed").then_some(&permission),
                     aliases: &[],
                     models: &[],
                     organization_id: None,
@@ -42,7 +42,7 @@ impl TeamRows for Teams {
                 let mut row = team(&spec).map_err(|source| TeamRecordError::Record {
                     source: TeamRowError::Json(source),
                 })?;
-                if id == "admin"
+                if team_id == "admin"
                     && let Some(member) = row.fields.base.members_with_roles.first_mut()
                 {
                     member.role = MemberRole::Admin;
@@ -53,7 +53,7 @@ impl TeamRows for Teams {
     }
 }
 
-pub async fn call(text: &str, throttle: bool) -> Result<(), Error> {
+pub async fn call(text: &str, throttle: bool) -> Result<(), PreviewError> {
     let config: JsonObject = serde_json::from_str(text)?;
     let key = r#"{"models":["allowed"],"max_budget":1,"tpm_limit":10,
                    "metadata":{"throttle_on_budget_exceeded":true}}"#;

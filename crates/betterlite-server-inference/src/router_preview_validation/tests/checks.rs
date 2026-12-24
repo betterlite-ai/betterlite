@@ -3,7 +3,7 @@
 use super::preview::{
     Access, authorize, availability,
     calls::scoped_actor,
-    error::Error,
+    error::PreviewError,
     fixtures::{Teams, call, catalog},
     parse, validate,
 };

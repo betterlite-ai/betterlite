@@ -10,7 +10,7 @@ use betterlite_server_management::model_create::error::CreateFailure;
 use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum PreviewError {
     #[error("{0} is not settable over HTTP")]
     Plugin(&'static str),
     #[error("complexity_router_config is required")]
@@ -51,7 +51,7 @@ pub enum Error {
     Throttled,
 }
 
-impl Error {
+impl PreviewError {
     #[must_use]
     pub fn rejection(&self) -> Rejection {
         let internal = || Rejection {
