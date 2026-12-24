@@ -150,6 +150,7 @@ impl Booting<'_, '_> {
             cache: &assembled.loaded.cache,
             first,
             chat: &assembled.chat,
+            tracebacks: &assembled.loaded.values.tracebacks,
         };
         let redis = select_redis(self.runner, selecting).await?;
         transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;

@@ -19,15 +19,13 @@ use betterlite_server::spend::runtime::parts::{SpendFlushParts, SpendRuntimePart
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server::state::cost_service::{CostInputs, SlotError, build_cost_service};
-use tokio::sync::watch;
 
 use super::Runner;
 use super::redis::{RedisSelection, Selecting};
+use crate::db_config_overlay::tracebacks::TRACEBACKS_VARIABLE;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 mod tests;
-
-const TRACEBACKS_VARIABLE: &str = "LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS";
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SpendInstallError {
@@ -49,13 +47,21 @@ pub(super) struct SpendInstall<'run> {
 }
 
 // DBSpendUpdateWriter's one set of queues at update_values' position; with a database the flush parts every commit reads
-pub(super) fn install_spend_runtime(inputs: &SpendInstall<'_>) -> Result<(), SpendInstallError> {
+pub(super) async fn install_spend_runtime(
+    inputs: &SpendInstall<'_>,
+) -> Result<(), SpendInstallError> {
     let runner = inputs.runner;
     let (config, environment) = (&runner.inputs.config, &runner.inputs.environment);
     let settings = SpendRuntimeSettings::from_policy(&config.sections.spend_storage, environment)
         .map_err(Box::new)?;
-    let runtime = SpendRuntime::new(settings, runtime_parts(inputs)?).map_err(Box::new)?;
     let selecting = inputs.selecting;
+    // the live map, so a value the overlay already wrote at startup is the one every spend reader starts from
+    let live = selecting.shared.environment.lock().await;
+    let stored = live.get(TRACEBACKS_VARIABLE).cloned();
+    drop(live);
+    let policy = load_spend_traceback_policy(stored.as_deref())?;
+    selecting.tracebacks.send_replace(policy);
+    let runtime = SpendRuntime::new(settings, runtime_parts(inputs)?).map_err(Box::new)?;
     selecting
         .first
         .spend_runtime
@@ -80,8 +86,7 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
     };
     let pricing = build_cost_service(config, cost_inputs, runner.inputs.startup.timezones())
         .map_err(Box::new)?;
-    let suppression = environment.get(TRACEBACKS_VARIABLE).map(String::as_str);
-    let (_sender, tracebacks) = watch::channel(load_spend_traceback_policy(suppression)?);
+    let tracebacks = inputs.selecting.tracebacks.subscribe();
     let leases = &inputs.redis.leases;
     // the server's logging wiring fills the leases' pipeline slot, so the queue and buffer events wait on the same one
     let events = Arc::new(PipelineSlot {
@@ -96,9 +101,12 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
         redis: inputs.redis.buffer.as_ref().map(Arc::clone),
         pricing: Arc::new(pricing),
         leases: Arc::clone(&leases.manager),
-        failures: Arc::new(SpendErrorLog { tracebacks }),
+        failures: Arc::new(SpendErrorLog {
+            tracebacks: tracebacks.clone(),
+        }),
         queue_events: Arc::<PipelineSlot>::clone(&events),
         redis_events: events,
+        tracebacks,
     })
 }
 

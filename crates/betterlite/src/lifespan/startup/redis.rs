@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::clock::SystemClock as EventSystemClock;
 use betterlite_logging::logging_service_events::sink::TracingSink;
@@ -9,6 +10,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::Runner;
@@ -57,6 +59,8 @@ pub(super) struct Selecting<'run> {
     pub(super) cache: &'run CacheBoot,
     pub(super) first: &'run First,
     pub(super) chat: &'run ChatExecutor,
+    // SyncValues' one traceback channel, which the install sends the startup policy into
+    pub(super) tracebacks: &'run watch::Sender<TracebackPolicy>,
 }
 
 // proxy_startup_event L1400-L1420: the coordination Redis, the buffer fallback, then startup logging over the buffer client
@@ -104,6 +108,7 @@ pub(super) async fn select_redis(
         selecting: &selecting,
         redis: &selection,
     })
+    .await
     .map_err(|source| StepError::new("spend_runtime", source))?;
     Ok(selection)
 }

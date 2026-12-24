@@ -422,14 +422,12 @@ async fn writes_the_request_tool_usage_and_discovery_from_the_runtime_queues() {
 #[tokio::test]
 async fn the_success_callback_charges_the_invoked_tool_names_to_the_usage_and_discovery_queues() {
     let (runtime, tool_usage) = runtime_with_tool_usage();
-    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
     let write = RuntimeCallbackSpendWrite {
         runtime: Arc::clone(&runtime),
         settings: callback_payload_settings(),
         cache: None,
         clock: Arc::new(SystemPayloadClock),
         session_uuid: "00000000-0000-0000-0000-000000000003".to_owned(),
-        tracebacks,
     };
     let mut kwargs: JsonObject = serde_json::from_str(r#"{"model":"gpt-4o"}"#).expect("the kwargs");
     let realtime: Json = serde_json::from_str(
@@ -592,14 +590,12 @@ async fn the_callback_write_admits_the_success_row_and_answers_true() {
         SpendRuntime::new(settings(), support::parts_with(support::pricing()))
             .expect("the runtime"),
     );
-    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
     let write = RuntimeCallbackSpendWrite {
         runtime: Arc::clone(&runtime),
         settings: callback_payload_settings(),
         cache: None,
         clock: Arc::new(SystemPayloadClock),
         session_uuid: "00000000-0000-0000-0000-000000000001".to_owned(),
-        tracebacks,
     };
     let kwargs: JsonObject =
         serde_json::from_str(r#"{"model": "gpt-4o"}"#).expect("the callback kwargs");
@@ -625,14 +621,12 @@ async fn a_second_batch_retrieve_does_not_charge_the_same_row_again() {
     let mut parts = support::parts_with(support::pricing());
     parts.spend_logs = Some(Arc::new(PostgresSpendLogsWriter { store }));
     let runtime = Arc::new(SpendRuntime::new(settings(), parts).expect("the runtime"));
-    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
     let write = RuntimeCallbackSpendWrite {
         runtime: Arc::clone(&runtime),
         settings: callback_payload_settings(),
         cache: None,
         clock: Arc::new(SystemPayloadClock),
         session_uuid: "00000000-0000-0000-0000-000000000002".to_owned(),
-        tracebacks,
     };
     let kwargs: JsonObject = serde_json::from_str(
         r#"{"model":"gpt-4o","call_type":"aretrieve_batch","litellm_call_id":"batch-1"}"#,
@@ -781,15 +775,27 @@ async fn runtime_usage_reaches_the_accounting_worker_only_with_spend_logs() {
 }
 
 fn callback_write(runtime: &Arc<SpendRuntime>, session_uuid: &str) -> RuntimeCallbackSpendWrite {
-    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
     RuntimeCallbackSpendWrite {
         runtime: Arc::clone(runtime),
         settings: callback_payload_settings(),
         cache: None,
         clock: Arc::new(SystemPayloadClock),
         session_uuid: session_uuid.to_owned(),
-        tracebacks,
     }
+}
+
+#[tokio::test]
+async fn runtime_tracebacks_reach_the_callback_write() {
+    let sender = watch::Sender::new(TracebackPolicy::default());
+    let mut parts = support::parts_with(support::pricing());
+    parts.tracebacks = sender.subscribe();
+    let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
+    let write = callback_write(&runtime, "00000000-0000-0000-0000-000000000004");
+    assert!(!write.runtime.tracebacks.borrow().suppress);
+    sender.send_replace(TracebackPolicy { suppress: true });
+    assert!(write.runtime.tracebacks.borrow().suppress);
+    assert!(write.runtime.tracebacks.same_channel(&sender.subscribe()));
+    runtime.shutdown(&service()).await.expect("the shutdown");
 }
 
 #[tokio::test]

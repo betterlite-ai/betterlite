@@ -159,6 +159,7 @@ pub fn settings_reloads(
         websearch: inputs.websearch,
         semantic_filter: inputs.semantic_filter,
         semantic_filter_router: inputs.semantic_filter_router,
+        tracebacks: values.tracebacks.clone(),
     })
 }
 

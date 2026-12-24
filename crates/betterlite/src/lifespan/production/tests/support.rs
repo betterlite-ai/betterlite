@@ -8,6 +8,7 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
@@ -56,6 +57,7 @@ use futures_util::future::ready;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_util::sync::CancellationToken;
@@ -565,6 +567,7 @@ pub(super) fn spend_runtime(
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     };
     SpendRuntime::new(settings, parts).unwrap()
 }
