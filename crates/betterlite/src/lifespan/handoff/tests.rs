@@ -61,6 +61,31 @@ async fn handoff_outputs_share_the_database_and_redis_handles() {
 }
 
 #[tokio::test]
+async fn handoff_outputs_carry_the_routed_stores() {
+    let setup = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(setup).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let database = started.database.as_ref().unwrap();
+    let routed = outputs.routed_db.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&routed.writer, &database.store));
+    assert!(Arc::ptr_eq(&routed.reader, &database.reader));
+    assert!(Arc::ptr_eq(&routed.availability, &database.availability));
+    assert!(Arc::ptr_eq(&database.reader, &database.store));
+    let filled = started.reader_slot.get().unwrap();
+    assert!(Arc::ptr_eq(filled, &database.reader));
+    drop(outputs);
+    handoff.stop().await;
+    let plain = start_handoff(PLAIN).await;
+    assert!(plain.started().outputs().routed_db.is_none());
+    assert!(plain.started().reader_slot.get().is_none());
+    plain.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_caches() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
@@ -109,7 +134,13 @@ async fn handoff_live_secrets_share_the_lookup() {
     assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
     assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
     assert!(Arc::ptr_eq(&live.environment, &started.environment));
-    let router = started.config_sync.pass_through.credentials.read().unwrap();
+    let router = started
+        .config_sync
+        .shared
+        .pass_through
+        .credentials
+        .read()
+        .unwrap();
     assert!(Arc::ptr_eq(&router.secrets.lookup, &live.lookup));
     assert!(Arc::ptr_eq(&router.secrets.environment, &live.environment));
     drop(router);
@@ -253,7 +284,7 @@ async fn handoff_outputs_config_sync_shares_the_arcs() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     let outputs = started.outputs();
-    let group = &started.config_sync;
+    let group = &started.config_sync.shared;
     let shared = &outputs.config_sync;
     assert!(Arc::ptr_eq(&shared.pass_through, &group.pass_through));
     assert!(Arc::ptr_eq(&shared.config_overlay, &group.config_overlay));
@@ -274,8 +305,11 @@ async fn handoff_live_config_is_the_overlays_own_lock() {
     let live = group.overlay.lock().await.live_config();
     let shared = &outputs.config_sync;
     assert!(Arc::ptr_eq(&shared.live_config, &live));
-    assert!(Arc::ptr_eq(&shared.cipher, &group.cipher));
-    assert!(Arc::ptr_eq(&shared.config_cache, &group.config_cache));
+    assert!(Arc::ptr_eq(&shared.cipher, &group.shared.cipher));
+    assert!(Arc::ptr_eq(
+        &shared.config_cache,
+        &group.shared.config_cache
+    ));
     drop(outputs);
     handoff.stop().await;
 }

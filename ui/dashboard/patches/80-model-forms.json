@@ -1,0 +1,14 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/components/add_model/AddModelForm.integration.test.tsx",
+      "preimage": "0284c10a983cf2b9528ecfc1b24db8fe4eeeb663571295f63d81a92c6f6ea269",
+      "postimage": "fb9de9f3a68984f59943f0aa5749465c4b1ad6dad5256c21baf92d78f994dac9"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx",
+      "preimage": "cfdedbefb8bf0f1676ae161785b75589866ff65a2b50e3d280cc903d7fe12d28",
+      "postimage": "2d2fbcca77baf13d40fdce451c04dffe190e4a92fdec1434b182e7a07b4e6847"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ use crate::routes::tests::{state_for, state_over};
 use crate::state::ServerState;
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::management_envelopes::ResourceResponse;
@@ -47,7 +48,7 @@ pub(super) async fn setup() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresS
     ))
     .unwrap();
     let store = cli_writer_store(&state_for(&config)).unwrap();
-    let state = state_over(&config, Some(Arc::clone(&store)));
+    let state = state_over(&config, Some(RoutedStores::writer_only(Arc::clone(&store))));
     (fixture, state, store)
 }
 

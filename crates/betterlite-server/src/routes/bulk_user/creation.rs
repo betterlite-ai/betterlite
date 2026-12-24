@@ -72,10 +72,10 @@ impl<'call> Creation<'call> {
             audits: build(&self.backend.server),
             budgets,
             table: PostgresUserTable {
-                store: self.backend.store.as_ref().clone(),
+                store: self.backend.stores.writer.as_ref().clone(),
             },
             roster: PostgresTeamRoster {
-                store: self.backend.store.as_ref().clone(),
+                store: self.backend.stores.writer.as_ref().clone(),
             },
             labels: PrometheusLabelSettings::with_defaults(),
         })

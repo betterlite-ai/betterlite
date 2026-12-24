@@ -117,7 +117,7 @@ fn one_deployment_sync(step: &Step<'_>, jobs: &JobSettings) -> (Arc<DeploymentSy
     let (shared, sync) = (&step.assembled.shared, &step.assembled.config_sync);
     let overlay = OverlayBuild {
         state: Arc::clone(&sync.overlay),
-        port: Arc::clone(&sync.config_overlay),
+        port: Arc::clone(&sync.shared.config_overlay),
         installer: Arc::clone(&sync.route_installer),
     };
     let cleanup = cleanup_body(step, jobs);

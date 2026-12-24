@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 use super::{MantleRegionResolver, PortFailure, VertexRegionNormalizer};
 use crate::cost::context::error::BillingContextError;
 
-pub(super) mod metadata;
+pub mod metadata;
 
 const BACKGROUND_COST_POLL_ORIGIN: &str = "background_response_cost_poll";
 const SPEECH_CALL_TYPES: [&str; 2] = ["speech", "aspeech"];
@@ -19,7 +19,7 @@ const VERTEX_PROVIDER_PREFIX: &str = "vertex_ai";
 const MANTLE_PROVIDER: &str = "bedrock_mantle";
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum PreparationError {
+pub enum PreparationError {
     #[error("the {field} value must be an object or a falsy value")]
     Metadata { field: &'static str },
     #[error("the base_model value must be a string")]

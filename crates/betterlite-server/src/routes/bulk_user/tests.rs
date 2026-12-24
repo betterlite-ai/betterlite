@@ -14,6 +14,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -135,7 +136,7 @@ fn application(fixture: &PostgresFixture) -> Arc<ServerState> {
     ))
     .unwrap();
     let store = cli_writer_store(&state_for(&config));
-    state_over(&config, store)
+    state_over(&config, store.map(RoutedStores::writer_only))
 }
 
 async fn request(

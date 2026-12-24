@@ -19,16 +19,14 @@ use betterlite_config::sections::request_headers::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_resource_grants;
 use crate::state::creation_defaults::CreationDefaults;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, routed_stores};
 
 // betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -126,9 +124,9 @@ fn build_resolver(
     slot: &Slot,
     tasks: &TaskTracker,
 ) -> Option<Arc<EndUserIdResolver>> {
-    let store = cli_writer_store(state)?;
+    let stores = routed_stores(state)?;
     let cache = production_cache(&slot.validation.settings.cache)?;
-    let end_users = production_end_users(&store, slot.validation.settings.deadline_seconds, tasks);
+    let end_users = production_end_users(&stores, slot.validation.settings.deadline_seconds, tasks);
     let existence = ProductionExistence {
         rows: Some(Arc::<DatabaseEndUsers>::clone(&end_users)),
         budgets: Some(end_users),
@@ -136,10 +134,10 @@ fn build_resolver(
         registry: Arc::new(EndUserRegistry::new(
             slot.validation.settings.registry.clone(),
         )),
-        store: store.as_ref().clone(),
+        store: stores.writer.as_ref().clone(),
         max_end_user_budget_id: slot.max_end_user_budget_id.clone(),
     };
-    let users = user_lookup(Some(&store), &cache, &slot.validation.settings, tasks)?;
+    let users = user_lookup(Some(&stores), &cache, &slot.validation.settings, tasks)?;
     Some(Arc::new(EndUserIdResolver {
         validate_end_user_id_in_db: slot.validate_end_user_id_in_db,
         max_end_user_budget_id: slot.max_end_user_budget_id.clone(),
@@ -153,14 +151,14 @@ fn build_resolver(
 }
 
 pub(crate) fn production_end_users(
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     deadline_seconds: f64,
     tasks: &TaskTracker,
 ) -> Arc<DatabaseEndUsers> {
     Arc::new(DatabaseEndUsers {
-        writer: Arc::clone(store),
-        reader: Arc::clone(store),
-        availability: Arc::new(Availability::default()),
+        writer: Arc::clone(&stores.writer),
+        reader: Arc::clone(&stores.reader),
+        availability: Arc::clone(&stores.availability),
         default_deadline_seconds: deadline_seconds,
         tracker: Arc::new(DbLookupStallTracker {
             clock: SystemClock,
@@ -192,7 +190,7 @@ pub(crate) fn production_cache(
 }
 
 pub(crate) fn user_lookup(
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
     cache: &Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     settings: &ResolverSettings,
     tasks: &TaskTracker,
@@ -202,11 +200,11 @@ pub(crate) fn user_lookup(
     let defaults: Arc<dyn UserDefaultsSource> = Arc::<CreationDefaults>::clone(&settings.defaults);
     Some(Arc::new(UserLookup {
         cache: lookup_cache,
-        store: store.map(|writer| -> Arc<dyn UserStore> {
+        store: stores.map(|routed| -> Arc<dyn UserStore> {
             Arc::new(DatabaseUserStore {
-                reader: writer.as_ref().clone(),
-                writer: writer.as_ref().clone(),
-                availability: Arc::new(Availability::default()),
+                reader: routed.reader.as_ref().clone(),
+                writer: routed.writer.as_ref().clone(),
+                availability: Arc::clone(&routed.availability),
                 default_deadline_seconds: settings.deadline_seconds,
                 tracker: Arc::new(DbLookupStallTracker {
                     clock: SystemClock,

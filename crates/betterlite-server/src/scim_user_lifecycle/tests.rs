@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::scim_records::lax_bool::ScimBool;
@@ -142,7 +143,7 @@ fn server(address: &str, pool: &Pool, admin: Option<&str>, extra: &str) -> Arc<S
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
         env,
-        Some(store),
+        Some(RoutedStores::writer_only(store)),
     )
     .unwrap();
     if let Some(group) = admin {

@@ -57,6 +57,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
             .unwrap();
     Resolved {
         secrets,
+        references: environment.clone(),
         environment: Arc::new(AsyncMutex::new(environment)),
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),
@@ -126,10 +127,13 @@ async fn handoff_sync_shared_overlay() {
     let router = started.router.get().unwrap();
     let tools = object_sync.search_tool_router.as_ref().unwrap();
     assert_eq!(address(tools), address(&router.search_tools));
-    assert_eq!(sync.runtime_overrides.user_url_validation(), None);
+    assert_eq!(sync.shared.runtime_overrides.user_url_validation(), None);
     let runtime = Arc::clone(&sync.overlay.lock().await.runtime);
     runtime.apply(RuntimeEffect::UserUrlValidation(true));
-    assert_eq!(sync.runtime_overrides.user_url_validation(), Some(true));
+    assert_eq!(
+        sync.shared.runtime_overrides.user_url_validation(),
+        Some(true)
+    );
     handoff.stop().await;
 }
 
@@ -160,7 +164,7 @@ async fn handoff_sync_pass_through() {
         ..PLAIN
     };
     let handoff = start_handoff(with_file).await;
-    let pass_through = &handoff.started().config_sync.pass_through;
+    let pass_through = &handoff.started().config_sync.shared.pass_through;
     let (default, provider) = {
         let credentials = pass_through
             .credentials
@@ -219,6 +223,7 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };

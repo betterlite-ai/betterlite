@@ -172,6 +172,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         in_flight: values.startup.in_flight,
         shutdown: values.startup.shutdown,
         db: values.startup.db,
+        routed_db: values.startup.routed_db,
         redis: values.startup.redis,
         model_sync: values.startup.model_sync,
         config_sync: values.startup.config_sync,

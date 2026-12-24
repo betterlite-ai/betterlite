@@ -1,0 +1,11 @@
+name: policies-templates-catalog-no-auth-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {LITELLM_LOCAL_POLICY_TEMPLATES: "true"}
+upstream: []
+request: {method: GET, path: /policy/templates, headers: {}, body: null}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::state::shared::SharedConfigSync;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
@@ -118,16 +120,18 @@ fn build_sync(
         store: database.map(|handle| loaders.store(handle, &overlay)),
     });
     ConfigSync {
-        pass_through: Arc::clone(&loaders.non_llm.pass_through),
         overlay: overlay.state,
-        config_overlay: overlay.port,
-        runtime_overrides,
         route_installer: overlay.installer,
         object_sync,
-        live_config,
-        cipher: Arc::clone(&values.cipher),
-        config_cache: Arc::clone(&values.config_cache),
-        config_ttl_seconds: values.config_ttl_seconds,
+        shared: SharedConfigSync {
+            pass_through: Arc::clone(&loaders.non_llm.pass_through),
+            config_overlay: overlay.port,
+            runtime_overrides,
+            live_config,
+            cipher: Arc::clone(&values.cipher),
+            config_cache: Arc::clone(&values.config_cache),
+            config_ttl_seconds: values.config_ttl_seconds,
+        },
     }
 }
 
@@ -160,7 +164,7 @@ fn file_overlay(
 ) -> Result<OverlayBuild, SyncWiringError> {
     let logging = feed.logging;
     let rows = feed.database.map(|handle| DatabaseConfigRows {
-        store: Arc::clone(&handle.store),
+        stores: RoutedStores::from(handle),
         clock: Arc::new(SystemWriteClock),
         pause: Arc::new(TokioPause),
         failures: failures(logging),

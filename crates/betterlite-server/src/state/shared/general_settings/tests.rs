@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -83,7 +84,10 @@ fn general_settings_audit_is_the_slot_sink() {
 #[tokio::test]
 async fn general_settings_update_changes_the_live_state() {
     let (fixture, store) = database().await;
-    let state = state_over(&empty_config(), Some(Arc::clone(&store)));
+    let state = state_over(
+        &empty_config(),
+        Some(RoutedStores::writer_only(Arc::clone(&store))),
+    );
     state
         .shared
         .general_settings

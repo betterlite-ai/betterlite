@@ -12,6 +12,7 @@ use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::scim_role_settings::{ScimUserRole, Settings, load_scim_role_settings};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
@@ -224,7 +225,7 @@ impl Groups {
             Arc::clone(&executor.bundled_catalog),
             executor.client.clone(),
             env,
-            Some(Arc::clone(&store)),
+            Some(RoutedStores::writer_only(Arc::clone(&store))),
         )
         .unwrap();
         let state = Arc::new(ServerState::new(

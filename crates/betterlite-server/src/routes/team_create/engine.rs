@@ -8,8 +8,7 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::member_row_write::Settings as MemberSettings;
 use betterlite_config::sections::team_create::Settings as LegacyDefaults;
 use betterlite_config::sections::team_fields::Settings as TeamFieldsSettings;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -21,19 +20,18 @@ use betterlite_server_management::team_member_add_service::MEMBER_ADD_TX_TIMEOUT
 use jiff::tz::TimeZoneDatabase;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::creation_defaults::CreationDefaults;
+use crate::state::shared::routed_stores;
 
 // Everything new_team reaches besides the request and its caller.
 pub(crate) struct Engine {
-    pub store: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub users: Option<Arc<UserLookup>>,
     pub invalidation: Option<Arc<AuthInvalidation>>,
     pub audit: Option<Arc<SinkTeamCreateAudit>>,
     pub cipher_settings: CipherSettings,
-    pub availability: Availability,
     pub notices: Arc<BugReportNotices>,
     pub disable_admin_auto_add: bool,
     pub legacy: LegacyDefaults,
@@ -51,20 +49,19 @@ pub(crate) struct Engine {
 
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
     let users = state.auth_key_validation.user_lookup(state, None);
-    let audit = store.as_ref().map(|_writer| team_audit(state));
+    let audit = stores.as_ref().map(|_writer| team_audit(state));
     let catalog = router_weights::deployments(state)
         .map(|set| set.catalog)
         .ok();
     Engine {
-        store,
+        stores,
         users,
         invalidation: Slot::composed(&state.auth_key_lookup)
             .map(|composed| Arc::clone(&composed.invalidation)),
         audit,
         cipher_settings: state.config.general_settings.cipher.clone(),
-        availability: Availability::default(),
         notices: Arc::clone(&state.proxy_diagnostics.notices),
         disable_admin_auto_add: state.config.sections.team_limits.disable_admin_auto_add,
         legacy: state.config.sections.team_create.clone(),

@@ -200,7 +200,7 @@ fn effects_of<'state>(
     view: &'state DeploymentView,
 ) -> UpdateEffects<'state> {
     UpdateEffects {
-        store: state.store.as_ref(),
+        stores: state.stores.as_ref(),
         server: &state.server,
         access: state.access.as_ref(),
         view,

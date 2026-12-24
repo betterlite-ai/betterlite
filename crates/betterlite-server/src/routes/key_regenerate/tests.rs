@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -116,7 +117,7 @@ async fn database_state() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresSto
     ))
     .unwrap();
     let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
-    let state = state_over(&config, Some(Arc::clone(&store)));
+    let state = state_over(&config, Some(RoutedStores::writer_only(Arc::clone(&store))));
     (fixture, state, store)
 }
 
@@ -129,7 +130,8 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    super::scheduler::rotation_tick(&state, &store, tasks.clone())
+    let stores = RoutedStores::writer_only(Arc::clone(&store));
+    super::scheduler::rotation_tick(&state, &stores, tasks.clone())
         .run()
         .await;
     tasks.close();

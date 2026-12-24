@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
@@ -54,7 +55,7 @@ async fn session_cleanup_deletes_an_expired_dashboard_key() {
         fixture.options.url.expose_secret()
     ));
     let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
-    let state = state_over(&config, Some(Arc::clone(&store)));
+    let state = state_over(&config, Some(RoutedStores::writer_only(Arc::clone(&store))));
     let tasks = TaskTracker::new();
     let _parts = AuditSinkSlot::parts_with_tracker(&state, &tasks);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");

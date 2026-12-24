@@ -4,9 +4,8 @@ use std::sync::Arc;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::team_state::AvailableTeams;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
@@ -91,7 +90,7 @@ impl TeamBudgetPolicy for SpendPolicy {
 // The add's long-lived collaborators, built once so the service literal stays short.
 pub(super) struct AddWiring<'deps> {
     engine: &'deps Engine,
-    store: &'deps PostgresStore,
+    stores: &'deps RoutedStores,
     deps: RouteDeps<'deps>,
     lookup: PostgresMemberResets,
     identity: PostgresMemberIdentity<'deps>,
@@ -102,21 +101,23 @@ pub(super) struct AddWiring<'deps> {
 impl<'deps> AddWiring<'deps> {
     pub(super) fn new(
         engine: &'deps Engine,
-        store: &'deps PostgresStore,
+        stores: &'deps RoutedStores,
     ) -> Result<Self, MemberWriteError> {
         let deps = route_deps(engine, "add")?;
         let lookup = PostgresMemberResets::new(
-            Arc::new(store.clone()),
+            Arc::clone(&stores.writer),
             engine.deadline_seconds,
             TaskTracker::new(),
         );
         let eviction = membership_eviction(engine, &deps);
         Ok(Self {
             engine,
-            store,
+            stores,
             deps,
             lookup,
-            identity: PostgresMemberIdentity { store },
+            identity: PostgresMemberIdentity {
+                store: stores.writer.as_ref(),
+            },
             selection: SpendBudgetSelection {
                 reset: &engine.reset,
                 database: &engine.database,
@@ -132,11 +133,7 @@ impl<'deps> AddWiring<'deps> {
     ) -> Result<TeamAddMemberResponse, MemberWriteError> {
         let defaults = self.engine.defaults.users();
         let session = PostgresMemberAdd {
-            client: PrismaClient {
-                writer: self.store,
-                reader: self.store,
-                availability: &self.engine.availability,
-            },
+            client: self.stores.client(),
             settings: &self.engine.settings,
             params: defaults.params.as_ref(),
             budget: &self.selection,
@@ -219,7 +216,7 @@ impl UpdateWiring<'_> {
 
 pub(super) async fn update(
     engine: &Engine,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     request: &TeamMemberUpdateRequest,
     provided: &BTreeMap<String, JsonData>,
     auth: &UserAPIKeyAuth,
@@ -228,11 +225,11 @@ pub(super) async fn update(
     let wiring = UpdateWiring {
         engine,
         info: PostgresTeamInfoStore {
-            store,
-            availability: &engine.availability,
+            store: stores.writer.as_ref(),
+            availability: stores.availability.as_ref(),
         },
         session: PostgresMemberUpdate {
-            store,
+            store: stores.writer.as_ref(),
             timeout: MEMBER_TX_TIMEOUT,
         },
         budget: SpendMemberBudgetWrite {

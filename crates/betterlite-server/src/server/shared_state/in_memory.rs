@@ -5,7 +5,7 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::audit_events::Settings as AuditEventsSettings;
 use betterlite_config::types::Config;
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_models::catalog::ModelCatalog;
@@ -24,6 +24,7 @@ fn in_memory_values(
     bundled_catalog: Arc<ModelCatalog>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
+    audit_events: AuditEventsSettings,
 ) -> Result<SharedValues, SharedStateError> {
     Ok(SharedValues {
         catalog: bundled_catalog,
@@ -35,7 +36,7 @@ fn in_memory_values(
         tasks: TaskTracker::new(),
         // the in-memory values have no database to settle a reservation
         reservations_enabled: false,
-        audit_events: AuditEventsSettings::default(),
+        audit_events,
         block_unpriced: false,
     })
 }
@@ -45,23 +46,29 @@ pub(crate) fn shared(
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
 ) -> Result<Shared, SharedStateError> {
-    let values = in_memory_values(bundled_catalog, client, environment)?;
+    let values = in_memory_values(
+        bundled_catalog,
+        client,
+        environment,
+        AuditEventsSettings::default(),
+    )?;
     let derived = derive(&values)?;
     Ok(assemble(values, derived))
 }
 
-// a test state over the config's audit settings, with the test's database behind the audit rows and every shared store
+// a test state over the config's audit settings, with the test's routed stores and their writer behind the audit rows and every shared store
 pub(crate) fn shared_for(
     config: &Config,
     bundled_catalog: Arc<ModelCatalog>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    db: Option<Arc<PostgresStore>>,
+    routed_db: Option<RoutedStores>,
 ) -> Result<Shared, SharedStateError> {
-    let mut values = in_memory_values(bundled_catalog, client, environment)?;
-    values.audit_events = config.sections.audit_events.clone();
+    let audit_events = config.sections.audit_events.clone();
+    let mut values = in_memory_values(bundled_catalog, client, environment, audit_events)?;
     values.block_unpriced = config.sections.auth_common_checks.block_unpriced;
-    values.startup.db = db;
+    values.startup.db = routed_db.as_ref().map(|stores| Arc::clone(&stores.writer));
+    values.startup.routed_db = routed_db;
     let derived = derive(&values)?;
     Ok(assemble(values, derived))
 }

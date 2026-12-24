@@ -7,10 +7,8 @@ use betterlite_auth::auth_model_patterns::pattern::CatalogProviderInference;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
 use betterlite_auth::user_roles::UserRole;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::team_access::caller::TeamCaller;
@@ -65,13 +63,13 @@ pub(super) async fn validate_organization_move(
     user_role: Option<UserRole>,
     effects: &UpdateEffects<'_>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(database) = effects.store else {
+    let Some(database) = effects.stores else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let organizations = PostgresOrganizationStore {
-        store: Arc::clone(database),
+        store: Arc::clone(&database.writer),
     };
-    let member_store = PostgresMemberStore::new(database.as_ref());
+    let member_store = PostgresMemberStore::new(database.writer.as_ref());
     let members = B828MemberAdd {
         store: &member_store,
         caller: effects.member_caller,
@@ -107,13 +105,13 @@ pub(super) async fn validate_organization_move(
 pub(super) async fn check_org_limits(
     organization_id: &str,
     request: &UpdateTeamRequest,
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(database) = store else {
+    let Some(database) = stores else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let organizations = PostgresOrganizationStore {
-        store: Arc::clone(database),
+        store: Arc::clone(&database.writer),
     };
     let found = organizations
         .find_organization(organization_id)
@@ -122,16 +120,10 @@ pub(super) async fn check_org_limits(
     let Some(organization) = found else {
         return Err(TeamUpdateError::from(TeamLimitError::MissingOrganization));
     };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: database.as_ref(),
-        reader: database.as_ref(),
-        availability: &availability,
-    };
     check_org_team_limits(
         &organization.table,
         &TeamLimitRequest::Update(request),
-        Some(client),
+        Some(database.client()),
     )
     .await
     .map_err(TeamUpdateError::from)
@@ -169,22 +161,16 @@ pub(super) async fn guard_mcp_grant(
     requested_mcp_servers: Option<&[String]>,
     existing_object_permission_id: Option<&str>,
     is_proxy_admin: bool,
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(database) = store else {
+    let Some(database) = stores else {
         return Err(TeamUpdateError::plain("the database is not connected"));
-    };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: database.as_ref(),
-        reader: database.as_ref(),
-        availability: &availability,
     };
     guard_all_proxy_team_grant(
         requested_mcp_servers,
         existing_object_permission_id,
         is_proxy_admin,
-        Some(client),
+        Some(database.client()),
     )
     .await
     .map_err(TeamUpdateError::from)
@@ -195,20 +181,19 @@ pub(super) async fn guard_mcp_grant(
 pub(super) async fn update_object_permission(
     updated_kv: &mut BTreeMap<String, JsonData>,
     existing_object_permission_id: Option<&str>,
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(database) = store else {
+    let Some(database) = stores else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: database.as_ref(),
-        reader: database.as_ref(),
-        availability: &availability,
-    };
-    write_permission(updated_kv, existing_object_permission_id, Some(client), &[])
-        .await
-        .map_err(TeamUpdateError::from)
+    write_permission(
+        updated_kv,
+        existing_object_permission_id,
+        Some(database.client()),
+        &[],
+    )
+    .await
+    .map_err(TeamUpdateError::from)
 }
 
 // _evict_created_membership_caches: every member's spend state is invalidated before the first failure is raised.

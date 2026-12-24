@@ -7,8 +7,7 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::member_row_write::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
@@ -18,10 +17,10 @@ use betterlite_server_management::team_member_delete::membership::SinkMembership
 use betterlite_server_management::team_member_writes::audit::SinkCreatedUserAudit;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::creation_defaults::CreationDefaults;
+use crate::state::shared::routed_stores;
 
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
 
@@ -49,7 +48,7 @@ impl Engine {
 
 // Everything both member writes read, built once when the router mounts.
 pub(crate) struct Engine {
-    pub store: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub access: Option<TeamAccess>,
     pub invalidation: Option<Arc<AuthInvalidation>>,
     pub inflight: MembershipInflight<()>,
@@ -61,15 +60,14 @@ pub(crate) struct Engine {
     pub defaults: Arc<CreationDefaults>,
     pub reset: BudgetResetSettings,
     pub general_settings: GeneralSettingsMap,
-    pub availability: Availability,
     pub database: TimeZoneDatabase,
     pub deadline_seconds: f64,
 }
 
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
-    let store = cli_writer_store(state);
-    let audit = store.as_ref().map(|_writer| audit_stack(state));
+    let stores = routed_stores(state);
+    let audit = stores.as_ref().map(|_writer| audit_stack(state));
     Engine {
         access: state
             .auth_key_validation
@@ -91,10 +89,9 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         general_settings: GeneralSettingsMap {
             entries: general_settings_entries(state),
         },
-        availability: Availability::default(),
         database: TimeZoneDatabase::from_env(),
         deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-        store,
+        stores,
     }
 }
 

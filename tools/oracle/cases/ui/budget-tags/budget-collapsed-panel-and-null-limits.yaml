@@ -1,0 +1,83 @@
+# A collapsed Optional Settings panel drops max_budget and budget_duration from the body, and a cleared number control sends null.
+# On update the omitted fields keep their stored values while the null ones clear, which the list then shows.
+name: ui-budget-collapsed-panel-and-null-limits
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-budget-collapsed-panel-and-null-limits}
+upstream: []
+database:
+  seed:
+    users: [{user_id: budget-admin}]
+    keys: [{token: sk-budget-admin, user_id: budget-admin, role: proxy_admin}]
+steps:
+  # panel collapsed, only TPM typed; untouched controls are left out
+  - request:
+      method: POST
+      path: /budget/new
+      headers: &admin {authorization: Bearer sk-budget-admin, content-type: application/json}
+      body: {budget_id: limits-only, tpm_limit: 300}
+    compare: &plain
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  # RPM typed and cleared again sends null next to the typed TPM
+  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: cleared-rpm, tpm_limit: 100, rpm_limit: null}}
+    compare: *plain
+  # panel open with every control filled
+  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: a-full, tpm_limit: 50, rpm_limit: 5, tpd_limit: 500, max_budget: 8.5, budget_duration: 24h}}
+    compare: &timed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /budget_reset_at, why: &reset the reset instant comes from each server's own clock}
+  - request: &page {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &three_rows
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/2/created_at, why: *clock}
+        - {pointer: /data/2/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 3, rust: 3, why: All three created rows are listed, link: &list "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/budgets.py#L125-L136"}
+        - {pointer: /data/1/rpm_limit, reference: null, rust: null, why: The cleared control stored no limit, link: *list}
+        - {pointer: /data/2/max_budget, reference: null, rust: null, why: The collapsed panel sent no amount, link: *list}
+  # editing a-full with the panel collapsed and TPM cleared: max_budget and budget_duration are not sent
+  - request: {method: POST, path: /budget/update, headers: *admin, body: {budget_id: a-full, tpm_limit: null, rpm_limit: 5, tpd_limit: 500}}
+    compare: *timed
+  # saving limits-only unchanged sends the row's own nulls back
+  - request: {method: POST, path: /budget/update, headers: *admin, body: {budget_id: limits-only, tpm_limit: 300, rpm_limit: null, tpd_limit: null}}
+    compare: *plain
+  - request: *page
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *three_rows
+      expected_difference:
+        - {pointer: /data/0/tpm_limit, reference: null, rust: null, why: The cleared limit is stored as null, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L179-L201"}
+        - {pointer: /data/0/max_budget, reference: 8.5, rust: 8.5, why: An omitted amount keeps its stored value, link: *update}
+        - {pointer: /data/0/budget_duration, reference: 24h, rust: 24h, why: An omitted window keeps its stored value, link: *update}
+  # the same edit with the panel open and Max Budget cleared; the select has no empty option, so the window is sent as listed
+  - request: {method: POST, path: /budget/update, headers: *admin, body: {budget_id: a-full, tpm_limit: null, rpm_limit: 5, tpd_limit: 500, max_budget: null, budget_duration: 24h}}
+    compare: *timed
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at&filter%5Bmax_budget%5D%5Bis_null%5D=true", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *three_rows
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 3, rust: 3, why: The cleared amount joins the two rows that never had one, link: *update}
+        - {pointer: /data/0/budget_id, reference: a-full, rust: a-full, why: The edited row is now uncapped, link: *update}

@@ -17,15 +17,20 @@ use super::{
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::settings::JsonValue;
 
-fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
-    let lookup = environment
+fn environment_lookup(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
+    environment
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    Ok(ConfigLoader { lookup }
-        .load(source)?
-        .sections
-        .auth_user_lookup)
+        .collect()
+}
+
+fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
+    Ok(ConfigLoader {
+        lookup: environment_lookup(environment),
+    }
+    .load(source)?
+    .sections
+    .auth_user_lookup)
 }
 
 fn scalar(value: &JsonData) -> Option<f64> {
@@ -403,11 +408,7 @@ fn parse_stored(
     raw: &str,
     environment: &[(&str, &str)],
 ) -> Result<Option<DefaultUserParams>, ConfigError> {
-    let lookup = environment
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    parse_user_defaults(&stored_row(raw), &lookup)
+    parse_user_defaults(&stored_row(raw), &environment_lookup(environment))
 }
 
 // the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly

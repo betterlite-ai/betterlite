@@ -14,9 +14,9 @@ use betterlite_server_management::team_member_delete::membership::SinkMembership
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::routed_stores;
 use crate::team_access::access::TeamAccess;
 
 mod tests;
@@ -42,11 +42,12 @@ pub(crate) struct Engine {
 
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
+    let store = stores.as_ref().map(|routed| Arc::clone(&routed.writer));
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let jwt = store.as_ref().map(|writer| {
+    let jwt = stores.map(|routed| {
         Arc::new(DatabaseJwtMappings {
-            reader: writer.as_ref().clone(),
+            stores: routed,
             default_deadline_seconds: deadline,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,

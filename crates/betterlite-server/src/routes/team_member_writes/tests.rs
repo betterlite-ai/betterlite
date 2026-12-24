@@ -46,14 +46,15 @@ async fn member_writes_route_evicts_through_the_slot_invalidation() {
         .expect("the route holds the shared writer");
     assert!(Arc::ptr_eq(invalidation, &shared));
 }
+
 // the available_teams check runs before the first database read, so the add answers without a live database
 async fn add_error(engine: &Engine) -> MemberWriteError {
-    let store = engine.store.clone().expect("a database store");
+    let stores = engine.stores.clone().expect("a database store");
     let request: TeamMemberAddRequest =
         serde_json::from_str(r#"{"team_id":"team-a","member":{"role":"user","user_id":"user-1"}}"#)
             .expect("the member add request");
     let auth = actor_auth().expect("the caller");
-    AddWiring::new(engine, &store)
+    AddWiring::new(engine, &stores)
         .expect("the add route is wired")
         .add(&request, &auth)
         .await
