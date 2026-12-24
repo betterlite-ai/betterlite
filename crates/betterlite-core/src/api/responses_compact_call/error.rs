@@ -1,6 +1,7 @@
 use betterlite_config::env_integer::timeout::TimeoutError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
+use betterlite_error::error::exception_name::exception_name;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
@@ -73,7 +74,7 @@ impl CompactResponsesError {
         }
         let class = self.error_class(provider, model, redactor);
         CompactFailure {
-            class: class.exception_name(),
+            class: exception_name(&class),
             status: class.metadata().status_code,
             kind: None,
             param: None,

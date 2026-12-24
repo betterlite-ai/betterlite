@@ -5,9 +5,10 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::search_tools::registry::SearchToolRegistry;
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_mcp::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
 use betterlite_server_mcp::search_tool_routes::routes;
 use betterlite_server_mcp::search_tool_routes::state::{
-    SearchToolDatabase, SearchToolPorts, SearchToolState,
+    PortFuture, SearchToolDatabase, SearchToolPorts, SearchToolState,
 };
 use chrono::Utc;
 
@@ -25,6 +26,17 @@ mod tests;
 
 // the connection test resolves one TLS policy over one outbound proxy, so it needs one client
 const POOL_CAPACITY: usize = 1;
+
+// the routes take a sized refresh, and the shared one is the object sync the binary crate installed
+struct SharedRefresh {
+    sync: Arc<dyn RouterSearchRefresh>,
+}
+
+impl RouterSearchRefresh for SharedRefresh {
+    fn refresh(&self) -> PortFuture<'_, (), SearchRefreshError> {
+        self.sync.refresh()
+    }
+}
 
 pub(crate) const PATHS: [&str; 5] = [
     "/search_tools",
@@ -59,7 +71,9 @@ pub(crate) fn mount_search_usage(router: Router, state: &Arc<ServerState>) -> Ro
     };
     let search_tools = SearchToolState {
         database,
-        refresh: Arc::clone(&model_sync.search_refresh),
+        refresh: Arc::new(SharedRefresh {
+            sync: Arc::clone(&model_sync.search_refresh),
+        }),
         ports: Arc::new(ports),
     };
     router.merge(routes(search_tools))

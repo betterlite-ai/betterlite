@@ -1,30 +1,28 @@
 use super::ErrorClass;
 
-impl ErrorClass {
-    // type(e).__name__ of the exception exception_type() raises for each family it can classify
-    #[must_use]
-    pub const fn exception_name(&self) -> &'static str {
-        match self {
-            Self::Authentication(_) => "AuthenticationError",
-            Self::NotFound(_) => "NotFoundError",
-            Self::PermissionDenied(_) => "PermissionDeniedError",
-            Self::BadRequest(_) => "BadRequestError",
-            Self::UnprocessableEntity(_) => "UnprocessableEntityError",
-            Self::Timeout(_) => "Timeout",
-            Self::RateLimit(_) => "RateLimitError",
-            Self::BudgetExceeded(_) => "BudgetExceededError",
-            Self::ContextWindowExceeded(_) => "ContextWindowExceededError",
-            Self::ContentPolicyViolation(_) => "ContentPolicyViolationError",
-            Self::ServiceUnavailable(_) => "ServiceUnavailableError",
-            Self::BadGateway(_) => "BadGatewayError",
-            Self::InternalServer(_) => "InternalServerError",
-            Self::Api(_) | Self::Unclassified(_) => "APIError",
-            Self::ApiConnection(_) => "APIConnectionError",
-            Self::ApiResponseValidation(_) => "APIResponseValidationError",
-            Self::JsonSchemaValidation(_) => "JSONSchemaValidationError",
-            Self::UnsupportedParams(_) => "UnsupportedParamsError",
-            Self::GuardrailRaised(_) => "GuardrailRaisedException",
-            Self::MidStreamFallback(_) => "MidStreamFallbackError",
-        }
+// type(e).__name__ of the exception exception_type() raises for each family it can classify
+#[must_use]
+pub const fn exception_name(class: &ErrorClass) -> &'static str {
+    match class {
+        ErrorClass::Authentication(_) => "AuthenticationError",
+        ErrorClass::NotFound(_) => "NotFoundError",
+        ErrorClass::PermissionDenied(_) => "PermissionDeniedError",
+        ErrorClass::BadRequest(_) => "BadRequestError",
+        ErrorClass::UnprocessableEntity(_) => "UnprocessableEntityError",
+        ErrorClass::Timeout(_) => "Timeout",
+        ErrorClass::RateLimit(_) => "RateLimitError",
+        ErrorClass::BudgetExceeded(_) => "BudgetExceededError",
+        ErrorClass::ContextWindowExceeded(_) => "ContextWindowExceededError",
+        ErrorClass::ContentPolicyViolation(_) => "ContentPolicyViolationError",
+        ErrorClass::ServiceUnavailable(_) => "ServiceUnavailableError",
+        ErrorClass::BadGateway(_) => "BadGatewayError",
+        ErrorClass::InternalServer(_) => "InternalServerError",
+        ErrorClass::Api(_) | ErrorClass::Unclassified(_) => "APIError",
+        ErrorClass::ApiConnection(_) => "APIConnectionError",
+        ErrorClass::ApiResponseValidation(_) => "APIResponseValidationError",
+        ErrorClass::JsonSchemaValidation(_) => "JSONSchemaValidationError",
+        ErrorClass::UnsupportedParams(_) => "UnsupportedParamsError",
+        ErrorClass::GuardrailRaised(_) => "GuardrailRaisedException",
+        ErrorClass::MidStreamFallback(_) => "MidStreamFallbackError",
     }
 }

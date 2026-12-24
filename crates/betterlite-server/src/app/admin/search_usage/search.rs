@@ -9,6 +9,7 @@ use betterlite_core::search::error::SearchFailure;
 use betterlite_core::search::logging::logging_state;
 use betterlite_core::search::{SearchRequest, SearchServices, asearch};
 use betterlite_error::error::class_message;
+use betterlite_error::error::exception_name::exception_name;
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::TracingSink;
@@ -68,7 +69,7 @@ impl ProviderSearch {
         Box::pin(asearch(&request, &services, &mut log))
             .await
             .map_err(|failure| ConnectionFailure {
-                error_type: failure.class.exception_name(),
+                error_type: exception_name(&failure.class),
                 source: Box::new(RaisedSearch {
                     message: class_message(&failure.class),
                     failure,

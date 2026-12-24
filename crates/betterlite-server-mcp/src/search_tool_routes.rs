@@ -53,7 +53,7 @@ pub fn routes<Table, Reconnect, Refresh>(
 where
     Table: SearchToolTableClient + 'static,
     Reconnect: DbReconnect + Clone + Send + Sync + 'static,
-    Refresh: RouterSearchRefresh + ?Sized + 'static,
+    Refresh: RouterSearchRefresh + 'static,
 {
     // FastAPI tries the id routes too, so PUT /search_tools/list and GET /search_tools/test_connection read those words as ids
     let write = write_tool::<Table, Reconnect, Refresh>;
@@ -104,7 +104,7 @@ fn tool_id(target: Target) -> String {
 // best effort: the row is committed, so a refresh failure must not answer a 500 the client would retry
 async fn refresh_router<Refresh>(refresh: &Refresh)
 where
-    Refresh: RouterSearchRefresh + ?Sized,
+    Refresh: RouterSearchRefresh,
 {
     if let Err(error) = refresh.refresh().await {
         tracing::error!("Search tool router refresh failed after a management write: {error}");
@@ -118,7 +118,7 @@ async fn list_tools<Table, Reconnect, Refresh>(
 where
     Table: SearchToolTableClient,
     Reconnect: DbReconnect + Clone + Send + Sync,
-    Refresh: RouterSearchRefresh + ?Sized,
+    Refresh: RouterSearchRefresh,
 {
     let Extension(context) = caller.ok_or(RouteError::Unauthenticated)?;
     let database = state.database.as_ref().ok_or(RouteError::NoDatabase)?;
@@ -180,7 +180,7 @@ async fn commit<Table, Reconnect, Refresh>(
 where
     Table: SearchToolTableClient,
     Reconnect: Send + Sync,
-    Refresh: RouterSearchRefresh + ?Sized,
+    Refresh: RouterSearchRefresh,
 {
     let database = state.database.as_ref().ok_or(RouteError::NoDatabase)?;
     let (registry, table) = (&database.registry, &database.table);
@@ -229,7 +229,7 @@ async fn write_tool<Table, Reconnect, Refresh>(
 where
     Table: SearchToolTableClient,
     Reconnect: Send + Sync,
-    Refresh: RouterSearchRefresh + ?Sized,
+    Refresh: RouterSearchRefresh,
 {
     if caller.is_none() {
         return Err(RouteError::Unauthenticated);
@@ -254,7 +254,7 @@ async fn tool_info<Table, Reconnect, Refresh>(
 where
     Table: SearchToolTableClient,
     Reconnect: Send + Sync,
-    Refresh: RouterSearchRefresh + ?Sized,
+    Refresh: RouterSearchRefresh,
 {
     if caller.is_none() {
         return Err(RouteError::Unauthenticated);
