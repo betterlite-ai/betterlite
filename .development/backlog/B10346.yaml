@@ -1,13 +1,13 @@
 id: B10346
 milestone: M8 platform
 title: The chat route logs a served call's success on the request's logging state
-status: todo
+status: done
 depends_on: [B8803, B8633, B10313, B10334]
 file: tasks/B10346-chat-success-logging.yaml
 covers: []
 parent: B8666
 split_from: B8666
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4425
