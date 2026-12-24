@@ -31,23 +31,25 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
     let cipher = &state.config.general_settings.cipher;
     let http = Arc::new(shared.http.clone());
     let environment: Arc<dyn EnvironmentLookup> = Arc::new(shared.environment.clone());
-    let cloud = match &shared.db {
-        Some(database) => CloudZeroRoutesState::proxied(
-            Arc::clone(database),
-            Availability::default(),
-            cipher.clone(),
-            Arc::clone(&http),
-            Arc::clone(&environment),
-        ),
-        None => CloudZeroRoutesState { backend: None },
-    };
+    let cloud = shared.db.as_ref().map_or_else(
+        || CloudZeroRoutesState { backend: None },
+        |database| {
+            CloudZeroRoutesState::proxied(
+                Arc::clone(database),
+                Availability::default(),
+                cipher.clone(),
+                Arc::clone(&http),
+                Arc::clone(&environment),
+            )
+        },
+    );
     let settings = VantageRoutesState::database(
         shared.db.clone(),
         Availability::default(),
         cipher.clone(),
         Arc::clone(&shared.vantage_loggers),
     );
-    let routes = cloudzero_routes::routes(cloud)
+    let endpoints = cloudzero_routes::routes(cloud)
         .merge(vantage_routes::router(settings.clone()))
         .merge(vantage_exports::routes(ExportState {
             settings,
@@ -55,5 +57,5 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
             http,
             environment,
         }));
-    router.merge(with_request_timeout(routes))
+    router.merge(with_request_timeout(endpoints))
 }

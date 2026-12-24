@@ -275,7 +275,7 @@ async fn request_chat(routes: Router) {
         .unwrap();
     let response = routes.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("Hello"));
 }
 
