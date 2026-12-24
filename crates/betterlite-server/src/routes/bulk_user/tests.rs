@@ -27,7 +27,8 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::routes;
-use crate::routes::tests::state_for;
+use crate::app::spend::cli_writer_store;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::auth_key_lookup::Slot;
 
 #[derive(Parser)]
@@ -133,7 +134,8 @@ fn application(fixture: &PostgresFixture) -> Arc<ServerState> {
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    state_for(&config)
+    let store = cli_writer_store(&state_for(&config));
+    state_over(&config, store)
 }
 
 async fn request(

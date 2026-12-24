@@ -15,7 +15,7 @@ use tokio_util::task::TaskTracker;
 use super::{cleanup_tick, install};
 use crate::app::spend::cli_writer_store;
 use crate::routes::key_delete::deps::build;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
@@ -53,11 +53,11 @@ async fn session_cleanup_deletes_an_expired_dashboard_key() {
         "general_settings:\n  master_key: secret-master-key\n  database_url: {}\nlitellm_settings:\n  store_audit_logs: true\n",
         fixture.options.url.expose_secret()
     ));
-    let state = state_for(&config);
+    let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
+    let state = state_over(&config, Some(Arc::clone(&store)));
     let tasks = TaskTracker::new();
     let _parts = AuditSinkSlot::parts_with_tracker(&state, &tasks);
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
-    let store = cli_writer_store(&state).expect("the writer store builds");
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_KEYS_SQL).await.unwrap();
     drop(client);

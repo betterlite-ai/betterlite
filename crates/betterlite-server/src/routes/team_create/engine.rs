@@ -25,7 +25,6 @@ use jiff::tz::TimeZoneDatabase;
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 
 // Everything new_team reaches besides the request and its caller.
@@ -96,7 +95,7 @@ pub(crate) fn fresh_cipher(settings: &CipherSettings) -> DbCipher {
 }
 
 fn team_audit(state: &Arc<ServerState>) -> Arc<SinkTeamCreateAudit> {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     Arc::new(SinkTeamCreateAudit {
         sink: Arc::clone(&parts.sink),
         spawner: Arc::clone(&parts.spawner),

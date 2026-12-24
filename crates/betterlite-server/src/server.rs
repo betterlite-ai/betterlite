@@ -51,7 +51,14 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(
+        &inputs.config,
+        &inputs.chat,
+        inputs.startup,
+        &tasks,
+        reservations,
+    )
+    .await?;
     Ok(Prepared {
         config: inputs.config,
         chat: inputs.chat,

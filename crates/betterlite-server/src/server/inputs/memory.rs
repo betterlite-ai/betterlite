@@ -108,7 +108,7 @@ impl StartupOutputs {
             db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
-            config_sync: SharedConfigSync::offline(),
+            config_sync: SharedConfigSync::offline(counter_cache(wall_clock())?),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,

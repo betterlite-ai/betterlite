@@ -22,7 +22,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
@@ -121,7 +120,7 @@ fn general_settings_entries(state: &Arc<ServerState>) -> BTreeMap<String, JsonVa
 }
 
 fn audit_stack(state: &Arc<ServerState>) -> AuditStack {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     AuditStack {
         created: SinkCreatedUserAudit {
             sink: Arc::clone(&parts.sink),

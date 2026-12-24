@@ -16,7 +16,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use crate::team_access::access::TeamAccess;
 
@@ -80,7 +79,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
 }
 
 fn audit_stack(state: &Arc<ServerState>) -> AuditStack {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     AuditStack {
         key_audit: parts.key_audit(),
         membership: SinkMembershipAudit {

@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use super::assembly;
-use crate::routes::tests::state_for;
+use crate::app::spend::cli_writer_store;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -58,7 +59,8 @@ impl Database {
         }
         .load(&text)
         .unwrap();
-        let state = state_for(&config);
+        let store = cli_writer_store(&state_for(&config));
+        let state = state_over(&config, store);
         let tasks = TaskTracker::new();
         let router = assembly::creation_test_router(&state)
             .await

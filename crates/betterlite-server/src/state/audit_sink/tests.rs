@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackFuture, AuditCallbackRegistry as _,
@@ -15,21 +16,12 @@ use betterlite_server_base::audit_events::sink::{AuditLogRepository as _, AuditR
 use tokio_util::task::TaskTracker;
 
 use super::{Repository, Slot};
-use crate::routes::tests::{empty_config, state_for};
-use crate::state::auth_key_lookup::tests::shared_config;
-
-#[test]
-fn the_pipeline_is_built_once_per_server() {
-    let state = state_for(&empty_config());
-    let first = Slot::parts(&state);
-    let second = Slot::parts(&state);
-    assert!(Arc::ptr_eq(&first, &second));
-}
+use crate::routes::tests::{empty_config, state_for, state_over};
 
 #[test]
 fn every_key_audit_shares_the_pipeline_parts() {
     let state = state_for(&empty_config());
-    let parts = Slot::parts(&state);
+    let parts = &state.audit_sink.parts;
     let audit = parts.key_audit();
     assert!(Arc::ptr_eq(&audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(&audit.clock, &parts.clock));
@@ -44,18 +36,19 @@ fn every_key_audit_shares_the_pipeline_parts() {
 #[test]
 fn the_sink_reuses_the_pipeline_settings_clock_and_ids() {
     let state = state_for(&empty_config());
-    let parts = Slot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&parts.sink.settings, &parts.settings));
     assert!(Arc::ptr_eq(&parts.sink.clock, &parts.clock));
     assert!(Arc::ptr_eq(&parts.sink.new_id, &parts.new_id));
 }
 
 #[test]
-fn the_repository_follows_the_writer_store() {
-    let without_db = Slot::parts(&state_for(&empty_config()));
-    assert!(!without_db.sink.repository.available());
-    let with_db = Slot::parts(&state_for(&shared_config()));
-    assert!(with_db.sink.repository.available());
+fn the_repository_follows_the_shared_database() {
+    let without_db = state_for(&empty_config());
+    assert!(!without_db.audit_sink.parts.sink.repository.available());
+    let store = Arc::new(PostgresStore { pool: None });
+    let with_db = state_over(&empty_config(), Some(store));
+    assert!(with_db.audit_sink.parts.sink.repository.available());
     let no_store = Repository { store: None };
     assert!(!no_store.available());
 }
@@ -94,8 +87,7 @@ fn the_pipeline_claims_no_callbacks() {
 async fn the_spawner_runs_on_the_server_tracker() {
     let state = state_for(&empty_config());
     let tracker = TaskTracker::new();
-    Slot::install(&state, &tracker).await;
-    let parts = Slot::parts(&state);
+    let parts = Slot::parts_with_tracker(&state, &tracker);
     let (release, wait) = oneshot::channel::<()>();
     let ran = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&ran);
@@ -118,10 +110,10 @@ async fn the_spawner_runs_on_the_server_tracker() {
 #[tokio::test]
 async fn an_existing_pipeline_adopts_the_server_tracker() {
     let state = state_for(&empty_config());
-    let first = Slot::parts(&state);
+    let first = &state.audit_sink.parts;
     let tracker = TaskTracker::new();
     let adopted = Slot::parts_with_tracker(&state, &tracker);
-    assert!(Arc::ptr_eq(&first, &adopted));
+    assert!(Arc::ptr_eq(first, &adopted));
 
     let (release, wait) = oneshot::channel::<()>();
     let ran = Arc::new(AtomicUsize::new(0));
@@ -139,12 +131,8 @@ async fn an_existing_pipeline_adopts_the_server_tracker() {
     assert_eq!(ran.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
-async fn install_builds_the_pipeline_once() {
+#[test]
+fn the_slot_reads_the_pipeline_shared_built() {
     let state = state_for(&empty_config());
-    let tracker = TaskTracker::new();
-    Slot::install(&state, &tracker).await;
-    let first = Slot::parts(&state);
-    let second = Slot::parts(&state);
-    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&state.audit_sink.parts, &state.shared.audit));
 }

@@ -22,7 +22,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 
 mod tests;
 
@@ -117,7 +116,7 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
 
 // the user and key audits write through the same sink, so one repository and one spawner serve both
 fn audit_stack(state: &Arc<ServerState>) -> (Arc<SinkUserAudit>, Arc<KeyEventAudit>) {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     let user_audit = Arc::new(SinkUserAudit {
         sink: Arc::clone(&parts.sink),
         spawner: Arc::clone(&parts.spawner),

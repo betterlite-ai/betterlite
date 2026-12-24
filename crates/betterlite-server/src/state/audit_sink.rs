@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::sections::audit_events::Settings as AuditEventsSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -18,28 +19,24 @@ use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::key_events::audit::{
     KeyAuditScheduler, KeyEventAudit, SinkScheduler,
 };
-use chrono::DateTime;
-use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use crate::app::spend::cli_writer_store;
-use crate::routing::budget_windows::PeriodParser;
-use crate::routing::routing_budgets;
-use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 mod tests;
 
 // The audit pipeline every management route shares: one sink, one spawner over the server's tracker, and the key-event audit built on both.
-pub(crate) struct Parts {
+pub struct Parts {
     pub(crate) settings: Arc<dyn AuditSettings>,
     pub(crate) clock: Arc<dyn AuditClock>,
     pub(crate) new_id: Arc<dyn Fn() -> String + Send + Sync>,
     pub(crate) spawner: Arc<dyn AuditTaskSpawner>,
     pub(crate) sink: Arc<AuditEventSink>,
     pub(crate) scheduler: Arc<dyn KeyAuditScheduler>,
+    // the tracker the spawner reads, so a route test can hand in the tracker it drains
+    pub(crate) tasks: Arc<Mutex<TaskTracker>>,
 }
 
 struct SlotSpawner {
@@ -69,16 +66,24 @@ impl Parts {
         }
     }
 
-    fn build(state: &Arc<ServerState>, tasks: Arc<Mutex<TaskTracker>>) -> Self {
+    // built once with Shared over the config's audit settings, the database the rows go to and the server's tracker
+    pub(crate) fn build(
+        config: &AuditEventsSettings,
+        store: Option<&Arc<PostgresStore>>,
+        tasks: TaskTracker,
+    ) -> Self {
         let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-            config: state.config.sections.audit_events.clone(),
+            config: config.clone(),
             callbacks: Vec::new(),
         });
         let clock: Arc<dyn AuditClock> = Arc::new(SystemAuditClock);
         let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| Uuid::new_v4().to_string());
-        let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(SlotSpawner { tasks });
+        let tasks = Arc::new(Mutex::new(tasks));
+        let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(SlotSpawner {
+            tasks: Arc::clone(&tasks),
+        });
         let repository: Arc<dyn AuditLogRepository> = Arc::new(Repository {
-            store: cli_writer_store(state).map(|store| store.as_ref().clone()),
+            store: store.map(|handle| handle.as_ref().clone()),
         });
         let sink = Arc::new(AuditEventSink {
             settings: Arc::clone(&settings),
@@ -101,6 +106,7 @@ impl Parts {
             spawner,
             sink,
             scheduler,
+            tasks,
         }
     }
 }
@@ -144,75 +150,23 @@ impl AuditCallbackRegistry for NoCallbacks {
     }
 }
 
-// The one audit pipeline, built on first use; the server hands it the tracker its shutdown drains, so audit writes finish before the process does.
+// The server's handle on the one audit pipeline Shared built, so every route shares one sink and one spawner
 pub struct Slot {
-    pub(crate) tasks: Arc<Mutex<TaskTracker>>,
-    installed: Mutex<Option<Arc<Parts>>>,
+    pub parts: Arc<Parts>,
 }
 
 impl Slot {
     #[must_use]
-    pub(crate) fn new(_config: &Config, _shared: &Shared) -> Self {
+    pub(crate) fn new(_config: &Config, shared: &Shared) -> Self {
         Self {
-            tasks: Arc::new(Mutex::new(TaskTracker::new())),
-            installed: Mutex::new(None),
+            parts: Arc::clone(&shared.audit),
         }
     }
 
-    // Reads what the one build stored; a route mounted in a test builds it, since a test never runs the server's install.
-    pub(crate) fn parts(state: &Arc<ServerState>) -> Arc<Parts> {
-        let slot = &state.audit_sink;
-        let mut installed = slot
-            .installed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(parts) = installed.as_ref() {
-            return Arc::clone(parts);
-        }
-        let built = Arc::new(Parts::build(state, Arc::clone(&slot.tasks)));
-        *installed = Some(Arc::clone(&built));
-        built
-    }
-
-    // A route test can supply the server tracker before startup has installed the slot.
+    // A route test hands in the tracker it drains, so the writes it schedules finish before it reads the rows
     pub(crate) fn parts_with_tracker(state: &Arc<ServerState>, tasks: &TaskTracker) -> Arc<Parts> {
-        let slot = &state.audit_sink;
-        *slot.tasks.lock().unwrap_or_else(PoisonError::into_inner) = tasks.clone();
-        Self::parts(state)
-    }
-
-    // The composition root installs the pipeline over the server's tracker, off the async thread since opening the store's pool blocks; every route then shares what it built.
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) async fn install(state: &Arc<ServerState>, tasks: &TaskTracker) {
-        let now = i64::try_from((state.executor.clock)())
-            .ok()
-            .and_then(DateTime::from_timestamp_secs)
-            .unwrap_or(DateTime::UNIX_EPOCH);
-        let database = state.cost_service.service.as_ref().map_or_else(
-            |_error| TimeZoneDatabase::none(),
-            |service| service.database.clone(),
-        );
-        let parser = PeriodParser {
-            now,
-            timezone: None,
-            database: &database,
-        };
-        routing_budgets::install(state, tasks, parser, wall_clock()).await;
-        if let Some(runtime) = &state.token_limits {
-            runtime.start(tasks, Arc::downgrade(state));
-        }
-        *state
-            .audit_sink
-            .tasks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = tasks.clone();
-        let server = Arc::clone(state);
-        if tasks
-            .spawn_blocking(move || Self::parts(&server))
-            .await
-            .is_err()
-        {
-            tracing::error!("the shared audit pipeline build did not finish");
-        }
+        let parts = Arc::clone(&state.audit_sink.parts);
+        *parts.tasks.lock().unwrap_or_else(PoisonError::into_inner) = tasks.clone();
+        parts
     }
 }

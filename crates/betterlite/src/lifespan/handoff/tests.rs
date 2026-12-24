@@ -264,3 +264,18 @@ async fn handoff_outputs_config_sync_shares_the_arcs() {
     drop(outputs);
     handoff.stop().await;
 }
+
+#[tokio::test]
+async fn handoff_live_config_is_the_overlays_own_lock() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let group = &started.config_sync;
+    let live = group.overlay.lock().await.live_config();
+    let shared = &outputs.config_sync;
+    assert!(Arc::ptr_eq(&shared.live_config, &live));
+    assert!(Arc::ptr_eq(&shared.cipher, &group.cipher));
+    assert!(Arc::ptr_eq(&shared.config_cache, &group.config_cache));
+    drop(outputs);
+    handoff.stop().await;
+}

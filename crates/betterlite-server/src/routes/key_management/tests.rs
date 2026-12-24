@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_base::auth_context::AuthContext;
@@ -29,7 +30,8 @@ use tower::ServiceExt as _;
 
 use super::routes;
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_from_process;
+use crate::server::inputs::StartupOutputs;
+use crate::server::shared_state::shared_from_startup;
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 
@@ -72,7 +74,7 @@ impl Database {
         let (fixture, pool) = provision().await;
         let config = config_for(&fixture, general, settings);
         let (python, directory) = python_hooks(hook);
-        let state = state_with_hooks(&config, python);
+        let state = state_with_hooks(&config, python, &pool).await;
         let tasks = TaskTracker::new();
         let router = routes(&state)
             .layer(Extension(tasks.clone()))
@@ -174,9 +176,22 @@ fn python_hooks(source: Option<&str>) -> (Arc<PythonHooks>, Option<TempDir>) {
     )
 }
 
-fn state_with_hooks(config: &Config, python: Arc<PythonHooks>) -> Arc<ServerState> {
+// the test database goes into the outputs, so the shared audit pipeline writes its rows there
+async fn state_with_hooks(
+    config: &Config,
+    python: Arc<PythonHooks>,
+    pool: &Pool,
+) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = shared_from_process(config, &executor, python).unwrap();
+    let mut startup = StartupOutputs::in_memory().unwrap();
+    startup.python_hooks = python;
+    startup.db = Some(Arc::new(PostgresStore {
+        pool: Some(pool.clone()),
+    }));
+    let tasks = TaskTracker::new();
+    let shared = shared_from_startup(config, &executor, startup, &tasks, false)
+        .await
+        .unwrap();
     Arc::new(ServerState::new(config, Arc::new(executor), shared))
 }
 

@@ -35,6 +35,10 @@ impl From<&ConfigSync> for SharedConfigSync {
             pass_through: Arc::clone(&group.pass_through),
             config_overlay: Arc::clone(&group.config_overlay),
             runtime_overrides: Arc::clone(&group.runtime_overrides),
+            live_config: Arc::clone(&group.live_config),
+            cipher: Arc::clone(&group.cipher),
+            config_cache: Arc::clone(&group.config_cache),
+            config_ttl_seconds: group.config_ttl_seconds,
         }
     }
 }

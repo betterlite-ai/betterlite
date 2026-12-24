@@ -31,7 +31,7 @@ use super::profile::role_settings;
 use super::{COLLECTION, routes};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::server::shared_state::shared_for;
 use crate::state::audit_sink;
 use crate::state::{ServerState, auth_key_lookup};
 use betterlite_auth::auth_user_lookup::cache::UserCache as _;
@@ -134,15 +134,17 @@ fn server(address: &str, pool: &Pool, admin: Option<&str>, extra: &str) -> Arc<S
     ))
     .unwrap();
     let executor = chat_executor(&config, &env, StdRng::seed_from_u64(2)).unwrap();
-    let mut parts = shared(
+    let store = Arc::new(PostgresStore {
+        pool: Some(pool.clone()),
+    });
+    let mut parts = shared_for(
+        &config,
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
         env,
+        Some(store),
     )
     .unwrap();
-    parts.db = Some(Arc::new(PostgresStore {
-        pool: Some(pool.clone()),
-    }));
     if let Some(group) = admin {
         let mut settings = ProxyConfigState::new(PathBuf::new(), false);
         settings

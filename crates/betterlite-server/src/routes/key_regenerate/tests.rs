@@ -19,7 +19,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app::spend::cli_writer_store;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
@@ -90,7 +90,7 @@ async fn oversized_router_settings_are_rejected_before_decode() {
 fn rotated_events_read_the_shared_audit_sink() {
     let state = state_for(&shared_config());
     let collabs = super::wiring::collaborators(&state, None);
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&collabs.events.audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(
         &collabs.events.audit.scheduler,
@@ -115,8 +115,8 @@ async fn database_state() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresSto
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    let state = state_for(&config);
-    let store = cli_writer_store(&state).expect("the writer store builds");
+    let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
+    let state = state_over(&config, Some(Arc::clone(&store)));
     (fixture, state, store)
 }
 

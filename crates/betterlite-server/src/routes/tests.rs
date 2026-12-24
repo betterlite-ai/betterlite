@@ -1,13 +1,14 @@
 #![cfg(test)]
 
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::server::shared_state::shared_for;
 use crate::state::ServerState;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::postgres_store::session::PostgresStore;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -28,12 +29,20 @@ pub(crate) fn empty_config() -> Config {
 
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
+    state_over(config, None)
+}
+
+// a state whose Shared holds the database a test opened, so the audit rows and every shared store reach it
+#[must_use]
+pub(crate) fn state_over(config: &Config, db: Option<Arc<PostgresStore>>) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let shared = Arc::new(
-        shared(
+        shared_for(
+            config,
             Arc::clone(&executor.bundled_catalog),
             executor.client.clone(),
             BTreeMap::new(),
+            db,
         )
         .unwrap(),
     );

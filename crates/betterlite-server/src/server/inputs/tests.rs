@@ -64,8 +64,9 @@ fn executor(config: &Config) -> ChatExecutor {
 }
 
 async fn shared_over(outputs: StartupOutputs) -> Arc<Shared> {
-    let chat = executor(&empty_config());
-    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    let config = empty_config();
+    let chat = executor(&config);
+    shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }

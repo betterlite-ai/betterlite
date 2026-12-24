@@ -22,7 +22,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 
 // The collaborators one /team/update request reads, resolved once when the router is built.
@@ -48,7 +47,7 @@ pub(crate) struct TeamUpdateRouteState {
 impl TeamUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
-        let parts = audit_sink::Slot::parts(state);
+        let parts = &state.audit_sink.parts;
         let budget = store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
             Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
         });

@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::server_registries::PassThroughState;
@@ -17,4 +21,9 @@ pub struct ConfigSync {
     pub runtime_overrides: Arc<RuntimeOverrides>,
     pub route_installer: Arc<RouteInstaller>,
     pub object_sync: Arc<DbObjectSync>,
+    // the overlay's live config, taken once from its state so the server's settings store reads the same lock
+    pub live_config: Arc<AsyncMutex<ProxyConfigState>>,
+    pub cipher: Arc<DbCipher>,
+    pub config_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub config_ttl_seconds: f64,
 }

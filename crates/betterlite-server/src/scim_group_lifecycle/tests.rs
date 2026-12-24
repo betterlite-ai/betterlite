@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::{GROUPS, creation_identity, defaults::team_request, routes};
-use crate::server::{chat_setup::chat_executor, shared_state::shared};
+use crate::server::{chat_setup::chat_executor, shared_state::shared_for};
 use crate::state::{ServerState, auth_key_lookup::Slot};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -215,17 +215,18 @@ impl Groups {
         .load(&source)
         .unwrap();
         let executor = chat_executor(&config, &env, StdRng::seed_from_u64(4)).unwrap();
-        let mut shared_state = shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            env,
-        )
-        .unwrap();
         let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
             .build()
             .unwrap();
         let store = Arc::new(PostgresStore { pool: Some(pool) });
-        shared_state.db = Some(Arc::clone(&store));
+        let shared_state = shared_for(
+            &config,
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            env,
+            Some(Arc::clone(&store)),
+        )
+        .unwrap();
         let state = Arc::new(ServerState::new(
             &config,
             Arc::new(executor),

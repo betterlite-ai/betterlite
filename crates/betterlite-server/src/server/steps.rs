@@ -10,6 +10,8 @@ use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::chat::execution::ChatExecutor;
+use chrono::DateTime;
+use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use super::ServerError;
@@ -22,9 +24,12 @@ use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use crate::proxy_logging::adapters::skills::skills_hook;
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::budget_windows::PeriodParser;
 use crate::routing::routing_baselines::AutoRouterBaselineCache;
+use crate::routing::routing_budgets;
+use crate::routing::routing_value_store::wall_clock;
 use crate::state::shared::Shared;
-use crate::state::{ServerState, audit_sink, logging_wiring};
+use crate::state::{ServerState, logging_wiring};
 
 type VertexEmbedding = Option<Arc<dyn EmbeddingCall>>;
 
@@ -42,9 +47,30 @@ pub(super) async fn build_state(
         Arc::clone(&executor),
         Arc::clone(shared),
     ));
-    // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
-    audit_sink::Slot::install(&state, tasks).await;
+    start_limits(&state, tasks).await;
     Ok((state, executor, vertex))
+}
+
+// the routing budget limiter and the token limit counters run on the tracker the shutdown closes and waits
+#[cfg_attr(test, mutants::skip)]
+async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) {
+    let now = i64::try_from((state.executor.clock)())
+        .ok()
+        .and_then(DateTime::from_timestamp_secs)
+        .unwrap_or(DateTime::UNIX_EPOCH);
+    let database = state.cost_service.service.as_ref().map_or_else(
+        |_error| TimeZoneDatabase::none(),
+        |service| service.database.clone(),
+    );
+    let parser = PeriodParser {
+        now,
+        timezone: None,
+        database: &database,
+    };
+    routing_budgets::install(state, tasks, parser, wall_clock()).await;
+    if let Some(runtime) = &state.token_limits {
+        runtime.start(tasks, Arc::downgrade(state));
+    }
 }
 
 // proxy_server adds the one model_max_budget_limiter to litellm.callbacks at import, before load_config adds a configured callback
