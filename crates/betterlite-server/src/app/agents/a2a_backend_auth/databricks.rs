@@ -16,6 +16,8 @@ use crate::routing::routing_value_store::wall_clock;
 
 const OAUTH_BLOCK: &str = "databricks_oauth";
 const ENVIRONMENT_PREFIX: &str = "os.environ/";
+// the fields parse_databricks_oauth_config passes to _resolve_secret
+const OAUTH_FIELDS: [&str; 4] = ["client_id", "client_secret", "workspace_url", "scope"];
 const AUTHORIZATION: &str = "Authorization";
 
 // LiteLLM keeps one databricks_app_oauth_token_cache per process, so the route state builds this once and every A2A call shares its tokens
@@ -43,8 +45,8 @@ impl DatabricksAppAuth {
         let Some(AgentJson::Object(block)) = litellm_params.get(OAUTH_BLOCK) else {
             return Ok(resolved);
         };
-        for value in block.values() {
-            let Some(reference) = value.as_str() else {
+        for field in OAUTH_FIELDS {
+            let Some(reference) = block.get(field).and_then(AgentJson::as_str) else {
                 continue;
             };
             let Some(name) = reference.strip_prefix(ENVIRONMENT_PREFIX) else {

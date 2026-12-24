@@ -64,8 +64,8 @@ fn oauth_params(endpoint: &Serving, secret: &str) -> AgentParams {
     serde_json::from_str(&text).unwrap()
 }
 
-fn bearer(value: &str) -> Option<Vec<(String, String)>> {
-    Some(vec![("Authorization".to_owned(), value.to_owned())])
+fn bearer(value: &str) -> Vec<(String, String)> {
+    vec![("Authorization".to_owned(), value.to_owned())]
 }
 
 #[tokio::test]
@@ -73,7 +73,7 @@ async fn databricks_answers_the_bearer_pair_for_a_full_block() {
     let endpoint = token_endpoint("200 OK", TOKEN_REPLY);
     let params = oauth_params(&endpoint, "oracle-secret");
     let header = databricks(&[]).resolve(&params).await.unwrap();
-    assert_eq!(header, bearer("Bearer dbx-token"));
+    assert_eq!(header, Some(bearer("Bearer dbx-token")));
     let sent = endpoint.finish().unwrap();
     assert!(sent.line.starts_with("POST /oidc/v1/token "));
     assert!(sent.body.contains("grant_type=client_credentials"));
@@ -95,7 +95,7 @@ async fn databricks_resolves_an_os_environ_secret_through_the_lookup() {
     let params = oauth_params(&endpoint, "os.environ/ORACLE_DATABRICKS_SECRET");
     let auth = databricks(&[("ORACLE_DATABRICKS_SECRET", "from-environment")]);
     let header = auth.resolve(&params).await.unwrap();
-    assert_eq!(header, bearer("Bearer dbx-token"));
+    assert_eq!(header, Some(bearer("Bearer dbx-token")));
     let sent = endpoint.finish().unwrap();
     let credentials = STANDARD.encode("oracle-client:from-environment");
     assert!(sent.head.contains(&format!("Basic {credentials}")));
@@ -113,7 +113,7 @@ async fn databricks_fetches_the_token_once_for_two_calls() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(first, bearer("Bearer dbx-token"));
+    assert_eq!(first, Some(bearer("Bearer dbx-token")));
     assert_eq!(second, first);
     endpoint.finish().unwrap();
 }
@@ -177,7 +177,7 @@ async fn entra_hop_answers_the_bearer_only_for_a_hop_agent(
     };
     let agent_params = serde_json::from_str::<AgentParams>(params).unwrap();
     let header = hop.resolve(&agent_params, provider).await.unwrap();
-    assert_eq!(header, expected.and_then(bearer));
+    assert_eq!(header, expected.map(bearer));
 }
 
 #[tokio::test]
