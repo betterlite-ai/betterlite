@@ -115,22 +115,13 @@ fn selection_no_deployment(exhausted: &NoDeployment) -> RouterError {
 }
 
 pub(crate) fn selection_error(error: RoutingError, model: Option<&str>) -> RouterError {
-    match error {
-        RoutingError::NoDeployment(exhausted) => selection_no_deployment(&exhausted),
-        RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) => {
-            context_window_error(&exceeded, model)
-        }
-        other @ (RoutingError::Catalog(_)
-        | RoutingError::Eligibility(_)
-        | RoutingError::NotBuilt { .. }
-        | RoutingError::Cancelled
-        | RoutingError::PromptAffinity(_)
-        | RoutingError::DeploymentAffinity(_)
-        | RoutingError::Shuffle { .. }
-        | RoutingError::Metric { .. }
-        | RoutingError::LeastBusy(_)
-        | RoutingError::TagRouting(_)) => routing_error(other),
+    if let RoutingError::NoDeployment(exhausted) = &error {
+        return selection_no_deployment(exhausted);
     }
+    if let RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) = &error {
+        return context_window_error(exceeded, model);
+    }
+    routing_error(error)
 }
 
 // the pre-call RateLimitError a deployment over its limit raises: the deployment's model, llm_provider ""
