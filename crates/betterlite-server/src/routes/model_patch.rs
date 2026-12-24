@@ -5,8 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
 use betterlite_server_base::audit_events::sink::AuditEventSink;
@@ -15,7 +14,6 @@ use betterlite_server_management::model_patch::error::{db_not_connected, unexpec
 use betterlite_server_management::model_patch::request::{PatchRequest, decode};
 use betterlite_server_management::model_patch::response::{UpdatedRow, failure};
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::audit_identity;
 use crate::credentials::registry::CredentialRegistry;
@@ -24,6 +22,7 @@ use crate::error_body::unauthenticated;
 use crate::routes::model_create::{DenyAllOrgRoles, caller_of};
 use crate::state::ServerState;
 use crate::state::audit_sink;
+use crate::state::shared::routed_stores;
 
 mod audit;
 mod policy;
@@ -35,11 +34,10 @@ use self::ports::Ports;
 
 const MODEL_UPDATE_PATH: &str = "/model/{model_id}/update";
 
-// Everything one PATCH reads besides the request: the writer, the resolved storage flag and the stores the policies look in.
+// Everything one PATCH reads besides the request: the routed stores, the resolved storage flag and the stores the policies look in.
 struct ModelPatchState {
     server: Arc<ServerState>,
-    database: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    database: Option<RoutedStores>,
     access: Arc<TeamAccess>,
     registry: Arc<CredentialRegistry>,
     audit: Option<Arc<AuditEventSink>>,
@@ -67,9 +65,9 @@ fn route_state(state: &Arc<ServerState>) -> Arc<ModelPatchState> {
         },
         TeamAccess::from,
     ));
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
     let parts = audit_sink::Slot::parts(state);
-    let audit = store.as_ref().map(|_writer| Arc::clone(&parts.sink));
+    let audit = stores.as_ref().map(|_routed| Arc::clone(&parts.sink));
     let registry = CredentialRegistry::default();
     registry.upsert_credentials(credential_list(&state.config));
     let ids: Vec<String> = state
@@ -80,8 +78,7 @@ fn route_state(state: &Arc<ServerState>) -> Arc<ModelPatchState> {
         .collect();
     Arc::new(ModelPatchState {
         server: Arc::clone(state),
-        database: store,
-        availability: Availability::default(),
+        database: stores,
         access,
         registry: Arc::new(registry),
         audit,

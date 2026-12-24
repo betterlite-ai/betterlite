@@ -17,8 +17,7 @@ use betterlite_auth::auth_invalidation::clock::{
 };
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_server_management::key_info::spend::OwnedDurations;
@@ -32,11 +31,11 @@ use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use crate::app::callbacks::telemetry::ManagementTelemetry;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::usage::{BudgetCounters, CountersSource};
 
@@ -103,7 +102,7 @@ impl ManagementSpanTransport for SpanTransport {
 #[derive(Clone)]
 struct RouteState {
     server: Arc<ServerState>,
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     store: Option<Arc<dyn UserInfoStore>>,
     lookup: Option<Arc<UserLookup>>,
     counters: Arc<dyn CountersSource>,
@@ -115,10 +114,10 @@ struct RouteState {
 // The environment-dependent timezone set resolves once, when the router is built, not per request.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let database = cli_writer_store(state);
-    let store = database.as_ref().map(|writer| -> Arc<dyn UserInfoStore> {
+    let database = routed_stores(state);
+    let store = database.as_ref().map(|stores| -> Arc<dyn UserInfoStore> {
         Arc::new(PostgresUserInfoStore {
-            store: writer.as_ref().clone(),
+            store: stores.writer.as_ref().clone(),
         })
     });
     Router::new()
@@ -186,7 +185,6 @@ async fn user_info(
         durations: &state.durations,
         now: state.clock.now(),
         request: &inputs.request,
-        availability: Availability::default(),
     };
     support::run_projection(
         &outcome,
