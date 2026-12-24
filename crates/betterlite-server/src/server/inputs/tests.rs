@@ -83,7 +83,7 @@ async fn unreachable_redis(outputs: &StartupOutputs) -> Arc<RedisCache> {
         namespace: None,
         redis_flush_size: None,
     };
-    let wiring = &outputs.cache_reinit.env.wiring;
+    let wiring = &outputs.cache.reinit.env.wiring;
     let environment: BTreeMap<String, String> = BTreeMap::new();
     Arc::new(wiring.build(request, &environment).await.unwrap())
 }
@@ -104,7 +104,7 @@ async fn inputs_shared_holds_the_startup_instances() {
     let in_flight = Arc::clone(&outputs.in_flight);
     let secrets = Arc::clone(&outputs.secrets);
     let factory = Arc::clone(&outputs.redis.factory);
-    let response_cache = Arc::clone(&outputs.response_cache);
+    let response_cache = Arc::clone(&outputs.cache.slot);
     let proxy_config = Arc::clone(&outputs.proxy_config);
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(shared.db.as_ref().unwrap(), &store));

@@ -68,6 +68,7 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_ops::settings_services::ports::LitellmSettingPublisher;
 use betterlite_server_spend::cost_settings_routes::port::ConfigOverlayPort as CostPort;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
@@ -180,6 +181,8 @@ pub struct Shared {
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<SharedAgents>,
+    // the one vector store and index registry config boot and the database loaders fill
+    pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
     // the one proxy_config the config, pass-through and settings routes read and save general_settings through
     pub general_settings: Arc<ProxySettingsStore>,

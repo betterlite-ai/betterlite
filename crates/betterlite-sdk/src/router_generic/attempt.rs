@@ -49,6 +49,7 @@ pub(super) async fn generic_attempt(
         specific_deployment_name(specific, &group),
         &request,
         None,
+        None,
     );
     let deployment = match parts.completion.parts.routing.select(&selection).await {
         Ok(deployment) => deployment,
@@ -171,12 +172,9 @@ async fn build_arguments(
     if let Some(provider_name) = provider {
         args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider_name));
     }
-    let compacted = call
-        .parts
-        .completion
-        .parts
-        .compaction
-        .compact(&call.deployment, args, call.call_type)
+    let compaction = call.parts.completion.parts.compaction.begin(call.call_type);
+    let compacted = compaction
+        .compact(&call.deployment, args)
         .await
         .map_err(|error| GenericError::from(error.class))?;
     Ok((model_name, compacted))

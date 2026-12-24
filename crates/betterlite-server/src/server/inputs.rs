@@ -39,16 +39,16 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
 use crate::admission_control::in_flight::InFlightRequests;
-use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
-use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use crate::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis};
@@ -75,9 +75,7 @@ pub struct StartupOutputs {
     pub model_sync: SharedModelSync,
     pub config_sync: SharedConfigSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
-    pub response_cache: Arc<ResponseCacheSlot>,
-    pub cache_reinit: Arc<ResponseCacheReinit>,
-    pub cache_settings: Arc<CacheSettingsManager>,
+    pub cache: CacheRuntime,
     pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
     pub live_secrets: LiveSecrets,
@@ -100,6 +98,7 @@ pub struct StartupOutputs {
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub python_hooks: Arc<PythonHooks>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,

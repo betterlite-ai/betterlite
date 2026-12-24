@@ -91,10 +91,10 @@ async fn handoff_outputs_share_the_caches() {
     let started = handoff.started();
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(&outputs.auth_cache, &started.auth_cache.cache));
-    assert!(Arc::ptr_eq(&outputs.response_cache, &started.cache.slot));
-    assert!(Arc::ptr_eq(&outputs.cache_reinit, &started.cache.reinit));
+    assert!(Arc::ptr_eq(&outputs.cache.slot, &started.cache.slot));
+    assert!(Arc::ptr_eq(&outputs.cache.reinit, &started.cache.reinit));
     assert!(Arc::ptr_eq(
-        &outputs.cache_settings,
+        &outputs.cache.settings,
         &started.cache.settings
     ));
     assert!(Arc::ptr_eq(&outputs.cache_writes, &started.cache_writes));
