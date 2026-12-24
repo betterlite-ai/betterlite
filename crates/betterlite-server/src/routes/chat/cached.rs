@@ -85,11 +85,7 @@ async fn hit_response(
                 upstream_headers: HeaderMap::new(),
                 upstream_time: Duration::ZERO,
             };
-            let executor = &state.executor;
-            Box::pin(render_stream(
-                replayed, deployment, call, executor, prepared,
-            ))
-            .await
+            Box::pin(render_stream(replayed, deployment, call, state, prepared)).await
         }
     }
 }
