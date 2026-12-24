@@ -340,6 +340,26 @@ async fn batch_no_key_404() {
     );
 }
 
+// the shared create transport wires no Azure or Vertex executor, so the provider alias answers 400 before any upstream call (docs/deviations/B1050.yaml)
+#[rstest]
+#[case::azure("azure")]
+#[case::vertex_ai("vertex_ai")]
+#[tokio::test]
+async fn unwired_provider_answers_400(#[case] provider: &str) {
+    let (api_base, seen, _tasks) = upstream(StatusCode::OK, BATCH).await;
+    let fallback = format!("litellm_settings:\n  api_base: {api_base}\n  api_key: sk-env\n");
+    let server = state_for(&config(&fallback));
+    let path = format!("/{provider}/v1/batches");
+    let (status, answer) = send(server, &path, CREATE, Some(MASTER)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(error_text(&answer, "code"), "400");
+    assert_eq!(
+        error_text(&answer, "message"),
+        format!("custom_llm_provider={provider} is not supported for create_batch")
+    );
+    assert!(seen_lines(&seen).is_empty());
+}
+
 #[rstest]
 #[case::batches("/batches")]
 #[case::v1_batches("/v1/batches")]
