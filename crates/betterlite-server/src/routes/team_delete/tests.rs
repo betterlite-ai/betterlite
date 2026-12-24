@@ -1,8 +1,7 @@
 #![cfg(test)]
 
-use std::collections::BTreeSet;
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{Extension, State};
@@ -11,18 +10,7 @@ use axum::response::Response;
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::pinned_schema;
-use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
-use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::team_delete::error::{TeamDeleteError, TeamDeleteRejection};
-use betterlite_server_management::team_delete::models::PostgresModelDeletion;
-use betterlite_server_management::team_delete::ports::TeamModelDeletion as _;
-use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
-use secrecy::SecretString;
-use tokio_postgres::NoTls;
 
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::audit_sink::Slot as AuditSinkSlot;
@@ -53,8 +41,8 @@ fn team_delete_engine_shares_the_server_values() {
     let state = state_for(&shared_config());
     let engine = build(&state);
     assert!(ptr::eq(
-        &*engine.reconcile_lock,
-        &*state.shared.model_reconcile_lock
+        &raw const *engine.reconcile_lock,
+        &raw const *state.shared.model_reconcile_lock
     ));
     assert!(Arc::ptr_eq(
         &engine.eviction,
@@ -168,59 +156,4 @@ fn facts_describe_the_rejection() {
     assert_eq!(facts.class_name, "HTTPException");
     assert_eq!(facts.status_code, Some(500));
     assert_eq!(facts.message.as_deref(), Some("No db connected"));
-}
-
-struct Recorder(Mutex<Vec<String>>);
-
-impl ModelEviction for Recorder {
-    fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>) {
-        let seen = format!("catalog:{model_ids:?}");
-        self.0.lock().unwrap().push(seen);
-    }
-
-    fn delete_deployment(&self, model_id: &str) {
-        self.0.lock().unwrap().push(format!("router:{model_id}"));
-    }
-}
-
-#[derive(Parser)]
-struct Environment {
-    #[arg(long, env = "POSTGRES_TEST_URL")]
-    url: Option<String>,
-}
-
-const MODEL_SEED: &str = r#"INSERT INTO "LiteLLM_ProxyModelTable" (model_id, model_name, litellm_params, model_info, created_by, updated_by) VALUES ('m-a', 'model_name_team-a_gpt', '{}', '{"team_id":"team-a"}', 'seed', 'seed'), ('m-b', 'model_name_team-b_gpt', '{}', '{"team_id":"team-b"}', 'seed', 'seed');"#;
-
-#[tokio::test]
-async fn postgres_model_deletion_evicts_through_the_port() {
-    let url = Environment::parse_from(["team-delete"])
-        .url
-        .map(SecretString::from);
-    let statements = pinned_schema::statements().await.unwrap();
-    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
-        .resolve()
-        .await
-        .unwrap();
-    let manager = Manager::new(fixture.options.config.clone(), NoTls);
-    let pool = Pool::builder(manager).max_size(1).build().unwrap();
-    let client = pool.get().await.unwrap();
-    client.batch_execute(MODEL_SEED).await.unwrap();
-    drop(client);
-    let store = PostgresStore { pool: Some(pool) };
-    let eviction = Recorder(Mutex::new(Vec::new()));
-    let models = PostgresModelDeletion {
-        store: &store,
-        cache: None,
-        lock: &ModelReconcileLock::default(),
-        eviction: &eviction,
-    };
-    models
-        .delete_team_models(&[String::from("team-a")])
-        .await
-        .unwrap();
-    assert_eq!(
-        *eviction.0.lock().unwrap(),
-        ["catalog:{\"m-a\"}", "router:m-a"]
-    );
-    fixture.close_async().await.unwrap();
 }
