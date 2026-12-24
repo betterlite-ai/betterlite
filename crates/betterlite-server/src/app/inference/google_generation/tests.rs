@@ -36,11 +36,12 @@ use tower::ServiceExt as _;
 
 use super::GoogleGeneration;
 use super::direct::DirectCall;
-use super::pipeline::{VERSION, logged_model_id};
+use super::pipeline::{GenerationError, VERSION, logged_model_id};
 use crate::api::genai_routes::ports::{
     GenaiRoutesState, TokenCountRequest, TokenCountResponse, TokenCounter, TranslateContents,
 };
 use crate::api::genai_routes::routes;
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::router_calls::router_calls;
 use crate::failure_hook::hook::FailureHookInput;
@@ -718,4 +719,21 @@ fn the_failure_model_id_reads_the_logging_object(
     );
     let state = logging_state(&init);
     assert_eq!(logged_model_id(&state).as_deref(), expected);
+}
+
+#[test]
+fn a_pipeline_error_is_a_plain_failure_with_no_status() {
+    let unreadable = serde_json::from_str::<JsonMap>("[").unwrap_err();
+    let failure = LlmApiFailure::from(GenerationError::from(unreadable));
+    let LlmApiFailure::Other(plain) = failure else {
+        panic!("a pipeline error is no plain failure");
+    };
+    assert_eq!(plain.status, None);
+    assert!(
+        plain
+            .message
+            .starts_with("a JSON value the pipeline carries could not be converted"),
+        "{}",
+        plain.message
+    );
 }
