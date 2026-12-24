@@ -1,0 +1,15 @@
+name: guardrails-catalog-major-airlines
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-catalog-empty}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/ui/major_airlines
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

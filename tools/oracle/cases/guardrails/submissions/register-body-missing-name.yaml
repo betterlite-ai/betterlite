@@ -1,0 +1,17 @@
+name: guardrails-submissions-register-body-missing-name
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-submissions-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/register
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    team_id: team-one
+    litellm_params: {guardrail: generic_guardrail_api, api_base: "https://scanner.example", mode: pre_call, api_key: private-key}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

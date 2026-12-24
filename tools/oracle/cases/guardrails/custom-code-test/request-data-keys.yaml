@@ -1,0 +1,28 @@
+name: guardrails-custom-code-request-data-keys
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-custom-code-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/test_custom_code
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    custom_code: |
+      def apply_guardrail(inputs, request_data, input_type):
+          return {
+              "action": "allow",
+              "keys": sorted(request_data),
+              "model": request_data["model"],
+              "team_id": request_data["team_id"],
+              "metadata": request_data["metadata"],
+              "input_type": input_type,
+          }
+    test_input: {texts: [hello world]}
+    input_type: custom
+    request_data: {model: chosen-model, team_id: team-one, extra: dropped}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,16 @@
+name: guardrails-catalog-auth-required
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-catalog-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/apply_guardrail
+  headers: {content-type: application/json}
+  body: {guardrail_name: tools, text: hello world}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
