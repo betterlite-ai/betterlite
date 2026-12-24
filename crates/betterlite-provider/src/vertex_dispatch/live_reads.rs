@@ -10,6 +10,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::error::Category;
 use thiserror::Error;
 
 use super::execution::rejected;
@@ -36,8 +37,45 @@ pub(super) enum LiveReadError {
     #[error("the secret VERTEXAI_CREDENTIALS is not a readable credential")]
     Credentials {
         #[source]
-        source: CredentialDecodeError,
+        source: CredentialsCause,
     },
+}
+
+// serde's text quotes the scalar it refused, a piece of the manager's answer, so the warn chain keeps only its category and position
+#[derive(Debug, Error)]
+pub(super) enum CredentialsCause {
+    #[error("the document did not decode: a {category} error at line {line}, column {column}")]
+    Json {
+        category: &'static str,
+        line: usize,
+        column: usize,
+    },
+    #[error(transparent)]
+    Decode(CredentialDecodeError),
+}
+
+impl From<CredentialDecodeError> for CredentialsCause {
+    fn from(error: CredentialDecodeError) -> Self {
+        match error {
+            CredentialDecodeError::Json(json) => {
+                let category = match json.classify() {
+                    Category::Io => "io",
+                    Category::Syntax => "syntax",
+                    Category::Data => "data",
+                    Category::Eof => "eof",
+                };
+                Self::Json {
+                    category,
+                    line: json.line(),
+                    column: json.column(),
+                }
+            }
+            kept @ (CredentialDecodeError::TooLarge { .. }
+            | CredentialDecodeError::Utf8(_)
+            | CredentialDecodeError::Executable
+            | CredentialDecodeError::Unsupported { .. }) => Self::Decode(kept),
+        }
+    }
 }
 
 // the get_secret links the entry's chain reaches, a failed read answering as the token failures do
@@ -95,7 +133,9 @@ async fn credentials(
     };
     ConfiguredCredentials::from_text(text.expose_secret().to_owned())
         .map(Some)
-        .map_err(|source| LiveReadError::Credentials { source })
+        .map_err(|error| LiveReadError::Credentials {
+            source: CredentialsCause::from(error),
+        })
 }
 
 // get_api_key_from_env drops a boolean answer, and a boolean PALM_API_KEY is refused where get_secret would send it as the key

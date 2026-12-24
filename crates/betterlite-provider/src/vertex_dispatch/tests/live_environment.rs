@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::{
@@ -29,7 +30,7 @@ use tokio_util::task::TaskTracker;
 use super::execution::{composed, dispatch_settings, request};
 use super::request_headers::{ANSWER, recorded};
 use super::{CountingExecutor, client};
-use crate::vertex_dispatch::live_reads::LiveReadError;
+use crate::vertex_dispatch::live_reads::{CredentialsCause, LiveReadError};
 use crate::vertex_dispatch::runtime::VertexChatRuntime;
 
 const STUDIO_MODEL: &str = "gemini/gemini-2.5-flash";
@@ -332,4 +333,25 @@ fn live_read_errors_name_the_variable() {
         source: SecretLookupError::CircleCiTokenMissing,
     };
     assert!(key.to_string().contains("GOOGLE_API_KEY or GEMINI_API_KEY"));
+}
+
+// serde quotes the scalar it refused, so the warn chain under a credentials failure ends at serde's category and position
+#[test]
+fn live_a_refused_credential_scalar_stays_out_of_the_warn_chain() {
+    let document = r#"{"type": "service_account", "private_key": 4242, "client_email": "vault@oracle-project.iam.gserviceaccount.com"}"#;
+    let refused = ConfiguredCredentials::from_text(String::from(document))
+        .expect_err("an integer private_key is refused");
+    let error = LiveReadError::Credentials {
+        source: CredentialsCause::from(refused),
+    };
+    let cause = error
+        .source()
+        .expect("the credentials failure keeps a cause");
+    let text = cause.to_string();
+    assert!(
+        text.starts_with("the document did not decode: a data error at line 1, column "),
+        "{text}"
+    );
+    assert!(!text.contains("4242"), "{text}");
+    assert!(cause.source().is_none());
 }
