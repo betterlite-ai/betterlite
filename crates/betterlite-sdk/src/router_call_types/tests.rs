@@ -164,6 +164,9 @@ impl GenericCallExecutor for Fake {
     }
 }
 impl Fake {
+    fn record(&self, step: String) {
+        self.0.lock().unwrap().push(step);
+    }
     async fn forward(
         &self,
         branch: String,
@@ -220,12 +223,12 @@ impl Responses for Fake {
 #[async_trait]
 impl Moderation for Fake {
     fn before(&self, model: &str, request: &mut RequestMap) -> Result<(), GenericError> {
-        self.0.lock().unwrap().push(format!("before {model}"));
+        self.record(format!("before {model}"));
         request.insert("before".to_owned(), Json::Bool(true));
         Ok(())
     }
     fn known(&self, model: &str) -> Result<bool, GenericError> {
-        self.0.lock().unwrap().push(format!("known {model}"));
+        self.record(format!("known {model}"));
         Ok(model == "group")
     }
     async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
@@ -245,8 +248,12 @@ impl Moderation for Fake {
         deployment: &Deployment,
         request: &mut RequestMap,
     ) -> Result<(), GenericError> {
-        assert_eq!(request["model"], deployment.litellm_params["model"]);
-        self.0.lock().unwrap().push("update".to_owned());
+        if request.get("model") != deployment.litellm_params.get("model") {
+            return Err(GenericError::from(plain_error(
+                "updated before the model swap",
+            )));
+        }
+        self.record("update".to_owned());
         request.insert("priority".to_owned(), Json::Null);
         Ok(())
     }
@@ -257,8 +264,10 @@ impl EmbeddingFactory for Fake {
         request: &RequestMap,
         router: Option<Arc<RouterCallTypes>>,
     ) -> Result<Context, GenericError> {
-        assert!(request.contains_key("metadata"));
-        self.0.lock().unwrap().push("embedding".to_owned());
+        if !request.contains_key("metadata") {
+            return Err(GenericError::from(plain_error("built without metadata")));
+        }
+        self.record("embedding".to_owned());
         Ok(Context::current_with_value(SearchScope(router)))
     }
 }

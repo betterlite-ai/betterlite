@@ -35,7 +35,9 @@ impl RouterCallTypes {
         let kind = RouterCallType::from_name(name)?;
         let provider = text(&args, CUSTOM_LLM_PROVIDER)?.map(str::to_owned);
         args.shift_remove(CUSTOM_LLM_PROVIDER);
-        let client = args.shift_remove(CLIENT).filter(|v| *v != Json::Null);
+        let client = args
+            .shift_remove(CLIENT)
+            .filter(|given| *given != Json::Null);
         self.call_with(kind, args, provider, client).await
     }
 
