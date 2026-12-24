@@ -38,7 +38,7 @@ where
     for (param, name) in named {
         // without a router no name resolves to anything
         let vertex = match router {
-            Some(router) => vertex_only(router, name, upload.team_id)?,
+            Some(models) => vertex_only(models, name, upload.team_id)?,
             None => false,
         };
         if !vertex {
