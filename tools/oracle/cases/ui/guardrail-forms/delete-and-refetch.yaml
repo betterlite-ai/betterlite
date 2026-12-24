@@ -45,6 +45,6 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /error/message, why: the message names the generated id}]
+      ignore: [{pointer: /detail, why: "LiteLLM raises HTTPException for the missing row, so its body is only this detail, and it names the generated id"}]
   - request: {method: DELETE, path: *row, headers: *admin, body: null}
     compare: *missing

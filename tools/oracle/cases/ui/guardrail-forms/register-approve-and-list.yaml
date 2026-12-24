@@ -69,13 +69,13 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /error/message, why: &wording betterlite writes its own message}]
+      ignore: [{pointer: /error/message, why: "the route check refuses an internal user with its own message"}]
   - request: {method: POST, path: *approve, headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: *wording}]
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: betterlite writes its own message}]
   - request: {method: GET, path: /guardrails/submissions?status=active, headers: *admin, body: null}
     compare:
       headers: [content-type]

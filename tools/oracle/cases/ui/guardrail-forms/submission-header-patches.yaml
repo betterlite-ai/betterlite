@@ -39,13 +39,13 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: &wording betterlite writes its own message}]
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: betterlite writes its own message}]
   - request: {method: PATCH, path: &patch "/guardrails/{{capture:red:query}}", headers: *red, body: {litellm_params: {forward_api_key: true}}}
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /error/message, why: *wording}]
+      ignore: [{pointer: /error/message, why: "the route check refuses an internal user with its own message"}]
   - request: {method: PATCH, path: *patch, headers: *admin, body: {litellm_params: {forward_api_key: true}}}
     compare: &stored
       headers: [content-type]

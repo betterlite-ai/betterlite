@@ -52,7 +52,7 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: &wording betterlite writes its own message}]
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: betterlite writes its own message}]
   - request: {method: POST, path: "/guardrails/submissions/{{capture:tone:query}}/reject", headers: *admin, body: null}
     compare: *reviewed
   - request: {method: POST, path: "/guardrails/submissions/{{capture:tone:query}}/approve", headers: *admin, body: null}
@@ -60,7 +60,7 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /error/message, why: *wording}]
+      ignore: [{pointer: /detail, why: "LiteLLM raises HTTPException when the row is not pending, so its body is only this detail string"}]
   - request: {method: GET, path: /guardrails/submissions?status=rejected, headers: *admin, body: null}
     compare:
       headers: [content-type]
