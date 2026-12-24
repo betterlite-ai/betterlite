@@ -59,11 +59,11 @@ enum Command {
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let writer = state.shared.db.clone().or_else(|| cli_writer_store(state));
+    let database = state.shared.db.clone().or_else(|| cli_writer_store(state));
     let users = state.auth_key_validation.user_lookup(state, None);
     let endpoint = Endpoint {
         server: Arc::clone(state),
-        teams: writer.map(|writer| WriterTeamRows { writer }),
+        teams: database.map(|writer| WriterTeamRows { writer }),
         access: users.map_or_else(
             || TeamAccess {
                 org_roles: Arc::new(DenyAllOrgRoles),
@@ -122,7 +122,7 @@ async fn handle(
         identity,
         audit: audit_sink::Slot::parts(&endpoint.server),
     };
-    endpoint.execute(command, &context, &caller, &pod).await
+    Box::pin(endpoint.execute(command, &context, &caller, &pod)).await
 }
 
 impl Endpoint {
@@ -140,13 +140,13 @@ impl Endpoint {
         let cache = auth_key_lookup::Slot::composed(&server.auth_key_lookup)
             .map(|keys| Arc::clone(&keys.invalidation))
             .or_else(|| invalidation_writer(server, &server.shared.auth_cache));
-        let Some(cache) = cache else {
+        let Some(invalidation) = cache else {
             return failure(&CreateFailure::http(
                 400,
                 "Model cache unavailable".to_owned(),
             ));
         };
-        let service = self.service(teams, caller, pod, &cache).await;
+        let service = self.service(teams, caller, pod, &invalidation).await;
         let result = match command {
             Command::Delete(request) => service
                 .delete(&request.id)

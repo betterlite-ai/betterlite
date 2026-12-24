@@ -76,12 +76,12 @@ async fn update_reaches_the_writer() {
     let key = SecretString::from("route-test");
     let context = master_key_context(Some(&key), &key).unwrap().unwrap();
     let body = Bytes::from_static(br#"{"model_info":{"id":"missing"},"litellm_params":{}}"#);
-    let response = handle(
+    let response = Box::pin(handle(
         State(endpoint),
         Extension(Action::Update),
         Some(Extension(context)),
         body,
-    )
+    ))
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
