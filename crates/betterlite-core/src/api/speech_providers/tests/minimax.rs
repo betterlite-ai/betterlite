@@ -84,11 +84,11 @@ async fn speech_minimax_posts_the_t2a_body_with_bearer_the_call_key() {
     assert_eq!(sent_text(&body, &["output_format"]), Some("hex"));
     let voice_id = sent_text(&body, &["voice_setting", "voice_id"]);
     assert_eq!(voice_id, Some("male-qn-qingse"));
-    let speed = body
+    let speed = object(r#"{"speed":1.5}"#);
+    let sent_speed = body
         .get("voice_setting")
-        .and_then(|setting| setting.get("speed"))
-        .and_then(|value| value.as_f64());
-    assert_eq!(speed, Some(1.5_f64));
+        .and_then(|setting| setting.get("speed"));
+    assert_eq!(sent_speed, speed.get("speed"));
     assert_eq!(sent_text(&body, &["audio_setting", "format"]), Some("mp3"));
     assert!(reads(&recording).is_empty());
 }
