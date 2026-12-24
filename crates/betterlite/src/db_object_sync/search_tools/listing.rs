@@ -107,9 +107,10 @@ fn stored_extras(
     tool: &ConfigSearchTool,
 ) -> Result<(RetryParams, Option<StoredInfo>), serde_json::Error> {
     let retry = serde_json::from_value(serde_json::to_value(&tool.litellm_params.extra)?)?;
-    let info = match &tool.search_tool_info {
+    let info: Option<StoredInfo> = match &tool.search_tool_info {
         Some(info) => Some(serde_json::from_str(&serde_json::to_string(info)?)?),
         None => None,
     };
-    Ok((retry, info))
+    // list_search_tools sends `dict(config_tool_info) if config_tool_info else None`, so an empty map lists as null
+    Ok((retry, info.filter(|decoded| !decoded.is_empty())))
 }

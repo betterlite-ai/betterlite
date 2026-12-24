@@ -118,3 +118,17 @@ async fn config_tools_report_a_search_tools_value_that_is_no_list() {
     let error = reader(Ok(config)).search_tools().await.unwrap_err();
     assert_eq!(error.to_string(), "search_tools must be a list");
 }
+
+#[tokio::test]
+async fn config_tools_list_an_empty_search_tool_info_as_none() {
+    let config = config_map(
+        r#"{"search_tools": [
+            {"search_tool_name": "empty", "litellm_params": {"search_provider": "tavily"}, "search_tool_info": {}},
+            {"search_tool_name": "filled", "litellm_params": {"search_provider": "tavily"}, "search_tool_info": {"description": "kept"}}
+        ]}"#,
+    );
+    let tools = reader(Ok(config)).search_tools().await.unwrap();
+    assert!(tools[0].search_tool_info.is_none());
+    let filled = tools[1].search_tool_info.as_ref().unwrap();
+    assert!(filled.contains_key("description"));
+}
