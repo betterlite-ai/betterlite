@@ -146,7 +146,7 @@ fn install_ports(state: &Arc<ServerState>) -> Option<Arc<CentralPorts>> {
     )
 }
 
-fn document_settings(fields: &ConfigObject) -> BTreeMap<String, JsonValue> {
+pub(crate) fn document_settings(fields: &ConfigObject) -> BTreeMap<String, JsonValue> {
     fields
         .iter()
         .map(|(key, value)| (key.clone(), setting_value(value)))

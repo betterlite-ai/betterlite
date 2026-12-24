@@ -6,30 +6,22 @@ use axum::Router;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp_user_credentials::store::store_user_credential;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::byok_token_exchange::ports::{ByokCredentialSink, SinkError};
 use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
-use betterlite_redis::config_sync::publish::{PublishChange, redis_config_change_publisher};
 use betterlite_server_base::middleware::request_root_paths::normalize::normalize_root_paths;
 use betterlite_server_mcp::mcp::ops_scoping::ancillary::invalidate_byok;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::facts::OriginFacts;
+use crate::app::mcp::core::credential_table::CredentialTable;
 use crate::app::mcp::state::McpState;
 use crate::routes::mcp_byok_oauth::{ByokOauthRoutes, routes};
 use crate::state::ServerState;
 
 // byok_token's credential write: store_user_credential over the proxy's database, then _invalidate_byok_cred_cache
 pub struct ByokCredentials {
-    pub db: Arc<PostgresStore>,
-    pub availability: Arc<Availability>,
-    pub publish: PublishChange<TableError>,
-    pub cipher: Arc<DbCipher>,
+    pub table: Arc<CredentialTable>,
     pub cache: Arc<ByokCredentialCache>,
     pub transport: PubSubTransport<RedisAuthPubSub>,
 }
@@ -41,19 +33,11 @@ impl ByokCredentialSink for ByokCredentials {
         server_id: &str,
         credential: &SecretString,
     ) -> Result<(), SinkError> {
-        let client = PrismaClient {
-            writer: &self.db,
-            reader: &self.db,
-            availability: &self.availability,
-        };
-        let rows =
-            McpTableStore::new(Some(client), Arc::clone(&self.publish)).map_err(|error| {
-                SinkError::Store {
-                    message: error.to_string(),
-                }
-            })?;
+        let rows = self.table.rows().map_err(|error| SinkError::Store {
+            message: error.to_string(),
+        })?;
         let secret = credential.expose_secret();
-        store_user_credential(&rows, &self.cipher, user_id, server_id, secret)
+        store_user_credential(&rows, &self.table.cipher, user_id, server_id, secret)
             .await
             .map_err(|error| SinkError::Store {
                 message: error.to_string(),
@@ -71,11 +55,8 @@ impl ByokCredentialSink for ByokCredentials {
 pub fn router(mcp: &McpState, state: &Arc<ServerState>, suffix: &str) -> Router {
     let shared = &state.shared;
     let registry = &mcp.core.registry;
-    let credentials = shared.db.as_ref().map(|db| ByokCredentials {
-        db: Arc::clone(db),
-        availability: Arc::new(Availability::default()),
-        publish: redis_config_change_publisher(shared.redis.usage.clone()),
-        cipher: Arc::clone(&registry.parts.cipher),
+    let credentials = mcp.core.credentials.as_ref().map(|table| ByokCredentials {
+        table: Arc::clone(table),
         cache: Arc::clone(&registry.byok_credentials),
         transport: PubSubTransport {
             tasks: PublishTasks::default(),

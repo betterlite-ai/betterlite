@@ -26,6 +26,7 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use super::ByokCredentials;
+use crate::app::mcp::core::credential_table::CredentialTable;
 use crate::routes::mcp_byok_oauth::tests::{FORM_TYPE, FixedBaseUrl, VERIFIER, record};
 use crate::routes::mcp_byok_oauth::{ByokOauthRoutes, routes};
 use crate::routes::tests::{empty_config, state_for};
@@ -80,10 +81,12 @@ fn credentials(
     cache: &Arc<ByokCredentialCache>,
 ) -> ByokCredentials {
     ByokCredentials {
-        db: Arc::clone(db),
-        availability: Arc::new(Availability::default()),
-        publish: redis_config_change_publisher(None),
-        cipher: Arc::clone(cipher),
+        table: Arc::new(CredentialTable {
+            db: Arc::clone(db),
+            availability: Arc::new(Availability::default()),
+            publish: redis_config_change_publisher(None),
+            cipher: Arc::clone(cipher),
+        }),
         cache: Arc::clone(cache),
         transport: PubSubTransport {
             tasks: PublishTasks::default(),

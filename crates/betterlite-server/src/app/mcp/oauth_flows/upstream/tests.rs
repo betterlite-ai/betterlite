@@ -49,7 +49,7 @@ async fn upstream(tasks: &mut JoinSet<()>, seen: &Seen) -> String {
     format!("http://{address}/upstream")
 }
 
-fn oauth_client() -> UpstreamOauthClient {
+pub(crate) fn oauth_client() -> UpstreamOauthClient {
     UpstreamOauthClient {
         client: state_for(&empty_config()).shared.http.clone(),
         deadline: Duration::from_secs(5),
