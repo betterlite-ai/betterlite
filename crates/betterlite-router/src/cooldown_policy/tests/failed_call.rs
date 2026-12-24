@@ -253,6 +253,11 @@ fn the_class_follows_the_litellm_hierarchy(#[case] facts: &str, #[case] expected
     r#"{"litellm_response_headers": {"retry-after": "40"}}"#,
     Some(Seconds(40.0_f64))
 )]
+#[case::an_empty_source_is_passed_over(
+    r#"{"headers": {}, "response_headers": {"retry-after": "20"}}"#,
+    Some(Seconds(20.0_f64))
+)]
+#[case::only_empty_sources(r#"{"headers": {}, "litellm_response_headers": {}}"#, None)]
 #[case::a_set_source_without_the_header_stops_the_search(
     r#"{"headers": {"x-request-id": "abc"}, "response_headers": {"retry-after": "20"}}"#,
     Some(Seconds(-1.0_f64))

@@ -135,11 +135,15 @@ pub fn caller_timeout(params: &JsonObject, window: CallWindow) -> TimeoutFacts {
 
 // _get_response_headers takes headers, then the response's, then litellm_response_headers; a missing or unparsable retry-after reads -1
 fn header_retry_after(exception: &ExceptionFacts, now_unix_millis: i64) -> Option<Seconds> {
-    let headers = exception
-        .headers
-        .as_ref()
-        .or(exception.response_headers.as_ref())
-        .or(exception.litellm_response_headers.as_ref())?;
+    // Python's `not headers` passes over an empty map as well as a missing one
+    let headers = [
+        &exception.headers,
+        &exception.response_headers,
+        &exception.litellm_response_headers,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|source| !source.is_empty())?;
     let seconds = headers
         .iter()
         .find(|(name, _value)| name.eq_ignore_ascii_case("retry-after"))
@@ -193,32 +197,51 @@ fn class_family(class: Class, class_name: &str) -> FailureClass {
 }
 
 // InvalidRequestError and MockException subclass openai's classes, not LiteLLM's, so no family claims them
+const NAMED_FAMILIES: &[(&str, FailureClass)] = &[
+    ("AuthenticationError", FailureClass::Authentication),
+    ("NotFoundError", FailureClass::NotFound),
+    ("BadRequestError", FailureClass::BadRequest),
+    ("ImageFetchError", FailureClass::BadRequest),
+    ("VectorStoreSearchError", FailureClass::BadRequest),
+    ("RejectedRequestError", FailureClass::BadRequest),
+    ("LiteLLMUnknownProvider", FailureClass::BadRequest),
+    (
+        "UnprocessableEntityError",
+        FailureClass::UnprocessableEntity,
+    ),
+    ("Timeout", FailureClass::Timeout),
+    ("PermissionDeniedError", FailureClass::PermissionDenied),
+    ("RateLimitError", FailureClass::RateLimit),
+    (
+        "ContextWindowExceededError",
+        FailureClass::ContextWindowExceeded,
+    ),
+    (
+        "ContentPolicyViolationError",
+        FailureClass::ContentPolicyViolation,
+    ),
+    ("ServiceUnavailableError", FailureClass::ServiceUnavailable),
+    ("BadGatewayError", FailureClass::BadGateway),
+    ("InternalServerError", FailureClass::InternalServer),
+    ("APIError", FailureClass::Api),
+    ("APIConnectionError", FailureClass::ApiConnection),
+    (
+        "APIResponseValidationError",
+        FailureClass::ApiResponseValidation,
+    ),
+    (
+        "JSONSchemaValidationError",
+        FailureClass::JsonSchemaValidation,
+    ),
+    ("UnsupportedParamsError", FailureClass::UnsupportedParams),
+    ("BudgetExceededError", FailureClass::BudgetExceeded),
+    ("GuardrailRaisedException", FailureClass::GuardrailRaised),
+    ("MidStreamFallbackError", FailureClass::MidStreamFallback),
+];
+
 fn named_family(class_name: &str) -> FailureClass {
-    match class_name {
-        "AuthenticationError" => FailureClass::Authentication,
-        "NotFoundError" => FailureClass::NotFound,
-        "BadRequestError"
-        | "ImageFetchError"
-        | "VectorStoreSearchError"
-        | "RejectedRequestError"
-        | "LiteLLMUnknownProvider" => FailureClass::BadRequest,
-        "UnprocessableEntityError" => FailureClass::UnprocessableEntity,
-        "Timeout" => FailureClass::Timeout,
-        "PermissionDeniedError" => FailureClass::PermissionDenied,
-        "RateLimitError" => FailureClass::RateLimit,
-        "ContextWindowExceededError" => FailureClass::ContextWindowExceeded,
-        "ContentPolicyViolationError" => FailureClass::ContentPolicyViolation,
-        "ServiceUnavailableError" => FailureClass::ServiceUnavailable,
-        "BadGatewayError" => FailureClass::BadGateway,
-        "InternalServerError" => FailureClass::InternalServer,
-        "APIError" => FailureClass::Api,
-        "APIConnectionError" => FailureClass::ApiConnection,
-        "APIResponseValidationError" => FailureClass::ApiResponseValidation,
-        "JSONSchemaValidationError" => FailureClass::JsonSchemaValidation,
-        "UnsupportedParamsError" => FailureClass::UnsupportedParams,
-        "BudgetExceededError" => FailureClass::BudgetExceeded,
-        "GuardrailRaisedException" => FailureClass::GuardrailRaised,
-        "MidStreamFallbackError" => FailureClass::MidStreamFallback,
-        _ => FailureClass::Unclassified,
-    }
+    NAMED_FAMILIES
+        .iter()
+        .find(|(name, _family)| *name == class_name)
+        .map_or(FailureClass::Unclassified, |(_name, family)| *family)
 }

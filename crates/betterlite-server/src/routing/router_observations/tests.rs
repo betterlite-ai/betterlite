@@ -84,8 +84,8 @@ async fn a_deployment_the_catalog_lacks_counts_nothing() {
     assert_eq!(runtime.counters.successes_for_minute("dep-gone"), 0);
 }
 
-#[test]
-fn the_success_logger_reads_the_call_details_under_the_router_name() {
+#[tokio::test]
+async fn the_success_logger_reads_the_call_details_under_the_router_name() {
     let state = routed_state();
     let successes = RouterSuccesses::of_server(&state).unwrap();
     assert_eq!(successes.callback_name(), SUCCESS_CALLBACK_NAME);
