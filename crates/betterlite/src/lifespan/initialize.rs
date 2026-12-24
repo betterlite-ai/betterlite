@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::Write as _;
 
-use betterlite_config::types::Config;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rust_decimal::Decimal;
 
-use super::config_source::{self, CliValues};
+use super::LifespanInputs;
+use super::config_source::CliValues;
 use super::error::LifespanError;
 use super::feedback;
-use super::ports::StartupSteps;
 use crate::banner::show_banner;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 
@@ -72,32 +72,32 @@ impl CliModelConfig {
 }
 
 pub async fn run(
-    config: &mut Config,
-    environment: &mut BTreeMap<String, String>,
+    inputs: &mut LifespanInputs,
     values: &CliValues,
-    output: &mut (dyn Write + Send),
-    steps: &dyn StartupSteps,
-) -> Result<Option<String>, LifespanError> {
-    show_banner(output)?;
-    if !feedback_suppressed(environment)? {
-        output
+    secrets: &SecretLookup,
+) -> Result<(Option<String>, CliModelConfig), LifespanError> {
+    show_banner(inputs.output.as_mut())?;
+    if !feedback_suppressed(&inputs.environment)? {
+        inputs
+            .output
             .write_all(feedback::box_text(feedback::chosen_message()).as_bytes())
             .map_err(|source| LifespanError::Output { source })?;
     }
-    steps.apply_verbose_levels(level_plan(values, environment));
-    let loaded = match values.config.clone().filter(|text| !text.is_empty()) {
-        Some(path) => {
-            *config = config_source::load(&path, environment)?;
-            Some(path)
-        }
-        None => None,
-    };
+    inputs
+        .startup
+        .apply_verbose_levels(level_plan(values, &inputs.environment));
+    let loaded = values.config.as_deref().filter(|text| !text.is_empty());
+    if let Some(path) = loaded {
+        inputs.load_config_file(path, secrets).await?;
+    }
     if let Some(api_version) = values.api_version.clone().filter(|text| !text.is_empty()) {
-        environment.insert(AZURE_API_VERSION_VARIABLE.to_owned(), api_version);
+        inputs
+            .environment
+            .insert(AZURE_API_VERSION_VARIABLE.to_owned(), api_version);
     }
     let cli_model = CliModelConfig::from_values(values);
-    steps.install_cli_model(&cli_model).await?;
-    Ok(loaded)
+    inputs.startup.install_cli_model(&cli_model).await?;
+    Ok((loaded.map(str::to_owned), cli_model))
 }
 
 fn feedback_suppressed(environment: &BTreeMap<String, String>) -> Result<bool, LifespanError> {

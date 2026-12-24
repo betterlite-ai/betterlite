@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_error::envelope::DetailBody;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_secrets::secret_codec::OsNonces;
@@ -55,11 +56,6 @@ struct CacheSettingsResponse {
     fields: Vec<CacheSettingsField>,
     current_values: Map<String, Value>,
     redis_type_descriptions: RedisTypeDescriptions,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 async fn get_cache_settings(

@@ -564,3 +564,24 @@ async fn capability_classifier_behaviors(#[case] behavior: Behavior) {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn capability_limit_in_chat_body() {
+    let (service, completion, _clock) = harness(
+        &Fixture::new().with_mode(ResponseFormat::JsonObject),
+        vec![verdict("a small edit", "SUP-1", "supported", "0.9", None)],
+    );
+    let _classification = service.classify(&request("edit", &[], None)).await.unwrap();
+    let call = completion.last_call();
+    let proxy = object(&call.proxy_server_request);
+    let body = object(proxy.get("body").unwrap());
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&Json::Number(Number::from(call.max_output_tokens)))
+    );
+    assert!(!body.contains_key("max_output_tokens"));
+    assert_eq!(
+        body.get("response_format"),
+        Some(&format_json(ResponseFormat::JsonObject))
+    );
+}

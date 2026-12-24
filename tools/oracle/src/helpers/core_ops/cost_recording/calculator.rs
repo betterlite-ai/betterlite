@@ -1,3 +1,4 @@
+use betterlite_core::cost::recording::breakdown::CalculatedCost;
 use std::mem::take;
 use std::str::FromStr as _;
 use std::sync::Mutex;
@@ -89,11 +90,14 @@ fn cost_value(value: Option<&Json>) -> Result<Decimal, FailureText> {
 
 #[async_trait::async_trait]
 impl CostCalculation for Calculator {
-    async fn calculate(&self, request: &CostRequest<'_>) -> Result<Decimal, PortFailure> {
+    async fn calculate(&self, request: &CostRequest<'_>) -> Result<CalculatedCost, PortFailure> {
         self.observe_call(request);
         self.result
             .as_ref()
-            .map(|cost| *cost)
+            .map(|cost| CalculatedCost {
+                amount: *cost,
+                breakdown: None,
+            })
             .map_err(|error| PortFailure::from(error.clone()))
     }
 }

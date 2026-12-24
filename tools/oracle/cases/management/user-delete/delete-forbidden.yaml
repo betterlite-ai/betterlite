@@ -1,0 +1,26 @@
+# An internal user may reach the route only because the key names it, and the handler then
+# refuses because the caller administers no organization.
+name: user-delete-delete-forbidden
+config: |
+  general_settings:
+    master_key: oracle-user-delete-forbidden
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: plain-user}
+      - {user_id: u-victim}
+    keys:
+      - {token: sk-plain, user_id: plain-user, role: internal_user, allowed_routes: [/user/delete]}
+steps:
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer sk-plain, content-type: application/json}
+      body: {user_ids: [u-victim]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

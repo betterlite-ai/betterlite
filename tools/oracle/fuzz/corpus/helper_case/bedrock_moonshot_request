@@ -1,0 +1,10 @@
+kind: helper
+name: bedrock-moonshot-request-seed
+call:
+  bedrock_moonshot:
+    function: request
+    model: bedrock/invoke/moonshot/kimi
+    messages: [{role: user, content: hello}]
+    options: {tool_choice: required}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}

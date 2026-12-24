@@ -99,6 +99,7 @@ fn empty_response(ids: &dyn IdSource) -> ChatResponse {
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: None,

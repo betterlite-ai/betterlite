@@ -1,0 +1,13 @@
+id: B10492
+milestone: M8 platform
+title: The Python package's realtime sessions price their success log as LiteLLM's realtime stream cost, and print it on request
+status: todo
+depends_on: [B10469, B10404]
+file: tasks/B10492-python-realtime-cost.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

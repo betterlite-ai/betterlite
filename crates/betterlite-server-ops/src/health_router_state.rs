@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_config::sections::model_visibility::Settings as ListingSettings;
 use betterlite_models::decisions::Json;
@@ -6,13 +8,14 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::cooldown_decisions::failure::{
     ErrorStatus, FailureClass, FailureFacts, Seconds,
 };
+use betterlite_router::cooldown_policy::direct::{SendLookup, SetCooldown};
+use betterlite_router::cooldown_policy::error::CooldownPolicyError;
+use betterlite_router::cooldown_policy::service::CooldownCall;
 use betterlite_router::cooldown_state::health::{DeploymentHealthCache, HealthSnapshotError};
 use betterlite_router::cooldown_state::settings::Settings as RouterSettings;
-use betterlite_router::router_observations::RouterObservations;
-use betterlite_router::router_observations::counter::CounterSink;
-use betterlite_router::router_observations::failure::{
-    CooldownSink, FailureError, FailureEvent, on_failure,
-};
+use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_router::router_observations::counter::{CounterError, CounterSink};
+use betterlite_router::router_observations::keys::{ROUTER_COUNTER_TTL, outcome_keys};
 use betterlite_router::routing_value_store::Clock;
 
 use betterlite_server_management::health_cycle::endpoints::endpoint_id;
@@ -27,19 +30,36 @@ pub struct RouterState<'router> {
     pub settings: &'router RouterSettings,
     pub health_states: &'router DeploymentHealthCache,
     pub counters: &'router dyn CounterSink,
-    pub cooldowns: &'router dyn CooldownSink,
+    pub cooldowns: &'router dyn SetCooldown,
+    pub lookup: &'router CatalogLookup<'router>,
     pub clock: Clock,
+}
+
+// the Send pieces one health write holds across its awaits, detached from RouterState's non-Sync catalog provider
+struct SendRouter<'router> {
+    settings: &'router RouterSettings,
+    health_states: &'router DeploymentHealthCache,
+    counters: &'router dyn CounterSink,
+    cooldowns: &'router dyn SetCooldown,
+    lookup: SendLookup<'router>,
+    clock: Clock,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum HealthStateError {
     #[error("the deployment health states could not be stored: {0}")]
     States(#[source] HealthSnapshotError),
-    #[error("the failure of deployment {deployment_id} could not be recorded: {source}")]
-    Failure {
+    #[error("the failure of deployment {deployment_id} could not be counted: {source}")]
+    Counter {
         deployment_id: String,
         #[source]
-        source: Box<FailureError>,
+        source: Box<CounterError>,
+    },
+    #[error("the cooldown of deployment {deployment_id} could not be set: {source}")]
+    Cooldown {
+        deployment_id: String,
+        #[source]
+        source: Box<CooldownPolicyError>,
     },
 }
 
@@ -65,24 +85,38 @@ fn stored_status(endpoint: &JsonObject) -> u16 {
     u16::try_from(code).unwrap_or(DEFAULT_STATUS)
 }
 
-// _write_health_state_to_router_cache: a failed write warns and the health cycle carries on
-pub fn write_health_state(
-    router: Option<&RouterState<'_>>,
+// _write_health_state_to_router_cache: detach the Send fields first, then warn on failure and carry on
+pub fn write_health_state<'state>(
+    router: Option<&'state RouterState<'state>>,
     listing: ListingSettings,
-    healthy: &[JsonObject],
-    unhealthy: &[JsonObject],
-    exceptions: &BTreeMap<String, ProbeFailure>,
-) {
-    let Some(router_state) = router else {
-        return;
-    };
-    if let Err(error) = publish(router_state, listing, healthy, unhealthy, exceptions) {
-        tracing::warn!("Failed to write health state to router cache: {error}");
+    healthy: &'state [JsonObject],
+    unhealthy: &'state [JsonObject],
+    exceptions: &'state BTreeMap<String, ProbeFailure>,
+) -> impl Future<Output = ()> + Send + 'state {
+    let send_router = router.map(|state| SendRouter {
+        settings: state.settings,
+        health_states: state.health_states,
+        counters: state.counters,
+        cooldowns: state.cooldowns,
+        lookup: SendLookup {
+            catalog: state.lookup.catalog,
+            model_group_alias: state.lookup.model_group_alias,
+            routing_groups: state.lookup.routing_groups,
+        },
+        clock: Arc::clone(&state.clock),
+    });
+    async move {
+        let Some(router_state) = send_router else {
+            return;
+        };
+        if let Err(error) = publish(&router_state, listing, healthy, unhealthy, exceptions).await {
+            tracing::warn!("Failed to write health state to router cache: {error}");
+        }
     }
 }
 
-fn publish(
-    router: &RouterState<'_>,
+async fn publish(
+    router: &SendRouter<'_>,
     listing: ListingSettings,
     healthy: &[JsonObject],
     unhealthy: &[JsonObject],
@@ -110,12 +144,12 @@ fn publish(
     if !routing {
         return Ok(());
     }
-    cool_failures(router, unhealthy, exceptions)
+    cool_failures(router, unhealthy, exceptions).await
 }
 
 // the state a shared-cache row keeps is its exception_status integer, so the transient filter still sees it
 fn effective_unhealthy(
-    router: &RouterState<'_>,
+    router: &SendRouter<'_>,
     unhealthy: &[JsonObject],
     exceptions: &BTreeMap<String, ProbeFailure>,
 ) -> Vec<JsonObject> {
@@ -131,16 +165,11 @@ fn effective_unhealthy(
 }
 
 // health check routing's bookkeeping: one failure for this minute, then the cooldown policy over it
-fn cool_failures(
-    router: &RouterState<'_>,
+async fn cool_failures(
+    router: &SendRouter<'_>,
     unhealthy: &[JsonObject],
     exceptions: &BTreeMap<String, ProbeFailure>,
 ) -> Result<(), HealthStateError> {
-    let observations = RouterObservations {
-        counters: router.counters,
-        cooldowns: router.cooldowns,
-        cooldown_time: Seconds(router.settings.default_cooldown_time),
-    };
     for endpoint in unhealthy {
         let Some(model_id) = endpoint_id(endpoint) else {
             continue;
@@ -152,17 +181,26 @@ fn cool_failures(
         if router.settings.ignore_transient_errors && (status == 429 || status == 408) {
             continue;
         }
-        let _cooled = record_probe_failure(&observations, model_id, status)?;
+        let _cooled = record_probe_failure(router, model_id, failure).await?;
     }
     Ok(())
 }
 
 // a probe carries only a status, not the exception class, so the facts name Unclassified
-fn record_probe_failure(
-    observations: &RouterObservations<'_>,
+async fn record_probe_failure(
+    router: &SendRouter<'_>,
     model_id: &str,
-    status: u16,
+    failure: &ProbeFailure,
 ) -> Result<bool, HealthStateError> {
+    let keys = outcome_keys(model_id);
+    router
+        .counters
+        .increment(&keys.failures, 1, ROUTER_COUNTER_TTL)
+        .map_err(|source| HealthStateError::Counter {
+            deployment_id: model_id.to_owned(),
+            source: Box::new(source),
+        })?;
+    let status = failure.status_code;
     let facts = FailureFacts {
         class: FailureClass::Unclassified,
         status: ErrorStatus::Code(i64::from(status)),
@@ -171,18 +209,21 @@ fn record_probe_failure(
         wrapped_exception: None,
         caller_timeout: None,
     };
-    let event = FailureEvent {
-        deployment_id: Some(model_id),
+    let call = CooldownCall {
+        deployment_id: model_id,
         failure: &facts,
+        exception: &failure.message,
+        time_to_cooldown: Some(Seconds(router.settings.default_cooldown_time)),
         requested_model_group: None,
-        model_info_cooldown_time: None,
-        litellm_params_cooldown_time: None,
-        retry_after: None,
     };
-    on_failure(observations, &event, 0_i64).map_err(|source| HealthStateError::Failure {
-        deployment_id: model_id.to_owned(),
-        source: Box::new(source),
-    })
+    router
+        .lookup
+        .set_cooldown(router.cooldowns, &call)
+        .await
+        .map_err(|source| HealthStateError::Cooldown {
+            deployment_id: model_id.to_owned(),
+            source: Box::new(source),
+        })
 }
 
 mod tests;

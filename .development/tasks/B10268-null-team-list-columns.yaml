@@ -33,6 +33,11 @@ scope:
   - docs/deviations/B2370.yaml
   - docs/deviations/B10268.yaml
   - tools/oracle/cases/management/team-null-lists/**
+  - tools/postgres-fixture/src/seed.rs
+  - tools/postgres-fixture/src/seed_sql.rs
+  - tools/postgres-fixture/src/tests.rs
+  - tools/oracle/helpers/jwt_team_selection.py
+  - tools/oracle/cases/auth/jwt-team-selection/**
   lint_tables: false
 references:
 - url: https://github.com/betterlite-ai/betterlite/actions/runs/48602018979
@@ -43,7 +48,7 @@ dod:
 - text: >-
     The new team-null-lists oracle cases pass against LiteLLM with --self-check and against betterlite, and the shared
     team decoder treats a NULL admins, members or models column the way those cases show LiteLLM does.
-  proof: [team-rows, jwt-team-selection, team-limits, team-merge-patch]
+  proof: [team-rows, jwt-team-selection, team-limits, team-merge-patch, fixture-seed]
 - text: >-
     Every test and deviation row that states the NULL behavior agrees with the decoder, and the two jwt_team_selection
     candidate tests pass.
@@ -60,10 +65,18 @@ checks:
   - id: team-limits
     why: B2370 changed these tests for the NULL read.
     run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_limits::/)'
+  - id: fixture-seed
+    why: A case seed can now leave a team list column NULL.
+    run: cargo nextest run --locked -p betterlite-postgres-fixture --no-tests=fail -E 'test(/^tests::/)'
   - id: team-merge-patch
     why: B2370's merge patch tests read stored team rows.
     run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_merge_patch::/)'
-oracle_cases: []
+oracle_cases:
+- tools/oracle/cases/management/team-null-lists/null-models.yaml
+- tools/oracle/cases/management/team-null-lists/null-admins-members.yaml
+- tools/oracle/cases/auth/jwt-team-selection/candidate-failures.yaml
+- tools/oracle/cases/auth/jwt-team-selection/claim-fallback-errors.yaml
+- tools/oracle/cases/auth/jwt-team-selection/provisional-header-errors.yaml
 deviations: []
 out_of_scope:
 - Writing team rows. B1230 owns how a NULL models row is written back (docs/deviations/B1230.yaml).
@@ -72,5 +85,5 @@ pitfalls:
 - The oracle harness fills NULL models for seeded keys on both databases (B062); make sure the team case's seed really leaves the team column NULL in LiteLLM's database.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 800
   max_new_expects: 0

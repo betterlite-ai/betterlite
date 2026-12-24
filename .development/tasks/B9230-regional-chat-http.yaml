@@ -6,10 +6,10 @@ description: >-
   bindings and already tests ordinary MiniMax and NLP Cloud chat. This task verifies
   the remaining transformations through that binding and the compatible-chat routes
   B10230 and B10232 add to the gateway.
-  Write only fixtures; an implementation failure belongs to the component named below.
-  No provider, selector, configuration section or route is registered here. The source
-  functions are already assigned, so this task owns zero additional LiteLLM logic
-  lines; allow about 650 lines for the HTTP fixtures.
+  The fixtures found four betterlite bugs, and bugs are fixed where they are found
+  (architect, 12-20), so this task also fixes them; the last section of this
+  description says how. No provider, selector, configuration section or route is
+  registered here. The fixtures are about 750 lines and the fixes about 350.
 
   Configure public model aliases in model_list, general_settings.master_key=sk-test,
   explicit model_info.id values and router_settings.num_retries=0. Send a fixed
@@ -72,9 +72,134 @@ description: >-
   text-only chat, with no files request. This checks the failure boundary without weakening the multipart
   comparator's treatment of generated filenames. A no-key case and an invalid-key
   case send no upstream traffic and exercise existing proxy authentication.
+
+
+  Production fixes. CI run 50559780802 failed eight of these cases on four bugs outside
+  the fixtures. The oracle log names only the first pointer that differs in a case, so a
+  case can fail on a later pointer once its first one agrees: tencent-adaptive and
+  volcengine-thinking also need the Accept fix below. A later difference in the files this
+  task scopes is fixed here; one outside them goes in the report as a blocker. Paths
+  without a crate are under crates/betterlite-provider/src/.
+
+
+  Tencent adaptive thinking (tencent-adaptive). TencentChatConfig turns an enabled thinking
+  payload into adaptive, keeping an integer budget_tokens, when
+  litellm.get_model_info(model, custom_llm_provider="tencent") answers
+  supports_adaptive_thinking true (transformation.py L86-L114); the bundled cost map sets
+  that flag for tencent/minimax-m3 and leaves it out for tencent/deepseek-v4-pro.
+  regional_host_dispatch/compatible_gateway/params.rs passes a hard-coded
+  `supports_adaptive_thinking: false`, so betterlite sends enabled. Add
+  `supports_adaptive_thinking: Option<bool>` to CapabilityView (betterlite-models
+  lookup/capabilities.rs): from_fields reads fields.reasoning.supports_adaptive_thinking,
+  `or` merges it like the other flags, and the two literals in lookup/provider_info.rs set
+  None. In RegionalRuntime (regional_host_dispatch/gateway/runtime.rs) replace
+  `supports_reasoning(model, provider) -> bool` with `reasoning_flags(model, provider) ->
+  ReasoningFlags`, a struct in runtime.rs with two plain bools, supports_reasoning and
+  supports_adaptive_thinking, each true only when the entry's flag is Some(true), as
+  LiteLLM reads `is True`. The same find_info lookup serves both, an unmapped model answers
+  both false, and no second copy of the lookup exists. Its four callers read
+  `.supports_reasoning` from it: compatible_gateway/params.rs,
+  regional_host_dispatch/gateway/prepare.rs, xai_mistral/body.rs and
+  compatible_providers_m_z/chat/params.rs. The Tencent arm passes
+  `.supports_adaptive_thinking` from the same flags, and the comment above the old literal
+  goes. gateway/tests.rs `the_cost_map_answers_supports_reasoning` calls the new method and
+  also checks an entry that sets supports_adaptive_thinking.
+
+
+  Accept on SDK calls (dashscope-cache-control, qwencloud-brand-key,
+  qwen-platform-fallback, ai21-options, modelscope-text). _complete_custom_openai posts
+  through the OpenAI SDK, whose default headers carry Accept: application/json on every
+  call (openai-python 2.54.0, _base_client.py default_headers). prepared/body/headers/wire.rs
+  `sdk_headers_from_entries` writes Accept only on a stream, so a buffered call goes out
+  with the HTTP client's */*. Write Accept: application/json when the call does not stream,
+  before the caller's entries, so a caller's own Accept still wins. The compatible gateway
+  passes stream false for every call (compatible_gateway.rs `authorization`), so its
+  streams get application/json too, as the SDK sends. The stream branch
+  (text/event-stream) and the experimental handler's headers (no Accept of their own, so
+  the client's */* goes out, as from LiteLLM's httpx handler) stay as they are. The same builder serves Perplexity and NVIDIA
+  NIM without the experimental handler (hosted_platform_dispatch/gateway/chat_headers.rs)
+  and LM Studio, Xinference, Llamafile and Docker Model Runner
+  (self_hosted_dispatch/gateway/chat.rs); LiteLLM sends all of them through the same SDK,
+  so they gain the header as well.
+
+
+  The usage chunk after the finish chunk (gigachat-stream). CustomStreamWrapper answers the
+  end of the source in two passes of __anext__: the first returns finish_reason_handler's
+  chunk, and the next returns the usage chunk when stream_options.include_usage is true
+  (streaming_handler.py L2101-L2206). betterlite-streaming's StreamWrapper::finish already
+  returns one chunk per call in that order, but stream_frames.rs `ending` sets done after
+  the first call. When the finish reason rides a chunk with a tool call, as GigaChat's
+  function_call chunk does, the wrapper holds it, the first call writes the finish chunk and
+  the usage chunk is lost. `ending` calls finish again on each later poll until it answers
+  None and only then sets done; the source is never polled again after it ended. The usage
+  chunk LiteLLM writes has choices [{index: 0, delta: {}}] and usage completion_tokens 6,
+  prompt_tokens 16, prompt_tokens_details.cached_tokens 4 and total_tokens 22, with no
+  completion_tokens_details. betterlite-openai text_completion_stream.rs `chat_chunk`, whose
+  only caller is stream_frames.rs, fills completion_tokens_details (reasoning_tokens 0 and
+  text_tokens) on every usage through with_details, while stream_chunk_builder fills them
+  only when the stream carried reasoning content (streaming_chunk_builder_utils.py
+  L818-L832 and L1131-L1146). So chat_chunk passes the usage on as the wrapper built it,
+  and shaped_chunk keeps with_details for the completions bridge.
+
+
+  thinking type auto (volcengine-thinking). VolcEngineChatConfig.map_openai_params forwards
+  thinking when its type is enabled, disabled or auto (volcengine transformation.py
+  L87-L106), and betterlite-openai volcengine_chat/params.rs already does the same. The
+  request never gets there: prepared/body.rs `chat_parameters` reads the request into
+  betterlite-models ChatParameters, whose ThinkingType (params.rs) holds only enabled,
+  adaptive and disabled, so auto answers 400. Add `Auto` to ThinkingType. Nothing matches
+  on the enum, and each provider's supported names still decide whether thinking is sent.
+
+
+  Tests. betterlite-models lookup tests: `adaptive_thinking_flag_reaches_the_view`, a cost
+  map entry with supports_adaptive_thinking true answers Some(true) through find_info and
+  one without it None. betterlite-models params tests, a case in the
+  provider_params_tests_behavior table: `auto_thinking_maps_through`, thinking {type: auto}
+  maps with the value unchanged. compatible_gateway tests, over `reasoning_runtime` with a
+  hand-written cost map like REASONING_COSTS:
+  `tencent_adaptive_model_sends_enabled_thinking_as_adaptive` (thinking {type: enabled,
+  budget_tokens: 128} with reasoning_effort none gives a body thinking {type: adaptive,
+  budget_tokens: 128}, no reasoning_effort and no extra_body),
+  `tencent_adaptive_flag_absent_keeps_enabled` (a model with only supports_reasoning keeps
+  enabled), `volcengine_auto_thinking_reaches_the_body` (thinking {type: auto} and
+  max_completion_tokens 96 give thinking {type: auto} and max_tokens 96 at the body's top
+  level) and `compatible_calls_accept_json` (a buffered DashScope call's headers carry
+  accept application/json). prepared tests: `sdk_defaults_accept_json_on_a_buffered_call`,
+  sdk_headers_from_entries answers application/json without a stream, text/event-stream
+  with one, and a caller's entry spelled Accept replaces either. regional_host_dispatch gateway
+  regional_calls tests, over the GigaChat loopback helpers there:
+  `stream_end_writes_the_usage_chunk_after_the_finish_chunk` (a stream whose finish reason
+  rides a function_call chunk with usage, under include_usage true, writes the finish chunk
+  and then a last chunk with an empty delta and the usage) and
+  `stream_end_without_include_usage_stops_at_the_finish_chunk`. text_completion_stream
+  tests, a case in the scenario table: `chat_usage_without_details`, a usage without
+  completion_tokens_details comes out without one and one with details keeps them.
 scope:
   paths:
     - tools/oracle/cases/providers/regional-chat/**
+    - crates/betterlite-models/src/lookup/capabilities.rs
+    - crates/betterlite-models/src/lookup/provider_info.rs
+    - crates/betterlite-models/src/lookup/tests.rs
+    - crates/betterlite-models/src/params.rs
+    - crates/betterlite-models/src/params/tests.rs
+    - crates/betterlite-openai/src/text_completion_stream.rs
+    - crates/betterlite-openai/src/text_completion_stream/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/params.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests/regional_calls.rs
+    - crates/betterlite-provider/src/xai_mistral/body.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/chat/params.rs
+    - crates/betterlite-provider/src/prepared/body/headers/wire.rs
+    - crates/betterlite-provider/src/prepared/tests.rs
+    - crates/betterlite-provider/src/stream_frames.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_headers/tests.rs
+    - crates/betterlite-server/src/routes/completions/streaming/chunks.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/usage.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L11958
@@ -111,6 +236,18 @@ references:
     why: Invalid base64 enters the uploader's swallowed-failure path before any multipart upload.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L88-L151
     why: B8178's upload error handling leaves the surrounding chat usable.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/tencent/chat/transformation.py#L86-L114
+    why: The adaptive rewrite reads supports_adaptive_thinking from get_model_info under provider tencent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/model_prices_and_context_window_backup.json#L60282-L60301
+    why: tencent/minimax-m3 sets supports_adaptive_thinking and supports_reasoning.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L714-L722
+    why: The SDK's default headers send Accept application/json on every call, streams included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2101-L2206
+    why: The end of the source returns the finish chunk first and the usage chunk on the next pass.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_chunk_builder_utils.py#L1131-L1146
+    why: completion_tokens_details are filled only from a counted reasoning content (count_reasoning_tokens, L818-L832).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/volcengine/chat/transformation.py#L87-L106
+    why: Volcengine forwards a thinking object of type enabled, disabled or auto.
 dod:
   - text: Each regional chat policy is reached through a real proxy request, with all four aliases represented and provider-specific request rewrites compared.
     proof: [regional-chat-fixtures, oracle]
@@ -118,8 +255,27 @@ dod:
     proof: [regional-chat-fixtures, oracle]
   - text: Missing and invalid proxy credentials are refused before provider I/O, with the source status and error fields.
     proof: [regional-chat-fixtures, oracle]
+  - text: >-
+      A Tencent deployment of a model whose cost map entry sets supports_adaptive_thinking sends an enabled thinking
+      payload as adaptive with its integer budget, a model without the flag keeps enabled, and RegionalRuntime answers
+      both flags from one catalog lookup.
+    proof: [adaptive-tests, oracle]
+  - text: >-
+      The SDK header builder sends Accept application/json on a call that does not stream, a caller's own Accept still
+      wins, and every compatible regional call carries it.
+    proof: [accept-tests, oracle]
+  - text: >-
+      A wrapped provider stream ends with the finish chunk and then, when the client asked include_usage, a usage chunk
+      with an empty delta, whose usage has no completion_tokens_details that neither the provider nor a reasoning count
+      supplied.
+    proof: [stream-end-tests, oracle]
+  - text: A thinking object of type auto passes the chat parameter check and reaches the Volcengine body beside max_tokens.
+    proof: [thinking-auto-tests, oracle]
+  - text: The provider, model lookup, parameter and chat chunk tests the changed code reaches still pass.
+    proof: [regressions]
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^regional_host_dispatch::/) | test(/^prepared::tests::/) | test(/^lookup::/) | test(/^params::tests::/) | test(/^text_completion_stream::tests::/) | test(/^xai_mistral::/) | test(/^compatible_providers_m_z::/)'
   commands:
     - id: regional-chat-fixtures
       run: >-
@@ -129,6 +285,40 @@ checks:
         gigachat-structured-output gigachat-stream gigachat-oauth gigachat-oauth-denied gigachat-image-failure
         proxy-no-key proxy-invalid-key; do test -f "tools/oracle/cases/providers/regional-chat/$case.yaml" || exit 1; done
       why: New files for every policy and failure path are required before the oracle can prove the integration.
+    - id: adaptive-tests
+      why: the capability view lacks the adaptive flag, or the Tencent arm still sends enabled to an adaptive model
+      run: >-
+        cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^lookup::tests::adaptive_thinking_/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^regional_host_dispatch::compatible_gateway::tests::tencent_adaptive_/)'
+    - id: accept-tests
+      why: a buffered SDK call or a compatible regional call still goes out without Accept application/json
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::tests::sdk_defaults_accept_/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^regional_host_dispatch::compatible_gateway::tests::compatible_calls_accept_/)'
+    - id: stream-end-tests
+      why: the frames writer stops after the finish chunk, or the chat chunk invents completion details
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^regional_host_dispatch::gateway::tests::regional_calls::stream_end_/)'
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail
+        -E 'test(/^text_completion_stream::tests::/) & test(/chat_usage_without_details/)'
+    - id: thinking-auto-tests
+      why: the chat parameter check still refuses thinking type auto
+      run: >-
+        cargo nextest run --locked -p betterlite-models --no-tests=fail
+        -E 'test(/^params::tests::/) & test(/auto_thinking_maps_through/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^regional_host_dispatch::compatible_gateway::tests::volcengine_auto_thinking_/)'
+    - id: regressions
+      why: the capability lookup, the header builder, the frames writer or the chat chunk broke a test of a module that reads it
+      run: >-
+        grep -q 'supports_adaptive_thinking' crates/betterlite-models/src/lookup/capabilities.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^regional_host_dispatch::/) | test(/^xai_mistral::/) | test(/^compatible_providers_m_z::/) | test(/^hosted_platform_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^anthropic_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^prepared::/)'
+        && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^lookup::/) | test(/^params::/)'
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_stream::/)'
 oracle_cases:
   - tools/oracle/cases/providers/regional-chat/dashscope-cache-control.yaml
   - tools/oracle/cases/providers/regional-chat/qwencloud-brand-key.yaml
@@ -150,8 +340,11 @@ deviations: []
 out_of_scope:
   - All functions in the cited chat configs remain B8170 for DashScope, B8172 for the two Qwen brands, B8173 for AI21/MiniMax/ModelScope/Tencent, B8175 for Volcengine and B8177 for GigaChat; all stream methods and gigachat/utils.py are B8177 too.
   - B7325 owns every authenticator function and B8178 owns every file_handler.py function; no OAuth client, token cache or uploader is duplicated here.
-  - B8312 owns regional_host_dispatch and regional_host_keys, including _complete_gigachat, _complete_minimax and _complete_nlp_cloud; B024 owns _complete_custom_openai. Other main.py functions retain their existing task owners.
-  - B004/B005 own chat routes and streaming, B8610 owns the composition root, and B8633 owns the production chat generator. None of those mounts or ports changes in this fixture task.
+  - B8312 owns regional_host_dispatch and regional_host_keys, including _complete_gigachat, _complete_minimax and _complete_nlp_cloud; B024 owns _complete_custom_openai. Other main.py functions retain their existing task owners. This task changes only the capability lookup and the reads of it named in the description.
+  - B004/B005 own chat routes and streaming, B8610 owns the composition root, and B8633 owns the production chat generator. None of those mounts or ports changes here.
+  - B9200 (PR 4259) counts stream reasoning tokens in stream_frames.rs `frame`; this task leaves that fill alone and changes only `ending` and chat_chunk's usage.
+  - B10413 moves RegionalRuntime onto the live catalog store; it rewrites the one reasoning_flags lookup this task leaves.
+  - "The stream Accept of sdk_headers_from_entries and the other chat header builders (text/event-stream, where the SDK sends application/json and the httpx handler none), and the experimental handler's headers: B10587."
   - Native Messages are already covered by B8580 with B8634's selector chain; GigaChat passthrough belongs to B3627, B10026 and B8690/B8694. B8312 retains its ordinary MiniMax/NLP Cloud cases.
   - B9232 supplies the generated-filename comparison and successful GigaChat upload, cache-hit and upload-rejection HTTP cases; this task's malformed image fails before that boundary.
 pitfalls:
@@ -160,6 +353,11 @@ pitfalls:
   - An OAuth cache can hide the first upstream request; isolate its config/env from token-override cases and use distinct dummy credentials.
   - Fixed upstream usage must stay visible, especially precached_prompt_tokens; a broad usage ignore would erase the GigaChat regression.
   - Malformed image data must fail before any /files request; successful uploads use B9232's separately tested filename selector.
+  - The existing GIGACHAT_STREAM fixture ends on an empty finish chunk, so its finish reason goes out at once and a single finish call already returns the usage; the new stream_end_ test needs the finish reason on the function_call chunk, where the first finish call writes only the finish chunk.
+  - B9200's open PR 4259 edits stream_frames.rs `frame` and chat_chunk's silent test a few lines from these hunks, so whichever branch merges second merges main and keeps both changes.
+  - regional_host_dispatch/gateway/prepare.rs is at 286 of 300 counted lines; the reasoning_flags read replaces the old call in place without growing it.
+  - Header names keep their spelling in the ordered header sources, so only a caller entry spelled Accept replaces the default, as sdk_defaults_keep_content_type_before_lowercase_caller_spellings shows for Content-Type.
+  - A hand-written cost map entry needs litellm_provider tencent and mode chat, as REASONING_COSTS has, for find_info to resolve the bare model under provider tencent.
 review_level: standard
 budget:
   max_changed_lines: 1500

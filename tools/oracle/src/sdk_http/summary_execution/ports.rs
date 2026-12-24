@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
@@ -94,6 +95,7 @@ pub(super) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError>
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     })
 }
 

@@ -8,6 +8,7 @@ use axum::{Extension, Json, Router};
 use betterlite_auth::auth_admission::destinations::safe_headers;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::mcp_preview::PreviewRequest;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
@@ -16,7 +17,7 @@ use betterlite_prompts::arguments::json::Json as Input;
 use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
 
-use self::reply::{Detail, Refusal, denied, validation_response};
+use self::reply::{Detail, denied, validation_response};
 use self::runner::{Operation, Runner};
 use crate::mcp::preview_staging::openapi::{SpecLoader, preview_openapi_tools};
 use crate::mcp::preview_staging::stage_server_test;
@@ -142,7 +143,7 @@ fn request_headers(headers: &HeaderMap) -> Result<RawHeaders, Box<Response>> {
         Box::new(
             (
                 StatusCode::BAD_REQUEST,
-                Json(Refusal {
+                Json(DetailBody {
                     detail: Detail {
                         error: error.to_string(),
                     },

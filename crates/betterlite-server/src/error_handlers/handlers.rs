@@ -4,6 +4,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_models::decisions::Json as DecisionJson;
@@ -172,7 +173,7 @@ pub fn validation_error_response(
     }
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: errors }),
+        Json(DetailBody { detail: errors }),
     )
         .into_response()
 }
@@ -257,14 +258,4 @@ struct ErrorBody {
 #[derive(Serialize)]
 struct ErrorEnvelope {
     error: ErrorBody,
-}
-
-#[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: &'body DecisionJson,
-}
-
-#[derive(Serialize)]
-struct ValidationBody<'body> {
-    detail: &'body [ValidationIssue],
 }

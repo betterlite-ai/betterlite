@@ -4,6 +4,7 @@ use std::num::ParseIntError;
 use axum::Json;
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -28,15 +29,10 @@ struct Issue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [Issue; 1],
-}
-
 impl IntoResponse for QueryError {
     fn into_response(self) -> Response {
         let Self::NotAnInteger { name, .. } = self;
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: [Issue {
                 kind: "int_parsing",
                 loc: ["query", name],

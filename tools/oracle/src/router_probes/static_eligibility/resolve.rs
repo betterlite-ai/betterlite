@@ -53,6 +53,9 @@ fn spec(input: &Input, entry: &Entry) -> Result<Option<DeploymentSpec>, Operatio
     let mut params = JsonObject::new();
     params.insert("model".to_owned(), Json::Text(entry.model.clone()));
     params.insert("api_key".to_owned(), Json::Text(API_KEY.to_owned()));
+    if let Some(region) = &entry.region_name {
+        params.insert("region_name".to_owned(), Json::Text(region.clone()));
+    }
     if let Some(order) = entry.order {
         params.insert(
             "order".to_owned(),

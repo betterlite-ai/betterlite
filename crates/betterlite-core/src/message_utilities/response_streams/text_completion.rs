@@ -58,6 +58,10 @@ fn include_usage(stream_options: Option<&Json>) -> bool {
 
 fn convert_chunk(chunk: &Json, include_usage: bool) -> Result<Json, StreamError> {
     let fields = json::object(chunk).ok_or(StreamError::NotAnObject)?;
+    // a provider failure frame is already the route's sanitized error answer, not a chunk with a choice
+    if !matches!(fields.get("error"), None | Some(Json::Null)) {
+        return Ok(Json::Object(fields.clone()));
+    }
     let choice = text_choice(chunk)?;
     let mut response = IndexMap::new();
     response.insert(

@@ -1,0 +1,89 @@
+name: policy-config-http-tags-and-priority
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+  policies:
+    restricted:
+      guardrails:
+        add: [privacy]
+    audit:
+      description: Record partner access
+  policy_attachments:
+    - policy: restricted
+      teams: [support]
+      priority: 8
+    - policy: audit
+      keys: [partner]
+      priority: 1
+    - policy: restricted
+      tags: ["sensitive-*"]
+      priority: 0
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /policies/attachments/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {tags: [external, sensitive-data]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {tags: [external]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support, tags: [sensitive-data]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support, key_alias: partner, tags: [sensitive-data]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support, key_alias: partner, tags: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

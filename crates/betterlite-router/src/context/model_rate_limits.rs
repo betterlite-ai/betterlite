@@ -1,5 +1,6 @@
 mod tests;
 
+use betterlite_models::decisions::Json;
 use betterlite_tokenizer::reservation::RequestBody;
 
 use crate::io_token_reservations::error::IoPreCallError;
@@ -19,9 +20,25 @@ pub(super) async fn apply(
     let Some(check) = route.services.model_rate_limits() else {
         return Ok(candidates);
     };
+    let prompt = route.policy.prompt;
+    let inputs = ["prompt", "input", "messages"];
+    let caps = ["max_tokens", "max_output_tokens", "max_completion_tokens"];
     let mut deployments = Vec::with_capacity(candidates.deployments.len());
     for deployment in candidates.deployments {
         let mut request = RequestBody::new();
+        for key in inputs.into_iter().chain(caps) {
+            if let Some(value) = prompt.request_kwargs.and_then(|args| args.get(key)) {
+                request.insert(key.to_owned(), Json::from(value));
+            }
+        }
+        if let Some(messages) = prompt.messages {
+            match serde_json::to_vec(messages).and_then(|bytes| serde_json::from_slice(&bytes)) {
+                Ok(value) => {
+                    request.entry("messages".to_owned()).or_insert(value);
+                }
+                Err(error) => tracing::warn!(%error, "unable to estimate message tokens"),
+            }
+        }
         let failure = check.async_pre_call_check(&deployment, &mut request).await;
         if allowed(failure) {
             deployments.push(deployment);

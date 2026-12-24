@@ -82,7 +82,6 @@ async fn stage_registered_in_real_server() {
     request.extensions_mut().insert(Arc::clone(&reached));
     let application = routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, get(subject_of)),
         Router::new(),
     );

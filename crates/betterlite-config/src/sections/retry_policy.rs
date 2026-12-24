@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, resolve_number};
+use crate::resolve::{parse_float, parse_integer, resolve_number};
 use crate::sections::Section;
 
 mod tests;
@@ -18,9 +19,30 @@ const DEFAULT_NUM_RETRIES: i64 = 2;
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
+    model_list: Vec<RawDeployment>,
+    #[serde(default)]
     router_settings: RawRouter,
     #[serde(default)]
     litellm_settings: RawLiteLlm,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawDeployment {
+    #[serde(default)]
+    litellm_params: RawParams,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawParams {
+    num_retries: Option<RawRetryCount>,
+}
+
+// a list or map where the count belongs is kept so the section can name its path
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawRetryCount {
+    Number(RawNumber),
+    Other(IgnoredAny),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -81,6 +103,7 @@ pub struct Settings {
     pub initial_retry_delay: f64,
     pub max_retry_delay: f64,
     pub jitter: f64,
+    pub deployment_num_retries: Vec<Option<u32>>,
 }
 
 impl Default for Settings {
@@ -93,6 +116,7 @@ impl Default for Settings {
             initial_retry_delay: DEFAULT_INITIAL_RETRY_DELAY,
             max_retry_delay: DEFAULT_MAX_RETRY_DELAY,
             jitter: DEFAULT_JITTER,
+            deployment_num_retries: Vec::new(),
         }
     }
 }
@@ -105,6 +129,7 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let Self {
+            model_list,
             router_settings: router,
             litellm_settings: litellm,
         } = self;
@@ -140,8 +165,33 @@ impl Section for Raw {
             initial_retry_delay,
             max_retry_delay,
             jitter,
+            deployment_num_retries: deployment_retries(model_list, lookup)?,
         })
     }
+}
+
+fn deployment_retries<L>(
+    deployments: Vec<RawDeployment>,
+    lookup: &L,
+) -> Result<Vec<Option<u32>>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let mut retries = Vec::with_capacity(deployments.len());
+    for (index, deployment) in deployments.into_iter().enumerate() {
+        let path = format!("model_list.{index}.litellm_params.num_retries");
+        let retry_count = match deployment.litellm_params.num_retries {
+            None => None,
+            Some(RawRetryCount::Number(number)) => {
+                resolve_number(Some(number), &path, lookup, parse_integer)?
+            }
+            Some(RawRetryCount::Other(_ignored)) => {
+                return Err(ConfigError::InvalidScalar { path, value: false });
+            }
+        };
+        retries.push(retry_count);
+    }
+    Ok(retries)
 }
 
 impl RawPolicy {

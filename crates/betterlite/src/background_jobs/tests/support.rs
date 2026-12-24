@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 use std::io::{Error as IoError, Result as IoResult, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -815,7 +816,7 @@ impl Harness {
                 refresh: self.prometheus_refresh.clone(),
             },
             ptu_rollup: ports.ptu_rollup,
-            router: RouterHandle::default(),
+            router: Arc::new(RouterHandle::default()),
             slack_alerting: self.slack_alerting(),
             spend_capture_rate: ports.spend_capture_rate,
             spend_exports: ports.spend_exports,
@@ -830,15 +831,17 @@ impl Harness {
     pub(super) fn database() -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
+            reader: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         }
     }
 
     fn live_general_settings(&self) -> CurrentGeneralSettings {
         let live = Arc::clone(&self.live_settings);
-        Arc::new(move || {
-            let settings = live.lock().unwrap_or_else(PoisonError::into_inner);
-            settings.clone()
+        Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+            let settings = live.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Box::pin(ready(settings))
         })
     }
 

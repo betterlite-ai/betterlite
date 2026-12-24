@@ -12,10 +12,10 @@ use betterlite_server_management::management_envelopes::{FacetListResponse, Page
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::spend::visibility::postgres::PostgresVisibility;
 use crate::spend::visibility::service::SpendLogVisibility;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 pub mod problem;
 pub mod query;

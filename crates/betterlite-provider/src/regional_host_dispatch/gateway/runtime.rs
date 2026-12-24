@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::sections::gigachat_route::Settings as GigachatRoute;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
+use betterlite_config::sections::{compatible_provider_settings, compatible_providers_m_z};
 use betterlite_config::types::Config;
 use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
 use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
@@ -32,6 +33,12 @@ const UPLOADER_CAPACITY: usize = 1024;
 
 pub type Uploader = Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReasoningFlags {
+    pub(crate) supports_reasoning: bool,
+    pub(crate) supports_adaptive_thinking: bool,
+}
+
 pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
     pub(crate) gigachat_route: GigachatRoute,
@@ -46,6 +53,8 @@ pub struct RegionalRuntime {
     pub(crate) embedding_rerank: FamilySettings,
     // the six hosted platforms' keys, handler flag and cost map
     pub(crate) hosted: HostedSettings,
+    pub(crate) compatible: compatible_provider_settings::Settings,
+    pub(crate) compatible_m_z: compatible_providers_m_z::Settings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
@@ -87,19 +96,26 @@ impl RegionalRuntime {
                 voyage: config.sections.voyage_credentials.clone(),
             },
             hosted,
+            compatible: config.sections.compatible_provider_settings.clone(),
+            compatible_m_z: config.sections.compatible_providers_m_z.clone(),
         })
     }
 
-    // litellm.supports_reasoning(model, provider): the cost map entry's flag, absent when the model is unmapped.
-    pub(crate) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
+    pub(crate) fn reasoning_flags(&self, model: &str, provider: &str) -> ReasoningFlags {
         let query = ModelQuery {
             model,
             provider: Some(provider),
         };
-        let found = find_info(&self.catalog, &BEDROCK_NAMES, &query)
-            .ok()
-            .flatten();
-        found.is_some_and(|info| info.capabilities.supports_reasoning == Some(true))
+        let Ok(Some(info)) = find_info(&self.catalog, &BEDROCK_NAMES, &query) else {
+            return ReasoningFlags::default();
+        };
+        ReasoningFlags {
+            supports_reasoning: info.capabilities.supports_reasoning.unwrap_or_default(),
+            supports_adaptive_thinking: info
+                .capabilities
+                .supports_adaptive_thinking
+                .unwrap_or_default(),
+        }
     }
 
     // The uploader for this deployment, built from the first request's credentials and kept after it.

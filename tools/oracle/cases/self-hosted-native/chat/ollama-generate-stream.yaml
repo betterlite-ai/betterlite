@@ -1,0 +1,37 @@
+name: ollama-generate-stream
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: ollama/llama3.1
+      litellm_params: {model: ollama/llama3.1, api_base: "{{upstream}}", api_key: ollama-generate-key}
+      model_info: {id: native-generate-stream}
+env: {DISABLE_AIOHTTP_TRANSPORT: "True"}
+request:
+  method: POST
+  path: /chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: generate-deltas}
+  body:
+    model: ollama/llama3.1
+    messages: [{role: user, content: Add 1 + 1}]
+    stream: true
+    stream_options: {include_usage: true}
+upstream:
+  - status: 200
+    headers: {}
+    body: {body_kind: bytes, fixture: self-hosted-native/generate.ndjson, content_type: application/x-ndjson}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /0/id, why: &id Each proxy assigns stream IDs.}
+    - {pointer: /0/created, why: &time Each proxy timestamps its chunks.}
+    - {pointer: /1/id, why: *id}
+    - {pointer: /1/created, why: *time}
+    - {pointer: /2/id, why: *id}
+    - {pointer: /2/created, why: *time}
+    - {pointer: /3/id, why: *id}
+    - {pointer: /3/created, why: *time}
+    - {pointer: /4/id, why: *id}
+    - {pointer: /4/created, why: *time}

@@ -4,7 +4,6 @@ mod flow;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -561,12 +560,7 @@ async fn http_settings_keep_only_non_empty_values() {
 #[tokio::test]
 async fn secret_paths_are_mounted_in_the_application(#[case] path: &str) {
     let server = state_for(&empty_config());
-    let application = application_router(
-        Arc::clone(&server),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = application_router(Arc::clone(&server), Router::new(), Router::new());
     let response = application
         .oneshot(Request::post(path).body(Body::empty()).unwrap())
         .await

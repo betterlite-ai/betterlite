@@ -1,0 +1,13 @@
+id: B10457
+milestone: M8 platform
+title: A failed router call keeps the provider's response headers for the error answer and the retry wait
+status: todo
+depends_on: [B10463, B10405, B10178, B10196, B8631]
+file: tasks/B10457-router-errors-keep-provider-headers.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

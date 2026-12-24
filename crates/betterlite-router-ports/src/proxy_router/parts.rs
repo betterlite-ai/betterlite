@@ -1,7 +1,7 @@
 use std::fmt;
 
 use betterlite_config::sections::deployment_catalog::GroupAlias;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
 use betterlite_models::decisions::Json;
@@ -9,6 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
@@ -20,13 +21,18 @@ pub struct RouterParts {
     pub routing_groups: Option<Box<RoutingGroupsSettings>>,
     pub search_tools: Vec<SearchToolEntry>,
     pub cache_responses: bool,
-    pub construction: ConstructionSettings,
+    pub construction: RouterConstruction,
+    pub timezones: TimeZoneDatabase,
 }
 
 impl RouterParts {
     // load_config's own values: cache_responses comes from whether a response cache exists, not from router_settings.
     #[must_use]
-    pub fn from_config(config: &Config, cache_enabled: bool) -> Self {
+    pub fn from_config(
+        config: &Config,
+        cache_enabled: bool,
+        construction: RouterConstruction,
+    ) -> Self {
         Self {
             entries: config.model_list.iter().map(model_entry).collect(),
             settings: config.router_settings.as_ref().clone(),
@@ -34,7 +40,8 @@ impl RouterParts {
             routing_groups: config.sections.routing_groups.clone(),
             search_tools: Vec::new(),
             cache_responses: cache_enabled,
-            construction: config.sections.deployment_construction.clone(),
+            construction,
+            timezones: TimeZoneDatabase::from_env(),
         }
     }
 }

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::builder::BoolishValueParser;
-use clap::{ArgAction, Parser};
+use clap::{ArgAction, Parser, Subcommand};
 use rust_decimal::Decimal;
 
 // click flags are counted because the workspace caps a struct at two bool fields; any count above zero is true
@@ -9,9 +9,12 @@ use rust_decimal::Decimal;
 #[command(
     name = "litellm",
     disable_version_flag = true,
+    disable_help_subcommand = true,
     rename_all = "snake_case"
 )]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
     #[arg(long)]
     pub host: Option<String>,
     #[arg(long)]
@@ -116,4 +119,12 @@ pub struct Cli {
     pub prometheus_metrics_port: Option<u16>,
     #[arg(value_name = "CLI_ARGS")]
     pub cli_args: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    Collector {
+        #[arg(long)]
+        address: Option<String>,
+    },
 }

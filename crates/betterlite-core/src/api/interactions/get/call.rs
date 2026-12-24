@@ -1,4 +1,4 @@
-use betterlite_http::interactions::base::{ClientError, Params};
+use betterlite_http::interactions::base::{ClientError, Params, take_api_key};
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::controls::json_value::JsonValue;
@@ -6,6 +6,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use super::InteractionGetRequest;
 use super::error::{InteractionGetError, InteractionGetFailureError, failure};
@@ -21,8 +22,10 @@ const ASYNC_FLAG: &str = "aget_interaction";
 
 pub(crate) struct Prepared {
     pub(crate) provider: String,
+    pub(crate) kind: InteractionsProvider,
     pub(crate) client: ProviderId,
     pub(crate) params: Params,
+    pub(crate) api_key: Option<SecretString>,
 }
 
 pub(crate) fn prepare<Provider>(
@@ -33,28 +36,32 @@ pub(crate) fn prepare<Provider>(
 where
     Provider: ProviderFailure,
 {
-    let provider = match provider_name(request) {
-        Ok(provider) => provider,
-        Err(error) => {
-            let fault = InteractionGetError::Client(Box::new(error));
-            return Err(failure(fault, None, redactor));
-        }
-    };
-    let Some(client) = client_for(&provider) else {
-        let fault = InteractionGetError::Unsupported {
-            provider: provider.clone(),
-        };
-        return Err(failure(fault, Some(provider.as_str()), redactor));
-    };
+    let provider = provider_name(request).map_err(|error| {
+        let fault = InteractionGetError::Client(Box::new(error));
+        failure(fault, None, redactor)
+    })?;
     let mut kwargs = request.kwargs.clone();
     let _flag = kwargs.shift_remove(ASYNC_FLAG);
     kwargs
         .entry("custom_llm_provider".to_owned())
         .or_insert_with(|| Json::Text(provider.clone()));
-    let params: Params = kwargs
+    let mut params: Params = kwargs
         .iter()
         .map(|(name, value)| (name.clone(), json_value(value)))
         .collect();
+    let api_key = take_api_key(&mut params).map_err(|error| {
+        failure(
+            InteractionGetError::Client(Box::new(error)),
+            Some(provider.as_str()),
+            redactor,
+        )
+    })?;
+    let Some((kind, client)) = client_for(&provider) else {
+        let fault = InteractionGetError::Unsupported {
+            provider: provider.clone(),
+        };
+        return Err(failure(fault, Some(provider.as_str()), redactor));
+    };
     record_call(logging, &kwargs, request, &provider).map_err(|error| {
         failure(
             InteractionGetError::Logging(error),
@@ -64,21 +71,22 @@ where
     })?;
     Ok(Prepared {
         provider,
+        kind,
         client,
         params,
+        api_key,
     })
 }
 
 // the config lookup is the support check LiteLLM runs, and its answer keys the async client
-fn client_for(provider: &str) -> Option<ProviderId> {
-    match select_interactions_provider(Some(provider)) {
-        Some(InteractionsProvider::GoogleAiStudio) => Some(ProviderId::Gemini),
-        Some(InteractionsProvider::VertexAi) if provider == "vertex_ai_beta" => {
-            Some(ProviderId::VertexAiBeta)
-        }
-        Some(InteractionsProvider::VertexAi) => Some(ProviderId::VertexAi),
-        None => None,
-    }
+fn client_for(provider: &str) -> Option<(InteractionsProvider, ProviderId)> {
+    let kind = select_interactions_provider(Some(provider))?;
+    let client = match kind {
+        InteractionsProvider::GoogleAiStudio => ProviderId::Gemini,
+        InteractionsProvider::VertexAi if provider == "vertex_ai_beta" => ProviderId::VertexAiBeta,
+        InteractionsProvider::VertexAi => ProviderId::VertexAi,
+    };
+    Some((kind, client))
 }
 
 // LiteLLM's update_from_kwargs call: the call id and the interaction id, then the merged metadata

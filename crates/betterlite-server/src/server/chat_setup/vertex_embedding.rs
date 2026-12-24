@@ -1,6 +1,7 @@
 mod counter;
-mod executor;
-mod tests;
+pub mod executor;
+mod pins;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -12,12 +13,12 @@ use betterlite_config::sections::vertex_embedding_dispatch::Settings as Embeddin
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::operation::embedding::EmbeddingCall;
-use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError, pin};
+use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::vertex_dispatch::execution::{LegacyEncodingError, LegacyState};
 use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
@@ -39,8 +40,10 @@ use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
 use super::provider_call::vertex_entry;
+use crate::state::ServerState;
 use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
+use pins::pinned_deployments;
 
 #[derive(Debug, Error)]
 #[rustfmt::skip]
@@ -137,7 +140,7 @@ fn vertex_mesh(
 ) -> Result<VertexMesh, VertexEmbeddingSetupError> {
     let catalog = Arc::clone(&chat.bundled_catalog);
     let transport = Arc::new(chat.client.clone());
-    let (clock, executor) = credential_parts(config, chat, aws);
+    let (clock, executor) = credential_parts(config, &chat.client, aws);
     let cache = Arc::new(CredentialCache::new(
         Arc::clone(&clock),
         Arc::<VertexCredentialExecutor>::clone(&executor),
@@ -231,16 +234,17 @@ fn credential_text(credentials: &ConfiguredCredentials) -> String {
 }
 
 // The credential clock and executor every vertex cache in this process shares the shape of.
-fn credential_parts(
+#[must_use]
+pub fn credential_parts(
     config: &Config,
-    chat: &ChatExecutor,
+    client: &ProxiedClient,
     aws: &AwsCredentialChain,
 ) -> (Arc<dyn CredentialClock>, Arc<VertexCredentialExecutor>) {
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor = Arc::new(VertexCredentialExecutor {
         environment: config.sections.vertex_credential_sources.adc.clone(),
         google: GoogleAuth {
-            client: chat.client.clone(),
+            client: client.clone(),
             policy: HttpPolicy::default(),
         },
         clock: Arc::clone(&clock),
@@ -250,6 +254,15 @@ fn credential_parts(
     (clock, executor)
 }
 
+pub(crate) fn vertex_credential_cache(state: &ServerState) -> CredentialCache {
+    let (clock, executor) = credential_parts(
+        &state.config,
+        &state.executor.client,
+        &state.shared.aws_credentials,
+    );
+    CredentialCache::new(clock, executor)
+}
+
 // the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock
 pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(|| {
@@ -257,37 +270,4 @@ pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
             .duration_since(UNIX_EPOCH)
             .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
     })
-}
-
-// The core pins plus the raw litellm_params they were read from, for the values the core pin drops.
-pub(crate) struct DeploymentPins {
-    pub(crate) pins: Pinned,
-    pub(crate) params: Extra,
-}
-
-pub(crate) fn pinned_deployments(
-    deployments: &[ChatDeployment],
-    embedding: &EmbeddingSettings,
-) -> Result<BTreeMap<String, DeploymentPins>, VertexEmbeddingSetupError> {
-    let mut pinned = BTreeMap::new();
-    for (deployment, params) in deployments.iter().zip(&embedding.deployments) {
-        let DeploymentProvider::Unsupported { model } = &deployment.provider else {
-            continue;
-        };
-        if !(model.starts_with("vertex_ai/") || model.starts_with("vertex_ai_beta/")) {
-            continue;
-        }
-        let pins = pin(&params.0).map_err(|source| VertexEmbeddingSetupError::Pinned {
-            model_name: deployment.model_group.clone(),
-            source,
-        })?;
-        pinned.insert(
-            deployment.model_id.clone(),
-            DeploymentPins {
-                pins,
-                params: params.0.clone(),
-            },
-        );
-    }
-    Ok(pinned)
 }

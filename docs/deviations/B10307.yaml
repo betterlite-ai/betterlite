@@ -1,0 +1,9 @@
+task: B10307
+deviations:
+  - what: betterlite uses a litellm_params.timeout on the Guardrails AI guardrail entry as given and falls back to 30 seconds only when it is absent, null or an empty string; LiteLLM passes timeout=self.timeout, which stays None when no guardrail timeout is configured, and requests reads None as no timeout at all.
+    why: A guardrails server that accepts the connection and never answers would hang the proxy request forever; 30 seconds is the bounded wait the shared Guardrails AI port uses for an absent timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/guardrails_ai/guardrails_ai.py#L83-L121
+  - what: negative, nonfinite and overflowing timeouts are rejected when the Guardrails AI config loads, where LiteLLM only floats the value and hands it to requests.
+    why: the timeout becomes a finite nonnegative Duration before the call so an invalid value cannot disable the bounded wait.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/guardrails_ai/guardrails_ai.py#L83-L95
+kept_bugs: []

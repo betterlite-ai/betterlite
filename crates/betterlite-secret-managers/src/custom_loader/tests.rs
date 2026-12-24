@@ -1,19 +1,17 @@
 #![cfg(test)]
 
-use std::env::temp_dir;
-use std::fs::{create_dir_all, remove_dir_all, write};
+use std::fs::write;
 use std::future::ready;
 use std::path::{Path, PathBuf};
-use std::process::id;
 
 use secrecy::SecretString;
+use tempfile::tempdir;
 use thiserror::Error;
 
 use super::{CustomLoaderError, CustomSecretManagerRuntime, load_custom_secret_manager};
 use crate::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
 };
-use crate::secret_types::KeyManagementSystem;
 
 enum ClassKind {
     Custom,
@@ -34,44 +32,24 @@ enum RuntimeError {
 struct Runtime {
     class: ClassKind,
     constructor: Constructor,
-    installed: bool,
-    system: Option<KeyManagementSystem>,
+    name: String,
 }
 
 impl CustomSecretManagerRuntime for Runtime {
     type Error = RuntimeError;
+    type Manager = Manager;
 
     fn is_custom_subclass(&mut self, _: &Path, _: &str) -> Result<bool, Self::Error> {
         Ok(matches!(self.class, ClassKind::Custom))
     }
 
-    fn instantiate_without_arguments(
-        &mut self,
-        _: &Path,
-        _: &str,
-    ) -> Result<Box<dyn CustomSecretManager>, Self::Error> {
+    fn instantiate_without_arguments(&mut self, _: &Path, _: &str) -> Result<Manager, Self::Error> {
         match self.constructor {
-            Constructor::Works => Ok(Box::new(Manager {
-                name: "custom_secret_manager".to_owned(),
-            })),
+            Constructor::Works => Ok(Manager {
+                name: self.name.clone(),
+            }),
             Constructor::Fails => Err(RuntimeError::Constructor),
         }
-    }
-
-    fn set_secret_manager_client(
-        &mut self,
-        _: Box<dyn CustomSecretManager>,
-    ) -> Result<(), Self::Error> {
-        self.installed = true;
-        Ok(())
-    }
-
-    fn set_key_management_system(
-        &mut self,
-        system: KeyManagementSystem,
-    ) -> Result<(), Self::Error> {
-        self.system = Some(system);
-        Ok(())
     }
 }
 
@@ -103,21 +81,21 @@ impl CustomSecretManager for Manager {
 
 #[test]
 fn custom_loader_behaviors() {
-    let root = temp_dir().join(format!("betterlite-custom-manager-{}", id()));
-    create_dir_all(&root).unwrap();
-    let config_path = write_config(&root, "config.yaml", "general_settings: {}\n");
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let config_path = write_config(root, "config.yaml", "general_settings: {}\n");
     write(root.join("custom.py"), "class Manager: pass\n").unwrap();
     assert_successful_install(&config_path);
-    assert_required_values(&root);
-    assert_class_loading_errors(&root, &config_path);
-    remove_dir_all(&root).unwrap();
+    assert_required_values(root);
+    assert_class_loading_errors(root, &config_path);
 }
 
 fn assert_successful_install(config_path: &Path) {
     let mut runtime = runtime(ClassKind::Custom, Constructor::Works);
-    load_custom_secret_manager(Some(config_path), Some("custom.Manager"), &mut runtime).unwrap();
-    assert!(runtime.installed);
-    assert_eq!(runtime.system, Some(KeyManagementSystem::Custom));
+    let manager =
+        load_custom_secret_manager(Some(config_path), Some("custom.Manager"), &mut runtime)
+            .unwrap();
+    assert_eq!(manager.secret_manager_name(), "custom_secret_manager");
 }
 
 fn assert_required_values(root: &Path) {
@@ -156,7 +134,7 @@ fn assert_wrong_base(config_path: &Path) {
     let mut runtime = runtime(ClassKind::Other, Constructor::Works);
     assert!(matches!(
         load_custom_secret_manager(Some(config_path), Some("custom.Manager"), &mut runtime),
-        Err(CustomLoaderError::WrongBase(_))
+        Err(CustomLoaderError::WrongBase(name)) if name == "Manager"
     ));
 }
 
@@ -170,12 +148,24 @@ fn assert_constructor_error(config_path: &Path) {
     ));
 }
 
+#[test]
+fn custom_loader_answers_the_instance() {
+    let root = tempdir().unwrap();
+    let config_path = write_config(root.path(), "config.yaml", "general_settings: {}\n");
+    write(root.path().join("custom.py"), "class Manager: pass\n").unwrap();
+    let mut runtime = runtime(ClassKind::Custom, Constructor::Works);
+    runtime.name = "oracle_manager".to_owned();
+    let manager =
+        load_custom_secret_manager(Some(&config_path), Some("custom.Manager"), &mut runtime)
+            .unwrap();
+    assert_eq!(manager.secret_manager_name(), "oracle_manager");
+}
+
 fn runtime(class: ClassKind, constructor: Constructor) -> Runtime {
     Runtime {
         class,
         constructor,
-        installed: false,
-        system: None,
+        name: "custom_secret_manager".to_owned(),
     }
 }
 

@@ -1,0 +1,1 @@
+{"GENERIC_AUTHORIZATION_ENDPOINT":"https://idp.test/authorize","GENERIC_TOKEN_ENDPOINT":"https://idp.test/token","GENERIC_USERINFO_ENDPOINT":"https://idp.test/userinfo"}

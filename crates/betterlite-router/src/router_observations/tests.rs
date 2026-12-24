@@ -10,16 +10,10 @@ use rstest::rstest;
 
 use super::RouterObservations;
 use super::counter::{CounterError, CounterSink, Increment};
-use super::failure::{
-    AsyncFailureEvent, CooldownError, CooldownSink, FailureError, FailureEvent, FailureObservation,
-};
+use super::failure::AsyncFailureEvent;
 use super::success::{ObservationMetadata, RequestFacts, ResponseEvent, SuccessEvent};
 use super::usage::DeploymentUsage;
 use super::{failure, success, track};
-use crate::cooldown_decisions::failure::{
-    ErrorStatus, FailureClass, FailureFacts, Seconds, TimeoutFacts,
-};
-use crate::retry_policy::retry_after::RetryAfter;
 
 const NOW_MILLIS: i64 = 1_700_000_000_000;
 
@@ -107,51 +101,6 @@ impl CounterSink for MemoryCounters {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Recorded {
-    time_to_cooldown: Seconds,
-    successes: u64,
-    failures: u64,
-}
-
-#[derive(Default)]
-struct MemoryCooldowns {
-    recorded: Mutex<Vec<Recorded>>,
-    answer: bool,
-    reject: bool,
-}
-
-impl MemoryCooldowns {
-    fn last(&self) -> Option<Recorded> {
-        let recorded = self
-            .recorded
-            .lock()
-            .expect("the cooldown fixture lock is not poisoned");
-        recorded.last().copied()
-    }
-}
-
-impl CooldownSink for MemoryCooldowns {
-    fn set_cooldown_deployments(
-        &self,
-        observation: &FailureObservation<'_>,
-    ) -> Result<bool, CooldownError> {
-        if self.reject {
-            return Err(CooldownError::Rejected {
-                deployment_id: observation.deployment_id.to_owned(),
-            });
-        }
-        let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
-        recorded.push(Recorded {
-            time_to_cooldown: observation.time_to_cooldown,
-            successes: observation.minute.successes,
-            failures: observation.minute.failures,
-        });
-        drop(recorded);
-        Ok(self.answer)
-    }
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Evidence {
     key: Option<String>,
@@ -161,9 +110,6 @@ struct Evidence {
     rpm: Option<i64>,
     request_count: Option<i64>,
     writes: Vec<Write>,
-    cooldown: Option<bool>,
-    time_to_cooldown: Option<Seconds>,
-    minute: Option<(u64, u64)>,
     error: Option<String>,
 }
 
@@ -171,13 +117,11 @@ struct Evidence {
 enum Rejection {
     Increments,
     Pipeline,
-    Cooldowns,
 }
 
 #[derive(Default)]
 struct Harness {
     counters: MemoryCounters,
-    cooldowns: MemoryCooldowns,
 }
 
 impl Harness {
@@ -189,24 +133,16 @@ impl Harness {
                 reject_increments: matches!(rejection, Rejection::Increments),
                 reject_pipeline: matches!(rejection, Rejection::Pipeline),
             },
-            cooldowns: MemoryCooldowns {
-                recorded: Mutex::new(Vec::new()),
-                answer: false,
-                reject: matches!(rejection, Rejection::Cooldowns),
-            },
         }
     }
 
     fn observations(&self) -> RouterObservations<'_> {
         RouterObservations {
             counters: &self.counters,
-            cooldowns: &self.cooldowns,
-            cooldown_time: Seconds(5.0),
         }
     }
 
     fn evidence(&self, key: Option<String>) -> Evidence {
-        let recorded = self.cooldowns.last();
         Evidence {
             key,
             successes: self.counters.value("dep-1:successes"),
@@ -219,9 +155,6 @@ impl Harness {
                 .value("global_router:dep-1:openai/gpt-4o:rpm:22-13"),
             request_count: self.counters.value("dep-1"),
             writes: Vec::new(),
-            cooldown: None,
-            time_to_cooldown: recorded.map(|entry| entry.time_to_cooldown),
-            minute: recorded.map(|entry| (entry.successes, entry.failures)),
             error: None,
         }
     }
@@ -270,17 +203,6 @@ fn response_usage(total_tokens: i64) -> Usage {
     let mut usage = normalize_usage(UsageInput::Absent).expect("an absent usage normalizes");
     usage.total_tokens = total_tokens;
     usage
-}
-
-fn failure(class: FailureClass, status: ErrorStatus) -> FailureFacts {
-    FailureFacts {
-        class,
-        status,
-        advisor_orchestration: false,
-        background_response_cost_poll: false,
-        wrapped_exception: None,
-        caller_timeout: None,
-    }
 }
 
 fn tpm_key(minute: &str) -> String {
@@ -354,41 +276,6 @@ fn case_response_then_success(
         )
     });
     harness.evidence(key)
-}
-
-fn case_failure(
-    harness: &Harness,
-    facts: &FailureFacts,
-    cooldown_times: (Option<Seconds>, Option<Seconds>, Option<RetryAfter>),
-    deployment_id: Option<&'static str>,
-    successes: Option<i64>,
-) -> Evidence {
-    if let Some(count) = successes {
-        harness
-            .counters
-            .write("dep-1:successes", count, Some(Duration::from_secs(60)));
-    }
-    let event = FailureEvent {
-        deployment_id,
-        failure: facts,
-        requested_model_group: Some("probe-group"),
-        model_info_cooldown_time: cooldown_times.0,
-        litellm_params_cooldown_time: cooldown_times.1,
-        retry_after: cooldown_times.2,
-    };
-    let outcome = failure::on_failure(&harness.observations(), &event, NOW_MILLIS);
-    let mut evidence = harness.evidence(None);
-    match outcome {
-        Ok(cooldown) => evidence.cooldown = Some(cooldown),
-        Err(FailureError::Counter(CounterError::Rejected { key })) => {
-            evidence.error = Some(format!("counter:{key}"));
-        }
-        Err(FailureError::Cooldown(CooldownError::Rejected { deployment_id: id })) => {
-            evidence.error = Some(format!("cooldown:{id}"));
-        }
-    }
-    assert_counter_ttl(harness, "dep-1:fails");
-    evidence
 }
 
 fn case_async_failure(harness: &Harness, event: &AsyncFailureEvent<'_>, calls: u32) -> Evidence {
@@ -484,14 +371,6 @@ fn case_track(model_id: Option<&'static str>, response_present: bool) -> Evidenc
 #[case::response_without_a_known_deployment_still_marks(
     case_response(&Harness::default(), request(), None, 25, Some(25)),
     Evidence::default()
-)]
-#[case::failure_counts_once_and_delegates(
-    case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, None), Some("dep-1"), None),
-    Evidence { failures: Some(1), cooldown: Some(false), time_to_cooldown: Some(Seconds(5.0)), minute: Some((0, 1)), ..Evidence::default() }
-)]
-#[case::failure_minute_carries_the_successes(
-    case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, None), Some("dep-1"), Some(3)),
-    Evidence { successes: Some(3), failures: Some(1), cooldown: Some(false), time_to_cooldown: Some(Seconds(5.0)), minute: Some((3, 1)), ..Evidence::default() }
 )]
 #[case::async_failure_counts_rpm_only(
     case_async_failure(&Harness::default(), &AsyncFailureEvent {
@@ -635,98 +514,6 @@ fn router_observations_behaviors(#[case] actual: Evidence, #[case] expected: Evi
     case_response_then_success(60, Some(100), true),
     Evidence { key: Some(tpm_key("22-13")), successes: Some(1), tpm: Some(160), rpm: Some(2), ..Evidence::default() }
 )]
-#[case::failure_counter_failure_is_reported(
-    case_failure(&Harness::rejecting(Rejection::Increments), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, None), Some("dep-1"), None),
-    Evidence { error: Some("counter:dep-1:fails".to_owned()), ..Evidence::default() }
-)]
-#[case::failure_cooldown_failure_is_reported(
-    case_failure(&Harness::rejecting(Rejection::Cooldowns), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, None), Some("dep-1"), None),
-    Evidence { failures: Some(1), error: Some("cooldown:dep-1".to_owned()), ..Evidence::default() }
-)]
-#[case::failure_without_a_deployment_counts_nothing(
-    case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, None), None, None),
-    Evidence { cooldown: Some(false), ..Evidence::default() }
-)]
-#[case::advisor_orchestration_is_not_the_deployment(case_failure(&Harness::default(), &FailureFacts {
-    advisor_orchestration: true,
-    ..failure(FailureClass::RateLimit, ErrorStatus::Code(429))
-}, (None, None, None), Some("dep-1"), None), Evidence { cooldown: Some(false), ..Evidence::default() })]
-#[case::background_cost_poll_404_is_not_the_deployment(case_failure(&Harness::default(), &FailureFacts {
-    background_response_cost_poll: true,
-    ..failure(FailureClass::NotFound, ErrorStatus::Code(404))
-}, (None, None, None), Some("dep-1"), None), Evidence { cooldown: Some(false), ..Evidence::default() })]
-#[case::a_background_cost_poll_500_is_the_deployment(case_failure(&Harness::default(), &FailureFacts {
-    background_response_cost_poll: true,
-    ..failure(FailureClass::InternalServer, ErrorStatus::Code(500))
-}, (None, None, None), Some("dep-1"), None), Evidence { failures: Some(1), cooldown: Some(false), time_to_cooldown: Some(Seconds(5.0)), minute: Some((0, 1)), ..Evidence::default() })]
-#[case::a_plain_404_is_the_deployment(case_failure(&Harness::default(), &failure(FailureClass::NotFound, ErrorStatus::Code(404)), (None, None, None), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(5.0)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::a_caller_timeout_at_the_limit_is_not_the_deployment(case_failure(&Harness::default(), &FailureFacts {
-    caller_timeout: Some(TimeoutFacts { client_side_timeout: true, timeout_seconds: Some(Seconds(5.0)), elapsed_seconds: Some(Seconds(5.0)) }),
-    ..failure(FailureClass::Timeout, ErrorStatus::Code(408))
-}, (None, None, None), Some("dep-1"), None), Evidence { cooldown: Some(false), ..Evidence::default() })]
-#[case::a_caller_timeout_under_the_limit_is_the_deployment(case_failure(&Harness::default(), &FailureFacts {
-    caller_timeout: Some(TimeoutFacts { client_side_timeout: true, timeout_seconds: Some(Seconds(5.0)), elapsed_seconds: Some(Seconds(4.0)) }),
-    ..failure(FailureClass::Timeout, ErrorStatus::Code(408))
-}, (None, None, None), Some("dep-1"), None), Evidence { failures: Some(1), cooldown: Some(false), time_to_cooldown: Some(Seconds(5.0)), minute: Some((0, 1)), ..Evidence::default() })]
-#[case::a_provider_timeout_is_the_deployment(case_failure(&Harness::default(), &FailureFacts {
-    caller_timeout: Some(TimeoutFacts { client_side_timeout: false, timeout_seconds: Some(Seconds(5.0)), elapsed_seconds: Some(Seconds(9.0)) }),
-    ..failure(FailureClass::Timeout, ErrorStatus::Code(408))
-}, (None, None, None), Some("dep-1"), None), Evidence { failures: Some(1), cooldown: Some(false), time_to_cooldown: Some(Seconds(5.0)), minute: Some((0, 1)), ..Evidence::default() })]
-#[case::model_info_cooldown_time_wins(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (Some(Seconds(1.5)), Some(Seconds(2.5)), Some(RetryAfter::Seconds(7))), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(1.5)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::litellm_params_cooldown_time_applies(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, Some(Seconds(2.5)), Some(RetryAfter::Seconds(7))), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(2.5)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::a_negative_model_info_value_falls_to_the_header(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (Some(Seconds(-1.0)), Some(Seconds(2.5)), Some(RetryAfter::Seconds(7))), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(7.0)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::a_negative_litellm_params_value_falls_to_the_header(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, Some(Seconds(-1.0)), Some(RetryAfter::Seconds(4))), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(4.0)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::a_negative_header_falls_to_the_router_default(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, Some(RetryAfter::Seconds(-1))), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(5.0)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::a_header_date_counts_from_the_probe_clock(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (None, None, Some(RetryAfter::At { unix_millis: 1_700_000_003_500 })), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(3.0)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
-#[case::a_zero_cooldown_time_is_kept(case_failure(&Harness::default(), &failure(FailureClass::RateLimit, ErrorStatus::Code(429)), (Some(Seconds(0.0)), None, Some(RetryAfter::Seconds(7))), Some("dep-1"), None), Evidence {
-    failures: Some(1),
-    cooldown: Some(false),
-    time_to_cooldown: Some(Seconds(0.0)),
-    minute: Some((0, 1)),
-    ..Evidence::default()
-})]
 #[case::last_minute_of_the_hour(case_success(&Harness::default(), &SuccessEvent {
     call_type: None,
     total_tokens: Some(1),

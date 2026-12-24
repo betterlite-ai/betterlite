@@ -1,0 +1,6 @@
+task: B10380
+deviations:
+  - what: A spend log cleanup interval in months ("1mo") counts the calendar month in UTC. LiteLLM's duration_in_seconds counts it from datetime.fromtimestamp(now), the process's local time zone, so a host with TZ set can get a different month length near a month boundary.
+    why: betterlite reads no local time zone anywhere, and UTC is the zone of a container without TZ, where both answers agree. The cleanup job settings pass no timezone, and the duration parser resolves None to UTC.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/duration_parser.py#L76-L78
+kept_bugs: []

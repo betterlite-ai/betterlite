@@ -224,12 +224,7 @@ async fn failure_stops_downstream() {
     let config = config_with_master_key("secret-master-key");
     let reached = Arc::new(AtomicBool::new(false));
     let chat = Router::new().route("/azure/{model}/chat/completions", post(mark_reached));
-    let application = routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    );
+    let application = routes::router(state_for(&config), chat, Router::new());
     let passing = application
         .clone()
         .oneshot(azure_request(&reached, None))

@@ -452,6 +452,7 @@ fn service_event_metadata_carries_only_the_fields_it_sets() {
     let filled = ServiceEventMetadata {
         gauge_labels: Some("worker".to_owned()),
         gauge_value: Some(2.5_f64),
+        fields: IndexMap::new(),
     };
     assert_eq!(
         serde_json::to_string(&filled).unwrap(),
@@ -579,6 +580,7 @@ fn success_inputs() -> SuccessInputs {
         },
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
+        cost: None,
     }
 }
 

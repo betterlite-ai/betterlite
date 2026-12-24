@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::answer::AnswerRequest;
-use super::handler::CreateState;
+use super::handler::{CreateState, request_tool_calls};
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
@@ -33,6 +33,7 @@ use betterlite_openai::api::responses_event_records::records::{
 use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
+use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -119,10 +120,7 @@ pub(super) async fn answer(
         .collect();
     // the streaming iterator's model restamp reads the pre-alias client model from here
     if let Some(model) = request.client_model.filter(|model| !model.is_empty()) {
-        request_data.insert(
-            CLIENT_MODEL_KEY.to_owned(),
-            JsonValue::String(model.to_owned()),
-        );
+        request_data.insert(CLIENT_MODEL_KEY.to_owned(), JsonValue::from(model));
     }
     let emitted = state
         .generator
@@ -153,9 +151,12 @@ fn events(
     context: Option<AuthContext>,
     counter: Option<Arc<Counter>>,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
-    let setup = live.setup;
-    let cost = StreamCost::new(&server, &setup, counter);
-    let mut source = live.source;
+    let CreateLive { setup, mut source } = live;
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let tool_calls = request_tool_calls(&server, source_key);
+    let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
         let mut state = stream_state(&setup);
         let failure = |message| StreamFailure {
@@ -174,7 +175,12 @@ fn events(
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
                 Ok(mut body) => {
-                    terminal |= matches!(body.get("type"), Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.failed" | "response.incomplete"));
+                    let event_terminal = restates_terminal_event(body.get("type"));
+                    terminal |= event_terminal;
+                    if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
+                        yield Err(failure(error.to_string()));
+                        return;
+                    }
                     cost.stamp(&mut body, &mut state).await;
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }

@@ -26,6 +26,16 @@ pub trait RefreshTrigger: Send + Sync {
     fn minted_url(&self) -> Result<Option<SecretString>, Self::Error>;
 }
 
+pub fn refresh_if_expired<T, Expired>(trigger: &T, expired: Expired)
+where
+    T: RefreshTrigger,
+    Expired: FnOnce(),
+{
+    if trigger.token_expired() {
+        expired();
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
     #[error("no database pool handle is selected")]
@@ -77,15 +87,14 @@ where
     let Some(port) = &generation.refresh else {
         return Ok(handle);
     };
-    if !port.token_expired() {
-        return Ok(handle);
-    }
     let prefix = generation.options.log_prefix.as_str();
     let label = generation.token_label();
-    tracing::warn!(
-        "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
-    );
-    schedule_refresh(generation, Arc::clone(port));
+    refresh_if_expired(port.as_ref(), || {
+        tracing::warn!(
+            "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
+        );
+        schedule_refresh(generation, Arc::clone(port));
+    });
     Ok(handle)
 }
 

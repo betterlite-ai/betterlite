@@ -1,8 +1,8 @@
 id: B151
 milestone: M11 distribution
 title: Container images and Compose files
-status: done
-depends_on: [B5070, B5071, B5072, B5073, B5074, B8543, B8375]
+status: todo
+depends_on: [B5070, B5071, B5072, B5073, B5074, B8543, B8375, B1031, B10270, B10271, B10272, B10273, B10274, B10275, B10276, B10277]
 file: tasks/B151-container-stack-composition.yaml
 covers:
   - "docker/README.md"
@@ -10,7 +10,7 @@ covers:
   - "docker/tests/nonroot.yaml"
 parent: null
 split_from: null
-resolution: merged
+resolution: null
 superseded_by: null
 blocked_reason: null
-pr: 3971
+pr: null

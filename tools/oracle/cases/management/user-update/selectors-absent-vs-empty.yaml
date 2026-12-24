@@ -1,0 +1,45 @@
+# No selector fails request validation with a 422; empty strings reach the helper and become its ordinary 400.
+name: user-update-selectors-absent-vs-empty
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: first-match, user_email: shared@example.com}
+      - {user_id: second-match, user_email: shared@example.com}
+      - {user_id: admin-user}
+      - {user_id: target-user}
+    keys:
+      - {token: sk-target, user_id: target-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: each server writes its own request-validation detail
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {user_id: '', user_email: ''}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message wording for the missing-selector error

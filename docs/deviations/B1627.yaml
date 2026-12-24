@@ -1,0 +1,9 @@
+task: B1627
+deviations:
+  - what: Debug login requires the explicit debug opt-in but no Enterprise license.
+    why: betterlite removes paid-tier restrictions.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4701-L4710
+  - what: All three debug projections omit bearer fields, including nested fields and parsed_by_proxy.
+    why: Credential disclosure is a security flaw; compound parsed fields must not stringify bearer credentials into the page.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4816-L4844
+kept_bugs: []

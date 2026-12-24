@@ -1,0 +1,15 @@
+task: B3125
+deviations:
+  - what: limiter_unavailable means the main rate limiter is absent; there is no legacy limiter class check.
+    why: betterlite has one production limiter type. The capacity port also permits deterministic test doubles.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/prompt_cache_prediction.py#L103-L111
+  - what: Oracle cases mount the actual route routers through helper adapters with an authenticated admin and no database.
+    why: B8675 owns production settings-state construction and B9280 owns the native prediction gateway scenarios. Native tests here cover grants, capacity, rows, savings and paging.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/prompt_caching_requests.py#L128-L184
+  - what: Unknown listing query parameters return the shared 422 validation response.
+    why: The repository requires unsupported input fields to be named rather than silently discarded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/prompt_caching_requests.py#L134-L142
+  - what: Prediction bodies are limited to 1 MiB and raw listing queries to 64 KiB.
+    why: Untrusted decoding must have an allocation bound.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/prompt_cache_prediction.py#L69-L73
+kept_bugs: []

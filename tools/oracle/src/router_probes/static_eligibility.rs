@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_router::deployment_catalog::types::Candidates;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -28,6 +31,7 @@ pub struct Entry {
     pub model_name: String,
     pub model: String,
     pub id: String,
+    pub region_name: Option<String>,
     pub base_model: Option<String>,
     pub max_input_tokens: Option<u64>,
     pub blocked: Option<bool>,
@@ -40,6 +44,7 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 pub struct Lookup {
     pub model: String,
+    pub allowed_model_region: Option<String>,
     pub input: Option<Json>,
     pub instructions: Option<String>,
     #[serde(default)]
@@ -107,6 +112,7 @@ async fn counted_facts(
         system: None,
         tools: lookup.tools.clone(),
         response_format: lookup.response_format,
+        allowed_model_region: lookup.allowed_model_region.clone(),
         target_order: lookup.target_order,
         input_token_count: None,
         compaction_pending: false,
@@ -114,12 +120,16 @@ async fn counted_facts(
     if !input.enable_pre_call_checks || (facts.messages.is_none() && facts.input.is_none()) {
         return facts;
     }
+    let Ok(tool_calls) = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)) else {
+        return facts;
+    };
     let payload = TokenPayload {
         messages: facts.messages.as_deref(),
         input: facts.input.as_ref(),
         instructions: facts.instructions.as_deref(),
         system: None,
         tools: &facts.tools,
+        tool_calls: &tool_calls,
     };
     facts.input_token_count = count_for_pre_call_checks(
         &lookup.model,
@@ -148,6 +158,10 @@ fn found(result: Result<EligibilityResult, EligibilityError>) -> Result<Found, O
         }),
         Err(EligibilityError::ContextWindow(_error)) => Ok(Found {
             outcome: Outcome::ContextExceeded,
+            selected: Vec::new(),
+        }),
+        Err(EligibilityError::RateLimited(_error)) => Ok(Found {
+            outcome: Outcome::RateLimited,
             selected: Vec::new(),
         }),
         Err(EligibilityError::Environment(error)) => Err(OperationError::InvalidRequest {

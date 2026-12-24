@@ -1,5 +1,7 @@
+use std::sync::{Mutex, PoisonError};
+
+use crate::settings_api::override_environment::snapshot_mapping;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::database_faults::DbError;
 use betterlite_db::database_faults::reconnect::{
     DbReconnect, RetryPolicy, call_with_db_reconnect_retry,
 };
@@ -8,7 +10,7 @@ use betterlite_secret_managers::secret_types::KeyManagementSystem;
 
 use super::SettingsReloadError;
 use super::SettingsReloader;
-use super::ports::{SecretManagerSelection, SettingsRows};
+use super::ports::{SecretManagerSelection, SettingsRowError, SettingsRows};
 use betterlite_server_management::config_override_support::decode::decode_stored_override;
 use betterlite_server_management::config_override_support::environment::{
     EnvironmentSnapshot, project_environment,
@@ -72,7 +74,7 @@ where
     if matches!(kind, OverrideKind::CyberArk) {
         snapshot_cyberark_boot_env(&mut reloader.state, &reloader.environment.snapshot());
     }
-    let previous = snapshot_mapping(reloader, kind);
+    let previous = snapshot_mapping(kind, &reloader.environment.snapshot());
     reloader
         .environment
         .apply(&project_environment(kind, &decrypted));
@@ -153,36 +155,27 @@ where
     }
 }
 
-fn snapshot_mapping<Client>(reloader: &SettingsReloader<Client>, kind: OverrideKind) -> JsonMap
-where
-    Client: Send,
-{
-    let snapshot = reloader.environment.snapshot();
-    let mut mapping = JsonMap::new();
-    for field in kind.fields() {
-        let stored = snapshot
-            .values
-            .get(field.env_var)
-            .cloned()
-            .map_or(JsonValue::Null, JsonValue::String);
-        mapping.insert(field.name.to_owned(), stored);
-    }
-    mapping
-}
-
 async fn read_override<Db, Client>(
     reconnect: Option<&mut Client>,
     db: &Db,
     kind: OverrideKind,
     reason: &'static str,
-) -> Result<Option<JsonValue>, DbError>
+) -> Result<Option<JsonValue>, SettingsReloadError>
 where
     Db: SettingsRows + ?Sized,
     Client: DbReconnect + Send,
 {
-    call_with_db_reconnect_retry(
+    // Reconnect can add a second failure to the classification, so retain the last read source separately.
+    let cause = Mutex::new(None);
+    let read = call_with_db_reconnect_retry(
         reconnect,
-        move || async move { db.config_override(kind).await },
+        || async {
+            db.config_override(kind).await.map_err(|error| {
+                let SettingsRowError { database, source } = *error;
+                *cause.lock().unwrap_or_else(PoisonError::into_inner) = Some(source);
+                database
+            })
+        },
         RetryPolicy {
             reason,
             retry_safe_error_types: None,
@@ -190,7 +183,15 @@ where
             lock_timeout_seconds: None,
         },
     )
-    .await
+    .await;
+    read.map_err(
+        |database| match cause.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            Some(source) => {
+                SettingsReloadError::OverrideRow(Box::new(SettingsRowError { database, source }))
+            }
+            None => SettingsReloadError::Database(database),
+        },
+    )
 }
 
 const fn lookup_reason(kind: OverrideKind) -> &'static str {

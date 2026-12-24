@@ -12,7 +12,7 @@ use betterlite_core::api::skills::wiring::messages::{
 };
 use betterlite_core::api::skills::wiring::pre_call::PreCallHook as _;
 use betterlite_core::api::skills::wiring::request::{skills_request_data, stored_skills_state};
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
@@ -118,10 +118,13 @@ where
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
+        let HookCallType::Known(known) = call_type else {
+            return Ok(PreCallReturn::Unchanged);
+        };
         self.hook
-            .pre_call(user_api_key_dict, data, call_type, &self.lookup)
+            .pre_call(user_api_key_dict, data, known, &self.lookup)
             .await
             .map_err(|error| ProxyHookError::Http {
                 status: 400,

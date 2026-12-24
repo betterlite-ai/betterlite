@@ -5,41 +5,39 @@ use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secrets::secret_codec::CipherSettings;
-use betterlite_server_base::audit_events::callbacks::{AuditTaskSpawner, TrackerSpawner};
+use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
 use betterlite_server_base::audit_events::sink::AuditEventSink;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::model_patch::error::{db_not_connected, unexpected};
 use betterlite_server_management::model_patch::request::{PatchRequest, decode};
 use betterlite_server_management::model_patch::response::{UpdatedRow, failure};
-use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::audit_identity;
 use crate::credentials::registry::CredentialRegistry;
 use crate::db_row_decrypt::credentials::credential_list;
+use crate::error_body::unauthenticated;
 use crate::routes::model_create::{DenyAllOrgRoles, caller_of};
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
+use crate::state::audit_sink;
+use crate::state::shared::routed_stores;
 
 mod audit;
 mod policy;
 mod ports;
 mod stores;
+mod tests;
 
-use self::audit::object_audit;
 use self::ports::Ports;
 
 const MODEL_UPDATE_PATH: &str = "/model/{model_id}/update";
 
-// Everything one PATCH reads besides the request: the writer, the resolved storage flag and the stores the policies look in.
+// Everything one PATCH reads besides the request: the routed stores, the resolved storage flag and the stores the policies look in.
 struct ModelPatchState {
     server: Arc<ServerState>,
-    database: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    database: Option<RoutedStores>,
     access: Arc<TeamAccess>,
     registry: Arc<CredentialRegistry>,
     audit: Option<Arc<AuditEventSink>>,
@@ -53,6 +51,13 @@ struct ModelPatchState {
 // PATCH /model/{model_id}/update, registered through the B052 middleware; the oracle cases exercise it through the server
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    Router::new()
+        .route(MODEL_UPDATE_PATH, patch(patch_model))
+        .with_state(route_state(state))
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn route_state(state: &Arc<ServerState>) -> Arc<ModelPatchState> {
     let users = state.auth_key_validation.user_lookup(state, None);
     let access = Arc::new(users.map_or_else(
         || TeamAccess {
@@ -60,8 +65,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         },
         TeamAccess::from,
     ));
-    let store = cli_writer_store(state);
-    let audit = store.as_ref().map(|writer| object_audit(writer, state));
+    let stores = routed_stores(state);
+    let parts = audit_sink::Slot::parts(state);
+    let audit = stores.as_ref().map(|_routed| Arc::clone(&parts.sink));
     let registry = CredentialRegistry::default();
     registry.upsert_credentials(credential_list(&state.config));
     let ids: Vec<String> = state
@@ -70,24 +76,18 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .iter()
         .map(|deployment| deployment.model_id.clone())
         .collect();
-    let route_state = Arc::new(ModelPatchState {
+    Arc::new(ModelPatchState {
         server: Arc::clone(state),
-        database: store,
-        availability: Availability::default(),
+        database: stores,
         access,
         registry: Arc::new(registry),
         audit,
-        audit_spawner: Arc::new(TrackerSpawner {
-            tasks: TaskTracker::new(),
-        }),
+        audit_spawner: Arc::clone(&parts.spawner),
         cipher: state.config.general_settings.cipher.clone(),
         store_model_in_db: state.config.sections.model_patch.store_model_in_db,
         config_model_ids: Arc::from(ids),
         environment: state.shared.environment.get("LITELLM_ENVIRONMENT").cloned(),
-    });
-    Router::new()
-        .route(MODEL_UPDATE_PATH, patch(patch_model))
-        .with_state(route_state)
+    })
 }
 
 #[cfg_attr(test, mutants::skip)]

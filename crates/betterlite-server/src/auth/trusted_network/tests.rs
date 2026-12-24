@@ -177,7 +177,6 @@ fn application(config: &Config, reached: &Arc<AtomicBool>) -> Router {
     };
     routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(handler)),
         Router::new(),
     )

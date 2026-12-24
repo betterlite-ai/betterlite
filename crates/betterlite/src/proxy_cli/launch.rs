@@ -28,7 +28,7 @@ use crate::terminal_styling::{color, supports_color};
 
 const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
 mod backends;
-mod lifespan;
+pub(crate) mod lifespan;
 mod worker_options;
 
 pub(crate) struct Launch<'run> {

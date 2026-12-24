@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType::Known;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -257,7 +258,7 @@ async fn pre_call_skips_call_types_outside_the_three() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Embedding)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Embedding))
         .await
         .expect("the call type is skipped");
     assert_eq!(request, before);
@@ -272,7 +273,7 @@ async fn pre_call_skips_requests_without_tools() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the request is skipped");
     assert_eq!(request, before);
@@ -285,7 +286,7 @@ async fn pre_call_skips_an_empty_tools_array() {
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(&json!({"tools": [], "messages": []}));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Completion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Completion))
         .await
         .expect("the request is skipped");
     assert_eq!(request, before);
@@ -306,7 +307,7 @@ async fn pre_call_leaves_gateway_references_when_disabled() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the filter is disabled");
     assert_eq!(request, before);
@@ -326,7 +327,7 @@ async fn pre_call_leaves_plain_tools_when_disabled() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the filter is disabled");
     assert_eq!(request, before);
@@ -353,7 +354,7 @@ async fn pre_call_keeps_only_the_selected_plain_mcp_tools(#[case] call_type: Cal
         ],
         "messages": [{"role": "user", "content": "what is the weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, call_type)
+    hook.pre_call(&principal(), &mut request, Known(call_type))
         .await
         .expect("the tools are filtered");
     assert_eq!(
@@ -388,7 +389,7 @@ async fn pre_call_keeps_filtering_when_the_metadata_bucket_is_not_an_object() {
         "messages": [{"role": "user", "content": "what is the weather"}],
         "metadata": "not an object"
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the tools are filtered");
     assert_eq!(
@@ -412,7 +413,7 @@ async fn pre_call_uses_an_empty_messages_list_as_sent() {
         "input": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Aresponses)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Aresponses))
         .await
         .expect("the empty list is used as sent");
     assert_eq!(request, before);
@@ -429,7 +430,7 @@ async fn pre_call_uses_an_empty_string_messages_as_sent() {
         "input": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Aresponses)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Aresponses))
         .await
         .expect("the empty string is used as sent");
     assert_eq!(request, before);
@@ -446,7 +447,7 @@ async fn pre_call_writes_metadata_under_litellm_metadata_when_present() {
         "litellm_metadata": {},
         "metadata": {}
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the tools are filtered");
     let litellm_metadata = request
@@ -471,7 +472,7 @@ async fn pre_call_reads_the_query_from_responses_input() {
         "tools": [{"name": "weather_tool"}],
         "input": [{"role": "user", "content": "weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Aresponses)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Aresponses))
         .await
         .expect("the tools are filtered");
     let extracted = index
@@ -503,7 +504,7 @@ async fn pre_call_expands_from_a_string_messages_value() {
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
         "messages": "what is the weather"
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Aresponses)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Aresponses))
         .await
         .expect("the references are narrowed");
     assert_eq!(
@@ -537,7 +538,7 @@ async fn pre_call_keeps_tools_when_the_query_is_empty() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("an empty query skips the filter");
     assert_eq!(request, before);
@@ -550,7 +551,7 @@ async fn pre_call_keeps_tools_when_messages_are_absent() {
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(&json!({"tools": [{"name": "weather_tool"}]}));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("a request without messages is skipped");
     assert_eq!(request, before);
@@ -569,7 +570,7 @@ async fn pre_call_leaves_a_request_of_native_tools_unchanged() {
         "messages": [{"role": "user", "content": "which tool"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("native tools are left alone");
     assert_eq!(request, before);
@@ -588,7 +589,7 @@ async fn pre_call_treats_function_shaped_tools_as_native() {
         ],
         "messages": [{"role": "user", "content": "weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the tools are filtered");
     assert_eq!(
@@ -621,7 +622,7 @@ async fn pre_call_leaves_tools_when_the_plain_filter_fails() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("a filter failure keeps the request");
     assert_eq!(request, before);
@@ -643,7 +644,7 @@ async fn pre_call_returns_a_context_window_error_from_the_plain_filter() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let result = hook
-        .pre_call(&principal(), &mut request, CallType::Acompletion)
+        .pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await;
     assert_eq!(
         result,
@@ -676,7 +677,7 @@ async fn pre_call_expands_gateway_references_and_reads_the_query() {
         ],
         "messages": [{"role": "user", "content": "what is the weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the references are narrowed");
     assert!(
@@ -717,7 +718,7 @@ async fn pre_call_narrows_expanded_tools_to_the_selected_names() {
         ],
         "messages": [{"role": "user", "content": "what is the weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the references are narrowed");
     assert_eq!(
@@ -760,7 +761,7 @@ async fn pre_call_narrows_only_the_served_proxy_path_references() {
         ],
         "messages": [{"role": "user", "content": "weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("the served reference is narrowed");
     assert_eq!(
@@ -789,7 +790,7 @@ async fn pre_call_without_a_query_keeps_every_expanded_name() {
     let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("every expanded name is selected");
     assert_eq!(
@@ -816,7 +817,7 @@ async fn pre_call_leaves_references_when_nothing_expands() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("an empty expansion keeps the request");
     assert_eq!(request, before);
@@ -835,7 +836,7 @@ async fn pre_call_leaves_references_when_the_expansion_fails() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await
         .expect("an expansion failure keeps the request");
     assert_eq!(request, before);
@@ -857,7 +858,7 @@ async fn pre_call_returns_a_context_window_error_from_the_expansion() {
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let result = hook
-        .pre_call(&principal(), &mut request, CallType::Acompletion)
+        .pre_call(&principal(), &mut request, Known(CallType::Acompletion))
         .await;
     assert_eq!(
         result,

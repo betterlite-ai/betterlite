@@ -1,0 +1,17 @@
+name: edge-method-not-allowed-detail
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/v1/embeddings"
+  headers:
+    authorization: "Bearer oracle-master"
+  body: null
+compare:
+  headers: [content-type, allow]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

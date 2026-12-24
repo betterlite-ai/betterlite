@@ -1,0 +1,144 @@
+id: B10303
+title: The twelve apply-only vendor guardrails run as held guardrails
+description: >-
+  Twelve vendor classes in LiteLLM define apply_guardrail and no other hook (GraySwan also overrides
+  should_run_guardrail, but only to add a debug log): AktoGuardrail, BlockCodeExecutionGuardrail, CrowdStrikeAIDRHandler, DeepKeepGuardrail,
+  GenericGuardrailAPI, GraySwanGuardrail, HiddenlayerGuardrail and HiddenlayerGuardrailV2, PromptGuardGuardrail,
+  QostodianNexus, QualifireGuardrail, SingulrGuardrail and ZscalerAIGuard. LiteLLM runs each one through its unified
+  guardrail path, since `apply_guardrail` is in the class dictionary (proxy/utils.py L1826). Each class is ported in
+  betterlite-guardrails, but B8666's dispatcher answers NotBuilt for all twelve HookSpec kinds, so naming one in a
+  config stops startup. This task builds them over B10300's VendorHook seam. They share one shape (construct from the
+  B8521 args and the ports, then forward apply_guardrail), so they fit one task; none of them needs a ClassPorts field
+  B10300 did not add.
+
+
+  Where. crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors.rs (B10300 left it holding the twelve stubs) and apply_vendors/ with one file per vendor (akto.rs, block_code.rs, crowdstrike.rs, deepkeep.rs,
+  generic_api.rs, grayswan.rs, hiddenlayer.rs, promptguard.rs, qohash.rs, qualifire.rs, singulr.rs, zscaler.rs)
+  and tests.rs, and fill B10300's empty `ApplyVendorError` (betterlite-guardrails
+  guardrail_registry/classes/apply_vendor_error.rs) with one `#[from]` variant per vendor error. vendors.rs
+  already calls B10300's twelve NotBuilt stubs in apply_vendors.rs (`akto` to `zscaler_ai_guard`); replace each stub's
+  body with a call to the `build` in its vendor file, so this task edits no shared dispatch file. A constructor error
+  becomes `ClassBuildError` through ApplyVendorError, so a failure is logged and the guardrail skipped, as for B8666's classes. Every value implements VendorHook with LiteLLM's class name, overrides
+  `{ apply_guardrail: true, .. }`, the default should_run_guardrail, and an apply_guardrail that forwards the inputs, request data, input type and log target.
+
+
+  Use ContractHook from B10300 for the classes that already implement GuardrailContract: CrowdStrike AIDR
+  (crowdstrike_aidr/contract.rs), Hiddenlayer (hiddenlayer_version_dispatch.rs), and QostodianNexus (qohash.rs). The rest
+  get a small VendorHook impl in their file. Per vendor:
+  Akto: `AktoMirroring::new(Configured, ports.client.client)` and third_party_hooks_a::akto::apply_guardrail with the
+  args' event_hook.
+  BlockCodeExecution: B8521 holds the raw LitellmParams; build BlockCodeExecutionParams from them as
+  block_code_execution/initializer.rs does, `BlockCodeExecutionGuardrail::new(params, ports.strict_modes)`, and
+  registration::apply_guardrail with a GuardrailRecordContext over the base, the request data, the log target and
+  `&*ports.sink`.
+  CrowdStrike AIDR: map CrowdStrikeArgs into handler.rs's ConstructorArgs and StreamingParams (buffer_until_moderated,
+  buffer_release_on_scan, end_of_stream_only, sampling_rate), and Dependencies { client, sink:
+  Box::new(Arc::clone(&ports.sink)), now: SystemTime::now }.
+  DeepKeep: the class from a deepkeep_firewall `Configured` and the client, `apply` with its RequestContext.
+  Generic Guardrail API: see below.
+  GraySwan: `GraySwanGuardrail::new(args, base, client, &*ports.environment)`.
+  Hiddenlayer: hiddenlayer_version_dispatch::initialize_guardrail with `&SharedEnvironment`, HiddenlayerServices {
+  client, transport: Arc::new(ReqwestJwtTransport over the client), new_id: Uuid::new_v4 }; class name
+  "HiddenlayerGuardrail" or "HiddenlayerGuardrailV2" by the version it built.
+  PromptGuard, Singulr, Zscaler: `new(args, &SharedEnvironment, client)` and their apply_guardrail.
+  Qohash: `QostodianNexus::new(params, &SharedEnvironment)` with QostodianNexusParams from QohashArgs.
+  Qualifire: `QualifireGuardrail::new(&args, &*ports.secrets, &*ports.environment, client)`.
+
+
+  Env fallbacks. LiteLLM's AktoGuardrail and DeepKeepGuardrail read AKTO_GUARDRAIL_API_BASE, AKTO_API_KEY,
+  AKTO_ACCOUNT_ID, AKTO_VXLAN_ID, DEEPKEEP_API_KEY, DEEPKEEP_FIREWALL_ID and DEEPKEEP_API_BASE in __init__ when the
+  params leave them out. betterlite resolves the same fallbacks while it loads the akto_mirroring and deepkeep_firewall
+  config sections, in private functions (akto_mirroring.rs resolve_connection, resolve_value and resolve_fallback;
+  deepkeep_firewall/resolve.rs required_value and resolve_fallback behind a private `mod resolve;`). A guardrail added
+  through the API never passes through those sections, so make those per-field resolvers `pub` (and the deepkeep
+  `mod resolve;` line `pub mod resolve;`) and build `Configured` from the held args with them and `ports.environment`; do not
+  write the defaults a second time.
+
+
+  Generic Guardrail API. Rust has no apply path for the plain class: GenericGuardrailAPI::apply_guardrail
+  (generic_guardrail_api.rs) takes a finished GenericGuardrailAPIRequest, and the code that builds that request from
+  the inputs and request data and turns the response back into inputs lives in qohash.rs (inputs_from_response,
+  blocked_failure) and qohash/request.rs (request_for reads only the nexus's extra_headers). QostodianNexus
+  subclasses GenericGuardrailAPI and its apply_guardrail only calls super (qohash.py L50), so that code is the parent's.
+  Move it into a new generic_guardrail_api/contract.rs as `pub struct GenericApiGuardrail { pub generic:
+  GenericGuardrailAPI, pub extra_headers: Vec<String> }` implementing GuardrailContract, declared from
+  generic_guardrail_api.rs; QostodianNexus then holds one and its GuardrailContract impl forwards apply_guardrail to it,
+  keeping its own config model and event hooks. The held Generic API guardrail builds a GenericApiGuardrail from
+  GenericApiArgs (api_base with GENERIC_GUARDRAIL_API_BASE as LiteLLM's L217 reads it, api_key, headers, provider
+  params, GenericGuardrailAPISettings from unreachable_fallback, fail_on_error and the three streaming fields) and runs
+  through ContractHook. GenericGuardrailAPI also lacks the args' static `headers`. LiteLLM keeps them (L210-L215) and
+  sends them on every call (L332-L337), so add a `headers: BTreeMap<String, SecretString>` field, set it empty in the three other
+  struct literals (qohash.rs, generic_guardrail_api/tests.rs and B3771's oracle helper b3771/generic.rs), and have prepare_headers insert them after Content-Type and before x-api-key, the order LiteLLM's dict
+  updates leave. qohash's tests must keep passing unchanged.
+
+
+  Tests in apply_vendors/tests.rs, prefixed `apply_`, with B8666's tests.rs `ports()` and a local HTTP fixture per
+  vendor endpoint (each class takes an api base): each kind builds from a held guardrail through LiveGuardrail::build and answers
+  apply_guardrail as its class does for a blocked and an allowed verdict (BlockCodeExecution needs no fixture);
+  Akto and DeepKeep read their api base from the environment port when the args omit it; a Generic API guardrail sends
+  its static headers; Hiddenlayer reports the class name of the version it built; each overrides
+  value is apply_guardrail only. The HTTP cases for these kinds are B107's and B108's, so this task adds none.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/apply_vendor_error.rs
+    - crates/betterlite-config/src/sections/akto_mirroring.rs
+    - crates/betterlite-config/src/sections/deepkeep_firewall.rs
+    - crates/betterlite-config/src/sections/deepkeep_firewall/resolve.rs
+    - crates/betterlite-guardrails/src/generic_guardrail_api.rs
+    - crates/betterlite-guardrails/src/generic_guardrail_api/contract.rs
+    - crates/betterlite-guardrails/src/generic_guardrail_api/tests.rs
+    - tools/oracle/src/helpers/guardrails/b3771/generic.rs
+    - crates/betterlite-guardrails/src/qohash.rs
+    - crates/betterlite-guardrails/src/qohash/request.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1825-L1832
+    why: The class dictionary check that sends these classes through apply_guardrail only.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/akto/akto.py#L62-L130
+    why: AktoGuardrail and its env fallbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/deepkeep/deepkeep.py#L91-L150
+    why: DeepKeepGuardrail and its env fallbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/generic_guardrail_api.py#L173-L540
+    why: GenericGuardrailAPI, its base env fallback and apply_guardrail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/qohash/qohash.py#L23-L72
+    why: QostodianNexus, whose apply_guardrail only calls the parent's.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/grayswan.py#L196-L210
+    why: GraySwan's should_run_guardrail override only logs, so the seam default covers it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/hiddenlayer/hiddenlayer.py#L213-L475
+    why: The two Hiddenlayer classes and their class names.
+dod:
+  - text: Each of the twelve kinds builds from a held guardrail over VendorHook and answers apply_guardrail as its LiteLLM class does for a blocked and an allowed verdict, with exactly apply_guardrail in its overrides.
+    proof: [apply-tests]
+  - text: Akto and DeepKeep guardrails built from held args read the same env fallbacks the config sections read, through the environment port.
+    proof: [apply-tests, section-tests]
+  - text: The Generic Guardrail API apply path is one GuardrailContract that both the plain kind and QostodianNexus use, and it sends the configured static headers.
+    proof: [apply-tests, qohash-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: apply-tests
+      why: an apply-only kind still answers NotBuilt, misses an env fallback, or answers differently from its LiteLLM class
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::apply_vendors::/)'
+    - id: section-tests
+      why: making the resolvers public changed how the config sections load
+      run: grep -q "pub fn resolve_connection" crates/betterlite-config/src/sections/akto_mirroring.rs && cargo nextest run --locked -p betterlite-config -p betterlite-guardrails --no-tests=fail -E 'test(/^sections::deepkeep_firewall::/) | test(/^akto::tests::config::/)'
+    - id: qohash-tests
+      why: moving the generic apply path changed QostodianNexus
+      run: test -f crates/betterlite-guardrails/src/generic_guardrail_api/contract.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^qohash::/) | test(/^generic_guardrail_api::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The seam, ContractHook, SharedEnvironment and every port: B10300."
+  - "The HTTP cases: B107 (Akto, DeepKeep, Generic, GraySwan, Hiddenlayer, CrowdStrike) and B108 (PromptGuard, Qualifire, Singulr, Zscaler, Qohash, Generic)."
+  - "Vendors that define hooks besides apply_guardrail: B10304 to B10308."
+pitfalls:
+  - "LiteLLM's Akto default account id is \"1000000\" and vxlan id \"0\"; they come from the section resolvers, so a guardrail without them in its params still gets those values."
+  - "CrowdStrike's Dependencies wants a Box<dyn GuardrailSpanSink + Send + Sync>; box an Arc clone of ports.sink (B10300 adds the Arc forwarding impl), never a fresh NoSpan."
+  - "QostodianNexus keeps its own get_config_model and SUPPORTED_EVENT_HOOKS after the move; only apply_guardrail forwards."
+  - "Hiddenlayer's new_id is a fn() -> Uuid; pass Uuid::new_v4 so each request id is fresh."
+review_level: standard
+budget:
+  max_changed_lines: 1700
+  max_new_expects: 0

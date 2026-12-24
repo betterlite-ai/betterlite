@@ -3,7 +3,7 @@ name: jwt-team-selection-candidate-failures
 call:
   jwt_team_selection:
     scenarios:
-      # an unreadable candidate is swallowed and the next one is tried
+      # a NULL models column reads as [], and an empty grant admits the requested model
       - function: candidates
         token: {team_ids: [broken, team-b]}
         fields: {team_ids_jwt_field: team_ids}

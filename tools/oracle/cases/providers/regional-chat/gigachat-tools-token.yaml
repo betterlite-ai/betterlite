@@ -1,0 +1,61 @@
+name: regional-chat-gigachat-tools-token
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: giga-chat
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: os.environ/GIGACHAT_API_BASE
+      model_info: {id: giga-chat-deployment}
+env:
+  GIGACHAT_API_BASE: "{{upstream}}/api/v1"
+  GIGACHAT_ACCESS_TOKEN: giga-test-token
+  GIGACHAT_AUTH_URL: "{{upstream}}/oauth"
+  GIGACHAT_API_KEY: dW51c2VkOmR1bW15
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-gigachat-tools-token
+  body:
+    model: giga-chat
+    messages: [{role: user, content: Check the temperature in Kazan.}]
+    temperature: 0
+    stop: ["<end>"]
+    tools:
+      - type: function
+        function:
+          name: weather
+          description: Get the temperature in a city.
+          parameters:
+            type: object
+            properties: {city: {type: string}}
+            required: [city]
+    tool_choice: required
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: gigachat-weather
+      created: 1700000001
+      model: GigaChat-2
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: ""
+            functions_state_id: weather-state
+            function_call: {name: weather, arguments: '{"city":"Kazan"}'}
+          finish_reason: function_call
+      usage: {prompt_tokens: 7, completion_tokens: 3, total_tokens: 10, precached_prompt_tokens: 5}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore:
+    - {pointer: /choices/0/message/tool_calls/0/id, why: Each proxy generates a fresh tool call id.}

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::routes::{team_member_delete, team_member_writes};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_user_lookup::cache::UserCache;
@@ -13,11 +14,14 @@ use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_management::scim_access_reconciliation::membership::error::RosterWriteError;
-use betterlite_server_management::scim_access_reconciliation::membership::ports::TeamMembershipWrite;
+use betterlite_server_management::scim_access_reconciliation::membership::ports::{
+    MemberRequest, TeamMembershipWrite,
+};
 use betterlite_server_management::scim_access_reconciliation::membership::{
     RosterWrite, RosterWrites,
 };
 use betterlite_server_management::team_member_writes::error::MemberWriteError;
+use betterlite_server_management::user_fields::membership::TeamAddCall;
 
 use crate::state::shared::Shared;
 
@@ -64,7 +68,7 @@ impl Slot {
 // authorize_jwt's writes over B808's team_member_add and B10024's roster patch, plus B723's one-column role update.
 pub struct ServerWrites {
     pub members: Arc<dyn TeamMembershipWrite>,
-    pub store: Arc<PostgresStore>,
+    pub store: Option<Arc<PostgresStore>>,
 }
 
 const UPDATE_ROLE_SQL: &str = r#"UPDATE "LiteLLM_UserTable" SET user_role = $2 WHERE user_id = $1"#;
@@ -72,8 +76,11 @@ const UPDATE_ROLE_SQL: &str = r#"UPDATE "LiteLLM_UserTable" SET user_role = $2 W
 #[async_trait]
 impl ProvisioningWrites for ServerWrites {
     async fn update_user_role(&self, user_id: &str, role: &str) -> Result<(), ProvisioningError> {
-        let client = self
+        let store = self
             .store
+            .as_ref()
+            .ok_or_else(|| untyped_failure(String::from("No db connected")))?;
+        let client = store
             .session()
             .await
             .map_err(|error| untyped_failure(error.to_string()))?;
@@ -164,4 +171,36 @@ fn untyped_failure(message: String) -> ProvisioningError {
         param: None,
     };
     ProvisioningError::Proxy(Box::new(as_proxy_exception(&failure).exception().clone()))
+}
+
+mod tests;
+
+pub(crate) mod build;
+mod readers;
+mod teams;
+
+pub(super) struct Members {
+    pub(super) add: Arc<team_member_writes::NativeEnrollment>,
+    pub(super) remove: team_member_delete::engine::Engine,
+}
+
+#[async_trait]
+impl TeamMembershipWrite for Members {
+    async fn write_member(
+        &self,
+        write: &RosterWrite,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<(), RosterWriteError> {
+        match MemberRequest::from(write) {
+            MemberRequest::Add(request) => {
+                let call = TeamAddCall {
+                    request: &request,
+                    caller: auth,
+                };
+                self.add.add_native(&call).await?;
+            }
+            MemberRequest::Remove(request) => self.remove.remove_member(&request, auth).await?,
+        }
+        Ok(())
+    }
 }

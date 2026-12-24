@@ -1,0 +1,13 @@
+id: B10414
+milestone: M8 platform
+title: Proxy hook callback names reach hooks::configured from litellm_settings.callbacks and from legacy guardrails
+status: todo
+depends_on: [B8742, B10376, B9821, B3683]
+file: tasks/B10414-hook-callback-dispatch.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

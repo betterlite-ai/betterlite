@@ -1,0 +1,13 @@
+id: B10400
+milestone: M8 platform
+title: /global/spend/logs reads daily spend from Prometheus when PROMETHEUS_URL is set
+status: todo
+depends_on: [B8662, B10382]
+file: tasks/B10400-prometheus-daily-spend-source.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

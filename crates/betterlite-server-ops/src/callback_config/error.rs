@@ -1,12 +1,12 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
 use crate::config_overlay_port::ConfigOverlayPortError;
-use betterlite_server_mcp::proxy_config_state::error::{ConfigOwnedDetail, ConfigStateError};
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 
 const STORE_MODEL_IN_DB_MESSAGE: &str =
     "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
@@ -59,7 +59,7 @@ impl CallbackConfigError {
                 &format!("Callback '{name}' not found in active configuration"),
             ),
             Self::State(ConfigStateError::ConfigOwned(detail)) => {
-                (StatusCode::BAD_REQUEST, Json(OwnedDetail { detail })).into_response()
+                (StatusCode::BAD_REQUEST, Json(DetailBody { detail })).into_response()
             }
             other @ (Self::InvalidConfig { .. }
             | Self::Overlay(_)
@@ -86,24 +86,14 @@ impl CallbackConfigError {
 }
 
 #[derive(Serialize)]
-struct DetailText<'text> {
-    detail: DetailError<'text>,
-}
-
-#[derive(Serialize)]
 struct DetailError<'text> {
     error: &'text str,
-}
-
-#[derive(Serialize)]
-struct OwnedDetail {
-    detail: Box<ConfigOwnedDetail>,
 }
 
 fn detail_error(status: StatusCode, message: &str) -> Response {
     (
         status,
-        Json(DetailText {
+        Json(DetailBody {
             detail: DetailError { error: message },
         }),
     )

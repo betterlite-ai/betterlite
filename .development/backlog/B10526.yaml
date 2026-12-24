@@ -1,0 +1,13 @@
+id: B10526
+milestone: M8 platform
+title: The skill and OCR routes run route_request on the call steps, and the router answers the skill and OCR call types
+status: todo
+depends_on: [B994, B995, B092, B10525, B10530, B10485, B10420, B10418, B10467, B10434, B10435, B10178, B10486, B8802, B8803]
+file: tasks/B10526-skill-ocr-routes-run-the-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

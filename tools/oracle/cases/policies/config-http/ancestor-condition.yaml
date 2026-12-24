@@ -1,0 +1,68 @@
+name: policy-config-http-ancestor-condition
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+  policies:
+    root:
+      condition:
+        model: [chat-pro, chat-shared]
+      guardrails:
+        add: [privacy]
+    child:
+      inherit: root
+      condition:
+        model: [chat-lite, chat-shared]
+      guardrails:
+        remove: [privacy]
+  policy_attachments:
+    - policy: child
+      scope: "*"
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: chat-pro}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: chat-shared}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: chat-lite}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: other}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

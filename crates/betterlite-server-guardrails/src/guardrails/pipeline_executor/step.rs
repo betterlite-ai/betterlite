@@ -21,7 +21,7 @@ mod arms;
 mod post_call;
 mod pre_call;
 mod stream;
-mod unified;
+pub mod unified;
 
 // Every step function takes the same translation, so one bound names it
 pub trait PipelineTranslation:

@@ -40,7 +40,7 @@ fn definitions(input: &Input) -> Option<Vec<TierDefinition>> {
     Some(found)
 }
 
-fn pools(input: &Input) -> BTreeMap<String, TierPool> {
+fn pools(input: &Input) -> IndexMap<String, TierPool> {
     input
         .tiers
         .iter()

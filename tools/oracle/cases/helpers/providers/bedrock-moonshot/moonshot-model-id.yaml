@@ -1,0 +1,11 @@
+kind: helper
+name: moonshot-model-id
+call:
+  bedrock_moonshot: {function: request, model: bedrock/invoke/any/kimi/extra, messages: [], options: {}}
+calls:
+  - bedrock_moonshot: {function: request, model: 'bedrock/invoke/arn:aws:bedrock:us-east-1:123:model/kimi/v2', messages: [], options: {}}
+  - bedrock_moonshot: {function: request, model: bedrock/bedrock/invoke/moonshot/k, messages: [], options: {}}
+  - bedrock_moonshot: {function: request, model: invoke/invoke/moonshot/k, messages: [], options: {}}
+  - bedrock_moonshot: {function: request, model: 'moonshot.kimi-k2-thinking-v1:0', messages: [], options: {}}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}

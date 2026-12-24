@@ -1,0 +1,108 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::{Serving, serve};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use tokio::task::JoinSet;
+
+use super::HERO;
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::routes::router;
+use crate::routes::tests::state_for;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+
+pub(super) fn gateway(status: &str, body: &str) -> (Router, Serving) {
+    deployment_gateway(status, body, "openai/sora-2", "/v1")
+}
+
+pub(super) fn deployment_gateway(
+    status: &str,
+    body: &str,
+    model: &str,
+    suffix: &str,
+) -> (Router, Serving) {
+    configured_gateway(status, body, model, suffix, "api_key: sk-upstream")
+}
+
+pub(super) fn configured_gateway(
+    status: &str,
+    body: &str,
+    model: &str,
+    suffix: &str,
+    credential: &str,
+) -> (Router, Serving) {
+    let upstream = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-test, completion_model: m1}}
+model_list:
+  - model_name: m1
+    litellm_params: {{model: {model}, api_base: 'http://{}{suffix}', {credential}}}
+    model_info: {{id: dep1}}",
+        upstream.address
+    );
+    let mut lookup = BTreeMap::new();
+    if credential == "api_key: null" {
+        lookup.insert("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned());
+    }
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    (application(state_for(&config)), upstream)
+}
+
+pub(super) fn unresolved_gateway(model: &str) -> (Router, Serving) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], HERO),
+        Duration::ZERO,
+    )
+    .unwrap();
+    // Admission can identify a deployment by API base even when the generic call cannot infer its model.
+    let source = format!(
+        "general_settings: {{master_key: sk-test, completion_model: m1}}
+model_list:
+  - model_name: m1
+    litellm_params: {{model: {model}, api_base: 'https://api.groq.com/openai/v1', api_key: sk-upstream}}
+    model_info: {{id: dep1}}"
+    );
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let mut executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let deployment = executor.deployments.first_mut().unwrap();
+    deployment
+        .override_base(&format!("http://{}/v1", upstream.address))
+        .unwrap();
+    let catalog = Arc::clone(&executor.bundled_catalog);
+    let runtime = shared(catalog, executor.client.clone(), BTreeMap::new()).unwrap();
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(runtime));
+    (application(Arc::new(state)), upstream)
+}
+
+fn application(server: Arc<ServerState>) -> Router {
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_headers(BTreeMap::from([
+        ("x-character-hook".to_owned(), "ran".to_owned()),
+        ("content-length".to_owned(), "1".to_owned()),
+    ]));
+    install_hooks_service(&server.shared.proxy_logging, hooks);
+    router(server, Router::new(), Router::new())
+}
+
+pub(super) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap()
+}

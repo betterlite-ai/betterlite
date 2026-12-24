@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_core::api::responses_session_history::ColdStorageReader as SessionColdStorageReader;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::spend_bodies::support::Fields;
 
@@ -13,12 +14,11 @@ pub struct ColdStorageHandler {
     pub loggers: Arc<dyn ActiveLoggers>,
 }
 
-impl ColdStorageHandler {
-    // get_proxy_server_request_from_cold_storage_with_object_key: no selected or active logger reads nothing
-    pub async fn proxy_server_request(
-        &self,
-        object_key: &str,
-    ) -> Result<Option<Fields>, LoggerError> {
+// get_proxy_server_request_from_cold_storage_with_object_key: no selected or active logger reads nothing
+impl SessionColdStorageReader for ColdStorageHandler {
+    type Error = LoggerError;
+
+    async fn proxy_server_request(&self, object_key: &str) -> Result<Option<Fields>, LoggerError> {
         if let Some(injected) = &self.injected {
             return injected.proxy_server_request(object_key).await;
         }

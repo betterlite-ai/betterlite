@@ -1,0 +1,85 @@
+use crate::state::ServerState;
+use crate::state::shared::{CacheEvents, connect_redis};
+use betterlite_config::sections::login_routes::Settings;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
+use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
+use betterlite_server_ops::coord_redis_boot::{build::env_family, error::CoordRedisError};
+use std::collections::BTreeMap;
+mod tests;
+use betterlite_server_ops::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiringError};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::timeout;
+
+pub(super) async fn build(state: &ServerState) -> Result<Option<Arc<RedisCache>>, SetupError> {
+    let settings = &state.config.sections.login_routes;
+    if settings.redis.is_none() {
+        return Ok(None);
+    }
+    if settings.required {
+        return connect(state).await;
+    }
+    let inferred = async {
+        let cache = connect(state).await.ok()??;
+        cache.admin.ping(None).await.ok()?.then_some(cache)
+    };
+    if let Ok(Some(cache)) = timeout(Duration::from_secs(2), inferred).await {
+        Ok(Some(cache))
+    } else {
+        tracing::warn!("Inferred Redis unavailable; login codes stay in memory");
+        Ok(None)
+    }
+}
+
+async fn connect(state: &ServerState) -> Result<Option<Arc<RedisCache>>, SetupError> {
+    let settings = &state.config.sections.login_routes;
+    let Some(mut overrides) = settings.redis.clone() else {
+        return Ok(None);
+    };
+    let namespace = match overrides.passthrough.remove("namespace") {
+        Some(PassthroughValue::Text(text)) => Some(text),
+        Some(
+            PassthroughValue::Bool(_)
+            | PassthroughValue::Number(_)
+            | PassthroughValue::List(_)
+            | PassthroughValue::Map(_),
+        )
+        | None => None,
+    };
+    let request = RedisCacheRequest {
+        overrides,
+        family: redis_family(settings)?,
+        namespace,
+        redis_flush_size: None,
+    };
+    let events = CacheEvents("login Redis operation failed");
+    Ok(Some(connect_redis(state, events, request, settings).await?))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SetupError {
+    #[error("login Redis connection failed")]
+    Connection(#[from] RedisCacheWiringError),
+    #[error("login Redis cluster settings are invalid")]
+    Cluster(#[from] CoordRedisError),
+}
+
+fn redis_family(settings: &Settings) -> Result<RedisCacheFamily, CoordRedisError> {
+    if let Some(nodes) = settings
+        .redis
+        .as_ref()
+        .and_then(|overrides| overrides.startup_nodes.as_ref())
+    {
+        return Ok(if nodes.is_truthy() {
+            RedisCacheFamily::Cluster
+        } else {
+            RedisCacheFamily::Standalone
+        });
+    }
+    let environment = settings
+        .lookup("REDIS_CLUSTER_NODES")
+        .map(|text| ("REDIS_CLUSTER_NODES".to_owned(), text));
+    env_family(&BTreeMap::from_iter(environment))
+}

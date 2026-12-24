@@ -278,6 +278,7 @@ pub(super) fn seed_with(
         scim: None,
         discovery_skills: None,
         search_tools: None,
+        credentials: None,
         dashboard,
         dashboard_governance: governance,
     }

@@ -1,0 +1,21 @@
+kind: helper
+name: v2-projection-defaults
+call:
+  b791:
+    calls:
+      - endpoint: v2
+        caller: {user_id: alice, user_role: internal_user}
+        query: null
+        database: true
+        users:
+          - {user_id: alice}
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

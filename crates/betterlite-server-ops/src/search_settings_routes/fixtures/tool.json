@@ -1,0 +1,45 @@
+{
+  "description": "`litellm_settings.mcp_tool_search`: how the native `mcp_tool_search` virtual tool ranks the caller's tools.",
+  "properties": {
+    "embedding_model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Embedding model from model_list used to rank tools by meaning. Unset keeps keyword matching.",
+      "title": "Embedding Model"
+    },
+    "top_k": {
+      "default": 5,
+      "description": "Most ranked tools a search returns. A smaller top_k in the tool call wins. Core tools do not count.",
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Top K",
+      "type": "integer"
+    },
+    "similarity_threshold": {
+      "default": 0.0,
+      "description": "Lowest cosine similarity a tool needs to appear in semantic results (0.0 = no cutoff).",
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Similarity Threshold",
+      "type": "number"
+    },
+    "core_tools": {
+      "default": [],
+      "description": "Tool names always returned first when the caller can access them, e.g. `my_server-get_rates`.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Core Tools",
+      "type": "array"
+    }
+  },
+  "title": "MCPToolSearchSettings",
+  "type": "object"
+}

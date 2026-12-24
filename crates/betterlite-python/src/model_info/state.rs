@@ -1,12 +1,14 @@
 use super::convert::RuntimeEntries;
 use super::error::ModelInfoError;
-use super::fetch::HttpFetch;
+use super::fetch::RuntimeInitError;
 use super::map::{count_entries, finalize};
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::catalog_source;
+use betterlite_config::types::ProxyTrust;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::fetch_policy::revision::git_blob_id;
@@ -66,10 +68,10 @@ pub(crate) struct Runtime {
     inner: Mutex<Arc<State>>,
 }
 impl Runtime {
-    pub(crate) fn new(text: &str) -> Result<Self, ModelInfoError> {
+    pub(crate) fn new(text: &str) -> Result<Self, RuntimeInitError> {
         let environment = process_environment();
         let settings = catalog_settings(&environment)?;
-        let fetch = HttpFetch::new(&environment)?;
+        let fetch = HttpFetch::new(ProxyTrust::default(), &environment)?;
         let bundled = Bundled::parse(text)?;
         let provenance = local_provenance(bundled.revision.clone(), settings.local, Utc::now());
         let state = initial_state(&bundled, provenance);

@@ -13,7 +13,6 @@ use axum::routing::{delete, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_logging::callback_config::FeatureFlags;
@@ -34,13 +33,13 @@ use serde::Serialize;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
+use crate::error_body::unauthenticated;
 use crate::key_create_caller::CreateCaller;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::json_body::decode_body;
 
 use self::ports::{
@@ -104,19 +103,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         },
         TeamAccess::from,
     ));
-    let audit_store = store.as_ref().map_or_else(
-        || PostgresStore { pool: None },
-        |writer| writer.as_ref().clone(),
-    );
     let callback_state = TeamCallbackState {
         store: store.map(|concrete| Arc::new(PostgresTeamCallbackStore { store: concrete })),
         access,
         cipher: stored_cipher(state.config.general_settings.cipher.clone()),
         cache: Arc::new(UnwiredTeamCache),
-        audit: Arc::new(team_callback_audit(
-            state.config.sections.audit_events.clone(),
-            audit_store,
-        )),
+        audit: Arc::new(team_callback_audit(state)),
     };
     Router::new()
         .route(ADD_PATH, post(callback_handler))

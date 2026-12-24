@@ -1,0 +1,50 @@
+name: ui-teams-self-membership-and-available-join
+config: |
+  general_settings: {master_key: sk-test}
+  litellm_settings: {default_internal_user_params: {available_teams: [open]}}
+env: {ORACLE_CASE_GROUP: ui-teams-join}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ann, user_email: ann@example.org}, {user_id: default_user_id}]
+    keys: [{token: sk-session, user_id: ann, role: internal_user}]
+    teams: [{team_id: core + one, team_alias: Core}, {team_id: open, team_alias: Open}]
+    budgets: [{budget_id: own, user_id: ann, max_budget: 4.5, allowed_models: [gpt-4o]}]
+    memberships: [{team_id: core + one, user_id: ann, budget_id: own}]
+    scim:
+      users: [{user_id: ann, teams: [core + one]}]
+      teams:
+        - {team_id: core + one, members: [ann], members_with_roles: [{user_id: ann, user_email: ann@example.org, role: user}]}
+        - {team_id: open, members: [], members_with_roles: []}
+steps:
+  - request: {method: GET, path: &me /team/core%20%2B%20one/members/me, headers: {authorization: Bearer sk-test}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /detail/error, why: The proxy supplies its own nonmember message}]}
+  - request: {method: GET, path: *me, headers: &user {authorization: Bearer sk-session, content-type: application/json}, body: null}
+    captures: [{name: grant, source: {body: {pointer: /litellm_budget_table/allowed_models/0}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /litellm_budget_table/created_at, why: &clock Independent fixture clocks}],
+      expected_difference: &membership [
+        &spend {pointer: /spend, reference: 0.0, rust: 0, why: &zero Exact zero from float and decimal serializers,
+          link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L788"},
+        {pointer: /total_spend, reference: 0.0, rust: 0, why: *zero, link: *source}]}
+  - request: &available {method: GET, path: /team/available, headers: *user, body: null}
+    captures: [{name: available, source: {body: {pointer: /0/team_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}],
+      expected_difference: [{pointer: /0/spend, reference: 0.0, rust: 0, why: *zero, link: *source}]}
+  - request: {method: POST, path: /team/member_add, headers: *user,
+      body: {team_id: "{{capture:available:raw}}", member: {user_id: ann, role: user}}}
+    captures: [{name: joined, source: {body: {pointer: /updated_users/0/user_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock},
+      {pointer: /updated_users/0/created_at, why: *clock}, {pointer: /updated_users/0/updated_at, why: *clock}],
+      expected_difference: [*spend,
+        {pointer: /updated_team_memberships/0/spend, reference: 0.0, rust: 0, why: *zero, link: *source},
+        {pointer: /updated_team_memberships/0/total_spend, reference: 0.0, rust: 0, why: *zero, link: *source}]}
+  - request: *available
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /team/open/members/me, headers: *user, body: null}
+    captures: [{name: role, source: {body: {pointer: /role}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [], expected_difference: *membership}

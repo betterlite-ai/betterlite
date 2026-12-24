@@ -409,10 +409,15 @@ fn identity_keeps_original_name_and_unrelated_metadata() {
 #[case::high_top_k(r#"{"top_k":101}"#, "top_k")]
 #[case::low_threshold(r#"{"similarity_threshold":-0.1}"#, "similarity_threshold")]
 #[case::high_threshold(r#"{"similarity_threshold":1.1}"#, "similarity_threshold")]
-#[case::unknown(r#"{"typo":1}"#, "typo")]
 fn settings_reject_invalid_fields(#[case] input: &str, #[case] field: &str) {
     let error = serde_json::from_str::<MCPToolSearchSettings>(input).unwrap_err();
     assert!(error.to_string().contains(field));
+}
+
+#[test]
+fn settings_ignore_unknown_fields() {
+    let settings = serde_json::from_str::<MCPToolSearchSettings>(r#"{"typo":1}"#).unwrap();
+    assert_eq!(settings, MCPToolSearchSettings::default());
 }
 
 #[tokio::test]

@@ -75,6 +75,7 @@ dod:
     proof: [factory-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::callbacks::catalog::prompt_factory::/) | test(/^app::callbacks::hooks::/) | test(/^sections::prompt_repositories::/)'
   commands:
     - id: factory-tests
       why: an arm is missing, builds twice or the hook name still fails startup

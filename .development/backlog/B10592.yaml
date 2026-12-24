@@ -1,0 +1,13 @@
+id: B10592
+milestone: M8 platform
+title: A bridged /v1/responses call with previous_response_id replays the stored session before its own input
+status: todo
+depends_on: [B10591, B10594, B10570, B10541]
+file: tasks/B10592-bridge-replays-session.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

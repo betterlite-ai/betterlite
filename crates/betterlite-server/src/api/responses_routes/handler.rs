@@ -8,6 +8,7 @@ use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
 use axum::response::Response;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
@@ -29,6 +30,7 @@ use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::error::ChatCallsError;
@@ -52,6 +54,17 @@ pub(crate) struct CreateState {
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
     // built once per mount, like the Messages gateway keeps its chat; a setup error answers at request time
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
+}
+
+pub(super) fn request_tool_calls(
+    server: &ServerState,
+    source_key: Option<&UserAPIKeyAuth>,
+) -> Arc<DualLocalCache> {
+    caller_tool_calls(
+        &server.shared.tool_calls,
+        server.config.general_settings.master_key.is_some(),
+        source_key,
+    )
 }
 
 pub(super) async fn execute(
@@ -83,6 +96,7 @@ pub(super) async fn execute(
         server: Arc::clone(&state.server),
         deployment,
         chat: state.chat.clone(),
+        tool_calls: request_tool_calls(&state.server, source_key),
     };
     let request = AnswerRequest {
         context: context.as_ref(),
@@ -92,13 +106,7 @@ pub(super) async fn execute(
         counter: counter.as_ref(),
     };
     let created = dispatch::execute(provider, call, prepared.logging).await;
-    let mut response = complete(state, created, &mut headers, &request).await;
-    let target = match &mut response {
-        ProducedResponse::Plain(plain) => plain.headers_mut(),
-        ProducedResponse::Streaming(streamed) => &mut streamed.headers,
-    };
-    target.extend(custom_headers(&headers, state.read.detailed_timing));
-    response
+    complete(state, created, &mut headers, &request).await
 }
 
 async fn complete(
@@ -107,21 +115,29 @@ async fn complete(
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
-    match result {
+    let mut response = match result {
         Ok(created) => {
-            if let ResponsesResult::Responses(stamped) = &created {
-                headers.hidden_params = match transcode(&stamped.hidden) {
-                    Ok(hidden) => hidden,
-                    Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
-                };
+            let hidden = if let ResponsesResult::Responses(stamped) = &created {
+                transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
+            } else {
+                Ok(())
+            };
+            match hidden {
+                Ok(()) => answer(state, created, request, &headers.hidden_params).await,
+                Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
             }
-            answer(state, created, request, &headers.hidden_params).await
         }
         Err(error) => ProducedResponse::Plain(dispatch_failure(
             error,
             headers.call_id.as_deref().unwrap_or_default(),
         )),
-    }
+    };
+    let target = match &mut response {
+        ProducedResponse::Plain(plain) => plain.headers_mut(),
+        ProducedResponse::Streaming(streamed) => &mut streamed.headers,
+    };
+    target.extend(custom_headers(headers, state.read.detailed_timing));
+    response
 }
 
 fn prepare_call(

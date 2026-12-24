@@ -9,17 +9,18 @@ use betterlite_redact::structured::redact::redact_credentials_in_payload;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use serde_json::Number;
 use thiserror::Error;
 
+use crate::classifier_context::error::ClassifierContextError;
 use crate::classifier_context::images::ImagePart;
 use crate::classifier_context::native::{NativePayload, NativeRequest, native_payload};
 use crate::classifier_context::payload::ClassifierContext;
 use crate::classifier_verdict::call::{
     RequestKwargs, effective_logging_off, parent_session_kwargs,
 };
+use crate::classifier_verdict::error::ClassifierVerdictError;
 use crate::classifier_verdict::response_format::TierClassificationFormat;
-
-use super::error::ClassifierError;
 
 // AUTOROUTER_CLASSIFIER_CALL_ORIGIN: what tells the proxy this call is not caller traffic
 pub const CLASSIFIER_CALL_ORIGIN: &str = "autorouter_classifier";
@@ -143,42 +144,45 @@ pub fn forwarded_metadata(
     Ok(metadata)
 }
 
-pub(super) struct CallRequest<'call> {
+pub(crate) struct CallRequest<'call> {
     pub kwargs: Option<&'call RequestKwargs>,
     pub model: &'call str,
     pub messages: &'call [ChatMessage],
-    pub response_format: &'call TierClassificationFormat,
+    pub response_format: &'call Json,
+    pub max_output_tokens: Option<u32>,
     pub reasoning_effort: Option<&'call str>,
     pub encrypted_task: Option<&'call Json>,
-    pub timeout: Duration,
+}
+
+pub(crate) struct CallParts {
+    pub native: Option<NativePayload>,
+    pub metadata: RequestKwargs,
+    pub proxy_server_request: Json,
+    pub turn_off_message_logging: Option<bool>,
+    pub session: RequestKwargs,
 }
 
 // _call_classifier_model's arguments, built once before the bounded await
-pub(super) fn classifier_call(
-    request: &CallRequest<'_>,
-) -> Result<ClassifierCall, ClassifierError> {
+pub(crate) fn classifier_call<ErrorType>(request: &CallRequest<'_>) -> Result<CallParts, ErrorType>
+where
+    ErrorType: From<ClassifierContextError>
+        + From<ClassifierVerdictError>
+        + From<CallbackMetadataError>
+        + From<serde_json::Error>,
+{
     let native = match request.encrypted_task {
-        Some(task) => {
-            let response_format_json = serde_json::to_value(request.response_format)?;
-            let format: Json = serde_json::from_value(response_format_json)?;
-            Some(native_payload(&NativeRequest {
-                messages: request.messages,
-                response_format: &format,
-                encrypted_task: task,
-                reasoning_effort: request.reasoning_effort,
-            })?)
-        }
+        Some(task) => Some(native_payload(&NativeRequest {
+            messages: request.messages,
+            response_format: request.response_format,
+            encrypted_task: task,
+            reasoning_effort: request.reasoning_effort,
+        })?),
         None => None,
     };
     let proxy_server_request = proxy_server_request(request, native.as_ref())?;
     let turn_off_message_logging = effective_logging_off(request.kwargs)?;
-    Ok(ClassifierCall {
-        model: request.model.to_owned(),
-        messages: request.messages.to_vec(),
-        response_format: request.response_format.clone(),
-        reasoning_effort: request.reasoning_effort.map(str::to_owned),
+    Ok(CallParts {
         native,
-        timeout: request.timeout,
         metadata: forwarded_metadata(request.kwargs)?,
         proxy_server_request,
         turn_off_message_logging,
@@ -202,6 +206,14 @@ fn proxy_server_request(
     let mut body = IndexMap::with_capacity(fields.len().saturating_add(1));
     body.insert("model".to_owned(), Json::Text(request.model.to_owned()));
     body.extend(fields);
+    if let Some(limit) = request.max_output_tokens {
+        let key = if native.is_some() {
+            "max_output_tokens"
+        } else {
+            "max_tokens"
+        };
+        body.insert(key.to_owned(), Json::Number(Number::from(limit)));
+    }
     let mut request_body = IndexMap::new();
     request_body.insert(
         "originating_request_masked".to_owned(),
@@ -215,7 +227,7 @@ fn proxy_server_request(
 #[derive(Serialize)]
 struct ChatBody<'body> {
     messages: &'body [ChatMessage],
-    response_format: &'body TierClassificationFormat,
+    response_format: &'body Json,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'body str>,
 }

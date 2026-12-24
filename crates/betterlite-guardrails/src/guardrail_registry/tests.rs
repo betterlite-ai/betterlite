@@ -1,8 +1,12 @@
 #![cfg(test)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "the owned rows tests hold the empty store slot startup fills later and walk whole row lifecycles"
+)]
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
@@ -12,19 +16,18 @@ use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation, GuardrailEventHooks,
 };
-use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::Timestamp;
-use betterlite_redis::config_sync::publish::{PublishChange, redis_config_change_publisher};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use secrecy::ExposeSecret;
 
 use super::build::GuardrailFactories;
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
+use super::classes::{ClassBuildError, ClassBuilder};
 use super::error::RegistryError;
 use super::handler::{HandlerSettings, InMemoryGuardrailHandler};
 use super::integrations::{CompressionKind, compression_kind};
-use super::postgres_rows::{self, PostgresGuardrailRows};
+use super::postgres_rows;
 use super::registry::GuardrailRegistry;
 use super::rows::{
     GuardrailRow, GuardrailRows, GuardrailUpdate, NewGuardrailRow, RowsError, guardrail_to_new_row,
@@ -34,6 +37,7 @@ use super::scoping::configure_scoping;
 use super::stable_id::stable_guardrail_id;
 use crate::guardrail_initializers::error::InitializerError;
 use crate::guardrail_initializers::presidio::PresidioRole;
+use crate::semantic_guard_hook::init::SemanticGuardInitError;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup};
 
 const BEDROCK_PARAMS: &str = r#"{"guardrail":"bedrock","mode":"pre_call"}"#;
@@ -142,7 +146,8 @@ include!("tests/stable_id.rs");
 include!("tests/build.rs");
 include!("tests/scoping.rs");
 include!("tests/rows.rs");
-include!("tests/postgres.rs");
+#[path = "tests/postgres.rs"]
+mod postgres;
 include!("tests/registry.rs");
 include!("tests/handler.rs");
 include!("tests/changed.rs");

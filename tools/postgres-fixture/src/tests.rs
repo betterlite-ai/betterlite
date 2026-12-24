@@ -23,8 +23,8 @@ use crate::finops::FinOpsSeed;
 use crate::finops::model::OrganizationRow;
 use crate::fixtures::http_scenarios::{ScenarioSetup, apply_setup};
 use crate::seed::{
-    AccessGroupRow, BudgetRow, CallerRole, DatabaseFixture, FixtureSeed, KeyRow, Membership,
-    OrganizationMembershipRow, ProjectRow, TeamRow, UserRow,
+    AccessGroupRow, BudgetRow, CallerRole, DatabaseFixture, FixtureSeed, JwtMappingRow, KeyRow,
+    Membership, OrganizationMembershipRow, ProjectRow, TeamRow, UserRow,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -341,6 +341,43 @@ fn seeds_without_metadata_parse_to_the_empty_default() {
     .unwrap();
     assert!(fixture.seed.keys[0].metadata.is_empty());
     assert!(fixture.seed.teams[0].metadata.is_empty());
+}
+
+#[test]
+fn unknown_team_fields_fail_to_parse() {
+    let parsed: Result<DatabaseFixture, _> = serde_json::from_str(
+        r#"{"seed": {"teams": [{"team_id": "team", "null_lists": ["owners"]}]}}"#,
+    );
+    let error = parsed.unwrap_err();
+    assert!(error.is_data());
+}
+
+#[tokio::test]
+async fn team_list_columns_stay_null_unless_the_seed_carries_values() {
+    let parsed: DatabaseFixture = serde_json::from_str(
+        r#"{
+            "seed": {
+                "teams": [
+                    {"team_id": "model-team", "models": ["model-x"], "metadata": {"origin": "plain", "$betterlite_null_lists": ["models"]}},
+                    {"team_id": "no-model-team"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &parsed.seed).await;
+    let absent = "SELECT string_agg(concat_ws('|', \"team_id\", (\"models\" IS NULL)::text, (\"admins\" IS NULL)::text, (\"members\" IS NULL)::text), ',' ORDER BY \"team_id\") FROM \"LiteLLM_TeamTable\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, absent).await,
+        "model-team|false|true|true,no-model-team|true|true|true"
+    );
+    let metadata = "SELECT concat_ws('|', \"metadata\"->>'origin', \"metadata\"->'$betterlite_null_lists') FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'model-team'";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, metadata).await,
+        "plain|[\"models\"]"
+    );
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
@@ -806,4 +843,104 @@ fn budget_rows_write_soft_budget() {
     apply_setup(&setup_fixture.options, &setup).unwrap();
     assert_eq!(budget_rows(&runtime, &setup_fixture), "budget-setup|6|3");
     setup_fixture.close().unwrap();
+}
+
+fn jwt_mapping_row(user_id: &str, subject: &str) -> JwtMappingRow {
+    JwtMappingRow {
+        subject: subject.to_owned(),
+        user_id: user_id.to_owned(),
+        jwt_claim_name: "sub".to_owned(),
+        jwt_issuer: String::new(),
+        is_active: true,
+    }
+}
+
+#[tokio::test]
+async fn jwt_mapping_rows_write_claim_name_and_state() {
+    let mut seed = fixture_seed("mapping-user", "mapping-token");
+    seed.jwt_mappings.push(JwtMappingRow {
+        subject: "user-1".to_owned(),
+        user_id: "mapping-user".to_owned(),
+        jwt_claim_name: "role".to_owned(),
+        jwt_issuer: "https://issuer.example".to_owned(),
+        is_active: false,
+    });
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &seed).await;
+    let row = "SELECT concat_ws('|', \"jwt_issuer\", \"jwt_claim_name\", \"jwt_claim_value\", \"is_active\"::text, \"token\") FROM \"LiteLLM_JWTKeyMapping\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, row).await,
+        format!(
+            "https://issuer.example|role|user-1|false|{}",
+            FixtureSeed::key_hash("mapping-token")
+        )
+    );
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn seeds_without_mappings_keep_the_baseline_schema() {
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &fixture_seed("plain-user", "plain-token")).await;
+    let table = "SELECT to_regclass('\"LiteLLM_JWTKeyMapping\"') IS NULL";
+    assert!(fixture_scalar::<bool>(&fixture, table).await);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn jwt_mapping_without_an_owner_key_fails() {
+    let mut seed = fixture_seed("key-owner", "owner-token");
+    seed.users.push(UserRow {
+        user_id: "keyless".to_owned(),
+        user_email: None,
+        models: Vec::new(),
+    });
+    seed.jwt_mappings.push(jwt_mapping_row("keyless", "user-1"));
+    let admin_url = postgres_url();
+    let result = PostgresFixture::provision_with_name_generator(
+        Some(&admin_url),
+        &seed,
+        &mut RandomDatabaseName,
+    )
+    .resolve()
+    .await;
+    assert!(matches!(
+        result,
+        Err(FixtureError::MissingReference {
+            relation: "JWT mapping",
+            kind: "key",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn jwt_mappings_are_unique_per_claim_scope() {
+    let mut seed = fixture_seed("mapping-user", "mapping-token");
+    seed.jwt_mappings
+        .push(jwt_mapping_row("mapping-user", "user-1"));
+    seed.validate().unwrap();
+    seed.jwt_mappings
+        .push(jwt_mapping_row("mapping-user", "user-1"));
+    assert!(matches!(
+        seed.validate(),
+        Err(FixtureError::DuplicateIdentity {
+            kind: "JWT mapping",
+            ..
+        })
+    ));
+    let duplicate = seed.jwt_mappings.pop().unwrap();
+    seed.jwt_mappings.push(JwtMappingRow {
+        jwt_issuer: "https://issuer.example".to_owned(),
+        ..duplicate
+    });
+    seed.validate().unwrap();
+    let mut renamed = jwt_mapping_row("mapping-user", "user-1");
+    renamed.jwt_claim_name = "role".to_owned();
+    seed.jwt_mappings.push(renamed);
+    seed.validate().unwrap();
+    let mut other_subject = jwt_mapping_row("mapping-user", "user-2");
+    other_subject.jwt_claim_name = "role".to_owned();
+    seed.jwt_mappings.push(other_subject);
+    seed.validate().unwrap();
 }

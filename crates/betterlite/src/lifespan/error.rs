@@ -1,12 +1,21 @@
+use std::error::Error;
 use std::io;
 
 use betterlite_auth::master_key_boot::enforce::BootError;
 use betterlite_config::sections::includes::LoadError;
 use betterlite_logging::metrics_cleanup::CleanupError;
+use betterlite_prometheus::multiprocess::MultiprocessError;
+use betterlite_redact::error::RedactionError;
+use betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupError;
 
 use super::StartupHookError;
+use super::config_load::error::ConfigLoadError;
 use super::config_source::ConfigSourceError;
-use super::ports::{ServeError, StepError};
+use super::guardrail_boot::GuardrailBootError;
+use super::guardrail_classes::error::ClassPortsError;
+use super::ports::ServeError;
+use super::router_boot::RouterBootError;
+use super::sync_wiring::error::SyncWiringError;
 use crate::banner::BannerError;
 use crate::startup_checks::error::StartupCheckError;
 
@@ -51,5 +60,48 @@ pub enum LifespanError {
     #[error("{feature} is configured but no implementation is installed for it")]
     NotBuilt { feature: &'static str },
     #[error(transparent)]
+    ConfigLoad(#[from] ConfigLoadError),
+    #[error(transparent)]
+    SyncWiring(#[from] SyncWiringError),
+    #[error(transparent)]
+    RouterBoot(#[from] RouterBootError),
+    #[error(transparent)]
+    GuardrailClasses(#[from] ClassPortsError),
+    #[error(transparent)]
+    GuardrailBoot(#[from] GuardrailBootError),
+    #[error(transparent)]
+    CloudRedisAuth(#[from] CloudRedisAuthSetupError),
+    #[error("the Prometheus multiprocess writer could not be built: {source}")]
+    Multiprocess {
+        #[source]
+        source: MultiprocessError,
+    },
+    #[error("the tool call store could not be built: {source}")]
+    ToolCalls {
+        #[source]
+        source: RedactionError,
+    },
+    #[error(transparent)]
     Serve(#[from] ServeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{step} failed: {source}")]
+pub struct StepError {
+    pub step: &'static str,
+    #[source]
+    pub source: Box<dyn Error + Send + Sync>,
+}
+
+impl StepError {
+    #[must_use]
+    pub fn new<S>(step: &'static str, source: S) -> Self
+    where
+        S: Error + Send + Sync + 'static,
+    {
+        Self {
+            step,
+            source: Box::new(source),
+        }
+    }
 }

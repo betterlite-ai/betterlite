@@ -1,0 +1,2 @@
+litellm_settings:
+  mcp_tool_search: {embedding_model: null, core_tools: [], top_k: 1}

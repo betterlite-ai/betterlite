@@ -18,6 +18,7 @@ use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
 
 use crate::model_block::reload::WriteReload;
+use crate::model_capability_slot::SlotGrant;
 use crate::model_team_assignment::types::{
     PatchSources, StoredDeployment, TeamAssignment, UpdateDeployment,
 };
@@ -38,8 +39,8 @@ use super::service::{Dependencies, patch_stored_model};
 use super::store::StoredRow;
 use support::{
     CredentialRefusal, FakeAudit, FakeCache, FakePatchStore, FakePolicy, FakeReload, FakeRename,
-    FakeTeamRows, FakeTeamStore, Flag, NoCatalog, NoLive, StoreFailure, TestRouter, access, cipher,
-    object, plain_user, proxy_admin, row_of, sealed, text,
+    FakeTeamRows, FakeTeamStore, Flag, NoLive, NoLoadedCatalog, StoreFailure, TestRouter, access,
+    cipher, object, plain_user, proxy_admin, row_of, sealed, text,
 };
 
 struct Harness {
@@ -93,6 +94,7 @@ impl Harness {
     ) -> Result<StoredRow, PatchFailure>
     where
         H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+        H::Grant: SlotGrant,
     {
         let request = decode(body.as_bytes()).expect("the request decodes");
         let write_access = ModelWriteAccess {
@@ -112,7 +114,7 @@ impl Harness {
         let sources = PatchSources {
             cipher: &codec,
             live: &NoLive,
-            loaded: &NoCatalog,
+            loaded: &NoLoadedCatalog,
             attribution: &attribution,
         };
         let dependencies = Dependencies {

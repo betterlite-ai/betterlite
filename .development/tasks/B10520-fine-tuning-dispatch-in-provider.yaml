@@ -1,0 +1,92 @@
+id: B10520
+title: The fine-tuning wire dispatch moves from the Python binding to betterlite-provider
+description: >-
+  Only betterlite-python implements betterlite-core's three fine-tuning dispatch traits over a real HTTP client:
+  tuning_calls/http.rs (WireDispatch with send, exchange and accepted, CreateDispatch with its integrations list, and
+  the FineTuningCreateDispatch, FineTuningReadDispatch and FineTuningCancelDispatch impls), convert/requests.rs
+  (WireCall, request_for and the openai and azure create, read and cancel builders, create_body, deadline, read_suffix,
+  paging), convert/azure.rs (azure_version, azure_jobs_url, azure_query, azure_headers), convert.rs's insert_header
+  and the provider half of convert/failures.rs (provider_error, response_headers, error_message). The server's
+  fine-tuning routes need the same calls (B10521 builds the services over them, B10522 mounts the routes), and
+  betterlite-server cannot depend on the PyO3 crate, so this task moves that code once into betterlite-provider, which
+  both crates already depend on and which already depends on betterlite-core, betterlite-azure, betterlite-openai,
+  betterlite-http and betterlite-vertex. It is a move, never a copy, and it changes no request, answer or error text:
+  afterwards betterlite-python keeps only its session, its PyO3 failure mapping and its call decoding.
+
+
+  The module. betterlite-provider `api::fine_tuning_dispatch` (crates/betterlite-provider/src/api/fine_tuning_dispatch.rs
+  and its folder, tests in api/fine_tuning_dispatch/tests.rs), declared with `pub mod fine_tuning_dispatch;` in
+  betterlite-provider's src/api.rs beside the other API modules. Split the moved code by responsibility (the send, the
+  request builders, the Azure helpers, the provider error) so every file stays under 300 lines. The wire variants of
+  tuning_calls/error.rs's WireError that the moved code raises (Body, Encode, Decode, Url, Header, Provider, Transport,
+  MissingOpenAiKey, MissingAzureBase, MissingAzureKey, Vertex, JobId and whatever else it raises) become this module's
+  own thiserror enum, `FineTuningDispatchError`. WireError keeps the session's own variants (Config, Proxy, Client,
+  Env and the like) and wraps the moved enum in one `#[error(transparent)] Dispatch(#[from] FineTuningDispatchError)`
+  variant, and wire_failure in convert/failures.rs matches through it, so each moved variant still becomes the same
+  Failure JSON as today: same class, message, status, body and headers. The Vertex target keeps answering its
+  Vertex variant here; B10521 gives it the real arm.
+
+
+  The session. tuning_calls/session.rs builds its WireDispatch and CreateDispatch from the moved types; http.rs,
+  convert/requests.rs and convert/azure.rs are deleted. The `request_` tests and the provider-error `error_` tests in
+  convert/tests.rs move with their code into api/fine_tuning_dispatch/tests.rs and keep their expectations; the
+  class-mapping tests of wire_failure and TuningFailure stay in tuning_calls.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-provider/Cargo.toml
+    - crates/betterlite-provider/src/api.rs
+    - crates/betterlite-provider/src/api/fine_tuning_dispatch.rs
+    - crates/betterlite-provider/src/api/fine_tuning_dispatch/**
+    - crates/betterlite-python/Cargo.toml
+    - crates/betterlite-python/src/tuning_calls.rs
+    - crates/betterlite-python/src/tuning_calls/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/fine_tuning/main.py#L154-L287
+    why: create_fine_tuning_job's openai and azure branches, which the moved builders follow.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/fine_tuning/main.py#L372-L778
+    why: The cancel, list and retrieve openai and azure branches.
+dod:
+  - text: >-
+      The fine-tuning wire dispatch lives once, in betterlite-provider's api::fine_tuning_dispatch, and betterlite-python
+      builds its session over it with no request builder, send or provider-error code of its own.
+    proof: [moved, dispatch-tests, regressions]
+  - text: >-
+      Every moved request and provider-error test keeps its expectation, and the Python session's failures keep their
+      class, message, status, body and headers.
+    proof: [dispatch-tests, regressions, oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: dispatch-tests
+      why: the moved dispatch or its tests are missing, or a moved builder changed what it sends
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::fine_tuning_dispatch::/)'
+    - id: moved
+      why: betterlite-python still holds the request builders, the HTTP send or the Azure helpers
+      run: >-
+        test -s crates/betterlite-provider/src/api/fine_tuning_dispatch.rs
+        && test ! -e crates/betterlite-python/src/tuning_calls/http.rs
+        && test ! -e crates/betterlite-python/src/tuning_calls/convert/requests.rs
+        && test ! -e crates/betterlite-python/src/tuning_calls/convert/azure.rs
+    - id: regressions
+      why: the session or its failure mapping broke after the move
+      run: >-
+        grep -q 'fine_tuning_dispatch' crates/betterlite-python/src/tuning_calls/session.rs
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^tuning_calls::/)'
+oracle_cases:
+  - tools/oracle/cases/sdk-http/fine-tuning-create/azure-training-parameters.yaml
+  - tools/oracle/cases/sdk-http/fine-tuning-create/openai-tuning-body.yaml
+deviations: []
+out_of_scope:
+  - "The vertex_ai create arm, the Python session's CredentialCache and the B7874 deviation row: B10521."
+  - "The exception class table moving below PyO3 so the server can share it: B10522. The services' LiveSecrets reads: B10498, which edits session.rs and convert/failures.rs after this task."
+  - "The oracle's sdk_http fine-tuning adapters keep their recording dispatches: they drive the SDK client through JobsApi and record each URL for the case comparison."
+pitfalls:
+  - "WireDispatch::exchange answers the is_azure flag decode_fine_tune_job needs; keep that pair together through the move."
+  - "convert/tests.rs sits at 964 lines; the moved tests leave it, and what stays must still compile against the wrapped WireError."
+  - "The gate counts a move as deleted plus added lines; move whole functions without reformatting them so the count stays near twice the moved code."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

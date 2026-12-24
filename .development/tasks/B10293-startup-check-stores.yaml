@@ -1,0 +1,68 @@
+id: B10293
+title: Postgres stores for the startup budget, spend, team budget and health checks, and the JWT agent lookup
+description: >-
+  B8374's startup checks in crates/betterlite/src/startup_checks take their database work through ports, and none of
+  those ports has a production impl, so the lifespan can run its ProxyBudget, WarmSpend, DefaultTeamBudgets and
+  BackgroundHealthChecks steps only against test fakes. This task writes the production impls in
+  crates/betterlite/src/startup_checks/stores.rs and startup_checks/stores/** (the skeleton declares the module), each
+  a struct over the `DatabaseHandle` (crates/betterlite/src/deployment_sync/ports.rs) or the shared value named.
+
+
+  - `DatabaseProxyBudget` implements `ProxyBudgetStore` (startup_checks/proxy_budget.rs): upsert_proxy_budget writes
+  the litellm_proxy_budget row of LiteLLM_BudgetTable and backfill_null_budget_reset sets the reset time on rows where
+  it is null, as `seed_proxy_budget` expects. `seed_proxy_budget` also takes a betterlite-auth `BudgetResetCalculator`
+  (auth_user_lookup/ports.rs), which has only stubs: implement it over betterlite-db's budget_reset_policy.
+
+  - `DatabaseGlobalSpend` implements `GlobalSpendFetch` (startup_checks/spend.rs) over the global spend read
+  LiteLLM's _warm_global_spend_cache runs, storing the total under GLOBAL_PROXY_SPEND_CACHE_KEY in the auth cache it is
+  given (LiteLLM passes user_api_key_cache), and logging a failure at debug as LiteLLM does.
+
+  - `DatabaseTeamBudgets` implements `TeamMemberBudgetUpdater` (startup_checks/team_budgets.rs) over
+  LiteLLM_TeamMembership and LiteLLM_BudgetTable rows.
+
+  - `DatabaseHealthProbe` implements betterlite-server's `SharedHealthProbe` (health_shared/probe.rs) for the
+  background health loop, a `SELECT 1` over the pool.
+
+  - `RegistryAgents` implements betterlite-auth's jwt_keys `AgentLookup` (get_agent_list, get_agent_by_id,
+  get_agent_by_name) over the one `Arc<AgentRegistry>` (B4776), and the marker `jwt_claims::handler::AgentLookup` that
+  `init_jwt_auth` (startup_checks/jwt.rs) takes, so the JWT handler gets the live agents instead of `NoRegisteredAgents`.
+
+
+  `new` of each takes the shared values and makes none. Tests in stores/tests.rs run against the nextest Postgres
+  server: the proxy budget is seeded once and a second run leaves one row; a null budget_reset_at is backfilled; the
+  global spend warms the auth cache with the seeded total; a default team budget reaches the membership row; the probe
+  answers healthy on a live pool and unhealthy on a closed one; and the agent lookup answers an agent added to the
+  registry after it was built.
+scope:
+  paths:
+    - crates/betterlite/src/startup_checks/stores.rs
+    - crates/betterlite/src/startup_checks/stores/**
+    - crates/betterlite-cache/src/backend.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10452-L10468
+    why: _warm_global_spend_cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1231-L1647
+    why: proxy_startup_event, where the proxy budget, the default team budgets and the health loop start.
+dod:
+  - text: The proxy budget, budget reset, global spend, team budget and health probe ports have Postgres impls, and the JWT agent lookup reads the live AgentRegistry.
+    proof: [startup-stores]
+checks:
+  optional: []
+  commands:
+    - id: startup-stores
+      why: the proxy budget row is written twice, a reset time stays null, the spend cache stays cold, the probe never fails, or the JWT lookup misses a new agent
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::stores::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Calling these from the production StartupSteps: B10294. The database handle itself: B10292."
+  - "Exact decimal spend past f64 through the cache tiers (betterlite-cache dual_cache/value.rs and batch_reads/value.rs convert JSON numbers through f64): every spend column is DOUBLE PRECISION and LiteLLM caches a Python float, so a total read from PostgreSQL never has more precision than its f64, and a test that seeds a value a double cannot hold (123456789012345.6789) checks something the database cannot produce (architect, 12-15)."
+pitfalls:
+  - "BackendError in betterlite-cache cannot name AuthCacheError, serde_json or rust_decimal errors from this crate without a cycle or new deps, so the request adapter keeps its cause through one new variant, Adapter { operation: &'static str, #[source] source: Box<dyn std::error::Error + Send + Sync> }, as auth_admission/ports.rs boxes a port's cause; map every FetcherCacheError to it and drop the Unsupported and NotNumeric stand-ins (architect, 12-15)."
+  - "Two AgentLookup traits exist: init_jwt_auth takes the empty marker in jwt_claims/handler.rs, while the claim matching calls the jwt_keys one; RegistryAgents implements both so one value serves both."
+  - "The agent lookup must read the registry on each call; a list copied at build time misses agents the database sync adds later."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

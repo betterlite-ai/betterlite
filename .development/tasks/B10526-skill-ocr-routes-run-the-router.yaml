@@ -1,0 +1,213 @@
+id: B10526
+title: The skill and OCR routes run route_request on the call steps, and the router answers the skill and OCR call types
+description: >-
+  LiteLLM's four skill routes (anthropic_endpoints/skills_endpoints.py: create_skill L83-L178 at POST /v1/skills,
+  list_skills L181-L308 at GET /v1/skills, get_skill L311-L405 and delete_skill L408-L504 at /v1/skills/{skill_id})
+  and its OCR route (ocr_endpoints/endpoints.py L250-L348, POST /v1/ocr and /ocr) hand their data to
+  base_process_llm_request with route types acreate_skill, alist_skills, aget_skill, adelete_skill and aocr, whose
+  route_request (route_llm_request.py L431-L725) picks the branch. With a router, a skill call whose model is absent,
+  null or empty goes straight to the SDK function (the no-model list, L616-L636); a skill call with a model and every
+  OCR call take the usual checks (team model, recognized model, pass-through, default or pattern, deployment name)
+  and reach `llm_router.<route_type>(**data)`, and an unknown model is ProxyModelNotFoundError naming /skills,
+  /skills/{skill_id} or /ocr. The Router registers the five through factory_function (router.py L2079-L2082,
+  L2172-L2177), whose async wrapper sends them to _dispatch_generic_call_type (L6884-L6918, L5780-L5797), the
+  generic call with retries and fallbacks over the picked deployment's litellm_params. That is how LiteLLM's
+  multi-account skills (x-litellm-model: claude-account-1) and an OCR model group reach their deployments.
+  betterlite's routes call the function once: B994's and B995's handlers (api/claude_skill_write,
+  api/claude_skill_read) call B10525's SkillCalls directly and run none of base_process_llm_request's steps, and
+  B092's handler (api/ocr_routes) calls aocr with its OcrClient after its pre-call hook. B8354's table sends the five
+  names to B6021's dispatch, but no executor is registered for them, so a router call answers UnknownCallType. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  route_call. The five route types are not in B10485's route-type-to-call-type lookup, so B10418's route_call sends
+  them to RouterGeneric's dispatch_generic_call_type under their own names, which is _dispatch_generic_call_type for
+  them; add no lookup entry, and add router_routing tests named `dispatch_list_` that prove each of the five reaches
+  the generic dispatch under its own name. B10485 already copied the no-model list into messages_call/plan.rs with
+  the four skill names in it; add no list.
+
+
+  Executors. In app/inference/skill_calls/executors.rs (declare it in skill_calls.rs) write four B10154 executors
+  named acreate_skill, alist_skills, aget_skill and adelete_skill over B10525's SkillCalls, and in
+  app/inference/router_calls/ocr_executor.rs (declare it in router_calls.rs) one named aocr over the function B092's
+  handler runs after its pre-call, moved out of the handler into api/ocr_wiring (or the module B092 put it in) so the
+  executor and the route's direct branch call the same function, never a copy. Add both lists to the executor list in
+  router_calls.rs inside B10467's split function, so the user router gets them too. Each executor reads the
+  GenericRequest arguments, in which the generic attempt already merged the picked deployment's litellm_params with
+  `model` set to the deployment's model, makes the call with the GenericRequest's logging handle (B10434's field),
+  answers GenericOutcome::Json with `_hidden_params` and, before it answers, runs B10435's AttemptMetadata with its
+  call type, the arguments, its own start and end and that handle, as B10485's executors do. A provider failure is
+  GenericError::Failed with FailureCause::Class and the provider's response headers in `response_headers` (B10457).
+  The OCR executor also keeps the captured native payload and its headers in the hidden params, so B092's
+  native-format answer works on the router path too.
+
+
+  Uploads. LiteLLM passes a skill create's files and an OCR multipart document (a `type: file` document holding the
+  upload) through the router kwargs as file objects. Use B10420's UploadHandoff (router_calls/upload_handoff.rs): the
+  route inserts the uploads under the request's litellm_call_id before the call, puts that key where the files or the
+  document's file go in the data, and removes them after the call whatever the outcome, so a retry or a fallback
+  sends the same bytes. If the handoff's entry type holds only the image edit's uploads, make it an enum with one arm
+  per upload shape and keep the existing arms' behavior; an executor that finds no upload answers B10420's 500.
+
+
+  Skill pipeline. Module app::inference::skill_calls::pipeline (pipeline.rs and pipeline/, declared in
+  skill_calls.rs). `SkillProcessor::new(state: &Arc<ServerState>, calls: &RouterCalls)` keeps the Arc of the state,
+  B8802's production pre-call step `app::inference::pre_call_step(state)`, an Arc of B10525's SkillCalls, an Arc of
+  the shared RouterCalls (router_calls(state) through B9946's slot), config.sections.mock_testing_params and B8800's
+  CliOverrides user_model. Per call, in LiteLLM's order (common_request_processing.py L2526-L2978):
+  1. The pre-call step over the route's data, request, key and RouteType CreateSkill, ListSkills, GetSkill or
+  DeleteSkill, with model from the data, skip_guardrails false and the route's version.
+  2. `MessagesCallSteps::new(route type name, parts)` with dispatch a `SkillDirect` that runs the SkillCalls method
+  with this call's logging state and answers MessagesOutcome::Message, routing B10418's router_routing for the route
+  type over the RouterCalls and this request's LoggingHandle when `state.shared.router_views.current()` is Some and
+  None otherwise, read_through the model_read_through slot, and whatever else MessagesCallParts holds by then. Run
+  `proxy_logging.during_call_hook` beside the steps, where the first error ends both (L2600-L2660), with
+  HookCallType::Known(CallType::AcreateSkill) for create and HookCallType::Unlisted with the route type name
+  (alist_skills, aget_skill, adelete_skill; B10530) for list, get and delete, as LiteLLM passes them. Then update_request_status(call id, "success").
+  3. The JSON tail (L2859-L2978) through the shared function B10486 put in api::response_tail:
+  post_call_success_hook, the custom headers with the header cost, finish_body, check_response_size and the response
+  headers hook. Skill calls never stream; a Stream outcome is the 500 CallFailure "skill calls do not stream".
+  4. Every failure from 1 to 3 becomes an LlmApiFailure with the data held at that point and answers through
+  B10178's handle_llm_api_exception with the key, that data, the call id, the version and the redactor.
+  B994's and B995's handlers keep their own steps up to the data (form parsing, model from body, query or the
+  x-litellm-model header, the custom_llm_provider default, the search branch, which answers before
+  base_process_llm_request) and hand the data to the processor in place of the SkillCalls call;
+  routes/claude_skill_write.rs and routes/claude_skill_read.rs build one processor in routes(state).
+
+
+  OCR route. B092's handler builds `MessagesCallSteps::new("aocr", parts)` per request with the data it prepares,
+  the dispatch over the moved direct function, the same routing and read_through, and runs it where it calls aocr
+  today; its pre-call hook, native-format choice, headers and failure path stay as B092 wrote them.
+
+
+  Tests. app::inference::skill_calls::executors tests and router_calls tests named `ocr_executor_` check the five
+  names, that an executor uses the deployment's api_key and api_base from the merged arguments, and that a missing
+  upload answers the handoff's 500. app::inference::skill_calls::pipeline::tests, over a ServerState from a
+  config.yaml whose model_list has claude-account-1 (`anthropic/claude-sonnet-4-5`, api_key sk-account-1, api_base on
+  betterlite_http_fixture mock A) and whose anthropic_credentials point at mock B with sk-direct, with B8399's
+  recording ProxyLogging, drive B994's and B995's routes with tower's oneshot: a list without a model reaches mock B
+  with sk-direct; a list with ?model=claude-account-1 reaches mock A with sk-account-1; a create with x-litellm-model
+  claude-account-1 sends the same files to mock A; with router_settings num_retries 1 and mock A answering 500 then
+  200, a get by model answers 200 with x-litellm-attempted-retries 1; a get with a model no deployment names answers
+  the 400 not-found naming /skills/{skill_id} and reaches neither mock; a failing during-call hook on create leaves
+  both mocks without a request; a delete records one during-call hook with Unlisted("adelete_skill") and one success
+  status. api::ocr_routes tests
+  named `router_`: with one mistral OCR deployment and num_retries 1, an upstream 500 then 200 answers 200 with
+  x-litellm-attempted-retries 1; a multipart OCR retry sends the same file bytes both times; a model no deployment
+  names answers the 400 not-found naming /ocr.
+
+
+  HTTP cases, each with general_settings.master_key, router_settings.retry_after 0 and api_base {{upstream}}, ignoring
+  generated ids and times with a why: tools/oracle/cases/routing/router-skill-calls/skill-list-by-model.yaml (group
+  claude-account-1 with its own api_key; GET /v1/skills?model=claude-account-1; compare status, body and the upstream
+  request's path and x-api-key), skill-get-retry.yaml (num_retries 1, upstream 500 then 200; compare status, body and
+  x-litellm-attempted-retries) and tools/oracle/cases/routing/router-ocr-calls/ocr-retry.yaml (one mistral
+  mistral-ocr-latest deployment, num_retries 1, a document_url request, upstream 500 then 200; compare status, pages
+  and x-litellm-attempted-retries).
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference/skill_calls.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/executors.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/executors/**
+  - crates/betterlite-server/src/app/inference/skill_calls/pipeline.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/pipeline/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/ocr_executor.rs
+  - crates/betterlite-server/src/app/inference/router_calls/ocr_executor/**
+  - crates/betterlite-server/src/app/inference/router_calls/upload_handoff.rs
+  - crates/betterlite-server/src/app/inference/router_calls/upload_handoff/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing/tests/**
+  - crates/betterlite-server/src/api/claude_skill_write.rs
+  - crates/betterlite-server/src/api/claude_skill_write/**
+  - crates/betterlite-server/src/api/claude_skill_read.rs
+  - crates/betterlite-server/src/api/claude_skill_read/**
+  - crates/betterlite-server/src/routes/claude_skill_write.rs
+  - crates/betterlite-server/src/routes/claude_skill_read.rs
+  - crates/betterlite-server/src/api/ocr_routes.rs
+  - crates/betterlite-server/src/api/ocr_routes/**
+  - crates/betterlite-server/src/routes/ocr.rs
+  - crates/betterlite-server/src/routes/ocr/**
+  - crates/betterlite-server/src/api/ocr_wiring.rs
+  - crates/betterlite-server/src/api/ocr_wiring/**
+  - crates/betterlite-server/src/api/response_tail.rs
+  - crates/betterlite-server/src/api/response_tail/**
+  - tools/oracle/cases/routing/router-skill-calls/**
+  - tools/oracle/cases/routing/router-ocr-calls/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/skills_endpoints.py#L83-L504
+  why: The four skill routes, their model sources and the route types they hand base_process_llm_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ocr_endpoints/endpoints.py#L250-L348
+  why: The OCR route, its multipart document and the aocr route type.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L616-L725
+  why: The no-model list with the skill names, and the model checks a skill call with a model and an OCR call take.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6884-L6918
+  why: factory_function sends aocr and the four skill call types to _dispatch_generic_call_type.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5780-L5797
+  why: _dispatch_generic_call_type, the generic call with fallbacks for them.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2526-L2978
+  why: base_process_llm_request's during-call gather, success status and JSON tail the skill pipeline runs.
+dod:
+- text: >-
+    The router's executor list holds the four skill executors and the aocr executor, over the same functions the
+    routes' direct branches call, and route_call reaches them through the generic dispatch.
+  proof: [executor-tests, dispatch-tests]
+- text: >-
+    The skill routes run base_process_llm_request on the call steps: the pre-call step, the route choice with the
+    no-model list, the router with retries for a model, the during-call hook on every call, the success status, the JSON
+    tail and handle_llm_api_exception.
+  proof: [pipeline-tests, oracle]
+- text: >-
+    The OCR route runs route_request on the call steps, so a model group retries and an unknown model is the not-found
+    error, and an uploaded document reaches every attempt.
+  proof: [ocr-route-tests, oracle]
+- text: The skill, OCR, image, audio, router and call steps tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: executor-tests
+    why: The router answers UnknownCallType for a skill or OCR call, or an executor ignores the picked deployment.
+    run: >-
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::skill_calls::executors::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::ocr_executor_/)'
+  - id: dispatch-tests
+    why: route_call does not send a skill or OCR route type to the generic dispatch under its own name.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::tests::dispatch_list_/)'
+  - id: pipeline-tests
+    why: A skill route still calls SkillCalls outside the call steps, or skips a base_process_llm_request step.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-skill-calls)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::skill_calls::pipeline::/)'
+  - id: ocr-route-tests
+    why: The OCR route still calls aocr outside the call steps, or a retry loses the upload.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-ocr-calls)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::ocr_routes::tests::router_/)'
+  - id: regressions
+    why: The moved OCR call, the handoff change or the executor list broke a neighbor.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/skill_calls/pipeline.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::claude_skill_write::/) | test(/^api::claude_skill_read::/) | test(/^api::ocr_routes::/) | test(/^api::image_routes::/) | test(/^api::audio_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::skill_calls::/) | test(/^messages_call::/)'
+oracle_cases:
+- tools/oracle/cases/routing/router-skill-calls/skill-list-by-model.yaml
+- tools/oracle/cases/routing/router-skill-calls/skill-get-retry.yaml
+- tools/oracle/cases/routing/router-ocr-calls/ocr-retry.yaml
+deviations: []
+out_of_scope:
+- "The proxy's skill calls themselves: B10525. The skill routes, their form parsing, search branch and HTTP cases: B994 and B995."
+- "The OCR route, its parsing, native-format choice, OcrClient wiring and hook cases: B092."
+- "The no-model list and the route_call lookup: B10485. HookCallType: B10530. The handoff itself: B10420. The JSON tail's shared function: B10486."
+- "user_config on these routes: B10433 passes its routing into every MessagesCallParts it finds; if this task lands after it, pass user_config_router as the other step routes do."
+pitfalls:
+- "The no-model check reads `data.get(\"model\") is None or == \"\"`, so a skill call whose model is null goes to the SDK; B994 writes data[\"model\"] only when one of the three sources gave a value, so keep an absent model absent."
+- "aocr is in neither of route_request's two lists, so with a router an OCR call without a model never takes the direct branch; keep the steps' answer for it and add aocr to no list."
+- "The skill routes default custom_llm_provider to anthropic before base_process_llm_request; the router's generic call keeps the data's custom_llm_provider while it merges the deployment's api_key and api_base, so an executor must not overwrite it from the deployment's model prefix."
+- "Remove the uploads from the handoff on every exit, an early return or a failed pre-call included, or a failed request keeps its files in memory."
+- "alist_skills, aget_skill and adelete_skill pass HookCallType::Unlisted with their own names to the during-call hook (B10530); never invent CallType variants for them."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

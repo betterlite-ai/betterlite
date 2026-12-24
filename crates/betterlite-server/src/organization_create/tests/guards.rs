@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -331,17 +329,9 @@ async fn production_router_reaches_the_creation_handler() {
     }
     .load("general_settings:\n  database_url: postgresql://seed:seed@127.0.0.1:1/betterlite\n")
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(key_caller(
-        Some("u1"),
-        Some("internal_user"),
-        &[],
-    )));
+    let application = router(state_for(&config), Router::new(), Router::new()).layer(Extension(
+        key_caller(Some("u1"), Some("internal_user"), &[]),
+    ));
     let response = application
         .oneshot(
             Request::post("/organization/new")

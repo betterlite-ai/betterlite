@@ -1,0 +1,13 @@
+id: B10384
+milestone: M8 platform
+title: The capture rate, PTU rollup and Prometheus budget jobs reach the live Prometheus logger, the router and the proxy alerts
+status: todo
+depends_on: [B10376, B10379, B10364, B3884, B1712, B8561, B10291]
+file: tasks/B10384-capture-rate-ptu-prometheus-jobs.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

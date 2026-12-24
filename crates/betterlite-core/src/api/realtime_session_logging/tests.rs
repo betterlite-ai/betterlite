@@ -230,6 +230,7 @@ fn harness() -> Harness {
         emitter: Arc::new(StdoutEmitter {
             settings: EmitSettings::default(),
         }),
+        cost: None,
     }));
     let object = RealtimeLoggingObject::new(RealtimeLoggingParts {
         lifecycle,

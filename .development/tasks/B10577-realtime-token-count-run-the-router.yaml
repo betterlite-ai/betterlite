@@ -1,0 +1,128 @@
+id: B10577
+title: Realtime calls, realtime client secrets and token counting select their deployment through the router
+description: >-
+  Three more LiteLLM routes reach the router. The realtime HTTP routes (proxy/realtime_endpoints/endpoints.py:
+  client secrets at L216-L361, WebRTC calls at L362-L520, transcription sessions at L521-L620) hand their data to
+  route_request with route types acreate_realtime_client_secret, arealtime_calls and
+  acreate_realtime_transcription_session (route_llm_request.py L431-L725), and the router sends all three to
+  _ageneric_api_call_with_fallbacks (router.py L6874-L6884, registered at L1929-L1935), so they get the selection,
+  retries and fallbacks. /utils/token_counter (proxy_server.py L13934-L14060) asks
+  `llm_router.async_get_available_deployment(model, request_kwargs={})` for one deployment, logs an exception and
+  goes on with none when it raises (L13969-L13979), and counts with that deployment's litellm model. betterlite picks
+  each one itself with routing::simple_shuffle::pick_deployment: routes/realtime/production.rs (Routing::route,
+  L122-L135), api/realtime_secret_routes/call.rs (choose, L138-L161) and utility_routes/token_count.rs
+  (pick_deployment, L111-L154, a weighted shuffle over config.model_list through betterlite-router's
+  simple_shuffle::pick). This task moves the three routes onto the router and removes those three picks; B10422
+  deletes simple_shuffle and the other copies once every route has moved. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Realtime. B8354's call type table sends the three names to its Generic branch, which runs B6021's generic call
+  with an executor named after the call type. In app/inference/router_calls/realtime_executors.rs (declare it in
+  router_calls.rs) write `realtime_executors(state)` answering the three names over the code each route runs after
+  its pick today (the WebRTC calls request in routes/realtime, the client secret and transcription session calls in
+  api/realtime_secret_routes), moved into functions the executor and the direct branch share. Each executor builds
+  the route's RoutedCalls or Chosen values from the GenericRequest arguments, where the router already merged the
+  deployment's litellm_params (model, api_base, api_key, api_version, timeout). Add the list to router_calls.rs's
+  executor list. Both routes then build `MessagesCallSteps::new(route_type, parts)` per request with the data they
+  prepare: the direct branch calls the moved function, the routing is the router routing with the one RouterCalls
+  (B9946) and B10418's signature, whose route_call sends the three names to `calls.call_types.call(route_type, data)`
+  with the routing's handle, so B10434's wrapper around these executors stamps and logs on whatever state the route
+  hands the routing. The routes answer as today, and a failure through B10178's handle_llm_api_exception. B10433 gives
+  MessagesCallParts a required `user_config: Arc<dyn UserConfigRouting>` and may land first; the realtime routes then
+  pass `user_config_router(&state, logging)` with the handle their routing takes.
+
+
+  Token counting. token_counter asks the router's selection for one deployment: RouterCalls' completion parts'
+  `routing.select(&Selection(model, &Json::Null, None, &RequestMap::new()))`, B8630's adapter over B016's selection,
+  the same call async_get_available_deployment is. An error or no router logs the exception at error with LiteLLM's
+  text and counts with no deployment. Picked carries the selected deployment's litellm_params, model_info and the
+  litellm model name after the prefix cut instead of an index into config.model_list, so a deployment the database
+  sync added is counted with its own credentials and provider counter. token_count.rs's pick_deployment and its
+  simple_shuffle import go.
+
+
+  Live secrets. B10513 lands first and makes the realtime routes build OpenAiRealtimeSettings and
+  AzureRealtimeSettings with `&state.shared.live_secrets`; the realtime executors pass the same handle wherever they
+  build that service, so the moved calls keep reading the provider names live.
+
+
+  Tests. routes::realtime::tests and api::realtime_secret_routes::tests named `router_`, with a ServerState from a
+  config.yaml against a betterlite_http_fixture mock upstream: a 500 then 200 with num_retries 1 answers 200 for a
+  WebRTC call and a client secret; a deployment added to the live router after startup serves both.
+  utility_routes::tests named `router_`: token counting uses a deployment the router gained after startup; a model
+  with no router deployment counts with the request model, as with no deployment. app::inference::router_calls tests
+  named `realtime_executors_` check the three names.
+
+
+  HTTP case in tools/oracle/cases/routing/router-realtime/client-secret-retry.yaml, with general_settings.master_key,
+  router_settings.retry_after 0, num_retries 1, one openai gpt-4o-realtime-preview deployment at {{upstream}} whose
+  client secret endpoint answers 500 then 200; compare status, body and x-litellm-attempted-retries; ignore the
+  secret value and times, each with a why.
+scope:
+  paths:
+  - crates/betterlite-server/src/routes/realtime.rs
+  - crates/betterlite-server/src/routes/realtime/**
+  - crates/betterlite-server/src/api/realtime_secret_routes.rs
+  - crates/betterlite-server/src/api/realtime_secret_routes/**
+  - crates/betterlite-server/src/utility_routes/token_count.rs
+  - crates/betterlite-server/src/utility_routes/tests.rs
+  - crates/betterlite-server/src/utility_routes/tests/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/realtime_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/realtime_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/**
+  - tools/oracle/cases/routing/router-realtime/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L216-L620
+  why: The client secret, WebRTC calls and transcription session routes and their route types.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6874-L6884
+  why: The router sends the three realtime names to the generic call with fallbacks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13934-L14060
+  why: token_counter asks the router's selection for one deployment and goes on without one on an error.
+dod:
+- text: The router's executor list holds the three realtime executors, and both realtime routes run route_request through the call types.
+  proof: [executor-tests, route-tests, oracle]
+- text: Token counting asks the router's selection for its deployment, so a deployment the router gained after startup is counted with its own params.
+  proof: [route-tests]
+- text: The realtime, realtime secret and token count routes keep no pick of their own, and their other tests still pass.
+  proof: [no-route-picks, regressions]
+checks:
+  optional: []
+  commands:
+  - id: executor-tests
+    why: The router answers UnknownCallType for a realtime call.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::realtime_executors_/)'
+  - id: route-tests
+    why: A realtime route or token counting still picks outside the router.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-realtime)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::realtime::tests::router_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::realtime_secret_routes::tests::router_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::tests::router_/)'
+  - id: no-route-picks
+    why: One of the three routes still calls a shuffle pick of its own.
+    run: test -z "$(grep -rnE 'pick_deployment|simple_shuffle' crates/betterlite-server/src/routes/realtime.rs crates/betterlite-server/src/routes/realtime crates/betterlite-server/src/api/realtime_secret_routes.rs crates/betterlite-server/src/api/realtime_secret_routes crates/betterlite-server/src/utility_routes/token_count.rs)"
+  - id: regressions
+    why: The moved calls or the new route_call arms broke a realtime, token count or router test.
+    run: >-
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::realtime::/) | test(/^api::realtime_secret_routes::/) | test(/^utility_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
+oracle_cases:
+- tools/oracle/cases/routing/router-realtime/client-secret-retry.yaml
+deviations: []
+out_of_scope:
+- "The realtime WebSocket session (_arealtime) and the Responses WebSocket: their owners; neither picks a deployment on main."
+- "The call type table and RouterCalls.call_types: B8354. The router routing's signature: B10418."
+- "Deleting routing::simple_shuffle, B9800's standalone routing, the /v1/messages chat adapter's own pick and B023's Scope::pick: B10422, after this task and the other route moves."
+- "user_config on the call steps: B10433."
+pitfalls:
+- 'token_counter passes request_kwargs={} to the selection, so no request tags, weights or affinity reach it; build an empty request map, not the token count body.'
+- 'The no-route-picks check greps the three route files for pick_deployment and simple_shuffle; move the picks onto the router instead of renaming them.'
+- 'token_count.rs imports betterlite-router''s simple_shuffle::pick, not the server''s routing::simple_shuffle; drop that import too, since B10422 deletes only the server module.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

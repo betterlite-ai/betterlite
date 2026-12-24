@@ -1,0 +1,13 @@
+id: B10522
+milestone: M8 platform
+title: Mount the fine-tuning routes with production SDK, hook and router ports
+status: todo
+depends_on: [B10521, B10520, B10498, B8802, B8613, B088, B1054]
+file: tasks/B10522-fine-tuning-routes-mount.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

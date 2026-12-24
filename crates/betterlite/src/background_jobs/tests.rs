@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod alerting;
+mod config;
 mod heartbeat;
 mod ids;
 mod model_info;

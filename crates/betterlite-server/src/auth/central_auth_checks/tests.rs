@@ -37,6 +37,7 @@ use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::database_availability::policy::AllowRequestsOnOutage;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -364,7 +365,6 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 fn application(config: &Config, rule: Arc<CentralAuthChecksRule>) -> Router {
     routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -588,7 +588,11 @@ fn policy_for(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> Productio
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(state, || Some(Arc::clone(store)), &tasks)
+        .install(
+            state,
+            || Some(RoutedStores::writer_only(Arc::clone(store))),
+            &tasks,
+        )
         .expect("the shared ports build over the fixture store");
     ProductionPolicy {
         state: Arc::clone(state),

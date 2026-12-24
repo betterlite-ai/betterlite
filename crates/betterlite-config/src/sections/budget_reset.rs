@@ -12,6 +12,7 @@ use clock::ClockError;
 
 const TIMEZONE_PATH: &str = "litellm_settings.timezone";
 const RESET_TIME_PATH: &str = "litellm_settings.budget_reset_time";
+const ROLLOVER_PATH: &str = "litellm_settings.budget_rollover";
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Raw {
@@ -25,12 +26,15 @@ struct Global {
     timezone: JsonValue,
     #[serde(rename = "budget_reset_time", default)]
     reset_time_of_day: JsonValue,
+    #[serde(rename = "budget_rollover", default)]
+    budget_rollover: JsonValue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetResetSettings {
     pub timezone: String,
     pub reset_time_of_day: NaiveTime,
+    pub budget_rollover: bool,
 }
 
 // the sections! macro names every section's settings type Settings
@@ -41,6 +45,7 @@ impl Default for BudgetResetSettings {
         Self {
             timezone: "UTC".to_owned(),
             reset_time_of_day: NaiveTime::MIN,
+            budget_rollover: false,
         }
     }
 }
@@ -68,6 +73,7 @@ pub fn get_budget_reset_settings(
     Ok(BudgetResetSettings {
         timezone: reset_timezone(timezone)?,
         reset_time_of_day: parse_budget_reset_time(reset_time_of_day)?,
+        budget_rollover: false,
     })
 }
 
@@ -115,14 +121,18 @@ impl Section for Raw {
             RESET_TIME_PATH,
             lookup,
         )?;
+        let rollover = resolve_json(self.litellm_settings.budget_rollover, ROLLOVER_PATH, lookup)?;
         let invalid = |path: &str, raw: &JsonValue| ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: matches!(raw, JsonValue::Bool(true)),
         };
-        get_budget_reset_settings(&timezone, &reset_time).map_err(|error| match error {
-            BudgetResetSettingsError::TimezoneNotText => invalid(TIMEZONE_PATH, &timezone),
-            BudgetResetSettingsError::ResetTime(_) => invalid(RESET_TIME_PATH, &reset_time),
-        })
+        let mut settings =
+            get_budget_reset_settings(&timezone, &reset_time).map_err(|error| match error {
+                BudgetResetSettingsError::TimezoneNotText => invalid(TIMEZONE_PATH, &timezone),
+                BudgetResetSettingsError::ResetTime(_) => invalid(RESET_TIME_PATH, &reset_time),
+            })?;
+        settings.budget_rollover = matches!(rollover, JsonValue::Bool(true));
+        Ok(settings)
     }
 }
 

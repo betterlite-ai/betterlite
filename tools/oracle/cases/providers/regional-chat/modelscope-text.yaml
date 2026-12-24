@@ -1,0 +1,47 @@
+name: regional-chat-modelscope-text
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: joined-text
+      litellm_params:
+        model: modelscope/Qwen/Qwen3.5-35B-A3B
+        api_base: os.environ/MODELSCOPE_API_BASE
+        api_key: modelscope-test-key
+      model_info: {id: joined-text-deployment}
+env:
+  MODELSCOPE_API_BASE: "{{upstream}}/v1"
+request:
+  method: POST
+  path: /engines/joined-text/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-modelscope-text
+  body:
+    model: joined-text
+    messages:
+      - role: user
+        content:
+          - {type: text, text: Repeat sun}
+          - {type: text, text: flower.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-modelscope-text
+      object: chat.completion
+      created: 1700000000
+      model: Qwen/Qwen3.5-35B-A3B
+      choices:
+        - index: 0
+          message: {role: assistant, content: sunflower}
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

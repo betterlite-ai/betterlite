@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 use super::{MantleRegionResolver, PortFailure, VertexRegionNormalizer};
 use crate::cost::context::error::BillingContextError;
 
-pub(super) mod metadata;
+pub mod metadata;
 
 const BACKGROUND_COST_POLL_ORIGIN: &str = "background_response_cost_poll";
 const SPEECH_CALL_TYPES: [&str; 2] = ["speech", "aspeech"];
@@ -19,7 +19,7 @@ const VERTEX_PROVIDER_PREFIX: &str = "vertex_ai";
 const MANTLE_PROVIDER: &str = "bedrock_mantle";
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum PreparationError {
+pub enum PreparationError {
     #[error("the {field} value must be an object or a falsy value")]
     Metadata { field: &'static str },
     #[error("the base_model value must be a string")]
@@ -215,12 +215,26 @@ pub(super) fn amount(value: &Json) -> Option<Decimal> {
 }
 
 // is_unbilled_non_inference_call: only management reads are free, minus background responses and the poller.
-pub(super) fn unbilled(log: &LoggingState, background: bool) -> bool {
+#[must_use]
+pub fn unbilled_call(
+    call_type: &str,
+    litellm_params: &IndexMap<String, Json>,
+    background: bool,
+) -> bool {
     is_unbilled(
-        call_category(Some(log.call_type.as_str())),
-        cost_poll_origin(&log.litellm_params),
+        call_category(Some(call_type)),
+        cost_poll_origin(litellm_params),
         background,
     )
+}
+
+pub(super) fn unbilled(log: &LoggingState, background: bool) -> bool {
+    let LoggingState {
+        call_type,
+        litellm_params,
+        ..
+    } = log;
+    unbilled_call(call_type, litellm_params, background)
 }
 
 // The origin is looked up in metadata first, then litellm_metadata, as LiteLLM's merge does.

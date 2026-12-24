@@ -38,7 +38,7 @@ description: >-
   request as LiteLLM does with `_request_with_json_body`. The answer is stored as `agent_response`: the chat response as JSON with fields the provider never set left out
   (`model_dump(exclude_unset=True)`). A failure of the chat call is not caught here and fails the whole route (see error mapping).
 
-  Then run the answer through the response-rejection guardrail. Build B3803's custom-code guardrail from B3803's `RESPONSE_REJECTION_GUARDRAIL_CODE` with the guardrail name
+  Then run the answer through the response-rejection guardrail. Build B3803's custom-code guardrail, over an `Arc<dyn ModuleHost>` the route state takes (a fake in tests), from B3803's `RESPONSE_REJECTION_GUARDRAIL_CODE` with the guardrail name
   `response_rejection`. Build it once per request, on the first input that needs it, and reuse it. Read the answer back into B3668's typed completed-response record and call B3668's
   `process_output_response` with that guardrail and the principal. Any failure of the read-back or the pass is caught: take the failure's HTTP detail when it is an object with an `error`
   key and use that string, else use the detail's text when there is one, else the failure's own text, and push `GuardrailErrorEntry { guardrail_name: "response_rejection", message }` after the

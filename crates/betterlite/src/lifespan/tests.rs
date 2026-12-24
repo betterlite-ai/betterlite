@@ -1,43 +1,59 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error as _;
 use std::fs;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_logging::state::installed_semantic_filter;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
-use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
-use rust_decimal::Decimal;
-use tokio::time::Instant;
+use betterlite_server_ops::hooks::mcp_semantic_filter::{
+    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
+};
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use secrecy::ExposeSecret as _;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::config_boot::test_support::{managed_state, secret_lookup};
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::feedback;
-use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeError, ShutdownStep, ShutdownSteps, StartupStep,
-    StartupSteps, StepError, TracingSession,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps,
+    StartupSteps,
 };
-use crate::lifespan::startup::{filter, migrations};
+use crate::lifespan::shutdown::{self, ShutdownInputs};
+use crate::lifespan::startup::{self, filter};
 use crate::lifespan::{
-    LifespanInputs, SemanticFilterStartup, StartupHookError, StartupHooks, run_proxy,
+    LifespanInputs, SemanticFilterBoot, SemanticFilterStartup, StartupHookError, StartupHooks,
+    run_proxy,
 };
-use crate::verbose_levels::LevelPlan;
 
+mod agent_grants;
 mod config_source_cases;
+mod failure_alerts;
+mod fakes;
+pub(super) mod handoff_support;
 mod initialize_cases;
 mod lifecycle_cases;
+mod master_key;
+mod support;
+
+use fakes::{RecordingShutdown, RecordingStartup};
 
 const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const TTL_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  user_api_key_cache_ttl: 30\n";
@@ -204,7 +220,7 @@ fn called(outcome: &Outcome, entry: &str) -> bool {
     outcome.entries.iter().any(|item| item.as_str() == entry)
 }
 
-fn position(entries: &[String], entry: &str) -> usize {
+pub(super) fn position(entries: &[String], entry: &str) -> usize {
     entries
         .iter()
         .position(|item| item.as_str() == entry)
@@ -216,213 +232,6 @@ fn assert_entries(outcome: &Outcome, expected: &[&str]) {
     assert_eq!(actual.as_slice(), expected);
 }
 
-struct FakeTracing {
-    log: Log,
-    closes: Answer,
-}
-
-impl TracingSession for FakeTracing {
-    fn close(&self) -> BoxFuture<'_, Result<(), StepError>> {
-        self.log.push("tracing_close");
-        Box::pin(async move { self.closes.require("tracing close", "client stopped") })
-    }
-}
-
-fn recorded_step(failed: bool, owner: &'static str) -> Result<(), StepError> {
-    if failed {
-        return Err(StepError::new(owner, io::Error::other("step failed")));
-    }
-    Ok(())
-}
-
-fn password_result(failure: Option<&'static str>) -> Result<String, StepError> {
-    let Some(message) = failure else {
-        return Ok("2 passwords migrated".to_owned());
-    };
-    Err(StepError::new(
-        "password_migration",
-        io::Error::other(message),
-    ))
-}
-
-struct RecordingStartup {
-    log: Log,
-    database: Answer,
-    model_info: Answer,
-    usage_redis: Answer,
-    buffer_redis: Answer,
-    tracing: Answer,
-    tracing_close: Answer,
-    budget: Decimal,
-    buffer_flag: Option<BoolOrText>,
-    steps_that_fail: Mutex<Vec<StartupStep>>,
-    password_error: Mutex<Option<&'static str>>,
-    grants: Mutex<VecDeque<GrantAnswer>>,
-}
-
-impl RecordingStartup {
-    fn new(log: &Log) -> Self {
-        Self {
-            log: log.clone(),
-            database: Answer::No,
-            model_info: Answer::No,
-            usage_redis: Answer::No,
-            buffer_redis: Answer::No,
-            tracing: Answer::No,
-            tracing_close: Answer::Yes,
-            budget: Decimal::ZERO,
-            buffer_flag: None,
-            steps_that_fail: Mutex::new(Vec::new()),
-            password_error: Mutex::new(None),
-            grants: Mutex::new(VecDeque::new()),
-        }
-    }
-}
-
-impl StartupSteps for RecordingStartup {
-    fn apply_verbose_levels(&self, plan: LevelPlan) {
-        let package = plan.package;
-        self.log.push(&format!("apply_verbose_levels {package:?}"));
-    }
-
-    fn coordination_settings(&self) -> CoordinationGeneralSettings {
-        CoordinationGeneralSettings {
-            coordination_redis: None,
-            use_redis_transaction_buffer: self.buffer_flag.clone(),
-        }
-    }
-
-    fn max_budget(&self) -> Decimal {
-        self.budget
-    }
-
-    fn database_setup(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("database_setup");
-        let database = self.database;
-        Box::pin(async move { Ok(database.is_yes()) })
-    }
-
-    fn password_migration(&self) -> BoxFuture<'_, Result<String, StepError>> {
-        self.log.push("password_migration");
-        let failure = *self.password_error.lock().unwrap();
-        Box::pin(async move { password_result(failure) })
-    }
-
-    fn agent_grant_migration(&self) -> BoxFuture<'_, Result<AgentGrantMigration, StepError>> {
-        self.log.push("agent_grant_migration");
-        let answer = self.grants.lock().unwrap().pop_front();
-        Box::pin(async move {
-            match answer {
-                Some(GrantAnswer::Rows(rows)) => Ok(rows),
-                Some(GrantAnswer::Failed) => Err(StepError::new(
-                    "agent_grant_migration",
-                    io::Error::other("registry unavailable"),
-                )),
-                None => Ok(AgentGrantMigration {
-                    rewritten: 0,
-                    missed: 0,
-                }),
-            }
-        })
-    }
-
-    fn select_usage_redis(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("select_usage_redis");
-        let usage = self.usage_redis;
-        Box::pin(async move { Ok(usage.is_yes()) })
-    }
-
-    fn build_buffer_redis(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("build_buffer_redis");
-        let buffer = self.buffer_redis;
-        Box::pin(async move { Ok(buffer.is_yes()) })
-    }
-
-    fn jwt_auth<'cache>(
-        &'cache self,
-        cache: &'cache Arc<GatewayAuthCache>,
-    ) -> BoxFuture<'cache, Result<(), StepError>> {
-        let memory = cache.memory_ttl;
-        let redis = cache.redis_ttl;
-        self.log
-            .push(&format!("jwt_auth memory={memory:?} redis={redis:?}"));
-        Box::pin(async { Ok(()) })
-    }
-
-    fn install_cli_model<'model>(
-        &'model self,
-        model: &'model CliModelConfig,
-    ) -> BoxFuture<'model, Result<(), StepError>> {
-        let model_name = &model.model;
-        let alias = &model.params.alias;
-        let timeout = model.params.request_timeout;
-        let max_tokens = model.params.max_tokens;
-        let temperature = model.params.temperature;
-        let headers = &model.params.headers;
-        let drop_params = model.general.drop_params;
-        let function_prompt = model.general.add_function_to_prompt;
-        let budget = model.general.max_budget;
-        self.log.push(&format!(
-            "install_cli_model model={model_name:?} alias={alias:?} timeout={timeout:?} max_tokens={max_tokens:?} temperature={temperature:?} headers={headers:?} drop={drop_params} prompt={function_prompt} budget={budget:?}"
-        ));
-        Box::pin(async { Ok(()) })
-    }
-
-    fn model_info_refresh(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("model_info_refresh");
-        let model_info = self.model_info;
-        Box::pin(async move { Ok(model_info.is_yes()) })
-    }
-
-    fn start_tracing(&self) -> BoxFuture<'_, Result<Option<Box<dyn TracingSession>>, StepError>> {
-        self.log.push("start_tracing");
-        if self.tracing.is_yes() {
-            let session: Box<dyn TracingSession> = Box::new(FakeTracing {
-                log: self.log.clone(),
-                closes: self.tracing_close,
-            });
-            return Box::pin(async move { Ok(Some(session)) });
-        }
-        Box::pin(async { Ok(None) })
-    }
-
-    fn run(&self, step: StartupStep) -> BoxFuture<'_, Result<(), StepError>> {
-        self.log.push(&format!("step {step:?}"));
-        let fails = self.steps_that_fail.lock().unwrap().contains(&step);
-        Box::pin(async move { recorded_step(fails, "startup step") })
-    }
-}
-
-struct RecordingShutdown {
-    log: Log,
-    failure: Mutex<Option<ShutdownStep>>,
-    langfuse: Langfuse,
-}
-
-impl ShutdownSteps for RecordingShutdown {
-    fn run(&self, step: ShutdownStep) -> BoxFuture<'_, Result<(), StepError>> {
-        self.log.push(&format!("step {step:?}"));
-        let failed = *self.failure.lock().unwrap() == Some(step);
-        Box::pin(async move { recorded_step(failed, "shutdown step") })
-    }
-
-    fn flush_langfuse(&self) -> BoxFuture<'_, Result<Option<bool>, StepError>> {
-        self.log.push("flush_langfuse");
-        let outcome = self.langfuse;
-        Box::pin(async move {
-            match outcome {
-                Langfuse::Absent => Ok(None),
-                Langfuse::Flushed => Ok(Some(true)),
-                Langfuse::Incomplete => Ok(Some(false)),
-                Langfuse::Failed => Err(StepError::new(
-                    "langfuse",
-                    io::Error::other("export channel closed"),
-                )),
-            }
-        })
-    }
-}
-
 struct FakeServe {
     log: Log,
     outcome: Answer,
@@ -431,13 +240,13 @@ struct FakeServe {
 impl ProxyServe for FakeServe {
     fn run<'serve>(
         &'serve self,
-        config: Config,
+        app: ServeApp,
         environment: &'serve BTreeMap<String, String>,
-        host: &'serve str,
-        port: u16,
+        address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let models = config.model_list.len();
+        let models = app.config.model_list.len();
         let azure = environment.get("AZURE_API_VERSION");
+        let ServeAddress { host, port } = address;
         self.log.push(&format!(
             "serve {host}:{port} models={models} azure={azure:?}"
         ));
@@ -506,6 +315,21 @@ struct Harness {
     stderr: OutputBuffer,
 }
 
+async fn finish_run(
+    recording: &RecordingStartup,
+    mut result: Result<(), LifespanError>,
+) -> Result<(), LifespanError> {
+    if let Err(error) = recording.close_fixtures().await {
+        match &result {
+            Ok(()) => result = Err(LifespanError::Step(error)),
+            Err(primary) => tracing::error!(
+                "cleaning up the test database fixture failed after {primary}: {error}"
+            ),
+        }
+    }
+    result
+}
+
 impl Harness {
     fn new(source: &str) -> Self {
         let log = Log::default();
@@ -531,9 +355,11 @@ impl Harness {
         }
     }
 
-    async fn run(self) -> Outcome {
-        let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
-        let startup: Arc<dyn StartupSteps> = Arc::new(self.startup);
+    fn prepare(self) -> Prepared {
+        let (output, stderr) = (self.output.clone(), self.stderr.clone());
+        let recording = Arc::new(self.startup);
+        let shared = Arc::clone(&recording);
+        let startup: Arc<dyn StartupSteps> = shared;
         let shutdown: Arc<dyn ShutdownSteps> = Arc::new(self.shutdown);
         let serve: Arc<dyn ProxyServe> = Arc::new(self.serve);
         let startup_hooks = self
@@ -542,15 +368,16 @@ impl Harness {
         let semantic_filter = self
             .filter
             .map(|filter| -> Arc<dyn SemanticFilterStartup> { Arc::new(filter) });
-        let output: Box<dyn Write + Send + Sync> = Box::new(self.output);
-        let stderr: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
+        let writer: Box<dyn Write + Send + Sync> = Box::new(self.output);
+        let errors: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
         let inputs = LifespanInputs {
             config: self.config,
+            loaded_config_path: None,
             environment: self.environment,
             host: "127.0.0.1".to_owned(),
             port: 4000,
-            output,
-            stderr,
+            output: writer,
+            stderr: errors,
             python_hooks: Arc::new(PythonHooks::new(None)),
             startup_hooks,
             semantic_filter,
@@ -560,13 +387,34 @@ impl Harness {
             shutdown,
             serve,
         };
-        Outcome {
-            result: run_proxy(inputs).await,
-            entries: self.log.entries(),
-            output: handle.text(),
-            stderr: stderr_handle.text(),
+        Prepared {
+            inputs,
+            recording,
+            log: self.log,
+            output,
+            stderr,
         }
     }
+
+    async fn run(self) -> Outcome {
+        let prepared = self.prepare();
+        let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+        let finished = finish_run(&prepared.recording, proxied).await;
+        Outcome {
+            result: finished,
+            entries: prepared.log.entries(),
+            output: prepared.output.text(),
+            stderr: prepared.stderr.text(),
+        }
+    }
+}
+
+struct Prepared {
+    inputs: LifespanInputs,
+    recording: Arc<RecordingStartup>,
+    log: Log,
+    output: OutputBuffer,
+    stderr: OutputBuffer,
 }
 
 struct Outcome {
@@ -578,6 +426,15 @@ struct Outcome {
 
 fn base_harness() -> Harness {
     Harness::new(BASE_CONFIG)
+}
+
+// run_proxy over the recording steps and the given server, answering the pointers start recorded
+pub(super) async fn run_with_serve(serve: Arc<dyn ProxyServe>) -> Vec<String> {
+    let mut prepared = base_harness().prepare();
+    prepared.inputs.serve = serve;
+    let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+    finish_run(&prepared.recording, proxied).await.unwrap();
+    prepared.recording.pointers.entries()
 }
 
 fn no_database_harness() -> Harness {
@@ -695,6 +552,118 @@ async fn an_enabled_semantic_filter_without_a_port_is_not_built() {
     ));
 }
 
+// records the embedding model of each index build and refuses it, so no embedder is needed
+#[derive(Default)]
+struct RecordingRuntime(Mutex<Vec<String>>);
+
+#[async_trait]
+impl SemanticFilterRuntime for RecordingRuntime {
+    async fn build_index(
+        &self,
+        settings: &SemanticToolFilterSettings,
+    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(settings.embedding_model.clone());
+        Err(SemanticFilterError::Failed(
+            "no index in this test".to_owned(),
+        ))
+    }
+
+    async fn expand_mcp_tools(
+        &self,
+        tools: &[JsonValue],
+        _user_api_key_dict: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonValue>, SemanticFilterError> {
+        Ok(tools.to_vec())
+    }
+
+    async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
+        names
+    }
+}
+
+fn reference_config(enabled: &str) -> Config {
+    let mut block = ConfigObject::new();
+    block.insert("enabled".to_owned(), ConfigValue::Text(enabled.to_owned()));
+    let model = ConfigValue::Text("os.environ/EMBED_MODEL".to_owned());
+    block.insert("embedding_model".to_owned(), model);
+    filter_block(load_config(BASE_CONFIG), ConfigValue::Object(block))
+}
+
+#[tokio::test]
+async fn an_enabled_environment_reference_reaches_the_port_and_other_text_does_not() {
+    let mut referenced = base_harness();
+    referenced.config = reference_config("os.environ/FILTER_ON");
+    let referenced_log = referenced.log.clone();
+    referenced.filter = Some(FakeFilter {
+        log: referenced_log,
+    });
+    let reached = referenced.run().await;
+    assert!(called(&reached, "semantic_filter enabled=true"));
+    reached.result.unwrap();
+    let mut plain = base_harness();
+    plain.config = reference_config("yes");
+    let plain_log = plain.log.clone();
+    plain.filter = Some(FakeFilter { log: plain_log });
+    let skipped = plain.run().await;
+    let entries = &skipped.entries;
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.starts_with("semantic_filter"))
+    );
+    skipped.result.unwrap();
+}
+
+#[tokio::test]
+async fn the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment() {
+    let mut harness = base_harness();
+    harness.config = reference_config("os.environ/FILTER_ON");
+    harness.environment = BTreeMap::from([
+        ("FILTER_ON".to_owned(), "true".to_owned()),
+        ("EMBED_MODEL".to_owned(), "embed-env".to_owned()),
+    ]);
+    let mut prepared = harness.prepare();
+    let initial = Arc::new(SecretLookup::environment_only());
+    let sources = BlockSources {
+        secrets: Arc::clone(&initial),
+        environment: BTreeMap::new(),
+    };
+    let boot = Arc::new(SemanticFilterBoot {
+        slot: Arc::new(SemanticFilterSlot::default()),
+        sources: RwLock::new(sources),
+    });
+    let port: Arc<dyn SemanticFilterStartup> = Arc::<SemanticFilterBoot>::clone(&boot);
+    prepared.inputs.semantic_filter = Some(port);
+    let runtime = Arc::new(RecordingRuntime::default());
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<RecordingRuntime>::clone(&runtime);
+    prepared.inputs.semantic_filter_router = Some(router);
+    let booted = startup::start(&mut prepared.inputs).await.unwrap();
+    let installed = installed_semantic_filter(&booted.started.proxy_logging);
+    assert!(installed.is_some_and(|slot| Arc::ptr_eq(slot, &boot.slot)));
+    let built = runtime.0.lock().unwrap().clone();
+    assert_eq!(built, ["embed-env"]);
+    let handed = boot.sources.read().unwrap().clone();
+    assert!(!Arc::ptr_eq(&handed.secrets, &initial));
+    let model = handed.environment.get("EMBED_MODEL").map(String::as_str);
+    assert_eq!(model, Some("embed-env"));
+    finish_run(&prepared.recording, Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_port_without_a_slot_leaves_proxy_logging_without_one() {
+    let mut harness = base_harness();
+    harness.config = filter_config(true);
+    let log = harness.log.clone();
+    harness.filter = Some(FakeFilter { log });
+    let mut prepared = harness.prepare();
+    let booted = startup::start(&mut prepared.inputs).await.unwrap();
+    assert!(installed_semantic_filter(&booted.started.proxy_logging).is_none());
+    finish_run(&prepared.recording, Ok(())).await.unwrap();
+}
+
 #[tokio::test]
 async fn usage_redis_supplies_the_transaction_buffer() {
     let mut harness = no_database_harness();
@@ -751,41 +720,6 @@ async fn a_failed_password_migration_is_logged_and_startup_continues() {
     outcome.result.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn agent_grant_migration_retries_three_times_and_stops_when_clean() {
-    let (logs, _guard) = capture_logs();
-    let harness = database_harness();
-    harness.startup.grants.lock().unwrap().extend([
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 2,
-            missed: 1,
-        }),
-        GrantAnswer::Failed,
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 0,
-        }),
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 9,
-        }),
-    ]);
-    let outcome = harness.run().await;
-    let calls = outcome
-        .entries
-        .iter()
-        .filter(|entry| entry.as_str() == "agent_grant_migration")
-        .count();
-    assert_eq!(calls, 3);
-    let contents = logs.contents();
-    assert!(contents.contains("Rewrote 2 object_permission rows from legacy config agent ids"));
-    assert!(contents.contains("attempt 1/3 left 1 rows unmigrated"));
-    assert!(
-        contents.contains("attempt 2/3 failed: agent_grant_migration failed: registry unavailable")
-    );
-    outcome.result.unwrap();
-}
-
 #[tokio::test]
 async fn a_prometheus_directory_that_cannot_be_listed_is_logged() {
     let (logs, _guard) = capture_logs();
@@ -800,7 +734,8 @@ async fn a_prometheus_directory_that_cannot_be_listed_is_logged() {
         logs.contents()
             .contains("Failed to clean the Prometheus multiprocess folder")
     );
-    outcome.result.unwrap();
+    let refused = outcome.result.err();
+    assert!(matches!(refused, Some(LifespanError::Multiprocess { .. })));
 }
 
 #[tokio::test]
@@ -880,120 +815,77 @@ async fn an_empty_prometheus_directory_is_ignored() {
     outcome.result.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn agent_grant_migration_waits_five_seconds_between_attempts() {
-    let log = Log::default();
-    let startup = RecordingStartup::new(&log);
-    startup.grants.lock().unwrap().extend([
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 1,
-        }),
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 1,
-        }),
-        GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 1,
-        }),
-    ]);
-    let started = Instant::now();
-    migrations::run(&startup).await;
-    assert_eq!(started.elapsed(), Duration::from_secs(10));
+#[tokio::test]
+async fn config_file_path_errors_keep_the_config_text_out_of_the_error_and_logs() {
+    let secret = "sk-config-secret-must-not-be-logged";
+    let directory = tempfile::tempdir().unwrap();
+    let source = format!("general_settings:\n  master_key: {secret}\n  broken: [\n");
+    let path = write_file(&directory, "broken.yaml", &source);
+    let (logs, _guard) = capture_logs();
+    let mut harness = base_harness();
+    harness
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path.clone());
+    let outcome = harness.run().await;
+    let error = outcome
+        .result
+        .expect_err("the malformed config stops startup");
+    let mut chain = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        chain.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    assert!(chain.contains(&path), "{chain}");
+    assert!(!chain.contains(secret), "{chain}");
+    let contents = logs.contents();
+    assert!(
+        contents.contains("failed to read or resolve configuration"),
+        "{contents}"
+    );
+    assert!(!contents.contains(secret), "{contents}");
+    assert!(!outcome.stderr.contains(secret), "{}", outcome.stderr);
 }
 
 #[tokio::test]
-async fn agent_grant_migration_stops_after_a_clean_first_attempt() {
-    let (logs, _guard) = capture_logs();
-    let harness = database_harness();
-    harness
-        .startup
-        .grants
-        .lock()
+async fn startup_reuses_the_load_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_file(
+        &directory,
+        "managed.yaml",
+        "general_settings:\n  master_key: os.environ/LOAD_LOOKUP_SECRET\n",
+    );
+    let mut prepared = base_harness().prepare();
+    prepared
+        .inputs
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path);
+    let lookup = Arc::new(secret_lookup(Some(managed_state(Some("sk-managed")))));
+    let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))
+        .await
         .unwrap()
-        .push_back(GrantAnswer::Rows(AgentGrantMigration {
-            rewritten: 0,
-            missed: 0,
-        }));
-    let outcome = harness.run().await;
-    let calls = outcome
-        .entries
-        .iter()
-        .filter(|entry| entry.as_str() == "agent_grant_migration")
-        .count();
-    assert_eq!(calls, 1);
-    assert!(!logs.contents().contains("Rewrote 0 object_permission rows"));
-    outcome.result.unwrap();
-}
-
-#[tokio::test]
-async fn a_missing_master_key_refuses_startup_with_the_fix_printed() {
-    let outcome = Harness::new("model_list: []\n").run().await;
-    assert!(outcome.stderr.contains("betterlite refused to start"));
+        .started;
+    assert!(Arc::ptr_eq(&started.secrets, &lookup));
+    assert_eq!(
+        prepared
+            .inputs
+            .config
+            .general_settings
+            .master_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned()),
+        Some("sk-managed".to_owned())
+    );
     assert!(
-        outcome
-            .stderr
-            .contains("Neither general_settings.master_key nor the LITELLM_MASTER_KEY")
+        !prepared
+            .inputs
+            .environment
+            .contains_key("LOAD_LOOKUP_SECRET")
     );
-    assert!(!called(&outcome, "step Migrations"));
-    let error = outcome.result.unwrap_err();
-    assert!(matches!(&error, LifespanError::MasterKey(_)));
-}
-
-#[tokio::test]
-async fn the_master_key_can_come_from_the_environment() {
-    let mut harness = Harness::new("model_list: []\n");
-    harness
-        .environment
-        .insert("LITELLM_MASTER_KEY".to_owned(), "sk-env-key".to_owned());
-    let outcome = harness.run().await;
-    assert!(called(&outcome, "serve 127.0.0.1:4000 models=0 azure=None"));
-    outcome.result.unwrap();
-}
-
-#[tokio::test]
-async fn a_boolean_master_key_environment_value_counts_as_unset() {
-    let mut harness = Harness::new("model_list: []\n");
-    harness
-        .environment
-        .insert("LITELLM_MASTER_KEY".to_owned(), "true".to_owned());
-    let outcome = harness.run().await;
-    assert!(outcome.stderr.contains(
-        "Neither general_settings.master_key nor the LITELLM_MASTER_KEY environment variable is set."
-    ));
-    let error = outcome.result.unwrap_err();
-    assert!(matches!(&error, LifespanError::MasterKey(_)));
-}
-
-#[tokio::test]
-async fn the_override_environment_flag_allows_an_unset_master_key() {
-    let (logs, _guard) = capture_logs();
-    let mut harness = Harness::new("model_list: []\n");
-    harness.environment.insert(
-        "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY".to_owned(),
-        "true".to_owned(),
-    );
-    let outcome = harness.run().await;
-    assert!(
-        logs.contents()
-            .contains("Never run this outside local development")
-    );
-    outcome.result.unwrap();
-}
-
-#[tokio::test]
-async fn the_override_setting_allows_an_unset_master_key() {
-    let (logs, _guard) = capture_logs();
-    let mut harness = Harness::new("model_list: []\n");
-    harness.config.document.general_settings.insert(
-        "dangerously_permit_weak_or_unset_master_key".to_owned(),
-        ConfigValue::Bool(true),
-    );
-    let outcome = harness.run().await;
-    assert!(
-        logs.contents()
-            .contains("Never run this outside local development")
-    );
-    outcome.result.unwrap();
+    let inputs = ShutdownInputs {
+        steps: prepared.inputs.shutdown.as_ref(),
+        python_hooks: prepared.inputs.python_hooks.as_ref(),
+    };
+    let stopped = shutdown::stop(inputs, started).await;
+    finish_run(&prepared.recording, stopped).await.unwrap();
 }

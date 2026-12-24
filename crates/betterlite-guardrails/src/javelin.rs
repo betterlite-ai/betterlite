@@ -13,6 +13,8 @@ pub mod error;
 pub mod wire;
 
 use error::{JavelinError, JavelinInitializationError};
+
+use crate::hook_initializers::secret_lookup::SecretLookup;
 use wire::{
     JavelinExtraValue, JavelinGuardInput, JavelinGuardRequest, JavelinGuardResponse, find_rejection,
 };
@@ -101,21 +103,24 @@ impl JavelinGuardrail {
     #[must_use]
     pub fn new(
         params: JavelinGuardrailParams,
-        get_secret_str: fn(&str) -> String,
+        secrets: &dyn SecretLookup,
         client: reqwest::Client,
         timeout: Duration,
     ) -> Self {
-        let api_key = params
-            .api_key
-            .unwrap_or_else(|| SecretString::from(get_secret_str("JAVELIN_API_KEY")));
-        let api_base = params.api_base.unwrap_or_else(|| {
-            let from_env = get_secret_str("JAVELIN_API_BASE");
-            if from_env.is_empty() {
-                DEFAULT_API_BASE.to_owned()
-            } else {
-                from_env
-            }
+        let api_key = params.api_key.unwrap_or_else(|| {
+            secrets
+                .get_secret_str("JAVELIN_API_KEY")
+                .unwrap_or_else(|| SecretString::from(String::new()))
         });
+        let api_base =
+            params
+                .api_base
+                .unwrap_or_else(|| match secrets.get_secret_str("JAVELIN_API_BASE") {
+                    Some(value) if !value.expose_secret().is_empty() => {
+                        value.expose_secret().to_owned()
+                    }
+                    Some(_) | None => DEFAULT_API_BASE.to_owned(),
+                });
         let guardrail_name = params
             .guardrail_name
             .unwrap_or_else(|| DEFAULT_GUARDRAIL_NAME.to_owned());
@@ -261,7 +266,7 @@ fn request_error(source: reqwest::Error) -> JavelinError {
 
 pub fn initialize_guardrail<R>(
     params: JavelinGuardrailParams,
-    get_secret_str: fn(&str) -> String,
+    secrets: &dyn SecretLookup,
     client: reqwest::Client,
     timeout: Duration,
     registry: &mut R,
@@ -280,7 +285,7 @@ where
     };
     let guardrail = Arc::new(JavelinGuardrail::new(
         resolved_params,
-        get_secret_str,
+        secrets,
         client,
         timeout,
     ));

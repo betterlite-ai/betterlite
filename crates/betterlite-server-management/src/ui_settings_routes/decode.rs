@@ -1,10 +1,9 @@
 use std::fmt::Write as _;
-use std::str::from_utf8;
 
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_config::ui_settings::{ALLOWED_UI_SETTINGS_FIELDS, UiSettingsDict};
+use betterlite_server_base::json_body::json_error_position;
 use serde::Serialize;
-use serde_json::error::Category;
 use thiserror::Error;
 
 use crate::ui_settings_state::decode::{StoredUiSettingsError, decode_stored_ui_settings};
@@ -119,25 +118,6 @@ pub fn validation_issue(error: &UiSettingsError) -> ValidationIssue {
         loc.push(LocationPart::Index(index));
     }
     ValidationIssue { kind, loc, msg }
-}
-
-// Python's JSONDecodeError.pos: an EOF points at the end of the input, an offending byte at itself.
-fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
-    let offset = match error.classify() {
-        Category::Eof => error.column(),
-        Category::Syntax | Category::Data | Category::Io => error.column().saturating_sub(1),
-    };
-    let Ok(text) = from_utf8(bytes) else {
-        return offset;
-    };
-    let line_start = bytes
-        .split(|byte| *byte == b'\n')
-        .take(error.line().saturating_sub(1))
-        .map(|line| line.len().saturating_add(1))
-        .sum::<usize>();
-    let target = line_start.saturating_add(offset).min(bytes.len());
-    text.get(..target)
-        .map_or(offset, |prefix| prefix.chars().count())
 }
 
 // The HTTPException detail renders Python's list repr of the sorted names.

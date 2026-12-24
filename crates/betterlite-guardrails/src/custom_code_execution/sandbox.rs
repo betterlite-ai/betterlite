@@ -6,6 +6,7 @@ pub const DEFAULT_FILENAME: &str = "<guardrail>";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledProgram {
     pub source: String,
+    pub original: String,
     pub filename: String,
     pub functions: Vec<rewrite::Function>,
 }
@@ -24,6 +25,7 @@ pub fn compile_sandboxed(source: &str, filename: &str) -> Result<CompiledProgram
     let rendered = rewrite::apply(source, &analysis.edits, filename)?;
     Ok(CompiledProgram {
         source: rendered,
+        original: source.to_owned(),
         filename: filename.to_owned(),
         functions: analysis.functions,
     })

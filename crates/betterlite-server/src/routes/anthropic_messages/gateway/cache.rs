@@ -1,53 +1,33 @@
 use std::collections::BTreeMap;
 
-use super::GatewaySetupError;
-use betterlite_config::sections::prompt_cache_accounting::CacheTtl;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook, CacheControlOutcome, CacheControlRequest,
 };
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
-use betterlite_prompts::cache_accounting::dialect::ModelFacts;
+use betterlite_prompts::cache_defaults::CachePolicy;
 use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inject_cache_control};
-use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-const BREAKPOINT_FLAG: &str = "supports_prompt_cache_breakpoint";
-const PROMPT_CACHING_FLAG: &str = "supports_prompt_caching";
-const PROVIDER_KEY: &str = "litellm_provider";
-const GLOBAL_FLAG_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
-const PREFIX_PROVIDERS: [&str; 5] = ["anthropic", "azure_ai", "bedrock", "openai", "vertex_ai"];
+use crate::routing::prompt_affinity::facts::{self, CatalogCacheFacts, CatalogFactsError};
+
 pub(crate) struct GatewayCache {
-    map: Result<ModelCostMap, GatewaySetupError>,
-    global_enabled: bool,
-    ttl: Option<&'static str>,
+    facts: Result<CatalogCacheFacts, CatalogFactsError>,
+    policy: CachePolicy<'static>,
     pub(super) environment: BTreeMap<String, String>,
 }
 
 impl GatewayCache {
     pub(super) fn new(config: &Config, environment: &BTreeMap<String, String>) -> Self {
-        let map = (BundledCatalog::default().asset)()
-            .map_err(GatewaySetupError::Asset)
-            .and_then(|bytes| ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap));
-        let global_enabled = environment
-            .get(GLOBAL_FLAG_ENV)
-            .is_some_and(|value| value.to_lowercase() == "true");
         Self {
-            map,
-            global_enabled,
-            ttl: config
-                .sections
-                .prompt_cache_accounting
-                .ttl
-                .map(CacheTtl::as_str),
+            facts: facts::bundled_facts(),
+            policy: facts::cache_policy(config, environment),
             environment: environment.clone(),
         }
     }
@@ -57,11 +37,10 @@ impl CacheControlHook for GatewayCache {
         &self,
         request: CacheControlRequest<'_>,
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        let map = self
-            .map
+        let facts = self
+            .facts
             .as_ref()
             .map_err(|error| raised(error.to_string()))?;
-        let facts = GatewayCacheFacts { map };
         let messages: Vec<Message> = as_json(request.messages)?;
         let system: Option<CacheSystemPrompt> = as_json(request.system)?;
         let tools: Option<Vec<PromptJson>> = as_json(request.tools)?;
@@ -77,12 +56,9 @@ impl CacheControlHook for GatewayCache {
                 api_base: request.api_base,
                 global_api_base: None,
                 environment: &self.environment,
-                policy: CachePolicy {
-                    global_enabled: self.global_enabled,
-                    ttl: self.ttl,
-                },
+                policy: self.policy,
             },
-            &facts,
+            facts,
         )
         .map_err(|error| raised(error.to_string()))?;
         let injected_messages = as_json(&placed.messages)?;
@@ -104,47 +80,6 @@ where
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|error| raised(error.to_string()))
-}
-
-struct GatewayCacheFacts<'map> {
-    map: &'map ModelCostMap,
-}
-impl GatewayCacheFacts<'_> {
-    fn value<T>(&self, model: &str, name: &str) -> Option<T>
-    where
-        T: DeserializeOwned,
-    {
-        let raw = self.map.entries.get(model)?;
-        let parsed: PromptJson = serde_json::from_str(raw.get()).ok()?;
-        let PromptJson::Object(fields) = parsed else {
-            return None;
-        };
-        let value = serde_json::to_value(fields.get(name)?).ok()?;
-        serde_json::from_value(value).ok()
-    }
-}
-
-impl ModelFacts for GatewayCacheFacts<'_> {
-    fn cache_breakpoint_flag(&self, model: &str) -> Option<bool> {
-        self.value(model, BREAKPOINT_FLAG)
-    }
-    fn provider(&self, model: &str) -> Option<String> {
-        if let Some((prefix, _rest)) = model.split_once('/')
-            && PREFIX_PROVIDERS.contains(&prefix)
-        {
-            return Some(prefix.to_owned());
-        }
-        self.value(model, PROVIDER_KEY)
-    }
-}
-impl CacheFacts for GatewayCacheFacts<'_> {
-    fn supports_prompt_caching(&self, model: &str, _provider: &str) -> bool {
-        let suffix = model.rsplit('/').next().unwrap_or(model);
-        [model, suffix]
-            .into_iter()
-            .find_map(|key| self.value(key, PROMPT_CACHING_FLAG))
-            .unwrap_or(false)
-    }
 }
 
 fn raised(message: String) -> MessagesExecuteError {

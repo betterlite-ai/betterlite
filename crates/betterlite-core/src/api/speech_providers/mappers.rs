@@ -1,0 +1,169 @@
+use std::fmt::Display;
+
+use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_openai::openai_base_config::Object;
+
+use crate::api::deepgram::transcription::request as deepgram;
+use crate::api::elevenlabs::transcription::mapping as elevenlabs;
+use crate::api::riva::records as riva;
+use crate::api::soniox::records::SUPPORTED_OPENAI_PARAMS as SONIOX_SUPPORTED;
+use crate::api::soniox::records::params as soniox;
+
+const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
+    "language",
+    "prompt",
+    "response_format",
+    "temperature",
+    "timestamp_granularities",
+];
+
+fn records_error<E>(source: &E) -> MapperError
+where
+    E: Display,
+{
+    MapperError {
+        status_code: 400,
+        message: source.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Family {
+    ElevenLabs,
+    Deepgram,
+    Soniox,
+    Riva,
+    HostedVllm,
+}
+impl Family {
+    const fn supported(self) -> &'static [&'static str] {
+        match self {
+            Self::ElevenLabs => &elevenlabs::SUPPORTED_OPENAI_PARAMS,
+            Self::Deepgram => &deepgram::SUPPORTED_OPENAI_PARAMS,
+            Self::Soniox => &SONIOX_SUPPORTED,
+            Self::Riva => &riva::SUPPORTED_OPENAI_PARAMS,
+            Self::HostedVllm => &HOSTED_VLLM_SUPPORTED,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SpeechProviderMapper {
+    family: Family,
+}
+impl OptionalParamsMapper for SpeechProviderMapper {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        self.family
+            .supported()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        optional_params: Params,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        let non_default = serde_json::to_value(non_default_params)
+            .and_then(serde_json::from_value::<Object>)
+            .map_err(|source| records_error(&source))?;
+        let mut mapped = serde_json::to_value(optional_params)
+            .and_then(serde_json::from_value::<Object>)
+            .map_err(|source| records_error(&source))?;
+        match self.family {
+            Family::ElevenLabs => elevenlabs::map_openai_params(&non_default, &mut mapped),
+            Family::Deepgram => mapped = deepgram::map_openai_params(&non_default, mapped),
+            Family::Soniox => {
+                soniox::map_openai_params(&non_default, &mut mapped)
+                    .map_err(|source| records_error(&source))?;
+            }
+            Family::Riva => {
+                let options = riva::options::map_openai_params(&non_default)
+                    .map_err(|source| records_error(&source))?;
+                mapped.extend(options);
+            }
+            Family::HostedVllm => {
+                mapped.extend(
+                    non_default
+                        .into_iter()
+                        .filter(|(name, _value)| HOSTED_VLLM_SUPPORTED.contains(&name.as_str())),
+                );
+            }
+        }
+        let encoded = serde_json::to_value(mapped).map_err(|source| records_error(&source))?;
+        serde_json::from_value(encoded).map_err(|source| records_error(&source))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SpeechProviderMappers {
+    pub elevenlabs: SpeechProviderMapper,
+    pub deepgram: SpeechProviderMapper,
+    pub soniox: SpeechProviderMapper,
+    pub riva: SpeechProviderMapper,
+    pub hosted_vllm: SpeechProviderMapper,
+}
+impl Default for SpeechProviderMappers {
+    fn default() -> Self {
+        Self {
+            elevenlabs: SpeechProviderMapper {
+                family: Family::ElevenLabs,
+            },
+            deepgram: SpeechProviderMapper {
+                family: Family::Deepgram,
+            },
+            soniox: SpeechProviderMapper {
+                family: Family::Soniox,
+            },
+            riva: SpeechProviderMapper {
+                family: Family::Riva,
+            },
+            hosted_vllm: SpeechProviderMapper {
+                family: Family::HostedVllm,
+            },
+        }
+    }
+}
+impl SpeechProviderMappers {
+    #[must_use]
+    pub fn select(
+        &self,
+        provider: &str,
+        config: Option<AudioTranscriptionConfigTag>,
+    ) -> Option<&dyn OptionalParamsMapper> {
+        match config {
+            Some(AudioTranscriptionConfigTag::ElevenLabs) => Some(&self.elevenlabs),
+            Some(AudioTranscriptionConfigTag::Deepgram) => Some(&self.deepgram),
+            Some(AudioTranscriptionConfigTag::Soniox) => Some(&self.soniox),
+            Some(AudioTranscriptionConfigTag::NvidiaRiva) => Some(&self.riva),
+            Some(AudioTranscriptionConfigTag::HostedVLLM) => Some(&self.hosted_vllm),
+            Some(
+                AudioTranscriptionConfigTag::AzureSpeech
+                | AudioTranscriptionConfigTag::XAI
+                | AudioTranscriptionConfigTag::OpenAIGPT
+                | AudioTranscriptionConfigTag::OpenAIWhisper
+                | AudioTranscriptionConfigTag::IBMWatsonX
+                | AudioTranscriptionConfigTag::OVHCloud
+                | AudioTranscriptionConfigTag::Scaleway
+                | AudioTranscriptionConfigTag::Mistral
+                | AudioTranscriptionConfigTag::VertexGemini
+                | AudioTranscriptionConfigTag::VertexAI
+                | AudioTranscriptionConfigTag::Gemini
+                | AudioTranscriptionConfigTag::EdenAI,
+            )
+            | None => match provider {
+                "elevenlabs" => Some(&self.elevenlabs),
+                "deepgram" => Some(&self.deepgram),
+                "soniox" => Some(&self.soniox),
+                "nvidia_riva" => Some(&self.riva),
+                "hosted_vllm" => Some(&self.hosted_vllm),
+                _other => None,
+            },
+        }
+    }
+}

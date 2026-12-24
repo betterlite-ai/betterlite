@@ -1,119 +1,15 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use async_trait::async_trait;
-use betterlite_core::shadow_evidence::cost::PriceMap;
-use betterlite_core::shadow_evidence::failure::Location;
 use betterlite_core::shadow_evidence::records::{CallFailure, ShadowResponse};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use super::call_router_shadow;
-use crate::judge_targets::router::JudgeRouter;
-use crate::shadow_calls::{
-    ShadowCall, ShadowDeps, ShadowRequest, ShadowRouter, ShadowRouterError, ShadowRouterProvider,
-};
-
-#[derive(Clone)]
-struct RecordedCall {
-    model: String,
-    messages: Vec<Json>,
-    metadata: IndexMap<String, Json>,
-    num_retries: u32,
-    fallbacks: Vec<Json>,
-    params: IndexMap<String, Json>,
-}
-
-struct RouterFake {
-    response: Option<Json>,
-    decision: Option<Json>,
-    calls: Mutex<Vec<RecordedCall>>,
-}
-
-impl RouterFake {
-    fn reply(response: Json) -> Self {
-        Self {
-            response: Some(response),
-            decision: None,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn failing() -> Self {
-        Self {
-            response: None,
-            decision: None,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn writing(self, decision: Json) -> Self {
-        Self {
-            decision: Some(decision),
-            ..self
-        }
-    }
-
-    fn calls(&self) -> Vec<RecordedCall> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-#[async_trait]
-impl ShadowRouter for RouterFake {
-    async fn acompletion(&self, call: ShadowCall<'_>) -> Result<Json, ShadowRouterError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedCall {
-                model: call.model.to_owned(),
-                messages: call.messages.clone(),
-                metadata: call.metadata.clone(),
-                num_retries: call.num_retries,
-                fallbacks: call.fallbacks.clone(),
-                params: call.params.clone(),
-            });
-        if let Some(decision) = &self.decision {
-            call.metadata
-                .insert("routing_decision".to_owned(), decision.clone());
-        }
-        self.response.clone().ok_or_else(|| ShadowRouterError {
-            class: "RouterError".to_owned(),
-            location: Some(Location {
-                file: "/srv/app/router.py",
-                line: 42,
-            }),
-            message: "provider exploded".to_owned(),
-        })
-    }
-}
-
-struct Provider {
-    shadow: Option<Arc<dyn ShadowRouter>>,
-}
-
-impl ShadowRouterProvider for Provider {
-    fn shadow_router(&self) -> Option<Arc<dyn ShadowRouter>> {
-        self.shadow.clone()
-    }
-
-    fn judge_router(&self) -> Option<Arc<dyn JudgeRouter>> {
-        None
-    }
-}
-
-struct Prices(Decimal);
-
-impl PriceMap for Prices {
-    fn completion_cost(&self, _response: &Json) -> Option<Decimal> {
-        Some(self.0)
-    }
-}
+use crate::shadow_calls::judge_call::tests::{Prices, Provider, ShadowRouterFake, erased_shadow};
+use crate::shadow_calls::{ShadowDeps, ShadowRequest};
 
 struct Harness {
     messages: Vec<Json>,
@@ -124,13 +20,14 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(fake: Option<Arc<RouterFake>>, priced: Decimal) -> Self {
+    fn new(fake: Option<Arc<ShadowRouterFake>>, priced: Decimal) -> Self {
         Self {
             messages: messages(),
             params: shadow_params(),
             metadata: parent_metadata(),
             provider: Provider {
-                shadow: fake.map(|router| erased(&router)),
+                shadow: fake.map(|router| erased_shadow(&router)),
+                judge: None,
             },
             prices: Prices(priced),
         }
@@ -152,10 +49,6 @@ impl Harness {
         )
         .await
     }
-}
-
-fn erased(fake: &Arc<RouterFake>) -> Arc<dyn ShadowRouter> {
-    Arc::<RouterFake>::clone(fake)
 }
 
 fn object<const SIZE: usize>(entries: [(&str, Json); SIZE]) -> Json {
@@ -265,7 +158,7 @@ async fn a_pod_without_a_router_fails_with_the_fixed_error() {
 
 #[tokio::test]
 async fn the_router_gets_the_target_model_the_messages_zero_retries_no_fallbacks_and_every_param() {
-    let fake = Arc::new(RouterFake::reply(text_response(
+    let fake = Arc::new(ShadowRouterFake::reply(text_response(
         "shadow reply",
         "shadow-served",
     )));
@@ -285,7 +178,7 @@ async fn the_router_gets_the_target_model_the_messages_zero_retries_no_fallbacks
 
 #[tokio::test]
 async fn the_router_gets_detached_identity_metadata_and_leaves_the_parent_alone() {
-    let fake = Arc::new(RouterFake::reply(text_response(
+    let fake = Arc::new(ShadowRouterFake::reply(text_response(
         "shadow reply",
         "shadow-served",
     )));
@@ -322,7 +215,7 @@ async fn a_router_error_names_the_error_and_keeps_the_classifier_cost_it_already
         ("routed_model", Json::Text("routed".to_owned())),
         ("classifier_cost", number("0.25")),
     ]);
-    let fake = Arc::new(RouterFake::failing().writing(decision));
+    let fake = Arc::new(ShadowRouterFake::failing().writing(decision));
     let harness = Harness::new(Some(fake), Decimal::ZERO);
 
     let failure = harness.call().await.unwrap_err();
@@ -338,7 +231,7 @@ async fn a_router_error_names_the_error_and_keeps_the_classifier_cost_it_already
 #[tokio::test]
 async fn an_empty_reply_keeps_both_costs_and_names_the_served_model() {
     let fake = Arc::new(
-        RouterFake::reply(stamped(text_response("", "shadow-served"), "0.75"))
+        ShadowRouterFake::reply(stamped(text_response("", "shadow-served"), "0.75"))
             .writing(object([("classifier_cost", number("0.5"))])),
     );
     let harness = Harness::new(Some(fake), Decimal::ZERO);
@@ -356,7 +249,7 @@ async fn an_empty_reply_keeps_both_costs_and_names_the_served_model() {
 #[tokio::test]
 async fn the_response_model_wins_over_the_routed_model() {
     let fake = Arc::new(
-        RouterFake::reply(text_response("text", "served"))
+        ShadowRouterFake::reply(text_response("text", "served"))
             .writing(object([("routed_model", Json::Text("routed".to_owned()))])),
     );
 
@@ -373,7 +266,7 @@ async fn the_response_model_wins_over_the_routed_model() {
 #[tokio::test]
 async fn the_routed_model_fills_in_when_the_response_names_no_model() {
     let fake = Arc::new(
-        RouterFake::reply(text_response("text", ""))
+        ShadowRouterFake::reply(text_response("text", ""))
             .writing(object([("routed_model", Json::Text("routed".to_owned()))])),
     );
 
@@ -389,7 +282,7 @@ async fn the_routed_model_fills_in_when_the_response_names_no_model() {
 
 #[tokio::test]
 async fn without_a_response_model_or_a_decision_the_model_is_empty() {
-    let fake = Arc::new(RouterFake::reply(text_response("text", "")));
+    let fake = Arc::new(ShadowRouterFake::reply(text_response("text", "")));
 
     let shadow = Harness::new(Some(fake), Decimal::ZERO)
         .call()
@@ -403,7 +296,7 @@ async fn without_a_response_model_or_a_decision_the_model_is_empty() {
 #[tokio::test]
 async fn the_tier_comes_from_the_routing_decision_the_router_wrote_back() {
     let fake = Arc::new(
-        RouterFake::reply(text_response("text", "served"))
+        ShadowRouterFake::reply(text_response("text", "served"))
             .writing(object([("tier_label", Json::Text("premium".to_owned()))])),
     );
 
@@ -417,7 +310,7 @@ async fn the_tier_comes_from_the_routing_decision_the_router_wrote_back() {
 
 #[tokio::test]
 async fn the_billed_cost_falls_back_to_the_price_map() {
-    let fake = Arc::new(RouterFake::reply(text_response("text", "served")));
+    let fake = Arc::new(ShadowRouterFake::reply(text_response("text", "served")));
 
     let shadow = Harness::new(Some(fake), Decimal::new(125, 3))
         .call()
@@ -431,7 +324,7 @@ async fn the_billed_cost_falls_back_to_the_price_map() {
 #[tokio::test]
 async fn a_reply_keeps_the_billed_cost_and_the_classifier_cost_the_router_wrote_back() {
     let fake = Arc::new(
-        RouterFake::reply(stamped(text_response("text", "served"), "0.75"))
+        ShadowRouterFake::reply(stamped(text_response("text", "served"), "0.75"))
             .writing(object([("classifier_cost", number("0.5"))])),
     );
 
@@ -457,7 +350,7 @@ const TOOL_CALL_RESPONSE: &str = r#"{
 
 #[tokio::test]
 async fn a_tool_call_is_the_reply_text_when_no_prose_was_written() {
-    let fake = Arc::new(RouterFake::reply(
+    let fake = Arc::new(ShadowRouterFake::reply(
         serde_json::from_str(TOOL_CALL_RESPONSE).unwrap(),
     ));
 

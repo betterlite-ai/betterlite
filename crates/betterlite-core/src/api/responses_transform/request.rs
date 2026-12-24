@@ -1,5 +1,6 @@
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Deserializer, Number};
@@ -7,7 +8,7 @@ use serde_json::{Deserializer, Number};
 use super::error::ResponsesTransformError;
 use super::input::transform_input;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ResponsesRequest {
     pub model: String,
     pub input: Option<JsonValue>,
@@ -20,6 +21,8 @@ pub struct ResponsesRequest {
     pub store: Option<bool>,
     pub metadata: Option<JsonValue>,
     pub user: Option<String>,
+    // the configured provider key the interactions bridge sets, kept out of the JSON passthrough
+    pub api_key: Option<SecretString>,
     // LiteLLM splats its **kwargs into the Responses call unchanged, so a key this bridge doesn't model stays as given
     pub passthrough: Params,
 }
@@ -61,6 +64,7 @@ pub fn to_responses_request(
         store: None,
         metadata: None,
         user: None,
+        api_key: None,
         passthrough: Params::new(),
     };
     apply_optional_params(&mut request, optional_params)?;

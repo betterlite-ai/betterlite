@@ -2,6 +2,7 @@
 
 mod behaviors;
 mod boundaries;
+mod store;
 mod support;
 
 use rstest::rstest;

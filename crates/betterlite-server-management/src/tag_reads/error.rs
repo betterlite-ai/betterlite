@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 // The two envelopes the tag routes answer: a plain HTTPException detail and the daily activity port's nested detail from B3091.
@@ -50,18 +51,8 @@ impl TagReadError {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
 struct NestedDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct NestedBody {
-    detail: NestedDetail,
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +68,7 @@ impl IntoResponse for TagReadError {
         let message = self.to_string();
         match envelope {
             Envelope::Nested => {
-                let body = NestedBody {
+                let body = DetailBody {
                     detail: NestedDetail { error: message },
                 };
                 (status, Json(body)).into_response()

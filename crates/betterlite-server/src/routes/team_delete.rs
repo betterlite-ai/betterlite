@@ -119,7 +119,7 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
             &TeamDeleteRejection::NoDatabase,
         )));
     };
-    let Some(invalidation) = engine.invalidation.as_ref() else {
+    let Some(invalidation) = engine.invalidation.as_deref() else {
         return Err(Box::new(respond::internal_error()));
     };
     let Some(audit) = engine.audit.as_deref() else {
@@ -151,8 +151,9 @@ impl<'engine> Deletion<'engine> {
             },
             models: PostgresModelDeletion {
                 store: wiring.store,
-                cache: None,
+                cache: engine.usage_redis.as_deref(),
                 lock: &engine.reconcile_lock,
+                eviction: engine.eviction.as_ref(),
             },
             cache: AuthTeamDeleteCache {
                 invalidation: wiring.invalidation,

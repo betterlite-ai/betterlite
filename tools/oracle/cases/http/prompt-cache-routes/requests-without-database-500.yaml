@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "requests-without-database-500",
+  "call": {
+    "b3125": {
+      "mode": "ready",
+      "method": "GET",
+      "path": "/cost_optimization/prompt_caching/requests?start_date=2026-01-01T00:00:00&end_date=2026-01-02T00:00:00",
+      "headers": {},
+      "body": null
+    }
+  },
+  "calls": [
+    {
+      "b3125": {
+        "mode": "ready",
+        "method": "GET",
+        "path": "/cost_optimization/prompt_caching/requests?start_date=2&end_date=1",
+        "headers": {},
+        "body": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

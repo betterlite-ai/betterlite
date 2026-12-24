@@ -26,7 +26,7 @@ use super::CustomerDailyActivityService;
 use super::CustomerReadEndpoint;
 use super::customer_daily_activity;
 use super::error::{CustomerActivityError, CustomerCaught, CustomerReadError, StoreError};
-use super::query::{END_USER_ID_PARAM, decode_info};
+use super::query::{CustomerQueryError, END_USER_ID_PARAM, QueryIssue, decode_info};
 use super::scope::{CustomerAliasStore, EndUserAliasRow, customer_daily_activity_scope};
 use super::service::{end_user_info, list_end_users};
 use super::store::CustomerReadStore;
@@ -282,6 +282,16 @@ async fn info_missing_query422() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let expected = br#"{"detail":[{"type":"missing","loc":["query","end_user_id"],"msg":"Field required","input":null}]}"#;
+    assert_eq!(body.as_ref(), expected.as_slice());
+}
+
+#[tokio::test]
+async fn query_error_422_detail() {
+    let error = CustomerQueryError::from(vec![QueryIssue::integer("page", "x")]);
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let expected = br#"{"detail":[{"type":"int_parsing","loc":["query","page"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"x"}]}"#;
     assert_eq!(body.as_ref(), expected.as_slice());
 }
 

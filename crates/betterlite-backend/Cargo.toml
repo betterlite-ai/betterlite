@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+betterlite = { path = "../betterlite" }
 betterlite-routes = { path = "../betterlite-routes" }
 betterlite-server = { path = "../betterlite-server" }
 clap = { version = "4.6.7", features = ["derive", "env"] }

@@ -24,6 +24,46 @@ fn deployment_source(params: &str) -> String {
     )
 }
 
+#[test]
+fn malformed_together_threshold_stops_config_loading() {
+    let error = load("", &[("TOGETHER_AI_4_B", "seven")]).unwrap_err();
+    assert!(matches!(error, ConfigError::Environment { .. }));
+    assert_eq!(
+        error.to_string(),
+        "environment variable TOGETHER_AI_4_B must be a number"
+    );
+}
+
+#[test]
+fn together_limits_default_when_unset_or_empty() {
+    let defaults = Settings::default().together;
+    assert_eq!(defaults.chat, [4, 8, 21, 41, 80, 110]);
+    assert_eq!(defaults.embedding, [150, 350]);
+    assert_eq!(load("", &[]).unwrap().together, defaults);
+    let empty = load("", &[("TOGETHER_AI_4_B", ""), ("TOGETHER_AI_8_B", " ")]).unwrap();
+    assert_eq!(empty.together, defaults);
+}
+
+#[test]
+fn together_limits_load_signed_environment_values() {
+    let settings = load(
+        "",
+        &[
+            ("TOGETHER_AI_4_B", " 7 "),
+            ("TOGETHER_AI_8_B", "-1"),
+            ("TOGETHER_AI_21_B", "0"),
+            ("TOGETHER_AI_41_B", "43"),
+            ("TOGETHER_AI_80_B", "84"),
+            ("TOGETHER_AI_110_B", "111"),
+            ("TOGETHER_AI_EMBEDDING_150_M", "155"),
+            ("TOGETHER_AI_EMBEDDING_350_M", "355"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(settings.together.chat, [7, -1, 0, 43, 84, 111]);
+    assert_eq!(settings.together.embedding, [155, 355]);
+}
+
 #[rstest]
 #[case::loads_default_max_lru_cache_size(true)]
 fn full_model_metadata_config_cases(#[case] default_max_lru_cache_size: bool) {

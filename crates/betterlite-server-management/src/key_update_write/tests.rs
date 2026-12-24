@@ -405,11 +405,23 @@ async fn prepared_callback_vars_encrypted() {
     let result = harness.run(r#"{"key":"stored-hash","metadata":{"logging":[{"callback_name":"langfuse","callback_vars":{"langfuse_secret":"plaintext"}}]}}"#).await;
     harness.database.close().await;
     let returned = result.unwrap();
-    let Some(JsonData::String(metadata)) = returned.get("metadata") else {
-        panic!("stored metadata string");
+    let Some(JsonData::Object(metadata)) = returned.get("metadata") else {
+        panic!("stored metadata object");
     };
-    assert!(metadata.contains("litellm_enc::"));
-    assert!(!metadata.contains("plaintext"));
+    let Some(JsonData::Array(logging)) = metadata.get("logging") else {
+        panic!("logging array");
+    };
+    let Some(JsonData::Object(entry)) = logging.first() else {
+        panic!("logging entry");
+    };
+    let Some(JsonData::Object(callback_vars)) = entry.get("callback_vars") else {
+        panic!("callback vars");
+    };
+    let Some(JsonData::String(secret)) = callback_vars.get("langfuse_secret") else {
+        panic!("encrypted secret string");
+    };
+    assert!(secret.starts_with("litellm_enc::"));
+    assert!(!secret.contains("plaintext"));
 }
 
 #[rstest]

@@ -1,0 +1,53 @@
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
+use betterlite_openai::xai_realtime::normalizer::{XaiRealtimeNormalizer, should_drop};
+
+use super::{Config, Dispatch, Json, NativeError};
+
+pub fn xai_batches<'deployment>(
+    target: &'deployment ChatDeployment,
+    config: &Config,
+    transport: ProxiedClient,
+    limits: WireDecodeLimits,
+) -> Result<(XaiBatches<ProxiedClient>, CallContext<'deployment>), NativeError> {
+    if !target.litellm_model.starts_with("xai/") {
+        return Err(NativeError::Unsupported);
+    }
+    let context = CallContext {
+        api_key: target.api_key.as_ref(),
+        api_base: Some(target.api_base.as_str()).filter(|url| !url.is_empty()),
+        timeout: target.timeout,
+    };
+    let settings = config.sections.xai_identity.clone();
+    let service = XaiBatches {
+        transport,
+        settings,
+        limits,
+    };
+    Ok((service, context))
+}
+
+pub async fn xai_event(
+    dispatch: &Dispatch,
+    id: &str,
+    session: &mut XaiRealtimeNormalizer,
+    event: Json,
+) -> Result<Option<Json>, NativeError> {
+    require_xai(dispatch, id)?;
+    if should_drop(&event) {
+        return Ok(None);
+    }
+    session.normalize(event).map(Some).map_err(|error| {
+        tracing::debug!(%error, "closing the websocket at the content-part cache bound");
+        NativeError::Close(1009)
+    })
+}
+
+pub(super) fn require_xai(dispatch: &Dispatch, id: &str) -> Result<(), NativeError> {
+    if dispatch.deployment(id)?.litellm_model.starts_with("xai/") {
+        return Ok(());
+    }
+    Err(NativeError::Unsupported)
+}

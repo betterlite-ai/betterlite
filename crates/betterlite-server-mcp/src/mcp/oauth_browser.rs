@@ -18,6 +18,7 @@ use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::gateway_authorize::contract::native_client_auth_contract;
 use betterlite_mcp::gateway_authorize::reply::{FlowTokenSource, RenderConsentPage};
 use betterlite_mcp::gateway_dcr::ports::{LookupConsentTeams, LookupServerReachability};
@@ -34,9 +35,9 @@ use self::ports::{CredentialRead, RedirectTrust, SessionReader};
 use crate::mcp::oauth_routes::ports::{FlowError, OauthFlows};
 use crate::mcp::oauth_routes::register_route::FieldMismatch;
 use crate::mcp::oauth_routes::{
-    BODY_TOO_LARGE, Detail, body_failure, missing_query_response, text_response,
+    BODY_TOO_LARGE, body_failure, missing_query_response, text_response,
 };
-use betterlite_server_base::request_form::{FormError, ValidationBody};
+use betterlite_server_base::request_form::{FormError, ValidationDetail};
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 
 pub const CALLBACK_PATH: &str = "/callback";
@@ -133,7 +134,7 @@ pub(crate) enum OauthBrowserError {
     #[error("required query parameters are missing")]
     MissingQuery { fields: Vec<&'static str> },
     #[error("the request form is missing a required field")]
-    Form(ValidationBody),
+    Form(DetailBody<Vec<ValidationDetail>>),
     #[error("the request form could not be decoded")]
     FormRejected(#[source] FormError),
     #[error("the request body could not be decoded")]
@@ -167,9 +168,11 @@ impl IntoResponse for OauthBrowserError {
             }
             Self::Flow(error) => {
                 let FlowError { status, detail } = *error;
-                (status, Json(Detail { detail })).into_response()
+                (status, Json(DetailBody { detail })).into_response()
             }
-            Self::Rejected { status, detail } => (status, Json(Detail { detail })).into_response(),
+            Self::Rejected { status, detail } => {
+                (status, Json(DetailBody { detail })).into_response()
+            }
         }
     }
 }

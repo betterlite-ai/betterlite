@@ -1,0 +1,13 @@
+id: B10350
+milestone: M8 platform
+title: /v1/completions and /v1/embeddings log success and failure on the request's state
+status: todo
+depends_on: [B10346, B10353]
+file: tasks/B10350-completions-embeddings-logging.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

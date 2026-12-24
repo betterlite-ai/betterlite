@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use serde_json::error::Category;
 use serde_path_to_error::{Path, Segment};
@@ -55,11 +56,6 @@ pub enum SubmissionError {
     Identity { source: serde_json::Error },
     #[error("{source}")]
     Encode { source: serde_json::Error },
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 // LiteLLM's eager 500s: verbose_proxy_logger.exception(<context>: %s, e) then str(e) as the detail
@@ -137,11 +133,6 @@ enum Location {
     Position(usize),
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [RegisterBodyError; 1],
-}
-
 impl RegisterBodyError {
     pub(super) fn invalid_json() -> Self {
         Self {
@@ -185,7 +176,7 @@ impl RegisterBodyError {
 
 impl IntoResponse for RegisterBodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody { detail: [self] };
+        let body = DetailBody { detail: [self] };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }

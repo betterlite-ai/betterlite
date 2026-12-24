@@ -115,11 +115,6 @@ where
         if token_auth.is_some() && refresh.is_none() {
             return Err(GenerationError::RefreshPortRequired);
         }
-        let log_prefix = if options.log_prefix.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", options.log_prefix)
-        };
         let normalized = GenerationOptions {
             iam_token_db_auth: options.iam_token_db_auth,
             token_auth,
@@ -127,7 +122,7 @@ where
             url: options.url,
             iam_endpoint: options.iam_endpoint,
             recreate_uses_datasource: options.recreate_uses_datasource,
-            log_prefix,
+            log_prefix: log_prefix(&options.log_prefix),
         };
         let initial = handle.map(|initial_handle| ActivePool {
             handle: initial_handle,
@@ -245,6 +240,25 @@ where
         );
         refreshes.abort_all();
         while refreshes.join_next().await.is_some() {}
+    }
+}
+
+#[must_use]
+pub const fn token_label(token_auth: Option<TokenAuthKind>) -> &'static str {
+    match token_auth {
+        Some(TokenAuthKind::Rds) => "RDS IAM token",
+        Some(TokenAuthKind::Azure) => "Azure Entra token",
+        None => "database token",
+    }
+}
+
+// LiteLLM tags a wrapper's log lines as "[writer] ..." and leaves a single pool's lines untouched
+#[must_use]
+pub fn log_prefix(prefix: &str) -> String {
+    if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix} ")
     }
 }
 

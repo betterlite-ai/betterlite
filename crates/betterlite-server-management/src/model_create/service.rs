@@ -1,9 +1,11 @@
+use crate::model_capability_slot::{AutoRouterCapabilitySlot, SlotGrant};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::fields::without_server_derived_pricing;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use std::sync::{Mutex, PoisonError};
 
 use crate::jobs::ptu::attribution::PtuAttribution;
 use crate::model_block::reload::WriteReload;
@@ -58,7 +60,7 @@ pub async fn create_stored_model<H, S>(
 ) -> Result<StoredDeployment, CreateFailure>
 where
     H: MemberRouterWrite<Stored = DeploymentSpec, Patch = ModelPatch>,
-    H::Grant: Sync,
+    H::Grant: SlotGrant,
     S: TeamModelStore + ?Sized,
 {
     let Some(writer) = &dependencies.writer else {
@@ -72,7 +74,7 @@ where
         return Err(CreateFailure::http(500, STORAGE_DISABLED.to_owned()));
     }
     let live_before = live_model_ids_snapshot(dependencies.catalog);
-    let row = persist(&priced, writer, &dependencies.teams).await?;
+    let row = persist_slotted(&priced, writer, &dependencies.teams, &grant).await?;
     let outcome = reload.reload_after_write().await;
     notify(dependencies.alerting, dependencies.alerts, &row, &priced).await;
     // the row is durable, and the 500 speaks only for this pod's serving state
@@ -173,23 +175,29 @@ async fn persist<S>(
     priced: &DeploymentSpec,
     writer: &ModelWriter<'_>,
     teams: &TeamAssignment<'_, S>,
-) -> Result<StoredDeployment, CreateFailure>
+) -> Result<Option<StoredDeployment>, ModelTeamAssignmentError>
 where
     S: TeamModelStore + ?Sized,
 {
     let record = priced.to_json();
-    let written = match priced.model_info.get("team_id") {
-        Some(Json::Text(_)) => match add_team_model_to_db(&record, writer, teams).await {
-            Ok(Some(row)) => Ok(row),
-            Ok(None) => Err(ModelTeamAssignmentError::Failure {
-                message: "the team deployment has no team_id".to_owned(),
-            }),
-            Err(error) => Err(error),
-        },
+    match priced.model_info.get("team_id") {
+        Some(Json::Text(_)) => add_team_model_to_db(&record, writer, teams).await,
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => add_model_to_db(&record, writer).await,
-    };
-    let mut row = written.map_err(|error| write_failure(&error))?;
+        | None => add_model_to_db(&record, writer).await.map(Some),
+    }
+}
+
+fn normalize_row(
+    priced: &DeploymentSpec,
+    written: Result<Option<StoredDeployment>, ModelTeamAssignmentError>,
+) -> Result<StoredDeployment, CreateFailure> {
+    let mut row = written
+        .and_then(|row| {
+            row.ok_or_else(|| ModelTeamAssignmentError::Failure {
+                message: "the team deployment has no team_id".to_owned(),
+            })
+        })
+        .map_err(|error| write_failure(&error))?;
     for field in MIRRORED_PRICING_FIELDS {
         if !priced.model_info.contains_key(field) {
             row.model_info.shift_remove(field);
@@ -227,4 +235,47 @@ fn write_failure(error: &ModelTeamAssignmentError) -> CreateFailure {
     }
     tracing::error!("Exception in add_new_model: {error}");
     CreateFailure::http(500, WRITE_FAILED.to_owned())
+}
+
+async fn persist_slotted<G, S>(
+    priced: &DeploymentSpec,
+    writer: &ModelWriter<'_>,
+    teams: &TeamAssignment<'_, S>,
+    grant: &ModelWriteGrant<G>,
+) -> Result<StoredDeployment, CreateFailure>
+where
+    G: SlotGrant,
+    S: TeamModelStore + ?Sized,
+{
+    let member = match grant {
+        ModelWriteGrant::Authorized => None,
+        ModelWriteGrant::MemberRouter(approved) => approved.slot(),
+    };
+    let slot = AutoRouterCapabilitySlot {
+        plain: writer.slot.unwrap_or(writer.table),
+        member,
+        failure: Mutex::new(None),
+        effective_params: &priced.litellm_params,
+        model_id: None,
+    };
+    let scoped_writer = ModelWriter {
+        table: writer.table,
+        slot: Some(&slot),
+        cipher: writer.cipher,
+        new_master_key: writer.new_master_key,
+        actor: writer.actor,
+    };
+    let result = persist(priced, &scoped_writer, teams).await;
+    slot.failure
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .map_or_else(
+            || normalize_row(priced, result),
+            |error| {
+                Err(CreateFailure::http(
+                    i64::from(error.status()),
+                    error.to_string(),
+                ))
+            },
+        )
 }

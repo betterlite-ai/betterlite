@@ -1,0 +1,36 @@
+kind: http_scenario
+name: sambanova-chat-and-embedding
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: sambanova-chat
+      litellm_params: {"model": "sambanova/Meta-Llama-3.1-8B-Instruct", "api_base": "{{upstream}}/v1", "api_key": "oracle-sambanova"}
+    - model_name: sambanova-embedding
+      litellm_params: {"model": "sambanova/E5-Mistral-7B-Instruct", "api_base": "{{upstream}}/v1", "api_key": "oracle-sambanova"}
+env: {}
+steps:
+  - name: chat-flattens-content-lists
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sambanova-chat", "messages": [{"role": "user", "content": [{"type": "text", "text": "Hello "}, {"type": "text", "text": "world"}]}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: embedding
+    request:
+      method: POST
+      path: /v1/embeddings
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sambanova-embedding", "input": ["hello"]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"object": "list", "model": "E5-Mistral-7B-Instruct", "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75]}], "usage": {"prompt_tokens": 2, "total_tokens": 2}}}]
+    compare: *comparison
+  - name: embedding-429
+    request:
+      method: POST
+      path: /embeddings
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "sambanova-embedding", "input": ["hello"]}
+    upstream: [{"status": 429, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "rate_limit_error", "param": null, "code": "rate_limit_exceeded"}}}]
+    compare: *comparison

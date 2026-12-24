@@ -87,9 +87,9 @@ oracle_cases:
   - tools/oracle/cases/management/signup-defaults/team-updates-before-disabled-storage-error.yaml
   - tools/oracle/cases/management/signup-defaults/unknown-organization-and-empty-list.yaml
   - tools/oracle/cases/management/signup-defaults/partial-patch-replaces-defaults.yaml
-  - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
 deviations: []
 out_of_scope:
+  - "The gateway auth case invalid-union-role-and-auth (401 before validation through the mounted route): B8675, which mounts settings_api."
   - "In proxy_setting_endpoints.py, B1656 owns row adapters L88-L127, schema helpers L723-L783 and L800-L849, and _update_litellm_setting L1001-L1072; B1658 owns L591-L720; B1659 owns L379-L399, L453-L470, L786-L797 and L1671-L1742; B1660 owns L1750-L1961; B1661 owns L1136-L1322; B1662 owns L141-L167, L1330-L1463 and L1969-L2024; B1663 owns L548-L582 and L1472-L1664."
   - The unused enterprise registration function register_extra_ui_setting L439-L450 has no caller at the pin and remains unimplemented.
   - "ProxyConfig.get_config and the ConfigOverlayPort it is reached through: B8379. The production port value: B8613 and B8610. Passing it to this module's router: the settings_api composition (B066)."

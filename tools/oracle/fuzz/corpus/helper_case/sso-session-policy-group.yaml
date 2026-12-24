@@ -1,0 +1,39 @@
+kind: helper
+name: sso-session-policy-restricted-group-object-versus-string
+call:
+  sso_session_policy:
+    mapping: false
+    identity:
+      id: null
+      email: User@Example.org
+      first_name: Ada
+      last_name: Lee
+      team_ids: []
+    general_settings:
+      ui_access_mode: restricted_sso_group
+    environment: {}
+calls:
+  - sso_session_policy:
+      mapping: false
+      identity:
+        id: null
+        email: User@Example.org
+        first_name: Ada
+        last_name: Lee
+        team_ids: [ops]
+      general_settings:
+        ui_access_mode: {type: restricted_sso_group, restricted_sso_group: ops}
+      environment: {}
+  - sso_session_policy:
+      mapping: false
+      identity:
+        id: null
+        email: User@Example.org
+        first_name: Ada
+        last_name: Lee
+        team_ids: [staff]
+      general_settings:
+        ui_access_mode: {type: restricted_sso_group, restricted_sso_group: ops}
+      environment: {}
+env: {}
+compare: {ignore: []}

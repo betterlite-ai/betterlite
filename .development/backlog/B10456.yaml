@@ -1,0 +1,13 @@
+id: B10456
+milestone: M8 platform
+title: GET /v1/models and /v1/models/{model_id} hide a model whose every deployment the health cache marks unhealthy
+status: todo
+depends_on: [B10437]
+file: tasks/B10456-model-list-healthy-only.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

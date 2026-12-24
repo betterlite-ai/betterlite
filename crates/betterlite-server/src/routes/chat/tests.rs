@@ -1,24 +1,24 @@
 #![cfg(test)]
 
 use crate::server::application;
-use axum::http::StatusCode;
+use crate::server::shared_state::shared_from_process;
+use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use std::sync::atomic::AtomicBool;
 use tokio::task::JoinSet;
 
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::provider_error::rendered;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -281,7 +281,6 @@ fn sentinel_source(sentinel: &str) -> String {
     ]
     .concat()
 }
-
 #[rstest]
 #[case::rate_limit("litellm.RateLimitError", 429, "throttling_error", "429")]
 #[case::context_window(
@@ -666,11 +665,16 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod call_hooks;
+mod controls;
+mod pre_call;
 mod regional;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod stream_state;
 mod subscription;
+mod success_log;
 mod unknown_model_cases;
 
 #[tokio::test]
@@ -898,13 +902,11 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     );
-    let application = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let application = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+        .0;
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();
     });

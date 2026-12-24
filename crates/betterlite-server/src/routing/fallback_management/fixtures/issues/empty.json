@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"a\",\"fallback_models\":[]}",
+  [
+    {
+      "type": "too_short",
+      "loc": [
+        "body",
+        "fallback_models"
+      ],
+      "msg": "List should have at least 1 item after validation, not 0"
+    }
+  ]
+]

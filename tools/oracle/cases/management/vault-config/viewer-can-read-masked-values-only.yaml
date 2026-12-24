@@ -1,0 +1,16 @@
+name: viewer-can-read-masked-values-only
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-viewer-can-read-masked-values-only
+env: {}
+database:
+  seed:
+    users: [{user_id: vault-viewer}]
+    keys: [{token: sk-vault-viewer, user_id: vault-viewer, role: proxy_admin_viewer}]
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-viewer-can-read-masked-values-only", "content-type": "application/json"}, "body": {"vault_addr": "https://vault.example", "vault_token": "secret-token"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}
+  - request: {"method": "GET", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer sk-vault-viewer", "content-type": "application/json"}, "body": null}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": []}

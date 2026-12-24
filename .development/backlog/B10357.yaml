@@ -1,0 +1,13 @@
+id: B10357
+milestone: M8 platform
+title: Recreate the serving Postgres pool in place and take the watchdog clock from the caller
+status: done
+depends_on: [B10292]
+file: tasks/B10357-serving-pool-recreate.yaml
+covers: []
+parent: B8613
+split_from: B10292
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4118

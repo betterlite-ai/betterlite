@@ -161,7 +161,7 @@ impl From<JevCall<'_>> for RecordedCall {
 
 #[async_trait]
 impl JevTransport for ScriptedTransport {
-    async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
+    async fn call(&self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
         let reply = self.pop_reply();
         self.calls
             .lock()
@@ -366,7 +366,7 @@ enum Behavior {
 async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
     match behavior {
         Behavior::HttpVerdictAttribution => {
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 deciding_http(&["SIMPLE", "MEDIUM", "COMPLEX", "REASONING"]),
                 None,
                 vec![Reply::Http {
@@ -381,7 +381,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let classification = classified(&outcome.outcome);
@@ -434,13 +434,13 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::DeploymentVerdict => {
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 deciding_deployment("typesafe/jev-latest"),
                 None,
                 vec![Reply::Decisions(Box::new(decisions_response("COMPLEX")))],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let classification = classified(&outcome.outcome);
@@ -481,13 +481,13 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 "custom_llm_provider".to_owned(),
                 Json::Text("typesafe".to_owned()),
             );
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_deployment("typesafe/jev-latest"),
                 None,
                 vec![Reply::Decisions(Box::new(response))],
             );
             let classification = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let found = classified(&classification.outcome);
@@ -501,7 +501,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::ResponseModelPricesTheCall => {
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 None,
                 vec![Reply::Http {
@@ -516,7 +516,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let classification = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -531,7 +531,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         Behavior::LoggingRecordDispatched => {
             let observer = Arc::new(CapturingObserver::default());
             let kwargs = attribution_kwargs();
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 Some(Arc::<CapturingObserver>::clone(&observer)),
                 vec![Reply::Http {
@@ -540,7 +540,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let classification = service
-                .classify(&request(PROMPT, Some(&kwargs), None), &mut transport)
+                .classify(&request(PROMPT, Some(&kwargs), None))
                 .await
                 .unwrap();
             assert!(classification.verdict.is_some());
@@ -568,7 +568,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::ObserverFailureKeepsVerdict => {
             let observer = Arc::new(CapturingObserver::failing());
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 Some(observer),
                 vec![Reply::Http {
@@ -577,7 +577,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let classification = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -586,10 +586,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::ProviderFailureFallsBackToScorer => {
-            let (service, mut transport, _clock) =
+            let (service, _, _clock) =
                 harness(deciding_http(&["SIMPLE"]), None, vec![Reply::Failed]);
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let classification = classified(&outcome.outcome);
@@ -600,7 +600,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         Behavior::TimeoutOpensCircuit => {
             let mut configured = deciding_http(&["SIMPLE"]);
             configured.timeout = timeout(5);
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 configured,
                 None,
                 vec![
@@ -612,7 +612,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 ],
             );
             let first = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -620,7 +620,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 RoutingDecisionCause::HeuristicScorer
             );
             let second = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let classification = classified(&second.outcome);
@@ -631,7 +631,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(transport.call_count(), 1);
         }
         Behavior::ProviderFailureKeepsCircuitClosed => {
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 None,
                 vec![
@@ -643,7 +643,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 ],
             );
             let first = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -651,7 +651,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 RoutingDecisionCause::HeuristicScorer
             );
             let second = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -664,9 +664,9 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             let mut tier_set = tiers(&["SIMPLE", "COMPLEX"]);
             tier_set.fallback = Some("COMPLEX".to_owned());
             let configured = settings(&section_config(), &tier_set, ClassifierFallback::Heuristic);
-            let (service, mut transport, _clock) = harness(configured, None, vec![Reply::Failed]);
+            let (service, _, _clock) = harness(configured, None, vec![Reply::Failed]);
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let classification = classified(&outcome.outcome);
@@ -689,9 +689,9 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 ClassifierFallback::DefaultModel,
             );
             configured.timeout = timeout(5);
-            let (service, mut transport, _clock) = harness(configured, None, vec![Reply::Hang]);
+            let (service, _, _clock) = harness(configured, None, vec![Reply::Hang]);
             let first = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -699,7 +699,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 ClassifierOutcome::DefaultModelFallback { signal: None }
             );
             let second = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -711,7 +711,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::EncryptedTaskSkipsTheCall => {
             let encrypted = Json::Text("ciphertext".to_owned());
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 None,
                 vec![Reply::Http {
@@ -720,7 +720,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, Some(&encrypted)), &mut transport)
+                .classify(&request(PROMPT, None, Some(&encrypted)))
                 .await
                 .unwrap();
             assert_eq!(
@@ -730,7 +730,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(transport.call_count(), 0);
         }
         Behavior::UnknownTierFallsBack => {
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 None,
                 vec![Reply::Http {
@@ -739,7 +739,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
@@ -755,7 +755,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .pools
                 .insert("REASONING".to_owned(), TierPool::Pool(Vec::new()));
             configured.tier_set = empty;
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 configured,
                 None,
                 vec![Reply::Http {
@@ -764,7 +764,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
@@ -773,7 +773,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .tier_set
                 .pools
                 .insert("REASONING".to_owned(), pool());
-            let (routed, mut second_transport, _) = harness(
+            let (routed, _, _) = harness(
                 with_model,
                 None,
                 vec![Reply::Http {
@@ -781,10 +781,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                     body: verdict_body("REASONING", 0.9_f64, &[("REASONING", 0.9_f64)], None, None),
                 }],
             );
-            let routed_outcome = routed
-                .classify(&request(PROMPT, None, None), &mut second_transport)
-                .await
-                .unwrap();
+            let routed_outcome = routed.classify(&request(PROMPT, None, None)).await.unwrap();
             assert_eq!(
                 classified(&routed_outcome.outcome).tier,
                 Tier::BuiltIn(ComplexityTier::Reasoning)
@@ -792,7 +789,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::MalformedVerdictFallsBack => {
             let observer = Arc::new(CapturingObserver::default());
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 Some(Arc::<CapturingObserver>::clone(&observer)),
                 vec![Reply::Http {
@@ -801,7 +798,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
@@ -812,7 +809,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             assert!(observer.records().is_empty());
         }
         Behavior::NonSuccessStatusFallsBack => {
-            let (service, mut transport, _clock) = harness(
+            let (service, _, _clock) = harness(
                 deciding_http(&["SIMPLE"]),
                 None,
                 vec![Reply::Http {
@@ -821,7 +818,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
@@ -831,20 +828,20 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::WrongReplyKindFallsBack => {
-            let (service, mut transport, _clock) =
+            let (service, _, _clock) =
                 harness(deciding_http(&["SIMPLE"]), None, vec![Reply::Crossed]);
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
-            let (deployed, mut deployed_transport, _) = harness(
+            let (deployed, _, _) = harness(
                 deciding_deployment("typesafe/jev-latest"),
                 None,
                 vec![Reply::Crossed],
             );
             let deployed_outcome = deployed
-                .classify(&request(PROMPT, None, None), &mut deployed_transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(deployed_outcome.verdict, None);
@@ -856,7 +853,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 ("SIMPLE", None),
             ]);
             let configured = settings(&section_config(), &tier_set, ClassifierFallback::Heuristic);
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 configured,
                 None,
                 vec![Reply::Http {
@@ -871,7 +868,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 }],
             );
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             let classification = classified(&outcome.outcome);
@@ -898,13 +895,13 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::DispatchArgumentsCarryAttribution => {
             let kwargs = attribution_kwargs();
-            let (service, mut transport, _clock) = harness(
+            let (service, transport, _clock) = harness(
                 deciding_deployment("typesafe/jev-latest"),
                 None,
                 vec![Reply::Decisions(Box::new(decisions_response("SIMPLE")))],
             );
             let _outcome = service
-                .classify(&request(PROMPT, Some(&kwargs), None), &mut transport)
+                .classify(&request(PROMPT, Some(&kwargs), None))
                 .await
                 .unwrap();
             let call = transport.last_call();
@@ -939,9 +936,9 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         Behavior::HttpTimeoutErrorFallsBack => {
             let mut configured = deciding_http(&["SIMPLE"]);
             configured.circuit_cooldown_seconds = None;
-            let (service, mut transport, _clock) = harness(configured, None, vec![Reply::Timeout]);
+            let (service, transport, _clock) = harness(configured, None, vec![Reply::Timeout]);
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -951,10 +948,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(transport.call_count(), 1);
         }
         Behavior::UnsupportedTransportFallsBack => {
-            let (service, mut transport, _clock) =
+            let (service, _, _clock) =
                 harness(deciding_http(&["SIMPLE"]), None, vec![Reply::Unsupported]);
             let outcome = service
-                .classify(&request(PROMPT, None, None), &mut transport)
+                .classify(&request(PROMPT, None, None))
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
@@ -970,8 +967,14 @@ pub(super) fn harness(
     configured: Settings,
     observer: Option<Arc<dyn JevResponseObserver>>,
     replies: Vec<Reply>,
-) -> (JevClassifierService, ScriptedTransport, Arc<AtomicU64>) {
+) -> (JevClassifierService, Arc<ScriptedTransport>, Arc<AtomicU64>) {
     let clock = Arc::new(AtomicU64::new(0));
-    let classifier = service(configured, observer, Arc::clone(&clock));
-    (classifier, ScriptedTransport::new(replies), clock)
+    let transport = Arc::new(ScriptedTransport::new(replies));
+    let classifier = service(
+        configured,
+        observer,
+        Arc::clone(&clock),
+        Arc::<ScriptedTransport>::clone(&transport),
+    );
+    (classifier, transport, clock)
 }

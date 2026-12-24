@@ -1,0 +1,78 @@
+id: B10368
+title: Router construction checks access windows against the zone database it is given
+description: >-
+  B10296's boot_router takes the startup TimeZoneDatabase (RouterBootInputs.timezones) and runs check_access_windows
+  with it, then ProxyRouter::build (crates/betterlite-router-ports/src/proxy_router/router.rs) checks the forwarded
+  access windows a second time in build_catalog. That second check uses ConfigPolicy's `timezones:
+  TimeZoneDatabase::from_env()` (crates/betterlite-router-ports/src/proxy_router/construction.rs L141), so a window the
+  injected database accepts can fail against the host database and the router skips that deployment. It also breaks
+  rules.yaml inject-dependencies. B10296's reviewer found this (finding 4 of its attempt 9 review).
+
+
+  Change. RouterParts (proxy_router/parts.rs) gains `pub timezones: TimeZoneDatabase` (jiff's, a cheap Clone).
+  RouterParts::from_config fills it with `TimeZoneDatabase::from_env()`, the host database its other callers use today,
+  and build_catalog's ConfigPolicy reads `parts.timezones.clone()` instead of calling from_env. In B10296's
+  crates/betterlite/src/lifespan/router_boot.rs, boot_router sets `parts.timezones` to its RouterBootInputs.timezones
+  before ProxyRouter::build. Every RouterParts struct literal gains the field: the ones in this task's scope, built
+  with `TimeZoneDatabase::from_env()` unless the test injects its own.
+
+
+  Tests. A proxy_router construction test builds a deployment whose access window names a zone that only an injected
+  database knows (jiff's `TimeZoneDatabase::from_dir` over a temporary folder holding one zone file copied from the
+  bundled database, or `TimeZoneDatabase::none()` against a window that needs a named zone) and shows the router keeps
+  it with that database and skips it with one that lacks the zone. In router_boot's tests,
+  `router_build_uses_the_injected_zone_database` boots with an injected database and shows the installed router kept a
+  deployment whose window only that database resolves.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/proxy_router/parts.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction.rs
+    - crates/betterlite-router-ports/src/proxy_router/router.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/**
+    - crates/betterlite-router-ports/src/router_source/tests.rs
+    - crates/betterlite-server/src/shared_ports/tests/support.rs
+    - crates/betterlite-server/src/state/central_auth_checks/collaborators.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/tuning_baseline.rs
+    - crates/betterlite/src/deployment_sync/router_port/build.rs
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/**
+    - tools/oracle/src/helpers/server/b10259.rs
+    - tools/oracle/src/helpers/server/b10260.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/blob/52f4d75eac7d86accdb761cf6d30525eef5d79e8/crates/betterlite-router-ports/src/proxy_router/construction.rs#L133-L145
+    why: build_catalog builds ConfigPolicy with the host zone database.
+  - url: https://github.com/betterlite-ai/betterlite/blob/52f4d75eac7d86accdb761cf6d30525eef5d79e8/crates/betterlite-router-ports/src/proxy_router/parts.rs#L16-L38
+    why: RouterParts and from_config, where the field goes.
+dod:
+  - text: build_catalog checks access windows against the RouterParts zone database, and construction.rs no longer calls TimeZoneDatabase::from_env.
+    proof: [no-host-zones, construction-tests]
+  - text: boot_router hands the router the zone database it was given, and a deployment whose window only that database resolves is kept.
+    proof: [boot-zones]
+checks:
+  optional: [mutants]
+  commands:
+    - id: no-host-zones
+      why: construction still reads the host zone database itself
+      run: test -z "$(grep -n 'TimeZoneDatabase::from_env' crates/betterlite-router-ports/src/proxy_router/construction.rs)"
+    - id: construction-tests
+      why: the router ignores the zone database RouterParts carries
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/)'
+    - id: boot-zones
+      why: boot_router does not pass its zone database to the router, or the test is missing
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::.*router_build_uses_the_injected_zone_database$/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Where B10298 gets the startup zone database it hands boot_router: B10298."
+  - "Config key order in deployment ids: B10367."
+pitfalls:
+  - "RouterParts has no Default; every struct literal in the workspace needs the new field, including the oracle helpers, or the build breaks outside this crate."
+review_level: standard
+budget:
+  max_changed_lines: 350
+  max_new_expects: 0

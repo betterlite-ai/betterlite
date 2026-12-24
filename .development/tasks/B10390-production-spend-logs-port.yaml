@@ -1,0 +1,203 @@
+id: B10390
+title: The production SpendLogsPort runs LiteLLM's spend logs job over the installed spend runtime, with a Postgres guardrail rollup sink
+description: >-
+  B10291's job bodies and B10294's ProductionShutdown take a `SpendLogsPort` (crates/betterlite/src/background_jobs/
+  bodies/ports.rs): the census, the parked-row recovery, update_spend_logs_job (the monitor's guarded pass) and
+  _run_spend_logs_job (the drain's pass). betterlite-db's `SpendLogsJob` (request_usage/flush.rs, B1744) does all four
+  through `SpendLogsService` (spend_flush/service.rs), but nothing outside tests builds one. Its `SpendUpdateClient`
+  type parameter (spend_log_storage/rows/writer.rs) and its `GuardrailRollupSink` have only test impls, and the
+  queues, pricing and writers it borrows live on the runtime B10389 extends and in the SpendFlushParts B10381 attaches
+  to it. This task builds the missing sink and type and the port over Started.spend_runtime's slot. It installs
+  nothing: B10388 installs the runtime and hands this port to ProductionShutdown, and B10387 hands it to the job bodies.
+
+
+  LiteLLM. update_spend_logs_job (utils.py L7577-L7594) flushes the baseline accounting when the census
+  (_total_queued_spend_transactions, L7506-L7530) is empty and otherwise runs _run_spend_logs_job under
+  spend_log_write_lock. _run_spend_logs_job (L7597-L7702) pops at most 10000 logs, writes them with three retries,
+  then runs the guardrail usage, tool usage, model usage, baseline accounting, auto-router turn and shadow eval funnel
+  stages, each logging its own failure. drain_spend_logs_queue (L7705-L7744) runs the unguarded pass up to 20 times.
+  `db_writer_client` is declared None (proxy_server.py L2686) and never assigned, so update_spend_logs never posts to
+  SPEND_LOGS_URL (utils.py L7326-L7348) and always writes to the database.
+
+
+  Guardrail rollups. In betterlite-db guardrail_usage_rollups/postgres.rs (the architect declares `pub mod
+  postgres;` in guardrail_usage_rollups.rs) write `pub struct PostgresGuardrailRollups { pub store: PostgresStore }` implementing
+  GuardrailRollupSink with LiteLLM's three writes (guardrails/usage_tracking.py L281-L336, L419-L427):
+  create_index_rows inserts the given rows into "LiteLLM_SpendLogGuardrailIndex" (request_id, guardrail_id,
+  policy_id, start_time) in one statement with ON CONFLICT DO NOTHING (create_many with skip_duplicates);
+  upsert_metrics inserts one "LiteLLM_DailyGuardrailMetrics" row on (guardrail_id, date) and on conflict adds
+  requests_evaluated, passed_count, blocked_count and flagged_count to the stored counts; upsert_units does the same
+  for "LiteLLM_DailyGuardrailUsageUnits" on (guardrail_id, date, team_id, api_key, usage_unit) with units, cost and
+  untracked_units. Both upserts set updated_at to now() on insert and update, as Prisma's @updatedAt does. Its error
+  enum `GuardrailRollupError` keeps a Connect variant (the session could not be opened, so nothing was sent) and a
+  Statement variant, each with the DbError as source; is_retry_safe is true for Connect only, since LiteLLM retries
+  only DB_RETRY_SAFE_ERROR_TYPES, httpx.ConnectError (_types.py L4574), the split PostgresToolSpendWriter's
+  ToolSpendWriteError makes with is_pre_send.
+
+
+  External writer. In spend_log_storage/rows/writer.rs, beside NoSpendLogFailureSink, add `pub enum
+  NoExternalSpendWriter {}` implementing SpendUpdateClient with `type Error = Infallible` and a post that matches on
+  the empty enum. It is the type of SpendLogFlush's `external: None`, which is what LiteLLM's never-assigned
+  db_writer_client means; it has no value, so nothing can post.
+
+
+  Unsized sink. B10381's SpendFlushParts holds the failure sink as DailyCommitParts' `failures: Arc<dyn
+  SpendLogFailureSink>`, and SpendLogFlush's `Sink` and SpendLogsJob's `LogFailures` carry an implicit Sized bound,
+  so `&dyn SpendLogFailureSink` cannot fill them. Add `?Sized` to both parameters: on SpendLogFlush in writer.rs, on
+  SpendLogsJob and its impl in request_usage/flush.rs, and on the SpendLogsService impl in spend_flush/service.rs.
+  report_failed_update_spend already takes `?Sized`, so nothing else changes and the existing tests keep their sized
+  sinks.
+
+
+  The flush signal. flush_baseline_accounting wakes the spend log monitor through the job's `notifier`, LiteLLM's
+  request_spend_log_flush (utils.py L7232-L7243), and the monitor installs its Notify in the log queue
+  (SpendLogQueue::set_flush_signal). Add `pub fn flush_signal(&self) -> Option<Arc<Notify>>` to SpendLogQueue
+  (spend_log_storage/rows.rs). The port passes that signal, or a Notify of its own when no monitor runs, since a
+  request with no monitor reaches nothing in LiteLLM either.
+
+
+  The port. In crates/betterlite/src/background_jobs/adapters/spend_logs.rs (the architect declares `pub mod spend_logs;` in
+  background_jobs/adapters.rs before this task starts) write `pub struct RuntimeSpendLogs { pub
+  runtime: SpendRuntimeSlot }` (B10389's alias for Started.spend_runtime's type) implementing SpendLogsPort. Each
+  call reads the slot and clones the attached SpendFlushParts' Arc out of `runtime.flush` before any await. With the
+  slot empty (no runtime installed) or no parts attached (no database) recover_parked_logs answers 0,
+  queued_transactions 0 and both passes Ok(()) without touching a queue, as LiteLLM's shutdown drain returns without
+  a prisma client (proxy_server.py L1106-L1119). Otherwise recover_parked_logs calls betterlite-db's
+  `recover_parked_spend_logs(&runtime.logs, &runtime.redis_buffer)` and queued_transactions
+  `queued_spend_transactions` over one `fn request_queues(runtime: &SpendRuntime) -> RequestUsageQueues<'_>` built
+  from runtime.logs and runtime.usage. update_spend_logs and run_spend_logs both go through one `async fn
+  run_pass(runtime: &SpendRuntime, flush: &SpendFlushParts, pass: SpendLogsPass) -> Result<(), JobBodyError>` with
+  `enum SpendLogsPass { Guarded, Unguarded }`: it builds the writers once as locals and one SpendLogsJob over them,
+  then calls `update_spend_logs_job` or `run_spend_logs_job`. The job: `queues` from request_queues; `logs` a
+  SpendLogFlush over `PostgresSpendLogsWriter`, `external: None`, runtime.logs, runtime.redis_buffer, and `flush.daily.failures.as_ref()` (Started.failure_alerts in
+  production), pause and clock, with `FlushPolicy { retries: DEFAULT_RETRIES,
+  limits: runtime.settings.statement_limits, spend_logs_url: runtime.settings.spend_logs_url }`; `guardrails` a
+  GuardrailStage over runtime.usage.guardrail_rollups, PostgresGuardrailRollups, the same limits and pause; `tools` a
+  ToolUsageDrain over `PostgresToolSpendWriter` with tool_spend's FlushPolicy (the limits and tool_spend::DEFAULT_RETRIES),
+  flush.daily's jitter and pause; `models` a ModelUsageDrain over `PostgresModelUsageWriter` with the same retries,
+  jitter and pause; `turns` `AutoRouterDrain::new` over `PostgresTurns`; `accounting` a `BaselineAccountingStore` over
+  `WriterPinnedClient::Writer(&store)`, `PublicationPricing { context: &PricingView(runtime.pricing.as_ref()),
+  database: runtime.pricing.zone().clone(), moment: Utc::now() }` and `Uuid::new_v4`; `shadows` B069's
+  StoreShadowTables (betterlite-server spend/startup/shadow.rs, whose `store` field becomes pub) over flush.store;
+  `notifier` the flush signal above; `write_lock` &runtime.write_lock; `shutdown` a fresh CancellationToken per call
+  (decision below). Every writer takes `PostgresStore::clone(&flush.store)`. In bodies/error.rs add
+  `SpendLogs(#[source] FlushError<SpendLogStoreError, Infallible>)` to JobBodyError; SpendLogsJobError::Logs maps to
+  it and SpendLogsJobError::Cancelled to `JobBodyError::Cancelled`. OnceLock stays behind the alias, so neither file
+  names it.
+
+
+  Token. `SpendLogsJob.shutdown` cancels the log write and requeues its rows. SpendRuntime::shutdown and
+  ProductionShutdown's flush_spend cancel runtime.shutdown_signal before the drain runs its passes, so passing that
+  signal would requeue every drained batch and answer Cancelled until the drain gives up. A fresh token per call
+  matches LiteLLM, whose drain is never cancelled; a scheduled pass that the scheduler aborts drops its future, and
+  PoppedBatch puts the rows back at the queue's head.
+
+
+  Tests. In betterlite-db guardrail_usage_rollups/postgres/tests.rs, over a PostgresFixture provisioned with
+  `catalog_statements(&PACKAGED_CATALOGS)` as autorouter_drain/tests.rs does (names start with `postgres_rollups_`): `postgres_rollups_skip_a_duplicate_index_row`
+  (the same request and guardrail twice leaves one row and no error); `postgres_rollups_add_to_the_daily_counts` (two
+  upserts of one key sum every count); `postgres_rollups_keep_a_null_cost_null` (a units row stored with NULL cost
+  keeps NULL after an upsert, units still added); `postgres_rollups_retry_only_a_connect_failure` (a store whose
+  session cannot open gives a retry-safe error, a statement on a dropped table one that is not). In
+  spend_log_storage/rows/tests.rs, `flush_signal_returns_the_installed_signal`. In
+  background_jobs/adapters/spend_logs/tests.rs (split into a tests/ folder if it grows), over a Postgres fixture
+  provisioned with `catalog_statements(&PACKAGED_CATALOGS)` and a runtime from B10381's shared test support with parts
+  attached (names start with `spend_logs_port_`): `spend_logs_port_writes_the_logs_and_every_stage` (one queued spend
+  log row whose metadata carries guardrail_information, one tool usage and one model usage transaction: after
+  run_spend_logs the log row, the guardrail index and daily metrics rows, the tool and model rollups are in Postgres
+  and the census is 0); `spend_logs_port_drains_after_the_signal_is_cancelled` (cancel runtime.shutdown_signal first,
+  then drain through SpendRuntime::shutdown with this port: the row still lands); `spend_logs_port_guarded_pass_flushes_baseline_only_when_empty`
+  (an empty census returns Ok without writing a log); `spend_logs_port_counts_every_queue` (one entry in each of the
+  six queues gives 6); `spend_logs_port_answers_empty_without_a_runtime` and
+  `spend_logs_port_answers_empty_without_flush_parts` (0, 0, Ok, Ok, and a queued row still queued).
+scope:
+  paths:
+    - "crates/betterlite/src/background_jobs/adapters/fallback_stats/tests.rs"
+    - crates/betterlite-db/src/guardrail_usage_rollups/postgres.rs
+    - crates/betterlite-db/src/guardrail_usage_rollups/postgres/**
+    - crates/betterlite-db/src/spend_log_storage/rows.rs
+    - crates/betterlite-db/src/spend_log_storage/rows/tests.rs
+    - crates/betterlite-db/src/spend_log_storage/rows/writer.rs
+    - crates/betterlite-db/src/request_usage/flush.rs
+    - crates/betterlite-db/src/spend_flush/service.rs
+    - crates/betterlite-server/src/spend/startup/shadow.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_logs.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_logs/**
+    - crates/betterlite/src/background_jobs/bodies/error.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7577-L7594
+    why: update_spend_logs_job, the monitor's guarded pass.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7597-L7702
+    why: _run_spend_logs_job, the pass and the order of its derived stages.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7705-L7744
+    why: The shutdown drain runs the unguarded pass up to 20 times under the write lock.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7506-L7530
+    why: The census over every request-time queue.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7326-L7348
+    why: The external post needs db_writer_client, so only the database write runs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2686
+    why: db_writer_client is declared None and never assigned.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1106-L1119
+    why: The shutdown drain returns without a prisma client.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_tracking.py#L281-L336
+    why: The two guardrail upserts and their increments; a NULL cost stays NULL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_tracking.py#L419-L427
+    why: The index rows go in with create_many and skip_duplicates.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4574
+    why: Only a connection error is safe to retry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7232-L7243
+    why: request_spend_log_flush wakes the monitor when one runs and does nothing otherwise.
+dod:
+  - text: >-
+      PostgresGuardrailRollups writes the guardrail index rows without duplicates and adds to the daily metrics and
+      usage unit rows, keeps a NULL cost NULL, and marks only a connect failure as safe to retry.
+    proof: [guardrail-sink]
+  - text: >-
+      RuntimeSpendLogs runs the guarded and the unguarded spend logs pass over the slot's runtime and its attached
+      parts with production writers, writes the logs and every derived stage, still drains after the runtime's
+      shutdown signal is cancelled, and counts all six queues.
+    proof: [spend-logs-port]
+  - text: >-
+      With no runtime in the slot or no parts attached, the port answers 0, 0, Ok and Ok and leaves every queue as it
+      was.
+    proof: [spend-logs-port]
+  - text: >-
+      SpendLogQueue hands out the monitor's flush signal, NoExternalSpendWriter is the production SpendUpdateClient
+      type, and SpendLogFlush and SpendLogsJob take an unsized failure sink.
+    proof: [flush-signal, spend-logs-port, db-regression]
+checks:
+  optional: []
+  commands:
+    - id: guardrail-sink
+      why: the guardrail rollups have no Postgres sink, duplicate an index row, overwrite a count, turn a NULL cost into a number or retry a statement error
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^guardrail_usage_rollups::postgres::/)'
+    - id: flush-signal
+      why: the log queue does not hand out the monitor's signal
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^spend_log_storage::rows::/) & test(/flush_signal_returns_the_installed_signal$/)'
+    - id: db-regression
+      why: the unsized sink bound or the new writer type broke the spend log, request usage or spend flush tests
+      run: >-
+        grep -q 'pub enum NoExternalSpendWriter' crates/betterlite-db/src/spend_log_storage/rows/writer.rs &&
+        cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^spend_log_storage::/) | test(/^request_usage::/) | test(/^spend_flush::/)'
+    - id: spend-logs-port
+      why: the port is missing, skips a stage, drops rows after the runtime signal is cancelled, misses a queue in the census, or acts without a runtime or a database
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::spend_logs::/) & test(/spend_logs_port_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The runtime's usage queues, pricing, statement limits and SpendRuntimeSlot: B10389. SpendFlushParts and attach_flush: B10381."
+  - "Installing the runtime, attaching its parts and passing this port to ProductionShutdown: B10388. Passing it to JobBodyInputs.spend_flush.logs: B10387."
+  - "Filling the turns and baseline queues at request time: not planned yet (B10389 notes). Recording into the funnel queue this job drains: B10408."
+  - "update_spend_logs' external post: no caller at the pin, since db_writer_client is never assigned."
+pitfalls:
+  - "Never hand runtime.shutdown_signal to the job; the drain runs after it is cancelled and every batch would be requeued."
+  - "The guarded pass takes runtime.write_lock and the drain holds that same lock around its unguarded passes; a lock of the port's own lets both write at once."
+  - "Build the job only inside run_pass; the census and the recovery call betterlite-db's functions directly, so no second copy of either exists."
+  - "cost = cost + EXCLUDED.cost with no COALESCE: a row written before the cost column keeps NULL (usage_tracking.py L303)."
+  - "Clone the attached SpendFlushParts Arc out of runtime.flush before the first await, so no lock is held across one."
+  - "The job's pending rollups are runtime.usage.guardrail_rollups; a set made per call loses every requeued row between passes."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

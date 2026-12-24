@@ -1,0 +1,13 @@
+id: B10448
+milestone: M8 platform
+title: One background health loop runs in production, probes every deployment through ahealth_check's real call path and feeds the router's health state
+status: todo
+depends_on: [B8540, B9946, B10437]
+file: tasks/B10448-one-production-health-loop.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

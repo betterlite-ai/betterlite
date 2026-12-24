@@ -1,0 +1,15 @@
+kind: helper
+name: bedrock-invoke-request-constructors
+call:
+  bedrock_invoke_request:
+    constructors:
+      attributes:
+        - {name: _single, value: kept}
+        - {name: max_tokens, value: 0}
+      rows:
+        - calls:
+            - {max_tokens: 0, seed: 0, return_prompt: false}
+            - {max_tokens: 9, preamble: later}
+        - calls: []
+env: {}
+compare: {ignore: []}

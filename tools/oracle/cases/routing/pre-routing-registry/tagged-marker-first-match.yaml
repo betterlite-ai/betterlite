@@ -1,0 +1,20 @@
+kind: probe
+name: pre-routing-registry-tagged-marker-first-match
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "green-tier"}, "max_retries": 3, "tags": ["green", "fast"]}
+            model_info: {"id": "green-tier"}
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "blue-tier"}, "max_retries": 2, "tags": ["blue", "fast"]}
+            model_info: {"id": "blue-tier"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config", "max_retries"]
+        calls:
+          - model: smart
+            kwargs: {"metadata": {"tags": ["fast", "blue"]}}
+          - model: smart
+            kwargs: {"metadata": {"tags": ["blue"]}}

@@ -1,0 +1,79 @@
+id: B10335
+title: MCP end-user permission and MCP security guardrails run as held guardrails
+description: >-
+  B3815 builds the mcp_end_user_permission and mcp_security classes and their registry arms but leaves both kinds in
+  the vendor_dispatch! NotBuilt list of crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs: the
+  end-user check needs the cached end-user lookup auth uses and the MCP access group expansion, the security check needs
+  the registered MCP server names, and B10300's ClassPorts carries none of them. B109's MCP cases need both kinds to
+  run. This task adds those ports and runs both classes over B10300's VendorHook seam. Paths without a crate are under
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  Ports. B3815's classes read EndUserPermissions and AccessGroupServers (mcp_end_user_permission/ports.rs) and
+  RegisteredServers (mcp_security/ports.rs); add `pub mcp: McpPorts` to ClassPorts (ports.rs) holding an Arc of each,
+  and recording fakes in test_ports.rs. The production impls go in
+  crates/betterlite/src/lifespan/guardrail_classes/mcp_ports.rs (declared from lifespan/guardrail_classes.rs, where
+  ClassPorts is built): end_user calls B739's `EndUserObjects::get_end_user_object` (betterlite-auth
+  auth_end_users/object.rs) over DatabaseEndUsers, the auth cache and the end-user registry the server's auth checks
+  use (state/end_user_identity.rs builds the same parts), the cached path LiteLLM's `_fetch_end_user_object` reuses
+  (mcp_end_user_permission.py L142-L166); servers calls B10078's `servers_from_access_groups` (betterlite-mcp
+  access_group_servers.rs) with requires_fresh_policy false; server_ids answers the server ids of
+  B9997's `mcp_registry` from Started, config and database servers together, the keys of LiteLLM's get_registry union
+  (mcp_server_manager.py L2377-L2381).
+
+
+  Kinds, in a new mcp_kinds.rs (`mod mcp_kinds;` in guardrail_dispatch.rs) with one VendorHook impl per class.
+  McpEndUserPermission overrides apply_guardrail only (mcp_end_user_permission.py L53-L70), so its hook forwards
+  apply_guardrail and LiteLLM's unified path runs it. McpSecurity overrides async_pre_call_hook only
+  (mcp_security_guardrail.py L39-L72), so its hook forwards pre_call; a block keeps the class's HTTP 400 detail with
+  error, guardrail, unregistered_servers and detection_message. Each class_name is LiteLLM's class name. Take both
+  kinds out of the NotBuilt list and give them arms that build the class from B3815's args and these ports. If the
+  list is empty afterwards, drop it from the macro; DispatchError::NotBuilt stays while any other arm returns it.
+  B10331 moved classes_startup_failures in tests.rs to mcp_security: move it to a kind that still answers NotBuilt on
+  the base, or delete it with the variant when none does.
+
+
+  Tests in mcp_kinds/tests.rs (`mcp_kind_` prefix) over test_ports: an end-user guardrail drops tools of servers the
+  end user may not use and keeps them all when the lookup answers None, a security guardrail with on_violation block
+  stops a request naming an unregistered litellm_proxy server with the 400 detail, the same guardrail in alert mode lets
+  it through, and both build from config with their default_on values. B109 holds the booted-proxy MCP cases.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite/src/lifespan/guardrail_classes/mcp_ports.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/mcp_end_user_permission.py#L43-L205
+    why: The end-user class, its apply_guardrail, the cached lookup and the access group expansion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_security/mcp_security_guardrail.py#L25-L110
+    why: The security class, its pre-call hook, the block detail and the registry read.
+dod:
+  - text: A config naming mcp_end_user_permission or mcp_security builds a held guardrail instead of answering NotBuilt.
+    proof: [mcp-kind-tests]
+  - text: The end-user guardrail filters tools through the cached end-user lookup and access groups, and the security guardrail blocks or alerts on unregistered servers.
+    proof: [mcp-kind-tests]
+checks:
+  optional: []
+  commands:
+    - id: mcp-kind-tests
+      why: an MCP kind still answers NotBuilt, or its hook skips the lookup or the registry
+      run: grep -rq 'McpSecurity' crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds.rs crates/betterlite-server-guardrails/src/guardrail_dispatch/mcp_kinds && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::mcp_kinds::/) | test(/^guardrail_dispatch::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The two classes, their initializers and registry arms: B3815. The MCP registry in Shared: B9997. The booted-proxy MCP cases: B109."
+pitfalls:
+  - "The end-user port returns the lookup's error unchanged; B3815's class owns the warning and the pass-through, so the impl must not swallow it."
+  - "LiteLLM compares the names cut from litellm_proxy URLs with registry keys, the server ids, unchanged; do not match on display names or change case."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

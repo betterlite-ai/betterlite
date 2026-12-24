@@ -13,9 +13,15 @@ use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::StreamOptions as WrapperStreamOptions;
+use betterlite_streaming::stream_chunk_shaping::records::{
+    JsonObject, StreamOptions as WrapperStreamOptions,
+};
+use betterlite_streaming::stream_tool_assembly::records::{FunctionOutput, ToolOutput};
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::AssemblyError;
-use betterlite_streaming::streamed_response_assembly::response::Response as StreamResponseRecord;
+use betterlite_streaming::streamed_response_assembly::response::{
+    ChatChoice, ChatMessage, ChatResponse, Response as StreamResponseRecord,
+};
 use futures_util::StreamExt as _;
 use futures_util::stream::iter;
 use indexmap::IndexMap;
@@ -38,7 +44,7 @@ use crate::api::responses_session_history::{
     ColdStorageReader, SessionHistory, SessionLog, SpendLogQuery,
 };
 use crate::api::responses_tool_repair::value::Value as RepairValue;
-use crate::shadow_requests::surfaces::environment::{NoBridge, NoParameters, empty_cache};
+use crate::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 
 use super::completions::{CompletionBody, CompletionClient, CompletionOutput};
 use super::error::{AsyncCallError, CallError};
@@ -52,7 +58,7 @@ const FINISH: &str = "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chun
 const DONE: &str = "data: [DONE]\n\n";
 
 struct World {
-    cache: DualLocalCache,
+    cache: Arc<DualLocalCache>,
     parameters: NoParameters,
     probe: NoBridge,
 }
@@ -60,7 +66,9 @@ struct World {
 impl World {
     fn new() -> Self {
         Self {
-            cache: empty_cache().unwrap(),
+            cache: Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+            ),
             parameters: NoParameters,
             probe: NoBridge,
         }
@@ -73,7 +81,7 @@ impl World {
         ResponseChatCall {
             completions,
             limits: ApiLimits::default(),
-            cache: &self.cache,
+            cache: Arc::clone(&self.cache),
             parameters: &self.parameters,
             probe: &self.probe,
             route_all_openai_to_responses: false,
@@ -89,6 +97,61 @@ impl StreamAssembly for NoAssembly {
         _chunks: &[IndexMap<String, Json>],
     ) -> Result<Option<StreamResponseRecord>, AssemblyError> {
         Ok(None)
+    }
+}
+
+struct ToolAssembly;
+
+fn tool_message() -> ChatMessage {
+    ChatMessage {
+        content: None,
+        role: "assistant".to_owned(),
+        tool_calls: Some(vec![ToolOutput {
+            id: "call_1".to_owned(),
+            kind: "function".to_owned(),
+            function: Some(FunctionOutput {
+                name: Some("lookup".to_owned()),
+                arguments: "{}".to_owned(),
+            }),
+            custom: None,
+            provider_specific_fields: None,
+        }]),
+        function_call: None,
+        provider_specific_fields: None,
+        reasoning_content: None,
+        thinking_blocks: None,
+        annotations: None,
+        audio: None,
+        images: None,
+    }
+}
+
+fn tool_response() -> StreamResponseRecord {
+    let choice = ChatChoice {
+        index: 0,
+        message: tool_message(),
+        finish_reason: "tool_calls".to_owned(),
+        provider_specific_fields: None,
+    };
+    StreamResponseRecord::Chat(Box::new(ChatResponse {
+        id: "chat_a".to_owned(),
+        object: "chat.completion".to_owned(),
+        created: 0,
+        model: "gpt-4o-mini".to_owned(),
+        system_fingerprint: None,
+        service_tier: None,
+        choices: vec![choice],
+        usage: Usage::default(),
+        hidden_params: JsonObject::new(),
+    }))
+}
+
+impl StreamAssembly for ToolAssembly {
+    fn assemble(
+        &self,
+        _chunks: &[IndexMap<String, Json>],
+    ) -> Result<Option<StreamResponseRecord>, AssemblyError> {
+        Ok(Some(tool_response()))
     }
 }
 
@@ -619,6 +682,56 @@ async fn chat_stream_dispatch() {
         events += 1;
     }
     assert!(events > 0);
+}
+
+#[tokio::test]
+async fn response_outcome_stores_the_tool_calls() {
+    let body = json(
+        r#"{"id":"chat_a","created":0,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}},{"id":"call_2","type":"function","function":{"name":"other","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+    );
+    let completions = FakeCompletions::chat(body);
+    let world = World::new();
+    let deps = world.deps(&completions);
+    let request = params(r#"{"model":"gpt-4o-mini","input":"hi"}"#);
+    let caller = IndexMap::new();
+    response_handler(&deps, call("gpt-4o-mini", &request, &caller))
+        .await
+        .unwrap();
+    assert!(world.cache.get("call_1").is_some());
+    assert!(world.cache.get("call_2").is_some());
+}
+
+#[tokio::test]
+async fn stream_completion_stores_the_tool_calls() {
+    let completions = FakeCompletions::stream(stream_chunks());
+    let world = World::new();
+    let deps = world.deps(&completions);
+    let request = params(r#"{"model":"gpt-4o-mini","input":"hi","stream":true}"#);
+    let caller = IndexMap::new();
+    let stream_call = ResponseCall {
+        model: "gpt-4o-mini",
+        request: &request,
+        custom_llm_provider: None,
+        stream: Some(true),
+        extra_headers: None,
+        kwargs: &caller,
+        logging: None,
+        sources: sources(),
+        context: ToolAssembly,
+    };
+    let outcome = response_handler(&deps, stream_call).await.unwrap();
+    let CallOutcome::Stream(mut stream) = outcome else {
+        panic!("a provider stream becomes the Responses iterator");
+    };
+    let mut completed = false;
+    while let Some(event) = stream.next_event_async().await.unwrap() {
+        let encoded = serde_json::to_value(&event).unwrap();
+        if encoded.get("type") == Some(&Value::from("response.completed")) {
+            completed = true;
+        }
+    }
+    assert!(completed);
+    assert!(world.cache.get("call_1").is_some());
 }
 
 #[derive(Default)]

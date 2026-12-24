@@ -1,0 +1,17 @@
+name: incomplete-auth-and-missing-address
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-incomplete-auth-and-missing-address
+env: {}
+database:
+  seed:
+    users: []
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-incomplete-auth-and-missing-address", "content-type": "application/json"}, "body": {"vault_token": "token"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/detail", "why": "betterlite writes its own HTTPException message without credential-bearing upstream diagnostics"}]}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-incomplete-auth-and-missing-address", "content-type": "application/json"}, "body": {"vault_addr": "https://vault.example", "approle_role_id": "role"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/detail", "why": "betterlite writes its own HTTPException message without credential-bearing upstream diagnostics"}]}
+  - request: {"method": "POST", "path": "/config_overrides/hashicorp_vault", "headers": {"Authorization": "Bearer oracle-incomplete-auth-and-missing-address", "content-type": "application/json"}, "body": {"vault_addr": "https://vault.example", "client_key": "key"}}
+    compare: {"headers": [], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/detail", "why": "betterlite writes its own HTTPException message without credential-bearing upstream diagnostics"}]}

@@ -8,6 +8,7 @@ use tokio_postgres::types::ToSql;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 
@@ -45,6 +46,8 @@ pub enum KeyInfoSourceError {
     Database(#[from] DbError),
     #[error("the stored key row is not readable JSON")]
     Row(#[source] serde_json::Error),
+    #[error("the live verification token could not be decoded")]
+    Token(#[source] TokenDecodeError),
     #[error("the stored key row is not a JSON object")]
     RowObject,
     #[error("the object permission could not be attached")]

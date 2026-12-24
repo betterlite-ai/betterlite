@@ -49,7 +49,7 @@ impl SpendCounter for ShadowSpendCounter {
 
 // B4083's ShadowTables over the shared store: one pooled session per call, so no connection outlives a query.
 pub struct StoreShadowTables {
-    pub(super) store: Arc<PostgresStore>,
+    pub store: Arc<PostgresStore>,
 }
 
 impl StoreShadowTables {

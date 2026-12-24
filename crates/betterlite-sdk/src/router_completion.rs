@@ -8,7 +8,7 @@ mod mirror;
 mod stream_fallback;
 mod support;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,25 +24,25 @@ use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::target::CallTarget;
 use crate::silent_experiment::SilentExperiments;
 
-use self::acompletion::{
-    QueuedCompletion, attempt_error, begin_attempt, complete_attempt, run_fallback_chain,
-};
+use self::acompletion::{QueuedCompletion, attempt_error, begin_attempt, complete_attempt};
 use self::batch::stamp_fastest;
 use self::completion::run_sync_fallbacks;
 use self::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
+    ApiBaseLookup, Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
     PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use self::stream_fallback::{Phase, SyncFallbackStream};
 use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
 use self::types::{
-    AsyncAnswer, CallCounts, FallbackRun, RouterError, RouterService, SyncAnswer, SyncBridge,
-    SyncChunkStream,
+    AsyncAnswer, CallCounts, FallbackRun, PromptCalls, RouterError, RouterService, SyncAnswer,
+    SyncBridge, SyncChunkStream,
 };
 
 pub(crate) const ORIGINAL_FUNCTION: &str = "original_function";
 pub(crate) const SILENT_MODEL: &str = "silent_model";
 pub(crate) const INCLUDE_FALLBACK_ERRORS: &str = "include_fallback_errors";
+// LiteLLM's attempted_targets kwarg: the fallback walk stamps it on each hop, and no provider call receives it
+pub const ATTEMPTED_TARGETS: &str = "__b8630_attempted_targets";
 pub(crate) const ASYNC_ATTEMPT: &str = "_acompletion";
 pub(crate) const SYNC_ATTEMPT: &str = "_completion";
 pub(crate) const CHAT_SURFACE: &str = "chat";
@@ -50,6 +50,7 @@ pub(crate) const CONTENT_BLOCKED: &str = "Response output was blocked.";
 
 // The services a router call reaches, each one a port because betterlite-sdk cannot depend on betterlite-router.
 pub struct RouterCompletionParts {
+    pub api_base: Arc<dyn ApiBaseLookup>,
     pub routing: Arc<dyn Routing>,
     pub stamps: Arc<dyn ErrorStamps>,
     pub fallbacks: Arc<dyn FallbackRuns>,
@@ -165,7 +166,7 @@ impl RouterCompletion {
         parts.fallbacks.update(&model, &mut request)?;
         let started = parts.clock.now();
         if parts.prompts.is_prompt_management_model(&model) {
-            return parts.prompts.factory(request).await;
+            return parts.prompts.factory(PromptCalls(self), request).await;
         }
         // Only an integer priority schedules the call; any other given value takes the fallback walk.
         let priority = match request.get("priority") {
@@ -180,7 +181,7 @@ impl RouterCompletion {
                 let call = Arc::new(QueuedCompletion(self.clone()));
                 parts.scheduler.schedule(request, value, call).await?
             }
-            None => run_fallback_chain(self, request).await?,
+            None => PromptCalls(self).with_fallbacks(request).await?,
         };
         parts
             .metrics

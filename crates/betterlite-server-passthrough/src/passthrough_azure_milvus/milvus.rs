@@ -5,11 +5,12 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::JsonObject;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as DecisionJson;
 
 use super::{
-    AzureMilvusDeps, DetailBody, VectorProvider, VectorStoreIndex, access_response,
-    body_error_response, store_params,
+    AzureMilvusDeps, VectorProvider, VectorStoreIndex, access_response, body_error_response,
+    store_params,
 };
 use crate::passthrough_openai_routes::helpers::{header_map, internal_error};
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
@@ -86,7 +87,9 @@ fn milvus_collection(body: &JsonObject) -> Result<&str, Box<Response>> {
         return Err(Box::new(
             (
                 StatusCode::BAD_REQUEST,
-                Json(DetailBody { detail: &detail }),
+                Json(DetailBody {
+                    detail: detail.as_str(),
+                }),
             )
                 .into_response(),
         ));
@@ -102,7 +105,9 @@ fn missing_collection(body: &JsonObject) -> Response {
     let detail = format!("Collection name is required. Got {text}");
     (
         StatusCode::BAD_REQUEST,
-        Json(DetailBody { detail: &detail }),
+        Json(DetailBody {
+            detail: detail.as_str(),
+        }),
     )
         .into_response()
 }
@@ -139,7 +144,9 @@ fn milvus_index_record(
         return Err(Box::new(
             (
                 StatusCode::BAD_REQUEST,
-                Json(DetailBody { detail: &detail }),
+                Json(DetailBody {
+                    detail: detail.as_str(),
+                }),
             )
                 .into_response(),
         ));

@@ -106,7 +106,6 @@ async fn provider_call(
     if let Some(hooks) = state.hooks.as_ref() {
         hooks.pre_call(AudioCallType::Speech, data, call_id).await?;
     }
-    let options = speech_options(data);
     let Some(model) = text_field(data, "model") else {
         return Err(missing_argument("model"));
     };
@@ -116,6 +115,7 @@ async fn provider_call(
     let Some(voice) = text_field(data, "voice") else {
         return Err(missing_argument("voice"));
     };
+    let options = speech_options(data)?;
     state
         .calls
         .speech(SpeechCallInput {
@@ -166,8 +166,14 @@ async fn success_response(
     )
         .into_response()
 }
-fn speech_options(data: &JsonObject) -> SpeechOptions {
-    SpeechOptions {
+fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
+    match data.get("ref_audio") {
+        None | Some(Json::Null) => {}
+        Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            return Err(unsupported_ref_audio());
+        }
+    }
+    Ok(SpeechOptions {
         response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {
             Some(Json::Number(number)) => number.to_string().parse::<Decimal>().ok(),
@@ -176,7 +182,16 @@ fn speech_options(data: &JsonObject) -> SpeechOptions {
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
         extra_headers: IndexMap::new(),
-    }
+    })
+}
+fn unsupported_ref_audio() -> AudioFailure {
+    AudioFailure::Other(generic_failure(
+        String::from("the speech endpoint does not support the parameter ref_audio"),
+        Some(String::from("invalid_request_error")),
+        Some(String::from("ref_audio")),
+        Some(400),
+        None,
+    ))
 }
 fn missing_argument(argument: &str) -> AudioFailure {
     AudioFailure::Other(generic_failure(

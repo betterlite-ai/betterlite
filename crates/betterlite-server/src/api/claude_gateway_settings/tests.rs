@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -77,12 +75,7 @@ fn load_config(config_text: &str) -> Config {
 
 fn booted(config_text: &str) -> Router {
     let config = load_config(config_text);
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 async fn send(

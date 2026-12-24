@@ -1,0 +1,8 @@
+name: discovery
+config: 'general_settings: {master_key: discovery-test}'
+env: {}
+request: {method: GET, path: /.well-known/agent-skills/index.json, headers: {}, body: null}
+upstream: []
+database:
+  seed:
+    discovery_skills: {catalog: null}

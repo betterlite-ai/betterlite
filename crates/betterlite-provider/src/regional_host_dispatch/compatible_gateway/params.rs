@@ -11,6 +11,7 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use crate::operation::OperationError;
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
+use crate::regional_host_dispatch::gateway::runtime::ReasoningFlags;
 use crate::regional_host_dispatch::gateway::{Regional, failure, unavailable};
 
 // The seven arms all run an OpenAI chat config whose supported names and mapper differ per provider.
@@ -30,7 +31,7 @@ pub(super) fn supported_names(
             model,
             &openai_config(),
             catalog,
-            reasons(deployment, model),
+            reasoning_flags(deployment, model).supports_reasoning,
         )),
         Regional::Volcengine => Ok(volcengine_chat::params::SUPPORTED_OPENAI_PARAMS.to_vec()),
         Regional::Gigachat | Regional::Minimax | Regional::NlpCloud => Err(unavailable(regional)),
@@ -48,14 +49,16 @@ pub(super) fn mapped(
         Regional::Ai21Chat => ai21_chat::map_openai_params(standard, &mut optional),
         Regional::Volcengine => volcengine_chat::params::map_openai_params(standard, &mut optional)
             .map_err(|error| failure(error.to_string()))?,
-        Regional::Tencent => TencentParams {
-            config: &openai_config(),
-            catalog,
-            supports_reasoning: reasons(deployment, &deployment.model),
-            // the adaptive rewrite reads a capability betterlite has no source for, so an enabled payload stays as sent
-            supports_adaptive_thinking: false,
+        Regional::Tencent => {
+            let flags = reasoning_flags(deployment, &deployment.model);
+            TencentParams {
+                config: &openai_config(),
+                catalog,
+                supports_reasoning: flags.supports_reasoning,
+                supports_adaptive_thinking: flags.supports_adaptive_thinking,
+            }
+            .map(&deployment.model, standard, &mut optional);
         }
-        .map(&deployment.model, standard, &mut optional),
         Regional::Dashscope
         | Regional::Qwencloud
         | Regional::QwenAiPlatform
@@ -79,11 +82,12 @@ fn openai_config() -> OpenAiConfig {
     }
 }
 
-fn reasons(deployment: &Deployment, model: &str) -> bool {
+fn reasoning_flags(deployment: &Deployment, model: &str) -> ReasoningFlags {
     deployment
         .regional
         .as_deref()
-        .is_some_and(|runtime| runtime.supports_reasoning(model, tencent_chat::PROVIDER))
+        .map(|runtime| runtime.reasoning_flags(model, tencent_chat::PROVIDER))
+        .unwrap_or_default()
 }
 
 // add_provider_specific_params_to_optional_params: the caller's own provider names go under extra_body, over the map's.

@@ -3,10 +3,10 @@ use std::sync::Arc;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
-use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use serde::Deserialize as _;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 
@@ -17,10 +17,11 @@ use crate::guardrails::unified_stream::round::request_log_target;
 
 // LiteLLM's guardrail_to_apply: the step's callback with its own base and the caller's skip flags
 pub(super) fn to_run(callback: StepGuardrail<'_>) -> GuardrailToRun<StepGuardrail<'_>> {
+    let skip_flags = callback.handle.skip_flags();
     GuardrailToRun {
         base: Arc::clone(callback.handle.guardrail_base()),
         guardrail: Arc::new(callback),
-        skip_flags: GuardrailSkipFlags::default(),
+        skip_flags,
     }
 }
 
@@ -62,7 +63,7 @@ where
     let input = InputCall {
         guardrail: Some(&run),
         request,
-        call_type,
+        call_type: HookCallType::Known(call_type),
     };
     setup.unified.run_pre_call(input).await?;
     Ok(PreCallOutcome::Data(data.clone()))
@@ -78,7 +79,8 @@ fn call_type_named(name: &str) -> Option<CallType> {
 }
 
 // LiteLLM's litellm_logging_obj.call_type, which only the post-call fallback reads
-pub(super) fn logging_call_type(data: &RequestData) -> Option<CallType> {
+#[must_use]
+pub fn logging_call_type(data: &RequestData) -> Option<CallType> {
     let GuardrailValue::Object(logging) = data.get("litellm_logging_obj")? else {
         return None;
     };

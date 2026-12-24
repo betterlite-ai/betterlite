@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-azure-without-deployment-skipped
+call:
+  b8542: {"providers": ["azure"], "env_vars": {"AZURE_AI_API_KEY": "azure-key", "_LITELLM_AZURE_AI_API_BASE_AZURE": "https://example.openai.azure.com/"}, "master_key": "sk-master"}
+env: {}
+compare:
+  ignore: []

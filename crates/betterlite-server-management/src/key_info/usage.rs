@@ -113,8 +113,17 @@ where
     Ok(Some(usage))
 }
 
+// LiteLLM reports float amounts even when the counter is empty or the limit is integral.
+fn usage_amount(amount: Decimal) -> Decimal {
+    let mut value = amount.normalize();
+    if value.scale() == 0 {
+        value.rescale(1);
+    }
+    value
+}
+
 fn usage_entry(current: Decimal) -> Result<JsonData, UsageError> {
-    let rounded = current.round_dp(SPEND_DECIMAL_PLACES);
+    let rounded = usage_amount(current.round_dp(SPEND_DECIMAL_PLACES));
     let text = rounded.to_string();
     let number = Number::from_str(&text).map_err(|_error| UsageError::Amount { value: text })?;
     let mut entry = BTreeMap::new();
@@ -137,7 +146,11 @@ where
     if let (Some(budgets), Some(hash)) = (&model_max_budget, api_key_hash)
         && !budgets.is_empty()
     {
-        let usage = spend.model_spend(hash, budgets).await?;
+        let mut usage = spend.model_spend(hash, budgets).await?;
+        for entry in usage.values_mut() {
+            entry.current_spend = usage_amount(entry.current_spend);
+            entry.budget_limit = entry.budget_limit.map(usage_amount);
+        }
         let text = serde_json::to_string(&usage).map_err(KeyInfoError::Row)?;
         let usage_json = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
         info.insert(String::from("model_max_budget_usage"), usage_json);

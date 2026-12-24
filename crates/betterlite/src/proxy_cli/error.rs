@@ -3,6 +3,7 @@ use std::io::{self, Write};
 
 use betterlite_config::sections::database_startup::job::{SetupFailure, classify};
 use betterlite_db::migration_recovery::RecoveryError;
+use tokio::task::JoinError;
 
 use crate::diagnostic_commands::DiagnosticError;
 use crate::lifespan::error::LifespanError;
@@ -27,6 +28,8 @@ pub(crate) enum RunError {
     Reported { exit_code: u8 },
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("setup worker failed: {0}")]
+    SetupTask(#[from] JoinError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -90,6 +93,7 @@ impl RunError {
             Self::Click { .. }
             | Self::Failure { .. }
             | Self::Io(_)
+            | Self::SetupTask(_)
             | Self::Json(_)
             | Self::Port(_)
             | Self::Lifespan(_)
@@ -106,6 +110,7 @@ impl RunError {
             }
             Self::Failure { message } => writeln!(stderr, "{message}"),
             Self::Io(_)
+            | Self::SetupTask(_)
             | Self::Json(_)
             | Self::Port(_)
             | Self::StartupInput(_)

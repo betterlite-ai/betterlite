@@ -1,0 +1,72 @@
+id: B10338
+title: The litellm_skills hook gets an owned store, sandbox and Messages call so startup can install it
+description: >-
+  LiteLLM installs SkillsInjectionHook with no kwargs on every start (litellm_skills/main.py L89-L118, utils.py
+  L1349-L1371). B095 built `SkillsProxyHook` (betterlite-server-ops hooks/litellm_skills.rs), but three of its parts
+  have no owned production value. The lookup: `HostedSkillStore<R>` implements SkillLookup, and the only
+  SkillRepository, `PrismaSkillRepository<'db>`, borrows the database (betterlite-core
+  skills/store/repository.rs L115-L124). The sandbox: `SkillsSandboxAdapter<S>` takes B1506's `SdkSessions`, and
+  that needs a PythonHost (skills/sandbox/sdk.rs L24-L32). The Messages call: no type implements MessagesDispatchService
+  (api/skills/wiring/messages.rs L12). This task builds the one object B10336's map installs under litellm_skills.
+  Paths without a crate are under crates/betterlite-server/src/.
+
+
+  In proxy_logging/adapters/skills.rs and skills/:
+
+  - An owned SkillRepository over `Option<Arc<PostgresStore>>` that makes a PrismaSkillRepository per call. Without a
+    database its availability answers the not-connected TableError, as fetch_skill_from_db fails without prisma_client.
+    The store comes from `crate::app::spend::cli_writer_store(state)`, the lookup the other database routes use (for
+    example api/claude_plugin_read.rs); ServerState has no database field of its own.
+
+  - MessagesDispatchService over the server's one Messages call, `GatewayMessagesDispatch`
+    (routes/anthropic_messages/gateway.rs, reachable as crate::routes::anthropic_messages::gateway since the plan made
+    that module pub(crate) in routes.rs), the call LiteLLM's loop makes as litellm.anthropic.acreate (main.py L590):
+    turn MessagesDispatchInput into the request map, send it, and turn the non-streaming MessagesOutcome into the
+    MessagesNativeCallResult the continuation reads; a streaming outcome answers the adapter's error.
+
+  - SdkSessions with a PythonHost started on the first open and kept for later opens, so a proxy that never runs a
+    skill never starts Python.
+
+  - `pub type SkillsHook` naming the concrete SkillsProxyHook over those three with PromptHandler `()`, and
+    `pub fn skills_hook(state: &Arc<ServerState>) -> Arc<SkillsHook>` building it with B3394's default HookSettings; the
+    concrete type lets B9825 call post_call_success_deployment.
+
+
+  Tests in proxy_logging/adapters/skills/tests.rs (names start with `skills_`): building the hook starts no Python; a
+  chat request whose container names a litellm skill on a state without a database answers the lookup error a
+  missing store gives, and one without skills passes unchanged; the dispatch adapter turns a recorded non-streaming
+  Messages reply into the result the continuation reads and refuses a streaming one.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/adapters/skills.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/skills/**
+    - crates/betterlite-server/src/proxy_logging/adapters.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L89-L140
+    why: The hook takes no kwargs, and its pre-call reads container.skills.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L486-L604
+    why: The Messages loop calls litellm.anthropic.acreate.
+dod:
+  - text: skills_hook builds the skills proxy hook from ServerState with an owned store, a lazily started sandbox and the gateway's Messages call.
+    proof: [skills-tests]
+  - text: Without a database a skill request answers the store's error, and a request without skills is unchanged.
+    proof: [skills-tests]
+checks:
+  optional: []
+  commands:
+    - id: skills-tests
+      why: the hook borrows the database, starts Python at boot, or has no Messages call
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::skills::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Placing the hook in the builtin map: B10336; calling skills_hook in application(): B8742; calling post_call_success_deployment from the deployment loop: B9825."
+  - "Routing the advisor call. It goes through GatewayMessagesDispatch, and deployment choice, routing strategy, priority, retries, fallbacks, access windows, timeouts and mock_response are the router's behavior behind that call; this task builds no routing of its own (architect, 12-17)."
+  - "Stopping a Python import that never returns. betterlite-pyhost has no terminate API and pyo3 cannot cancel a thread, so a stalled SDK import keeps its blocking thread and shutdown leaves it, as the WorkTracker abandons a timed-out job (architect, 12-17)."
+pitfalls:
+  - "Start Python only on the first sandbox open; PythonHost::start at boot would load Python in every proxy."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

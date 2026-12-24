@@ -1,0 +1,112 @@
+kind: http_scenario
+name: studio-chat-and-cache
+config: |-
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+steps:
+  - name: v1-chat-completions
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-v1}
+      body:
+        model: studio-flash
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from studio}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: chat-completions-alias
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-alias}
+      body:
+        model: studio-flash
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the alias route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: engines-route
+    request:
+      method: POST
+      path: /engines/studio-flash/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-engines}
+      body:
+        model: studio-flash
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the engines route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 6, totalTokenCount: 10}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: deployments-route
+    request:
+      method: POST
+      path: /openai/deployments/studio-flash/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-deployments}
+      body:
+        model: studio-flash
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the deployments route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 6, totalTokenCount: 10}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]
+  - name: explicit-cache-uses-the-named-cached-content
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-studio-cache}
+      body:
+        model: studio-flash
+        cached_content: projects/oracle-project/locations/us-central1/cachedContents/oracle-cache
+        messages: [{role: user, content: "What does the manual say about the tide?"}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: the tide table is in chapter two}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 12, candidatesTokenCount: 7, totalTokenCount: 19}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]

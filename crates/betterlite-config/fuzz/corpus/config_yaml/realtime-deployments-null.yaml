@@ -1,0 +1,12 @@
+model_list:
+  - model_name: realtime-null
+    litellm_params:
+      model: azure/gpt-realtime-20250828-standard
+      realtime_protocol: null
+  - model_name: realtime-unset
+    litellm_params:
+      model: azure/gpt-realtime-20250828-standard
+  - model_name: openai-realtime
+    litellm_params:
+      model: openai/gpt-4o-realtime-preview
+      realtime_protocol: beta

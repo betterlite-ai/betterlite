@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::resource_repository::budget::BudgetRepositoryError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 // ast-grep-ignore: no-long-names
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
@@ -77,11 +78,6 @@ impl From<BudgetRepositoryError> for OrganizationCreateError {
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorDetail,
 }
 
 #[derive(Serialize)]

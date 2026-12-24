@@ -20,6 +20,7 @@ use super::{
     EnvironmentRequest, GetInteractionConfig, GetInteractionError, GetInteractionRequest,
     InteractionIdRequest,
 };
+use crate::interactions::base::access::{AccessFuture, InteractionAccess, ProviderAccess};
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::tests::support;
 use crate::interactions::base::{
@@ -28,12 +29,29 @@ use crate::interactions::base::{
 };
 use crate::proxy::base_builder;
 
+mod access;
+
 #[derive(Debug, thiserror::Error)]
 enum FixtureError {
     #[error("refused with status {0}")]
     Refused(u16),
     #[error("the body is not text")]
     Body(#[source] Utf8Error),
+    #[error("access refused")]
+    Access,
+}
+
+#[derive(Clone, Debug)]
+struct SeenKey {
+    api_key: Option<String>,
+    litellm_params: Params,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SeenAccess {
+    target: &'static str,
+    token: Option<String>,
+    project: Option<String>,
 }
 
 #[derive(Default)]
@@ -42,9 +60,42 @@ struct Fixture {
     params: Params,
     headers: RequestHeaders,
     refuse_status: Option<u16>,
+    seen_environments: Mutex<Vec<SeenKey>>,
+    seen_requests: Mutex<Vec<SeenKey>>,
+    access_answer: Option<ProviderAccess>,
+    fail_access: bool,
+    seen_accesses: Mutex<Vec<SeenAccess>>,
 }
 
 impl Fixture {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn note_access(&self, target: &'static str, access: Option<&ProviderAccess>) {
+        if let Ok(mut seen) = self.seen_accesses.lock() {
+            seen.push(SeenAccess {
+                target,
+                token: access.map(|found| found.token.expose_secret().to_owned()),
+                project: access.map(|found| found.project.clone()),
+            });
+        }
+    }
+
+    fn seen_accesses(&self) -> Vec<SeenAccess> {
+        match self.seen_accesses.lock() {
+            Ok(seen) => seen.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn answer_access(&self) -> Result<Option<ProviderAccess>, FixtureError> {
+        if self.fail_access {
+            return Err(FixtureError::Access);
+        }
+        Ok(self.access_answer.clone())
+    }
+
     fn record(&self, call: String) {
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(call);
@@ -54,6 +105,33 @@ impl Fixture {
     fn calls(&self) -> Vec<String> {
         match self.calls.lock() {
             Ok(calls) => calls.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn observe(
+        target: &Mutex<Vec<SeenKey>>,
+        api_key: Option<&SecretString>,
+        params: Option<&Params>,
+    ) {
+        if let Ok(mut seen) = target.lock() {
+            seen.push(SeenKey {
+                api_key: api_key.map(|key| key.expose_secret().to_owned()),
+                litellm_params: params.cloned().unwrap_or_default(),
+            });
+        }
+    }
+
+    fn environments(&self) -> Vec<SeenKey> {
+        match self.seen_environments.lock() {
+            Ok(seen) => seen.clone(),
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+
+    fn requests(&self) -> Vec<SeenKey> {
+        match self.seen_requests.lock() {
+            Ok(seen) => seen.clone(),
             Err(_poisoned) => Vec::new(),
         }
     }
@@ -73,6 +151,24 @@ impl ErrorClasses for Fixture {
     }
 }
 
+impl InteractionAccess for Fixture {
+    fn access<'call>(
+        &'call self,
+        litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        self.record(format!("access|{}", litellm_params.len()));
+        Box::pin(async move { self.answer_access() })
+    }
+
+    fn access_blocking(
+        &self,
+        litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        self.record(format!("access_blocking|{}", litellm_params.len()));
+        self.answer_access()
+    }
+}
+
 impl GetInteractionConfig for Fixture {
     type Output = String;
 
@@ -86,7 +182,23 @@ impl GetInteractionConfig for Fixture {
             request.headers.len(),
             request.litellm_params.map_or(0, Params::len)
         ));
-        Ok(self.headers.clone())
+        Self::observe(
+            &self.seen_environments,
+            request.api_key,
+            request.litellm_params,
+        );
+        self.note_access("environment", request.access);
+        let mut headers = self.headers.clone();
+        if let Some(api_key) = request.api_key {
+            headers.insert("x-goog-api-key".to_owned(), api_key.clone());
+        }
+        if let Some(access) = request.access {
+            headers.insert(
+                "authorization".to_owned(),
+                SecretString::from(format!("Bearer {}", access.token.expose_secret())),
+            );
+        }
+        Ok(headers)
     }
 
     fn transform_get_request(
@@ -99,11 +211,28 @@ impl GetInteractionConfig for Fixture {
             request.headers.len(),
             request.litellm_params.len()
         ));
+        Self::observe(
+            &self.seen_requests,
+            request.api_key,
+            Some(request.litellm_params),
+        );
+        self.note_access("request", request.access);
+        let url = request.access.map_or_else(
+            || {
+                format!(
+                    "{}/v1beta/interactions/{}",
+                    request.api_base, request.interaction_id
+                )
+            },
+            |found| {
+                format!(
+                    "{}/projects/{}/interactions/{}",
+                    request.api_base, found.project, request.interaction_id
+                )
+            },
+        );
         Ok(PreparedRequest {
-            url: format!(
-                "{}/v1beta/interactions/{}",
-                request.api_base, request.interaction_id
-            ),
+            url,
             params: self.params.clone(),
         })
     }
@@ -142,6 +271,7 @@ struct Call {
     provider: ProviderId,
     extra_headers: RequestHeaders,
     timeout: Option<Duration>,
+    api_key: Option<SecretString>,
 }
 
 impl Call {
@@ -156,6 +286,7 @@ impl Call {
             provider: ProviderId::Gemini,
             extra_headers: RequestHeaders::new(),
             timeout: None,
+            api_key: None,
         }
     }
 
@@ -163,6 +294,7 @@ impl Call {
         GetInteractionRequest {
             interaction_id: "int_1",
             litellm_params: &self.params,
+            api_key: self.api_key.as_ref(),
             provider: self.provider,
             extra_headers: self.extra_headers.clone(),
             timeout: self.timeout,
@@ -218,6 +350,7 @@ fn get_interaction_retrieves_the_interaction_through_the_config() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|2".to_owned(),
             "environment||1|2".to_owned(),
             "request|int_1|2|2".to_owned(),
             "response|200|int_1|r1".to_owned(),
@@ -317,10 +450,8 @@ fn get_interaction_sends_no_deadline_of_its_own() {
 fn get_interaction_sends_the_transformed_query_params() {
     let serving = serve(support::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
     let fixture = Fixture {
-        calls: Mutex::new(Vec::new()),
         params: support::params(r#"{"alt": "sse"}"#),
-        headers: RequestHeaders::default(),
-        refuse_status: None,
+        ..Fixture::new()
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -360,7 +491,8 @@ fn get_interaction_sends_the_caller_headers_to_validate_environment(
     get_interaction(&fixture, &mut clients, &mut logging, None, &call.request()).unwrap();
 
     let calls = fixture.calls();
-    assert_eq!(calls.first().map(String::as_str), Some(expected));
+    let environment = calls.iter().find(|entry| entry.starts_with("environment|"));
+    assert_eq!(environment.map(String::as_str), Some(expected));
     serving.finish().unwrap();
 }
 
@@ -372,10 +504,8 @@ fn get_interaction_passes_a_failing_status_to_the_response_transform() {
     )
     .unwrap();
     let fixture = Fixture {
-        calls: Mutex::new(Vec::new()),
-        params: Params::default(),
-        headers: RequestHeaders::default(),
         refuse_status: Some(404),
+        ..Fixture::new()
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -619,10 +749,8 @@ async fn async_get_interaction_passes_a_failing_status_to_the_response_transform
     )
     .unwrap();
     let fixture = Fixture {
-        calls: Mutex::new(Vec::new()),
-        params: Params::default(),
-        headers: RequestHeaders::default(),
         refuse_status: Some(500),
+        ..Fixture::new()
     };
     let mut clients = clients();
     let mut logging = Logging::default();
@@ -749,4 +877,79 @@ async fn async_get_interaction_skips_the_proxy_check_for_a_supplied_client() {
 
     assert_eq!(output, "{}");
     serving.finish().unwrap();
+}
+
+fn assert_typed_key_isolated(fixture: &Fixture, logging: &Logging) {
+    let environments = fixture.environments();
+    let [environment] = environments.as_slice() else {
+        panic!("expected one environment observation, got {environments:?}");
+    };
+    assert_eq!(environment.api_key.as_deref(), Some("typed-secret"));
+    let requests = fixture.requests();
+    let [request] = requests.as_slice() else {
+        panic!("expected one request observation, got {requests:?}");
+    };
+    assert_eq!(request.api_key.as_deref(), Some("typed-secret"));
+    for seen in [environment, request] {
+        assert_eq!(seen.litellm_params.len(), 1_usize);
+        assert!(!seen.litellm_params.contains_key("api_key"));
+        assert!(
+            !serde_json::to_string(&seen.litellm_params)
+                .unwrap()
+                .contains("typed-secret")
+        );
+    }
+    assert!(
+        !serde_json::to_string(&logging.model_call_details)
+            .unwrap()
+            .contains("typed-secret")
+    );
+    let recorded = logging.pre_call.as_ref().unwrap();
+    assert_eq!(recorded.api_key.expose_secret(), "");
+    assert_eq!(
+        recorded.headers["x-goog-api-key"].expose_secret(),
+        "typed-secret"
+    );
+}
+
+#[test]
+fn typed_key_get_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(support::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let fixture = Fixture::default();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+
+    get_interaction(&fixture, &mut clients, &mut logging, None, &call.request()).unwrap();
+
+    let received = serving.finish().unwrap();
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert_typed_key_isolated(&fixture, &logging);
+}
+
+#[tokio::test]
+async fn typed_key_async_get_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(support::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let fixture = Fixture::default();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+
+    async_get_interaction(&fixture, &mut clients, &mut logging, None, &call.request())
+        .await
+        .unwrap();
+
+    let received = serving.finish().unwrap();
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert_typed_key_isolated(&fixture, &logging);
 }

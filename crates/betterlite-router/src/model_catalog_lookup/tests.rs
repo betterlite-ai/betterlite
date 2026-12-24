@@ -22,6 +22,7 @@ use crate::routing_groups::group::RoutingGroup;
 use crate::routing_groups::index::RoutingGroupIndex;
 use crate::wildcard_catalog::Candidate;
 
+mod alias;
 mod cache;
 mod index;
 mod listing;

@@ -5,41 +5,38 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::static_eligibility::Settings;
 
-fn loaded(source: &str) -> bool {
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .unwrap()
-    .sections
-    .static_eligibility
-    .enable_pre_call_checks
+fn settings(source: &str, lookup: BTreeMap<String, String>) -> Result<Settings, ConfigError> {
+    let config = ConfigLoader { lookup }.load(source)?;
+    Ok(config.sections.static_eligibility)
 }
 
-fn loaded_from(source: &str, environment: &[(&str, &str)]) -> Result<bool, ConfigError> {
-    let lookup = environment
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    Ok(ConfigLoader { lookup }
-        .load(source)?
-        .sections
-        .static_eligibility
-        .enable_pre_call_checks)
-}
-
-#[rstest]
-#[case::absent("router_settings: {}\n", false)]
-#[case::off("router_settings:\n  enable_pre_call_checks: false\n", false)]
-#[case::on("router_settings:\n  enable_pre_call_checks: true\n", true)]
-fn static_eligibility_enable_pre_call_checks_loads(#[case] source: &str, #[case] expected: bool) {
-    assert_eq!(loaded(source), expected);
+#[test]
+fn static_eligibility_enable_pre_call_checks_loads() {
+    let absent = settings("router_settings: {}\n", BTreeMap::new()).unwrap();
+    assert_eq!(absent, Settings::default());
+    let off = settings(
+        "router_settings:\n  enable_pre_call_checks: false\n",
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(!off.enable_pre_call_checks);
+    let on = settings(
+        "router_settings:\n  enable_pre_call_checks: true\n",
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(on.enable_pre_call_checks);
 }
 
 #[test]
 fn static_eligibility_defaults_when_router_settings_are_absent() {
-    assert!(!loaded("model_list: []\n"));
+    assert!(
+        !settings("model_list: []\n", BTreeMap::new())
+            .unwrap()
+            .enable_pre_call_checks
+    );
 }
 
 #[rstest]
@@ -54,7 +51,12 @@ fn static_eligibility_enable_pre_call_checks_reads_the_environment(
 ) {
     let source = "router_settings:\n  enable_pre_call_checks: os.environ/PRE_CALL_CHECKS\n";
     assert_eq!(
-        loaded_from(source, &[("PRE_CALL_CHECKS", value)]).unwrap(),
+        settings(
+            source,
+            BTreeMap::from([("PRE_CALL_CHECKS".to_owned(), value.to_owned())])
+        )
+        .unwrap()
+        .enable_pre_call_checks,
         expected
     );
 }
@@ -62,15 +64,116 @@ fn static_eligibility_enable_pre_call_checks_reads_the_environment(
 #[test]
 fn static_eligibility_enable_pre_call_checks_reports_the_environment() {
     let source = "router_settings:\n  enable_pre_call_checks: os.environ/PRE_CALL_CHECKS\n";
-    let missing = loaded_from(source, &[]).unwrap_err();
+    let missing = settings(source, BTreeMap::new()).unwrap_err();
     assert!(matches!(
         &missing,
         ConfigError::MissingEnvironment { variable, .. } if variable == "PRE_CALL_CHECKS"
     ));
-    let unreadable = loaded_from(source, &[("PRE_CALL_CHECKS", "sometimes")]).unwrap_err();
+    let unreadable = settings(
+        source,
+        BTreeMap::from([("PRE_CALL_CHECKS".to_owned(), "sometimes".to_owned())]),
+    )
+    .unwrap_err();
     assert!(matches!(unreadable, ConfigError::Environment { .. }));
     assert_eq!(
         unreadable.to_string(),
         "environment variable PRE_CALL_CHECKS must be a bool"
+    );
+}
+
+#[test]
+fn static_eligibility_deployment_regions_default_to_empty() {
+    assert_eq!(
+        settings("router_settings: {}\n", BTreeMap::new())
+            .unwrap()
+            .deployment_regions,
+        Vec::new()
+    );
+    assert_eq!(
+        settings("model_list: []\n", BTreeMap::new())
+            .unwrap()
+            .deployment_regions,
+        Vec::new()
+    );
+}
+
+#[test]
+fn static_eligibility_deployment_regions_load_in_file_order() {
+    let source = "model_list:
+  - model_name: first
+    litellm_params:
+      model: openai/gpt-4o
+      region_name: eu
+  - model_name: absent
+    litellm_params:
+      model: openai/gpt-4o
+  - model_name: nulled
+    litellm_params:
+      model: openai/gpt-4o
+      region_name: null
+  - model_name: second
+    litellm_params:
+      model: openai/gpt-4o
+      region_name: us
+";
+    let loaded = settings(source, BTreeMap::new())
+        .unwrap()
+        .deployment_regions;
+    assert_eq!(
+        loaded.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        [Some("eu"), None, None, Some("us")]
+    );
+}
+
+#[test]
+fn static_eligibility_deployment_regions_resolve_the_environment() {
+    let source = "model_list:
+  - model_name: env
+    litellm_params:
+      region_name: os.environ/MODEL_REGION
+";
+    let loaded = settings(
+        source,
+        BTreeMap::from([("MODEL_REGION".to_owned(), "eu".to_owned())]),
+    )
+    .unwrap()
+    .deployment_regions;
+    assert_eq!(loaded, vec![Some("eu".to_owned())]);
+    let missing = settings(source, BTreeMap::new()).unwrap_err();
+    assert!(matches!(
+        &missing,
+        ConfigError::MissingEnvironment { variable, path }
+            if variable == "MODEL_REGION"
+                && path == "model_list.0.litellm_params.region_name"
+    ));
+}
+
+#[rstest]
+#[case::integer("1")]
+#[case::boolean("true")]
+#[case::float("1.5")]
+#[case::list("[eu]")]
+#[case::map("{name: eu}")]
+fn static_eligibility_deployment_regions_report_other_types(#[case] value: &str) {
+    let source = format!(
+        "model_list:
+  - model_name: first
+    litellm_params:
+      model: openai/gpt-4o
+      region_name: eu
+  - model_name: second
+    litellm_params:
+      region_name: {value}
+"
+    );
+    let error = settings(&source, BTreeMap::new()).unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigError::InvalidScalar { path, .. }
+            if path == "model_list.1.litellm_params.region_name"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "invalid scalar at model_list.1.litellm_params.region_name"
     );
 }

@@ -1,0 +1,5 @@
+kind: helper
+name: bedrock-provider-nova-provider-route
+env: {}
+call: {"bedrock_provider": {"model": "nova-2", "provider": "amazon_nova", "drops": [], "params": {}}}
+compare: {ignore: []}

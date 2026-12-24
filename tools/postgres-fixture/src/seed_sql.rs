@@ -5,10 +5,10 @@ use tokio_postgres::{Client, types::ToSql};
 
 use crate::dashboard::payload::JsonPayload;
 use crate::{
-    daily_usage, dashboard, dashboard_governance, discovery_skills,
+    credentials, daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
-    seed::{CallerRole, FixtureSeed},
+    seed::{CallerRole, FixtureSeed, JwtMappingRow, TeamRow},
     sql::BASELINE,
 };
 
@@ -27,8 +27,8 @@ const USERS_INSERT: &str =
 // the project and access group tables exist only in the pinned schema, so a seed without those rows inserts nothing
 const PROJECTS_SQL: &str = "INSERT INTO \"LiteLLM_ProjectTable\" (\"project_id\",\"models\",\"created_by\",\"updated_by\") VALUES ($1,$2,$3,$4)";
 
-const TEAMS_INSERT: &str =
-    "INSERT INTO \"LiteLLM_TeamTable\" (\"team_id\",\"team_alias\",\"models\") VALUES ($1,$2,$3)";
+// the three list columns are the only team columns the pinned schema declares without a default, so NULL has to be written
+const TEAMS_INSERT: &str = "INSERT INTO \"LiteLLM_TeamTable\" (\"team_id\",\"team_alias\",\"models\",\"admins\",\"members\") VALUES ($1,$2,$3,$4,$5)";
 
 const GROUPS_SQL: &str = "INSERT INTO \"LiteLLM_AccessGroupTable\" (\"access_group_id\",\"access_group_name\",\"access_model_names\") VALUES ($1,$2,$3)";
 
@@ -60,6 +60,8 @@ const ROLE_UPDATE: &str =
 
 const ORGANIZATION_MEMBERS_INSERT: &str = "INSERT INTO \"LiteLLM_OrganizationMembership\" (\"user_id\",\"organization_id\",\"user_role\") VALUES ($1,$2,$3)";
 
+const JWT_MAPPING_INSERT: &str = "INSERT INTO \"LiteLLM_JWTKeyMapping\" (\"id\",\"jwt_issuer\",\"jwt_claim_name\",\"jwt_claim_value\",\"token\",\"is_active\") VALUES ($1,$2,$3,$4,$5,$6)";
+
 // one line per table, in the order the statements insert the rows
 #[rustfmt::skip]
 pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
@@ -68,7 +70,11 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(client, &seed.budgets, BUDGET_INSERT, budget_id, max_budget, soft_budget, user_id, user_id);
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
+    seed_jwt_mappings(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
+    if let Some(rows) = &seed.credentials {
+        credentials::seed(client, rows).await?;
+    }
     seed_extensions(client, seed).await?;
     // the organizations the memberships name come from the finops seed, which runs above
     seed_organization_memberships(client, seed).await
@@ -79,11 +85,19 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
 async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
-    insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
     for row in &seed.teams {
-        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await?;
+        seed_team(client, row).await?;
     }
     Ok(())
+}
+
+// a team seed carries no admins or members, and a team with no models leaves every list column NULL
+#[rustfmt::skip]
+async fn seed_team(client: &Client, row: &TeamRow) -> Result<(), FixtureError> {
+    let models = (!row.models.is_empty()).then_some(row.models.as_slice());
+    let no_lists: Option<&[String]> = None;
+    execute(client, TEAMS_INSERT, &[&row.team_id, &row.team_alias, &models, &no_lists, &no_lists]).await?;
+    set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await
 }
 
 async fn execute(
@@ -137,7 +151,8 @@ async fn seed_pinned_columns(client: &Client, seed: &FixtureSeed) -> Result<(), 
 }
 
 pub(crate) async fn schema_statements(seed: &FixtureSeed) -> Result<Vec<String>, FixtureError> {
-    if seed.dashboard.is_some() {
+    // the baseline schema has no jwt key mapping table, so a seed with mappings rides the pinned migrations
+    if seed.dashboard.is_some() || !seed.jwt_mappings.is_empty() {
         return Ok(pinned_schema::statements().await?);
     }
     if seed.daily_usage.is_some() || seed.finops.is_some() {
@@ -185,6 +200,46 @@ async fn seed_organization_memberships(
         .await?;
     }
     Ok(())
+}
+
+async fn seed_jwt_mappings(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
+    for (index, mapping) in seed.jwt_mappings.iter().enumerate() {
+        let hash = owner_key_hash(seed, &mapping.user_id)?;
+        insert_jwt_mapping(client, index, mapping, &hash).await?;
+    }
+    Ok(())
+}
+
+// a mapping points at its owner's first seeded key, so the hashed token it names exists before the row
+fn owner_key_hash(seed: &FixtureSeed, user_id: &str) -> Result<String, FixtureError> {
+    let key = seed
+        .keys
+        .iter()
+        .find(|key| key.user_id == user_id)
+        .ok_or_else(|| FixtureError::MissingReference {
+            relation: "JWT mapping",
+            kind: "key",
+            identity: user_id.to_owned(),
+        })?;
+    Ok(FixtureSeed::key_hash(key.token.expose_secret()))
+}
+
+async fn insert_jwt_mapping(
+    client: &Client,
+    index: usize,
+    mapping: &JwtMappingRow,
+    hash: &str,
+) -> Result<(), FixtureError> {
+    let id = format!("jwt-mapping-{index}");
+    let params: &[&(dyn ToSql + Sync)] = &[
+        &id,
+        &mapping.jwt_issuer,
+        &mapping.jwt_claim_name,
+        &mapping.subject,
+        &hash,
+        &mapping.is_active,
+    ];
+    execute(client, JWT_MAPPING_INSERT, params).await
 }
 
 async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {

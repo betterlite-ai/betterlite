@@ -84,6 +84,7 @@ impl Helper for Op {
             Function::LegacyPlan => {
                 let raw = Raw {
                     litellm_settings: RawSettings {
+                        add_function_to_prompt: false,
                         guardrails: input.guardrails.clone(),
                     },
                 };

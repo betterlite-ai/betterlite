@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 // The two query parameters team_info declares; key_limit is FastAPI's int with gt=0.
@@ -53,11 +54,6 @@ struct ValidationIssue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
 // FastAPI's RequestValidationError body before LiteLLM's public_validation_errors strips input and ctx
 pub(crate) fn failure(failure: QueryFailure) -> Response {
     let issue = ValidationIssue {
@@ -67,7 +63,7 @@ pub(crate) fn failure(failure: QueryFailure) -> Response {
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: vec![issue],
         }),
     )

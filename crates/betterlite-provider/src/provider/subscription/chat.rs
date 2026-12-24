@@ -18,8 +18,7 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
 
 use super::{
-    Subscription, SubscriptionOperation, SubscriptionPrepared, failure, headers,
-    take_extra_headers, unavailable,
+    Subscription, SubscriptionOperation, SubscriptionPrepared, failure, headers, unavailable,
 };
 
 pub(super) fn prepare(
@@ -31,9 +30,6 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
     let mut body = chat_fields(&operation.request, &operation.model, catalog, deployment)?;
-    // completion() lifts extra_headers and chat_fields keeps reserved names out of the body, so the request's passthrough map carries them
-    let mut passthrough = convert(operation.request.passthrough.clone())?;
-    let extra_headers = take_extra_headers(&mut passthrough)?;
     match member {
         // ChatGPTConfig.map_openai_params sets stream to false when the request leaves it out
         Subscription::Chatgpt => {
@@ -52,7 +48,6 @@ pub(super) fn prepare(
         stream,
         body: encode(body)?,
         client_model: operation.request.model.clone(),
-        extra_headers,
     };
     Ok(PreparedRequest::Subscription(prepared))
 }
@@ -94,14 +89,7 @@ pub(super) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
-    let authenticated = headers::chat(
-        prepared.member,
-        runtime,
-        deployment,
-        operation,
-        prepared.extra_headers.as_ref(),
-    )
-    .await?;
+    let authenticated = headers::chat(prepared.member, runtime, deployment, operation).await?;
     let url = Url::parse(&authenticated.url).map_err(|source| {
         failure(format!(
             "the subscription URL {} cannot be read: {source}",

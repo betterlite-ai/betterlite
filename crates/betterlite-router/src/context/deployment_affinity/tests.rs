@@ -45,6 +45,7 @@ async fn selected(
         system: None,
         tools: Vec::new(),
         response_format: false,
+        allowed_model_region: None,
         target_order,
         input_token_count: None,
         compaction_pending: false,

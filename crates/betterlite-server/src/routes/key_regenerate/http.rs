@@ -15,13 +15,13 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
-use betterlite_server_management::key_management::error::CaughtFailure;
+use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
 use super::errors;
 use super::run;
-use super::wiring::{Collaborators, KeyCache};
+use super::wiring::Collaborators;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
@@ -30,7 +30,9 @@ use crate::management_effects::wrapper::{
     default_management_auth, management_endpoint_wrapper,
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
+use crate::routing::router_weights;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::SharedCacheEviction;
 
 const REGENERATE_PATH: &str = "/key/regenerate";
 // the trailing dispatcher B1100 reserved: every /key/... tail ends here, and only /regenerate and /reset_spend are stripped to a key target
@@ -136,7 +138,7 @@ async fn respond(
     let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    let mut data = match request_from_body(call.body) {
+    let mut data = match decode_request(state, call.body) {
         Ok(data) => data,
         Err(response) => return *response,
     };
@@ -164,7 +166,7 @@ async fn respond(
         _,
         NoEffects,
         NoEffects,
-        KeyCache,
+        SharedCacheEviction,
     >(management_call(FUNCTION_NAME, &auth), deps, handler))
     .await
     {
@@ -203,7 +205,7 @@ pub(super) fn management_deps<'state>(
     auth: &'state UserAPIKeyAuth,
     body_settings: &'state RequestBodySettings,
     limits: &'state ApiLimits,
-) -> ManagementDeps<'state, NoEffects, NoEffects, KeyCache> {
+) -> ManagementDeps<'state, NoEffects, NoEffects, SharedCacheEviction> {
     ManagementDeps {
         alert: None,
         span: ManagementSpanDeps {
@@ -212,7 +214,7 @@ pub(super) fn management_deps<'state>(
             body_settings,
             limits,
         },
-        cache: state.cache.as_ref(),
+        cache: &state.eviction,
         default_auth: auth,
         clock: Arc::new(SystemClock),
     }
@@ -247,6 +249,26 @@ async fn regenerate_handler(
                     })
                 })
         })
+}
+
+// The regeneration request rejects router_settings over the one MiB bound before decoding the body.
+#[cfg_attr(test, mutants::skip)]
+fn decode_request(
+    state: &Collaborators,
+    body: &Bytes,
+) -> Result<Option<RegenerateKeyRequest>, Box<Response>> {
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        return Err(Box::new(errors::failure_response(
+            state.server.as_ref(),
+            "Error regenerating key",
+            &failure,
+        )));
+    }
+    request_from_body(body)
 }
 
 // FastAPI's Optional body: no body, blank text or an explicit null is None; anything else decodes as the request.

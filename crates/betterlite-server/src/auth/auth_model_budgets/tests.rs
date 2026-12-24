@@ -146,7 +146,6 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 fn application(config: &Config, rule: Arc<ModelBudgetRule>) -> Router {
     routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -332,7 +331,6 @@ async fn fallback_reaches_downstream_with_all_snapshots(#[case] value: i32) {
     )]));
     let app = routes::router(
         state_for(&config_with_master_key()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(echo_fallback)),
         Router::new(),
     )
@@ -357,7 +355,6 @@ async fn booted_chat_fallback_and_denial(#[case] models: &str, #[case] status: &
     )]));
     let app = routes::router(
         state_for(&config_with_master_key()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(echo_fallback)),
         Router::new(),
     )
@@ -428,7 +425,6 @@ async fn slot_limiter_is_used_when_request_has_no_override() {
     rule.user_limiter = None;
     let app = routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -474,7 +470,7 @@ async fn production_chat_sends_authorized_fallback_to_provider(
         axum::serve(listener, provider).await.unwrap();
     });
     let tasks = TaskTracker::new();
-    let app = chat_app(address, &tasks, models);
+    let app = chat_app(address, &tasks, models).await;
     let response = call_chat(app).await;
     assert_eq!(response.status(), expected_status);
     if expected_status == StatusCode::OK {
@@ -537,17 +533,24 @@ fn fallback_rule(models: &str) -> ModelBudgetRule {
     }
 }
 
-fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
-    use crate::server::{application as server_application, chat_setup::chat_executor};
+async fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
+    use crate::server::{
+        application as server_application, chat_setup::chat_executor, shared_state,
+    };
+    use betterlite_server_management::python_hooks::PythonHooks;
     use rand::{SeedableRng as _, rngs::StdRng};
     let source = format!(
         "general_settings: {{master_key: {MASTER_KEY}}}\nmodel_list:\n  - {{model_name: gpt-3.5, litellm_params: {{model: openai/fallback-wire, api_key: dummy, api_base: 'http://{address}/v1'}}}}\n"
     );
     let loaded = config(&source);
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    server_application(&loaded, executor, Arc::new(AtomicBool::new(false)), tasks)
-        .unwrap()
-        .layer(Extension(Arc::new(fallback_rule(models))))
+    let shared =
+        shared_state::shared_from_process(&loaded, &executor, Arc::new(PythonHooks::new(None)))
+            .unwrap();
+    let (app, _state) = server_application(&loaded, executor, shared, tasks)
+        .await
+        .unwrap();
+    app.layer(Extension(Arc::new(fallback_rule(models))))
 }
 
 async fn call_chat(app: Router) -> Response {

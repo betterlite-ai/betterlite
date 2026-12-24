@@ -1,0 +1,6 @@
+task: B8672
+deviations:
+  - what: Prompt writes add and remove client records in the shared prompt registry and trace those events. They do not update the startup logging callback lists.
+    why: The server receives the prompt registry used for inference through Shared.prompts. The logging callback manager stays in the startup code and is unavailable to the HTTP handlers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_registry.py#L203
+kept_bugs: []

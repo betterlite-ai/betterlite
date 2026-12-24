@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_router::classifier_verdict::rubric::ClassificationRubric;
 use betterlite_router::complexity_scoring::tier::ComplexityTier;
 use betterlite_router::tier_definitions::checks::ClassifierKind;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +54,7 @@ pub(super) struct TierConfigInput {
     pub(super) non_reasoning_tier: bool,
     pub(super) tier_labels: BTreeMap<String, String>,
     #[serde(alias = "tiers")]
-    pub(super) tier_models: Option<BTreeMap<String, section::TierPool>>,
+    pub(super) tier_models: Option<IndexMap<String, section::TierPool>>,
     pub(super) classifier_type: ClassifierKind,
     pub(super) fallback_tier: Option<String>,
     // the section does not read this, but the same document configures the reference router

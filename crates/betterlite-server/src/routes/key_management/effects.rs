@@ -17,8 +17,7 @@ use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_auth::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_mcp::registry::servers::SharedRegistry;
@@ -38,12 +37,15 @@ use crate::key_create::error::KeyCreateError;
 use crate::key_limit_policy::checks::{check_project_key_limits, check_team_key_limits};
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::key_limit_policy::request::KeyLimitRequest;
+use crate::routes::key_update::hooks::LoadedHooks;
 use crate::state::ServerState;
 
 // The production collaborators behind both generate routes: the writer pool, the key's auth, and the team, limit and creation paths.
 pub(super) struct ProductionEffects<'route> {
     pub(super) state: &'route ServerState,
-    pub(super) database: Option<&'route PostgresStore>,
+    pub(super) server: &'route Arc<ServerState>,
+    pub(super) hooks: &'route LoadedHooks,
+    pub(super) database: Option<&'route RoutedStores>,
     pub(super) auth: &'route UserAPIKeyAuth,
     pub(super) principal: &'route Principal,
     pub(super) cipher: &'route StoredCipher<OsNonces, TracingDiagnostics>,
@@ -54,13 +56,16 @@ pub(super) struct ProductionEffects<'route> {
 impl<'route> ProductionEffects<'route> {
     pub(super) fn new(
         route: &'route KeyManagementState,
+        hooks: &'route LoadedHooks,
         auth: &'route UserAPIKeyAuth,
         principal: &'route Principal,
         tasks: &'route TaskTracker,
     ) -> Self {
         Self {
             state: &*route.server,
-            database: route.database.as_deref(),
+            server: &route.server,
+            hooks,
+            database: route.database.as_ref(),
             auth,
             principal,
             cipher: &route.cipher,
@@ -86,22 +91,21 @@ impl<'route> ProductionEffects<'route> {
     }
 
     // get_team_object(check_db_only=True): the cache is skipped and the writer answers, with permission rows loaded on the writer too.
-    fn team_lookup(&self, store: &PostgresStore) -> TeamLookup {
+    fn team_lookup(&self, stores: &RoutedStores) -> TeamLookup {
         let context = self.read_context();
-        let availability = Arc::new(Availability::default());
         let rows = DatabaseTeamStore {
-            reader: store.clone(),
-            writer: store.clone(),
-            availability: Arc::clone(&availability),
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: context.default_deadline_seconds,
             tracker: Arc::clone(&context.tracker),
             tasks: context.tasks.clone(),
         };
         let permission = Arc::new(BoundedPermissionStore {
             table: Arc::new(PermissionTable {
-                reader: store.clone(),
-                writer: store.clone(),
-                availability,
+                reader: stores.reader.as_ref().clone(),
+                writer: stores.writer.as_ref().clone(),
+                availability: Arc::clone(&stores.availability),
                 use_writer: true,
             }),
             context,
@@ -123,19 +127,18 @@ impl<'route> ProductionEffects<'route> {
     }
 
     pub(super) fn limit_reads(&self) -> Result<PostgresKeyLimitReads, CaughtFailure> {
-        let Some(store) = self.database else {
+        let Some(stores) = self.database else {
             return Err(CaughtFailure::Failure {
                 class: "Exception",
                 message: DATABASE_MESSAGE.to_owned(),
             });
         };
         let context = self.read_context();
-        let availability = Arc::new(Availability::default());
         let projects = OrgLookup {
             store: Some(Arc::new(DatabaseOrgStore {
-                reader: store.clone(),
-                writer: store.clone(),
-                availability: Arc::clone(&availability),
+                reader: stores.reader.as_ref().clone(),
+                writer: stores.writer.as_ref().clone(),
+                availability: Arc::clone(&stores.availability),
                 default_deadline_seconds: context.default_deadline_seconds,
                 tracker: Arc::clone(&context.tracker),
                 tasks: context.tasks.clone(),
@@ -144,15 +147,15 @@ impl<'route> ProductionEffects<'route> {
             in_memory_ttl: 0.0,
         };
         let users = Arc::new(DatabaseUserStore {
-            reader: store.clone(),
-            writer: store.clone(),
-            availability,
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: context.default_deadline_seconds,
             tracker: context.tracker,
             tasks: context.tasks,
         });
         Ok(PostgresKeyLimitReads {
-            store: store.clone(),
+            store: stores.writer.as_ref().clone(),
             projects,
             users,
             now: timestamp(),
@@ -171,11 +174,11 @@ impl KeyManagementEffects for ProductionEffects<'_> {
         team_id: &str,
         _parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
-        let Some(store) = self.database else {
+        let Some(stores) = self.database else {
             return Err(TeamLookupError::NoDatabase);
         };
         get_team_object(
-            &self.team_lookup(store),
+            &self.team_lookup(stores),
             TeamRequest {
                 team_id,
                 source: TeamSource::Writer,

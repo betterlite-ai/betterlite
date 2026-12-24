@@ -1,0 +1,12 @@
+kind: http_scenario
+name: proxy-key-required
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: deepgram/nova-2, api_key: dg-key}
+  general_settings: {master_key: sk-test}
+env: {DEEPGRAM_API_KEY: dg-key}
+steps:
+  - name: missing-proxy-key
+    request: {method: POST, path: /v1/audio/transcriptions, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

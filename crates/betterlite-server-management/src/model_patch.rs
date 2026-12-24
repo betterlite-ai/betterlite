@@ -7,6 +7,7 @@ pub mod ports;
 pub mod request;
 pub mod response;
 pub mod service;
+pub(crate) mod slot;
 pub mod store;
 
 mod tests;

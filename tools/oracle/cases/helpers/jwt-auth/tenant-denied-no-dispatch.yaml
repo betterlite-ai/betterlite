@@ -1,0 +1,12 @@
+kind: helper
+name: jwt-auth-tenant-denied-no-dispatch
+call:
+  jwt_auth:
+    token: scripted-user-jwt
+    claims: {sub: user-1, email: a@other.test}
+    mode: resolve_identity
+    settings:
+      user_email_jwt_field: email
+      user_allowed_email_domain: example.com
+env: {}
+compare: {ignore: []}

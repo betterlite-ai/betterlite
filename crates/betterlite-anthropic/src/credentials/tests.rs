@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -668,6 +669,35 @@ fn oauth_direct_key_ignores_prefixed_and_plain() {
         empty_beta.get(OAUTH_BETA_HEADER_NAME).map(String::as_str),
         Some(OAUTH_BETA_HEADER)
     );
+}
+
+#[test]
+fn anthropic_settings_from_credential_settings() {
+    let settings = CredentialSettings {
+        anthropic_key: Some(secret("ignored-key")),
+        api_key: Some(secret("sk-converted")),
+        auth_token: Some(secret("token-converted")),
+        api_base: "https://converted.example".to_owned(),
+        use_bearer_for_custom_base: true,
+        deployment_bearer_opt_ins: vec![true, false],
+        disable_url_suffix: true,
+    };
+    let converted = AnthropicSettings::from(&settings);
+    assert_eq!(revealed(converted.api_key.as_ref()), Some("sk-converted"));
+    assert_eq!(
+        revealed(converted.auth_token.as_ref()),
+        Some("token-converted")
+    );
+    assert_eq!(converted.api_base, "https://converted.example");
+    assert!(converted.use_bearer_for_custom_base);
+    assert_eq!(converted.anthropic_version, ANTHROPIC_VERSION);
+
+    let defaults = AnthropicSettings::from(&CredentialSettings::default());
+    assert!(defaults.api_key.is_none());
+    assert!(defaults.auth_token.is_none());
+    assert_eq!(defaults.api_base, DEFAULT_API_BASE);
+    assert!(!defaults.use_bearer_for_custom_base);
+    assert_eq!(defaults.anthropic_version, ANTHROPIC_VERSION);
 }
 
 #[test]

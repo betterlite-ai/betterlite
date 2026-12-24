@@ -11,6 +11,7 @@ use betterlite_router::tier_definitions::checks::TierChecks;
 use betterlite_router::tier_definitions::model::TierSet;
 use betterlite_server::routing::cache_alternatives::config::CacheRoutingConfig;
 use betterlite_server::routing::cache_alternatives::eligibility::eligible_models;
+use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -23,7 +24,7 @@ pub(crate) struct Op;
 #[derive(Deserialize)]
 struct Config {
     #[serde(default, alias = "tiers")]
-    tier_models: Option<BTreeMap<String, tier_section::TierPool>>,
+    tier_models: Option<IndexMap<String, tier_section::TierPool>>,
     #[serde(default)]
     tier_definitions: Option<Vec<tier_section::TierDefinition>>,
     #[serde(default, alias = "enable_non_reasoning_tier")]

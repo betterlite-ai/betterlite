@@ -1,0 +1,13 @@
+id: B10508
+milestone: M8 platform
+title: "Mistral's chat fallback, the audio attempts and the Grok and Voxtral arms read their provider variables per call"
+status: todo
+depends_on: [B10496, B10429, B10471]
+file: tasks/B10508-mistral-and-audio-live-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

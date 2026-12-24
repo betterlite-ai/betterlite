@@ -1,0 +1,133 @@
+id: B10330
+title: The embedded-Python sandbox host that runs custom code guardrails
+description: >-
+  B3803's CustomCodeGuardrail and B6670's /guardrails/test_custom_code route both run user code through a host trait
+  nobody implements: `ModuleHost` and `LoadedModule` in crates/betterlite-guardrails/src/custom_code/runtime.rs, and
+  `SandboxHost` and `SandboxModule` in crates/betterlite-server-guardrails/src/guardrails/custom_code_test/run.rs. LiteLLM
+  compiles the source with RestrictedPython's compile_restricted under its AsyncAwareTransformer policy and executes it
+  in-process with the globals sandbox.py L126-L143 builds. This task writes that host over betterlite-pyhost, the
+  embedded CPython B165 already ships, in a new module
+  crates/betterlite-guardrails/src/custom_code_execution/python_host.rs with its files under python_host/. Declare
+  `pub mod python_host;` in custom_code_execution.rs, and add `betterlite-pyhost = { path = "../betterlite-pyhost" }`
+  and `pyo3 = { version = "0.30.1", default-features = false }` to crates/betterlite-guardrails/Cargo.toml (the crate
+  already links pyhost through betterlite-core, so the build graph does not grow).
+
+
+  Why the rendered source is not executed. B3802's compile_sandboxed renders guarded source that only injects
+  `_budget_ok_()` into while tests and `_getiter_((...))` around for iterables; attribute reads, subscripts, writes and
+  augmented assignments stay plain (docs/deviations/B3802.yaml says the runtime owns them). Executing that text in
+  CPython would leave `_getattr_`, `_getitem_` and `_write_` unenforced, and RestrictedPython cannot recompile it
+  either, since its check_name rejects every name that starts with "_". So the host compiles the user's original
+  source with RestrictedPython, exactly as LiteLLM does, and B3802's Rust pass stays the pre-check whose errors the
+  callers already report. Add `pub original: String` to `CompiledProgram` in custom_code_execution/sandbox.rs and set
+  it in compile_sandboxed; nothing else builds that struct by hand.
+
+
+  Interpreter. The host never starts Python itself: B165's PythonHooks starts the one interpreter lazily, and a second
+  `PythonHost::start` would race its sys.path setup. Declare `pub trait InterpreterSource: Send + Sync { fn
+  interpreter(&self) -> Result<PythonHost, InterpreterUnavailable>; }` in python_host/source.rs. It is synchronous
+  because load runs on the sandbox worker thread; B10331 implements it over PythonHooks. RestrictedPython is a Python
+  package the user's environment must hold: import RestrictedPython, RestrictedPython.Eval, RestrictedPython.Guards and
+  RestrictedPython.transformer through pyhost's `OptionalLibrary` once per host, so a missing package fails the load
+  with LibraryError::NotInstalled and the hint `pip install 'RestrictedPython>=8.5,<9.0'` (LiteLLM's own pin,
+  pyproject.toml L80).
+
+
+  The policy. Build LiteLLM's AsyncAwareTransformer (sandbox.py L42-L82) at first use with Python's `type()` over
+  RestrictingNodeTransformer, its five methods as pyo3 closures (`PyCFunction::new_closure`): visit_AsyncFunctionDef
+  calls visit_FunctionDef, visit_AsyncFor, visit_AsyncWith and visit_Await call node_contents_visit, and visit_While
+  wraps the visited test in `ast.BoolOp(And, [_budget_ok_(), test])` with copy_locations on both nodes. Keep the class
+  on the host. Load compiles `program.original` with `compile_restricted(source, filename, "exec", policy=...)`; a
+  SyntaxError there becomes `LoadFailure::Runtime` with Python's message.
+
+
+  Globals. Build the dict from the `SandboxGlobals` the caller passes, so B3802's table stays the one list of names.
+  `Global::Primitive(p)` becomes a pyo3 class instance whose `__call__(*args, **kwargs)` converts its arguments with
+  pyhost's json_values `from_object` and calls B3801's `Primitives::call(p, positional, named)`
+  (primitives/call.rs). Every non-HTTP primitive future is ready at once, so poll it once with
+  `std::task::Waker::noop()`; the three HTTP primitives are coroutines in LiteLLM (primitives.py L455, L596, L617), so
+  their call returns an awaitable pyclass holding the boxed Rust future. Results go back through
+  `serde_json::to_value(PrimitiveOutput)` and `to_object`. `Global::Builtin(kind)` reads the name from
+  RestrictedPython's safe_builtins, limited_builtins or utility_builtins dict for that kind, and `__builtins__` is the
+  dict of `SandboxGlobals.builtins` built the same way. Guards: `_getattr_` is safer_getattr, `_getitem_` is
+  default_guarded_getitem, `_iter_unpack_sequence_` is guarded_iter_unpack_sequence and `_write_` is
+  full_write_guard, all read from the library. Three are Rust: `_budget_ok_` calls B3802's `deadline::budget_ok` and
+  raises the host's ExecutionInterrupted (a BaseException subclass, as bounded_execution.py L32 declares it);
+  `_getiter_` returns an iterator pyclass that calls budget_ok before each item; `_inplacevar_` maps the symbol through
+  `InplaceOp::from_symbol` and calls the matching function of Python's operator module (sandbox.py L85-L111), raising
+  SyntaxError with InplaceError's text for an unknown symbol. B3802's Rust `inplacevar` over its own Value model is not
+  used here, since the operands are Python objects.
+
+
+  Load and call. `PythonModuleHost<T: OutboundHttp>` holds the source, `Arc<Primitives<T>>` and the cached library
+  handles; `PythonModuleHost::new(source, primitives)`. It implements ModuleHost: compile, exec into a fresh globals
+  dict, then look up `apply_guardrail` (missing is LoadFailure::MissingFunction, not callable is NotCallable). The
+  loaded `PythonModule` implements LoadedModule and has an inherent `call_text(inputs, request_data, input_type:
+  &str)` so B10331's SandboxModule impl reuses it; LoadedModule::call passes `input_type_name(...)`. GuardrailValue
+  crosses with serde_json (`to_value`, then `from_value`, never from_str) and json_values. A plain return is
+  `CallOutput::Value`. A coroutine is `CallOutput::Pending` with a Rust future that drives it itself: each poll
+  attaches, calls `send` with the last result, and when the coroutine yields one of the host's HTTP awaitables it
+  awaits that Rust future and sends its value in. Driving the coroutine inside the caller's poll keeps B3802's
+  thread-local deadline (`with_deadline` around await_with_timeout) in force; pyhost's shared asyncio loop thread
+  would not see it, so do not use callable_handle's event loop here. Errors: SystemExit becomes
+  `SandboxError::Exit(SandboxExit::system_exit)`, ExecutionInterrupted becomes `SandboxError::Interrupted`, a Rust
+  panic in a closure becomes `SandboxExit::panic`, and any other exception is RuntimeFailure whose message is
+  `str(exception)`, the text both callers put after their own prefix (custom_code_guardrail.py L309-L316).
+
+
+  Tests in python_host/tests.rs, names starting `host_`, run real Python through a test InterpreterSource that starts a
+  PythonHost with the oracle venv's site-packages in HostConfig.module_dirs (the check syncs it first) and a fake
+  OutboundHttp: allow, block and modify results; an async apply_guardrail awaiting http_get from the fake; a while
+  True loop stopped by the deadline; `().__class__` and `"{0.__class__}".format(1)` refused by the guards; an import
+  refused by the Rust pre-check; a missing and a non-callable apply_guardrail; SystemExit in the code; and a missing
+  RestrictedPython giving the install hint.
+scope:
+  paths:
+    - crates/betterlite-guardrails/Cargo.toml
+    - Cargo.lock
+    - crates/betterlite-guardrails/src/custom_code_execution.rs
+    - crates/betterlite-guardrails/src/custom_code_execution/python_host.rs
+    - crates/betterlite-guardrails/src/custom_code_execution/python_host/**
+    - crates/betterlite-guardrails/src/custom_code_execution/sandbox.rs
+    - docs/deviations/B10330.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/sandbox.py#L42-L157
+    why: AsyncAwareTransformer, the in-place operator table, the builtins and guards dict and compile_sandboxed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/bounded_execution.py#L32-L71
+    why: ExecutionInterrupted, budget_ok and budgeted_iter, the three guards the host writes in Rust.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/custom_code_guardrail.py#L192-L342
+    why: How LiteLLM loads the module, finds apply_guardrail and wraps an execution error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L455-L640
+    why: The three HTTP primitives are async, so user code awaits them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/pyproject.toml#L80
+    why: LiteLLM's RestrictedPython pin, the version range of the install hint.
+dod:
+  - text: A program loads through RestrictedPython with LiteLLM's async-aware policy, finds apply_guardrail, and returns allow, block and modify results for sync and async functions.
+    proof: [host-tests]
+  - text: Attribute, subscript and write guards refuse dunder access and str.format traversal, and loops stop at the deadline through _budget_ok_ and _getiter_.
+    proof: [host-tests]
+  - text: Python errors map to the LoadFailure, RuntimeFailure, Interrupted and Exit variants the callers already handle, and a missing RestrictedPython names its install command.
+    proof: [host-tests]
+checks:
+  optional: []
+  commands:
+    - id: host-tests
+      why: the host, its policy, a guard, a primitive bridge or an error mapping is missing or wrong
+      run: uv sync --locked --project tools/oracle/litellm && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^custom_code_execution::python_host::/)'
+oracle_cases: []
+deviations:
+  - what: Custom code guardrails need RestrictedPython 8.5 or newer below 9.0 installed in the Python betterlite embeds; without it a custom code guardrail fails to load and the error names the pip command.
+    why: LiteLLM installs RestrictedPython as a dependency, while betterlite ships no Python packages and uses the library from the user's environment instead of porting it.
+out_of_scope:
+  - "Building the custom_code kind, the production OutboundHttp, the InterpreterSource over PythonHooks and the SandboxHost impl for the test route: B10331."
+  - "The Rust pre-check and its error texts: B3802. The guardrail's result handling: B3803. The test route's response shapes: B6670."
+pitfalls:
+  - "RestrictedPython's check_name rejects `_budget_ok_` and `_getiter_`, so feeding it CompiledProgram.source fails on every loop; compile `original`."
+  - "Hold the GIL only inside `PythonHost::attach` closures and never across an await, or the HTTP primitive's Rust future deadlocks against the interpreter."
+  - "serde_json runs with arbitrary_precision here, so turn Python results into GuardrailValue with from_value; from_str into the untagged enum fails on every float."
+  - "ExecutionInterrupted must derive from BaseException, or a bare `except Exception` in user code swallows the deadline."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -865,12 +864,7 @@ async fn query_error_breakdown_counts_failures_with_unknown_for_missing_informat
 }
 
 fn application_for(config: &Config) -> Router {
-    router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(config), Router::new(), Router::new())
 }
 
 #[tokio::test]

@@ -1,0 +1,13 @@
+id: B10517
+milestone: M8 platform
+title: Vertex AI and Gemini chat read the VERTEXAI_* names, the Gemini keys and their bases per call through LiveSecrets
+status: todo
+depends_on: [B10470]
+file: tasks/B10517-vertex-chat-reads-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

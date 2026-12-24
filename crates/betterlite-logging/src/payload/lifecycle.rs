@@ -17,7 +17,7 @@ use crate::logging_success::assembled::is_assembled_stream_success;
 use crate::logging_success::dispatch::dispatch_success_handlers;
 use crate::logging_success::handler::SuccessHandler;
 use crate::logging_success::payload_state::standard_logging_object;
-use crate::logging_success::ports::{StreamAssembler, SuccessClock};
+use crate::logging_success::ports::{StreamAssembler, SuccessClock, SuccessCost};
 use crate::logging_success::types::SuccessRequest;
 use crate::payload::builder::PayloadBuilder;
 use crate::payload::emit::PayloadEmitter;
@@ -41,6 +41,7 @@ pub struct LoggingLifecycleConfig {
     pub excluded_fields: Vec<String>,
     pub known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub emitter: Arc<dyn PayloadEmitter>,
+    pub cost: Option<Arc<dyn SuccessCost>>,
 }
 
 // The success and failure dispatches of one logging track, in the order LiteLLM's Logging runs them.
@@ -58,6 +59,7 @@ pub struct LoggingLifecycle {
     excluded_fields: Vec<String>,
     known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     emitter: Arc<dyn PayloadEmitter>,
+    cost: Option<Arc<dyn SuccessCost>>,
 }
 
 impl LoggingLifecycle {
@@ -77,6 +79,7 @@ impl LoggingLifecycle {
             excluded_fields: config.excluded_fields,
             known_callback: config.known_callback,
             emitter: config.emitter,
+            cost: config.cost,
         }
     }
 
@@ -98,6 +101,7 @@ impl LoggingLifecycle {
             excluded_fields: &self.excluded_fields,
             known_callback: self.known_callback.as_ref(),
             privacy: self.payload.privacy,
+            cost: self.cost.clone(),
         };
         dispatch_success_handlers(&handler, state, correlation, request).await;
         let complete =

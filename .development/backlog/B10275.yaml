@@ -1,0 +1,13 @@
+id: B10275
+milestone: R2 bug fixes
+title: The loader accepts the custom pricing keys in a deployment's litellm_params
+status: done
+depends_on: [B9710, B10259]
+file: tasks/B10275-deployment-pricing-params.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3993

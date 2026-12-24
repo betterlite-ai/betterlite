@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_budgets::money::Money;
+use betterlite_auth::auth_key_validation::ports::EndUserModelBudgetLimiter;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
@@ -12,17 +13,15 @@ use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use num_traits::ToPrimitive as _;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_resource_grants;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, routed_stores};
 
 // B735's user read throttle lasts DEFAULT_IN_MEMORY_TTL, whose loader default this mirrors when the parsed value cannot fall back.
 const FALLBACK_DB_CACHE_EXPIRY: i64 = 5;
@@ -41,6 +40,7 @@ pub struct Slot {
     pub(crate) db_cache_expiry: i64,
     defaults: Option<DefaultUserParams>,
     pub(crate) users: Mutex<Installed>,
+    pub(crate) end_user_limiter: Arc<dyn EndUserModelBudgetLimiter>,
 }
 
 pub(crate) enum Installed {
@@ -76,6 +76,7 @@ impl Slot {
                 .default_internal_user_params
                 .clone(),
             users: Mutex::new(Installed::Unbuilt),
+            end_user_limiter: shared.budget.end_user_limiter(),
         }
     }
 
@@ -103,7 +104,7 @@ fn build_user_lookup(
     state: &Arc<ServerState>,
     tasks: Option<&TaskTracker>,
 ) -> Option<Arc<UserLookup>> {
-    let store = cli_writer_store(state)?;
+    let stores = routed_stores(state)?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok()?;
     let deadline = state.config.sections.database_failures.deadline_seconds;
     let tracker = Arc::new(DbLookupStallTracker {
@@ -111,9 +112,9 @@ fn build_user_lookup(
         last_hit: Mutex::new(None),
     });
     let database = Arc::new(DatabaseUserStore {
-        reader: store.as_ref().clone(),
-        writer: store.as_ref().clone(),
-        availability: Arc::new(Availability::default()),
+        reader: stores.reader.as_ref().clone(),
+        writer: stores.writer.as_ref().clone(),
+        availability: Arc::clone(&stores.availability),
         default_deadline_seconds: deadline,
         tracker,
         tasks: tasks.map_or_else(TaskTracker::new, TaskTracker::clone),

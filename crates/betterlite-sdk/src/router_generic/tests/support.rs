@@ -37,8 +37,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -214,7 +214,11 @@ impl PromptManagement for Unused {
         false
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         Err(RouterError::from("prompt management is unused"))
     }
 }
@@ -395,14 +399,14 @@ impl DeploymentClients for FakeClients {
         &self,
         deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         if !self.give_slot.load(Ordering::SeqCst) {
-            return None;
+            return Ok(None);
         }
         lock(&self.slot_requests).push(deployment.model_name.clone());
-        Some(Box::new(FakeSlot {
+        Ok(Some(Box::new(FakeSlot {
             released: Arc::clone(&self.released),
-        }))
+        })))
     }
 }
 

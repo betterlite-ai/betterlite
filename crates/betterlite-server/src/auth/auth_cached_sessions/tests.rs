@@ -157,7 +157,6 @@ async fn failure_stops_downstream() {
     let reached = Arc::new(AtomicBool::new(false));
     let application = routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     );

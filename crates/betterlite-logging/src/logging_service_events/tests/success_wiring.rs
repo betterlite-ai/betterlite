@@ -118,6 +118,7 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
             payload: payload(privacy),
             excluded_fields: vec!["messages".to_owned()],
             known_callback: Arc::clone(&known_callback),
+            cost: None,
         },
     })
     .expect("the wiring starts");

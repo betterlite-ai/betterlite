@@ -1,0 +1,50 @@
+name: ui-teams-prefix-table-search-and-sort
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-teams-prefix-table}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ann, user_email: ann@example.org}]
+    keys:
+      - {token: sk-session, user_id: ann, role: internal_user}
+      - {token: sk-key, user_id: ann, team_id: ops-east}
+    access_groups: [{access_group_id: readers, access_group_name: Readers, access_model_names: [gpt-4o]}]
+    teams:
+      - {team_id: ops-east, team_alias: Alpha, access_group_ids: [readers]}
+      - {team_id: west, team_alias: DevOps}
+      - {team_id: OPS-north, team_alias: North}
+    scim:
+      users: [{user_id: ann, teams: [ops-east]}]
+      teams:
+        - team_id: ops-east
+          members_with_roles: [{user_id: ann, user_email: ann@example.org, role: user}]
+          created_at: "2025-03-01T00:00:00"
+        - {team_id: west, created_at: "2025-01-01T00:00:00"}
+        - {team_id: OPS-north, created_at: "2025-02-01T00:00:00"}
+steps:
+  - request: {method: GET, path: "/v2/team/list?search_team_id_match=prefix&page=1&page_size=50&sort_by=created_at&sort_order=desc",
+      headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: null}
+    captures:
+      - {name: inherited, source: {body: {pointer: /teams/0/access_group_models/0}}}
+      - {name: third, source: {body: {pointer: /teams/2/team_alias}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: &clocks [
+      {pointer: /teams/0/created_at, why: &clock Independent fixture clocks and timestamp encodings},
+      {pointer: /teams/0/updated_at, why: *clock},
+      {pointer: /teams/1/created_at, why: *clock}, {pointer: /teams/1/updated_at, why: *clock},
+      {pointer: /teams/2/created_at, why: *clock}, {pointer: /teams/2/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/v2/team/list?search=ops&search_team_id_match=prefix&page=1&page_size=50&sort_by=team_alias&sort_order=desc",
+      headers: *admin, body: null}
+    captures: [{name: prefix, source: {body: {pointer: /teams/1/access_group_ids/0}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: *clocks,
+      expected_difference: [{pointer: /total, reference: 2, rust: 2, why: Case-sensitive ID prefix and case-insensitive alias each match one team,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5617"}]}
+  - request: {method: GET, path: "/v2/team/list?team_id=ops-east&team_alias=ALP&search=ops&search_team_id_match=prefix&user_id=ann&page=1&page_size=50&sort_by=created_at&sort_order=desc",
+      headers: &user {authorization: Bearer sk-session, content-type: application/json}, body: null}
+    captures: [{name: scoped, source: {body: {pointer: /teams/0/team_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: *clocks}
+  - request: {method: GET, path: "/v2/team/list?search=ops&search_team_id_match=prefix&user_id=other&page=1&page_size=50&sort_by=created_at&sort_order=desc",
+      headers: *user, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: betterlite writes its own denial message}]}

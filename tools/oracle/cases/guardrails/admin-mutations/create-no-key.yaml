@@ -1,0 +1,16 @@
+name: guardrails-admin-create-no-key
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-admin-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails
+  headers: {content-type: application/json}
+  body: {guardrail: {guardrail_name: tools, litellm_params: {guardrail: tool_policy, mode: pre_call}}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

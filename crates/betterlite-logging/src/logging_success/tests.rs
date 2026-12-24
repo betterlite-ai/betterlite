@@ -6,6 +6,7 @@ mod dispatch;
 mod errors;
 mod handlers;
 mod helpers;
+mod logged_result;
 mod message_logging;
 mod pass_through;
 mod privacy;

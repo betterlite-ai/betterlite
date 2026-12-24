@@ -1,0 +1,258 @@
+id: B10313
+title: Shared carries the values the server makes, application() takes Shared and starts logging, and the health area takes B003's handlers
+description: >-
+  This is a part of B8610. It moves into Shared the values the server already makes on the boot path main runs, and
+  settles application()'s and router()'s signatures once, so B9966 (reads `shared.http`) and B9840 (swaps the one stream assembler) start
+  before the lifespan hand-off, B8540 (reads the ShutdownState, replaces the health stub) and B8742 (registers callback
+  loggers before start_logging) find these in place when B8610 lands, and B8610 changes only where the values come
+  from.
+
+
+  New Shared fields (crates/betterlite-server/src/state/shared.rs), each built once:
+
+  `http: ProxiedClient`, a clone of the chat executor's client, the same value as the existing `client` field (39 files
+  read `client`; the parts after B8610 read `http`, and both stay). Its task tracker is the client's own, the one run
+  already drains at shutdown with OUTBOUND_DRAIN_TIMEOUT.
+
+  `stream_assembler: Arc<dyn StreamAssembler>` (betterlite-logging logging_success::ports): the value run passes to
+  start_logging today. The one production `Arc::new(ChatStreamAssembler)` line moves into shared_from_process
+  (server/shared_state.rs), and start_logging takes `Arc::clone(&shared.stream_assembler)`; B9840 later swaps that one
+  line.
+
+  `python_hooks: Arc<PythonHooks>`: the Arc run is given today, so application() stops taking it separately.
+
+  `prometheus_registry: Arc<CollectorRegistry>`, `in_flight: Arc<InFlightRequests>` and `shutdown: Arc<ShutdownState>`:
+  routes.rs `guarded()` builds a `CollectorRegistry::default()` and an `InFlightRequests::new(registry)` for the
+  admission stack today. Build them with Shared instead, with `ShutdownState::new(in_flight as the InFlightCounter,
+  config.sections.health_readiness.graceful_shutdown_timeout)` over the same in-flight value (B4448's
+  GracefulShutdownManager, one per worker), and make guarded() take them from Shared, so the admission layer, the
+  in-flight layer and ShutdownState count the same requests. B8610 later replaces these three with the lifespan's.
+
+
+  Construction. One private `assemble(values: SharedValues) -> Shared` in server/shared_state.rs writes the Shared
+  struct literal and builds the registry, the in-flight counter and the ShutdownState; SharedValues carries the
+  catalog, the client, the environment, the python hooks, the stream assembler and the graceful timeout.
+  shared_from_process takes the config, the chat executor and the python hooks and calls assemble with the one
+  production `Arc::new(ChatStreamAssembler)`. shared_state::shared keeps its three arguments for its 32 test callers,
+  becomes `#[cfg(any(test, feature = "testing"))]` once production stops calling it, and calls assemble with
+  in-process values (the client it was given, PythonHooks with no config path, its own ChatStreamAssembler, the
+  section's default graceful timeout). The test in utility_routes/provider_counter/vertex/tests.rs that writes `Shared { .. }` by
+  hand builds it through shared_state::shared and replaces `client` instead. run_with_listener builds Shared
+  once and calls `application(config, chat, Arc<Shared>, &tasks) -> Result<(Router, Arc<ServerState>), ServerError>`;
+  application() no longer builds Shared or takes the shutdown flag or the python hooks. serve_component in
+  server/component.rs builds Shared through shared_from_process too and stops the logging pipeline after serve returns,
+  as run does. run keeps its accept-loop flag and stops accepting on the signal only; when the
+  signal fires it also calls `start_shutdown` on `shared.shutdown`.
+
+
+  Logging. Move start_logging from run into application(), after ServerState: ServerState::new (whose
+  callback_loggers slot B8742 reads), the audit sink install, then `CallbackRegistry::new(config.sections
+  .callback_settings.max_callbacks)` on its own line, then `start_logging(config, registry,
+  Arc::clone(&shared.stream_assembler))`, then install the LoggingWiring in a new ServerState `logging` slot
+  (crates/betterlite-server/src/state/logging_wiring.rs; the skeleton declares `pub mod logging_wiring;` in state.rs)
+  on the audit_sink pattern, before the router is built. `logging_wiring::Slot::wiring(&state)` answers the installed
+  Arc<LoggingWiring>; a test state that never ran application() gets one over an empty registry, as audit_sink builds
+  its parts. application() also adds the service events layer and the intake recorder run adds today; run reads
+  `state.logging` from the returned state to stop the pipeline at the end, so service events still drain before run
+  returns.
+
+
+  Health area. Move B003's three handlers (GET /health/liveliness, /health/liveness and /health/readiness) from
+  routes.rs base_application into `mount_public` in app/health.rs with the same bodies (liveliness and liveness 200 with
+  the JSON string "I'm alive!", readiness 200 {"status": "healthy"}, all three 503 {"status": "shutting_down"} once
+  shutdown started), now reading `state.shared.shutdown.is_shutting_down()`, as LiteLLM's read GracefulShutdownManager
+  (health_endpoints/_health_endpoints.py L1864, L1974). They answer without a key because mount_public routes are
+  merged after the auth layers; routes.rs registers none, and base_application keeps the Not Found fallback and the
+  30-second timeout. Give ServerState `health: health::HealthSlot`, built in ServerState::new with
+  `health::HealthSlot::new(config, &shared)`; write state/health.rs with an empty `pub struct HealthSlot` and that
+  constructor. B8540 fills it.
+
+
+  Callers. router() and application() lose the shutdown flag, so remove the `Arc::new(AtomicBool::new(..))` argument
+  (and an AtomicBool import nothing else uses) from every caller listed in scope: the files that call
+  `routes::router`, under that name or an alias (`use crate::routes::router as ...`), and the files that call
+  `server::application`. The one test that passes `AtomicBool::new(true)` (routes/tests.rs) calls
+  `state.shared.shutdown.start_shutdown()` instead and keeps its 503 assertion. Do not keep either parameter under an
+  underscore name.
+
+
+  Tests. In state/shared/tests.rs (declare `mod tests;` in shared.rs; names start with `shared_`): shared_from_process
+  puts one assembler into Shared and `http` is the chat client; guarded()'s admission and in-flight layers register in
+  `shared.prometheus_registry`; a request held open through the guarded router counts in
+  `shared.shutdown.wait_for_drain`. In server/tests.rs (names start with `shared_values_`): the shutdown signal path
+  sets `shared.shutdown.is_shutting_down()` while the accept loop still stops only on the signal; the success handler
+  application() installs is the one built over `shared.stream_assembler` (Arc::ptr_eq). In routes/tests.rs (names
+  start with `health_area_`): the three health paths answer their 200 bodies without a key; after
+  `state.shared.shutdown.start_shutdown()` all three answer 503 shutting_down; an unknown path still answers the Not
+  Found body. No oracle case: nothing a client sees changes, and the existing health cases replay.
+scope:
+  paths:
+    - "crates/betterlite-server/src/api/assistant_object_routes/tests.rs"
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite-server/src/state/health.rs
+    - crates/betterlite-server/src/state/logging_wiring.rs
+    - crates/betterlite-server/src/state/logging_wiring/**
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server/component.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/app/health.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/admission_control/tests/boundaries.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests/methods_and_paths.rs
+    - crates/betterlite-server/src/api/assistant_object_routes/tests/cases.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/tests/auth.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/support.rs
+    - crates/betterlite-server/src/api/batch_list_route/tests.rs
+    - crates/betterlite-server/src/api/claude_gateway_settings/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_access/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_read/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_write/tests.rs
+    - crates/betterlite-server/src/api/file_content_route/tests/support.rs
+    - crates/betterlite-server/src/api/image_routes/tests/auth.rs
+    - crates/betterlite-server/src/api/messages_token_route/tests.rs
+    - crates/betterlite-server/src/api/realtime_secret_routes/tests.rs
+    - crates/betterlite-server/src/api/request_intake/tests/startup.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/create_route_aliases.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/create_stream_failure_and_security.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/subscription.rs
+    - crates/betterlite-server/src/api/vector_search_routes/tests.rs
+    - crates/betterlite-server/src/api/vector_store_routes/tests.rs
+    - crates/betterlite-server/src/app/tests.rs
+    - crates/betterlite-server/src/auth/auth_admission/tests.rs
+    - crates/betterlite-server/src/auth/auth_backend_dispatch/tests.rs
+    - crates/betterlite-server/src/auth/auth_cached_sessions/tests.rs
+    - crates/betterlite-server/src/auth/auth_common_checks/tests.rs
+    - crates/betterlite-server/src/auth/auth_context_sources/tests/rewrites.rs
+    - crates/betterlite-server/src/auth/auth_end_users/tests.rs
+    - crates/betterlite-server/src/auth/auth_errors/tests.rs
+    - crates/betterlite-server/src/auth/auth_identity/tests.rs
+    - crates/betterlite-server/src/auth/auth_key_budgets/tests.rs
+    - crates/betterlite-server/src/auth/auth_key_lookup/tests.rs
+    - crates/betterlite-server/src/auth/auth_key_validation/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_budgets/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_grants/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_lists/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_patterns/tests.rs
+    - crates/betterlite-server/src/auth/auth_org_lookup/tests.rs
+    - crates/betterlite-server/src/auth/auth_policy_support/tests.rs
+    - crates/betterlite-server/src/auth/auth_pricing/tests.rs
+    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
+    - crates/betterlite-server/src/auth/auth_request_policy/tests.rs
+    - crates/betterlite-server/src/auth/auth_resource_grants/tests.rs
+    - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
+    - crates/betterlite-server/src/auth/auth_route_policy/tests.rs
+    - crates/betterlite-server/src/auth/auth_tag_budgets/tests.rs
+    - crates/betterlite-server/src/auth/auth_tenant_budgets/tests.rs
+    - crates/betterlite-server/src/auth/budget_admission_handoff/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/end_user_identity/tests.rs
+    - crates/betterlite-server/src/auth/entity_model_access/tests.rs
+    - crates/betterlite-server/src/auth/identity_store/tests.rs
+    - crates/betterlite-server/src/auth/jwt_db_teams/tests.rs
+    - crates/betterlite-server/src/auth/jwt_key_resolution/tests.rs
+    - crates/betterlite-server/src/auth/jwt_keys/tests.rs
+    - crates/betterlite-server/src/auth/jwt_permissions/tests.rs
+    - crates/betterlite-server/src/auth/jwt_provisioning/tests.rs
+    - crates/betterlite-server/src/auth/jwt_team_authorization/tests/fixtures/application.rs
+    - crates/betterlite-server/src/auth/jwt_team_selection/tests.rs
+    - crates/betterlite-server/src/auth/jwt_verification/tests.rs
+    - crates/betterlite-server/src/auth/key_context/tests.rs
+    - crates/betterlite-server/src/auth/master_database_auth/tests.rs
+    - crates/betterlite-server/src/auth/model_grant_intersection/tests.rs
+    - crates/betterlite-server/src/auth/oauth_tokens/tests.rs
+    - crates/betterlite-server/src/auth/organization_route_policy/tests.rs
+    - crates/betterlite-server/src/auth/request_body_safety/tests.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
+    - crates/betterlite-server/src/auth/team_budget_admission/tests.rs
+    - crates/betterlite-server/src/auth/trusted_network/tests.rs
+    - crates/betterlite-server/src/auth/virtual_key_routes/tests.rs
+    - crates/betterlite-server/src/cache_activity_routes/tests.rs
+    - crates/betterlite-server/src/compliance_checks/tests.rs
+    - crates/betterlite-server/src/cost_estimate_route/tests.rs
+    - crates/betterlite-server/src/management/v1/tests.rs
+    - crates/betterlite-server/src/model_list/tests.rs
+    - crates/betterlite-server/src/organization_create/tests/guards.rs
+    - crates/betterlite-server/src/release_info/tests/composition.rs
+    - crates/betterlite-server/src/router_settings/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/tests/auth.rs
+    - crates/betterlite-server/src/routes/chat/tests.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/key_update/tests.rs
+    - crates/betterlite-server/src/routes/login/tests.rs
+    - crates/betterlite-server/src/routes/mcp_byok_consent/tests.rs
+    - crates/betterlite-server/src/routes/moderations/tests.rs
+    - crates/betterlite-server/src/routes/tag_reads/tests.rs
+    - crates/betterlite-server/src/routing/fallback_management/fixtures/http.rs
+    - crates/betterlite-server/src/scim/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/server/tests/request_root_paths.rs
+    - crates/betterlite-server/src/server/tests/request_stack.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/tests.rs
+    - crates/betterlite-server/src/terraform_openapi/tests.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/admission.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/http.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/shutdown/graceful_shutdown_manager.py#L40-L80
+    why: GracefulShutdownManager, the one shutdown state the health routes and the drain read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L1860-L1866
+    why: The readiness shutdown answer over GracefulShutdownManager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L1970-L1976
+    why: The liveliness shutdown answer over GracefulShutdownManager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
+    why: The module globals Shared replaces.
+dod:
+  - text: Shared carries http as the chat client, the one stream assembler, the python hooks, and one registry, in-flight counter and ShutdownState that the admission and in-flight layers share.
+    proof: [shared-tests]
+  - text: run builds Shared once, application() takes it and installs the one LoggingWiring before the router, and the shutdown signal also starts ShutdownState while the accept loop stops only on the signal.
+    proof: [shared-values-tests, server-regression]
+  - text: The three health routes answer from app::health mount_public over the Shared ShutdownState without a key, routes.rs registers none, and router() and application() take no shutdown flag.
+    proof: [health-area-tests, health-mount, server-regression]
+checks:
+  optional: []
+  commands:
+    - id: shared-tests
+      why: Shared lacks a value, holds a second stream assembler, or guarded() still builds its own registry and in-flight counter
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_/)'
+    - id: shared-values-tests
+      why: the signal leaves ShutdownState untouched, the accept loop stops on ShutdownState, or the success handler is built over another assembler
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::shared_values_/)'
+    - id: health-area-tests
+      why: a health route reads the accept-loop flag, needs a key, or stays at 200 after shutdown starts
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::tests::health_area_/)'
+    - id: health-mount
+      why: routes.rs still registers a health route, or the health area's mount_public serves none
+      run: |-
+        if grep -qF '.route("/health/' crates/betterlite-server/src/routes.rs; then echo "routes.rs still registers a health route"; exit 1; fi
+        for path in /health/liveliness /health/liveness /health/readiness; do
+          grep -qF "\"$path\"" crates/betterlite-server/src/app/health.rs || { echo "app/health.rs does not serve $path"; exit 1; }
+        done
+    - id: server-regression
+      why: removing the flag or building Shared in run broke a caller or changed what an existing route answers
+      run: |-
+        if grep -qF 'shutting_down: Arc<AtomicBool>' crates/betterlite-server/src/routes.rs; then echo "router() still takes the shutdown flag"; exit 1; fi
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/) | test(/^auth::/) | test(/^api::/) | test(/^virtual_key_auth::/) | test(/^admission_control::/) | test(/^utility_routes::/) | binary(logging_integration)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Every value the lifespan makes, the server inputs and the hand-off: B8610."
+  - "LiteLLM's health area itself (readiness details, drain, services, the background loop) and HealthSlot's contents: B8540. Registering callback loggers into the registry: B8742."
+  - "Renaming the existing client field to http in its readers: a later cleanup."
+pitfalls:
+  - "The accept loop must keep stopping on the signal only. B4448's /health/drain also calls start_shutdown, and a loop that stopped on ShutdownState would refuse new connections after a preStop drain."
+  - "ShutdownState counts in-flight requests through the InFlightCounter it was given; a second InFlightRequests in guarded() leaves wait_for_drain at zero and the drain returns at once."
+  - "The http field is the chat client's clone because run drains that client on shutdown; a second ProxiedClient would leave its requests undrained."
+  - "axum applies a layer only to routes added before it, so the health routes must stay in mount_public, merged after the auth layers, or they start asking for a key."
+  - "A caller of router() or application() added on main after this list was written is outside scope; report it as a blocker with its path instead of keeping the parameter."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

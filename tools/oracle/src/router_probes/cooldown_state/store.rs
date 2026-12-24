@@ -3,7 +3,9 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_router::cooldown_state::health::HealthSnapshot;
 use betterlite_router::cooldown_state::record::CooldownRecord;
-use betterlite_router::cooldown_state::shared::{HealthReadFuture, SharedCooldowns, SharedHealth};
+use betterlite_router::cooldown_state::shared::{
+    CooldownWriteFuture, HealthReadFuture, SharedCooldowns, SharedHealth,
+};
 use betterlite_router::routing_read_batch::store::{BatchRead, BatchReadFuture};
 use betterlite_router::routing_value_store::RouteKey;
 
@@ -26,11 +28,18 @@ impl SharedCooldowns for FakeCooldowns {
         })
     }
 
-    fn write(&self, key: &RouteKey, record: &CooldownRecord, _ttl_seconds: f64) {
-        self.records
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), record.clone());
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        _ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store> {
+        Box::pin(async move {
+            self.records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), record.clone());
+        })
     }
 }
 

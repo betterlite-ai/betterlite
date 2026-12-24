@@ -1,0 +1,89 @@
+id: B10292
+title: Startup database handle, migrations and Redis selection over the real services
+description: >-
+  B8374's lifespan asks its StartupSteps for the database, the migrations and the Redis clients, but every answer is a
+  bool and no production code can produce the values behind them: `NativeDatabase::start`
+  (crates/betterlite-server-ops/src/database_startup/native.rs) returns a `Running` whose `NativePool` keeps its deadpool
+  `pub(crate)` in betterlite-db, the only production `Arc<PostgresStore>` builder is betterlite-server's `pub(crate)`
+  `cli_writer_store`, and `Running::shutdown` does three of B8374's shutdown steps in one call. This task builds the
+  value-returning functions B10294's production StartupSteps and ShutdownSteps call, in
+  crates/betterlite/src/startup_checks/database_steps.rs and startup_checks/database_steps/** (the skeleton declares the
+  module), plus the two lower-crate changes they need.
+
+
+  Lower crates. In betterlite-db's database_refresh/native.rs, `NativePool::store(&self) -> PostgresStore` (or the
+  pool accessor PostgresStore's constructor takes) gives the store over the same pool, so the lifespan's one
+  `Arc<PostgresStore>` and the heartbeat share one pool. In native.rs, split `Running::shutdown` into
+  `stop_heartbeat`, `stop_refresh` and `close` (each `&mut self`, each once), keeping `shutdown` as the three in
+  LiteLLM's order for its existing callers.
+
+
+  Functions in database_steps, each returning what it built:
+
+  - `open_database(config, environment) -> Result<Option<OpenDatabase>, DatabaseStepError>`: `NativeDatabase::packaged`
+  over `StartupSettings::from_config` and the credential refresh, then `start`; `OpenDatabase` holds the `Running` and
+  the `DatabaseHandle` (crates/betterlite/src/deployment_sync/ports.rs) over the opened store and the
+  `Arc<Availability>` it is given, the one start made first. None without DATABASE_URL.
+
+  - `run_migrations(handle, config)`: betterlite-db's `migrate_if_requested` with both master keys and the `DbCipher`
+  from the config, over a session of the pool.
+
+  - `migrate_passwords(handle)`: betterlite-server-management's `migrate_passwords_to_scrypt` with a Postgres
+  `PasswordStore` written here over LiteLLM_UserTable.
+
+  - `migrate_agent_grants(registry, handle)`: `AgentRegistry::migrate_legacy_grant_ids` (not run_grant_id_migration,
+  which retries again), answering B8374's AgentGrantMigration counts.
+
+  - `select_usage_redis(...) -> Result<Option<Arc<RedisCache>>, _>`: betterlite-server-ops coord_redis_boot
+  `init_from_db` over `persisted_settings` read through `DatabaseGeneralSettingsStore`, with a `RedisCacheWiring`
+  built over the one `Arc<LiveClientFactory>` it is given.
+
+  - `build_buffer_redis(...) -> Result<Option<Arc<RedisCache>>, _>`: coord_redis_boot's `buffer_redis` with the usage
+  Redis from the previous function and the same wiring.
+
+
+  Tests in database_steps/tests.rs run against the nextest Postgres server: open_database gives a handle whose store
+  reads a seeded row and None without DATABASE_URL; the three stop methods each run once and close leaves the pool
+  closed; migrate_passwords rewrites a plain password; migrate_agent_grants reports rewritten and missed counts; and
+  with no Redis configured both Redis functions answer None.
+scope:
+  paths:
+    - crates/betterlite-db/src/database_refresh/native.rs
+    - crates/betterlite-server-ops/src/database_startup/native.rs
+    - crates/betterlite/src/startup_checks/database_steps.rs
+    - crates/betterlite/src/startup_checks/database_steps/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11347-L11401
+    why: _setup_prisma_client, the database setup and migrations at startup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1122-L1172
+    why: proxy_shutdown_event, which stops the heartbeat, the token refresh and the database separately.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1400-L1420
+    why: The coordination Redis selection the usage and buffer clients come from.
+dod:
+  - text: open_database returns the one store handle over the native pool, and Running stops its heartbeat, refresh and pool as three separate steps.
+    proof: [database-steps]
+  - text: Migrations, the password and agent grant migrations and the usage and buffer Redis selection return their built values.
+    proof: [database-steps]
+checks:
+  optional: []
+  commands:
+    - id: database-steps
+      why: the store opens a second pool, a stop step runs twice, a migration is skipped, or a Redis client is built outside the shared factory
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::/)'
+    - id: database-startup-regression
+      why: splitting Running::shutdown broke B051's startup tests
+      run: grep -q 'fn stop_heartbeat' crates/betterlite-server-ops/src/database_startup/native.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Reshaping the StartupSteps and ShutdownSteps traits and calling these functions: B10294."
+  - "The budget, spend, team budget, health and JWT stores: B10293."
+  - "A force_recreate that builds a new pool and moves every serving PostgresStore onto it (postgres_store/session.rs fixes one pool per store, and database_refresh/replacement.rs closes the old pool), and the watchdog recovery clock injected instead of the SystemClock db_lifecycle/watchdog.rs fixes: B10357. Here reconnect and force_recreate recover over the current pool and clock."
+pitfalls:
+  - "NativeDatabase already starts its own HeartbeatTask; BackgroundJobInputs.heartbeat must be that same heartbeat, not a second ProxyWorkerHeartbeat, or the worker registers twice."
+  - "proxy_server builds prisma_client only from DATABASE_URL, so DIRECT_URL alone is no database and open_database answers None."
+review_level: security
+budget:
+  max_changed_lines: 1700
+  max_new_expects: 0

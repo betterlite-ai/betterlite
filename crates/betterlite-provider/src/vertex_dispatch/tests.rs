@@ -5,6 +5,7 @@ mod body;
 mod errors;
 mod execution;
 mod options;
+mod request_headers;
 mod routes;
 mod seam_errors;
 mod timeout;

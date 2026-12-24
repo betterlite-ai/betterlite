@@ -1,0 +1,6 @@
+model_list:
+  - model_name: wrong-type
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: k
+      mock_timeout: 60

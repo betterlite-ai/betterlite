@@ -24,18 +24,20 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_router::model_catalog_lookup::error::LookupError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use super::super::{CatalogSource, VgwRouteDeps, router};
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
@@ -454,7 +456,7 @@ impl Fixture {
     }
 
     pub(super) fn build(self) -> (VgwRouteDeps<RecordingProcessor>, Handles) {
-        let environment = self.environment_lookup();
+        let environment = self.environment_map();
         let (credentials, watsonx) = Self::dependencies(&environment);
         let routes = Arc::new(RecordingRoutes::default());
         let processor = Arc::new(RecordingProcessor::default());
@@ -494,23 +496,22 @@ impl Fixture {
         )
     }
 
-    fn environment_lookup(&self) -> Arc<dyn EnvironmentLookup + Send + Sync> {
-        let pairs: BTreeMap<String, String> = self
-            .environment
+    fn environment_map(&self) -> BTreeMap<String, String> {
+        self.environment
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect();
-        Arc::new(pairs)
+            .collect()
     }
 
     fn dependencies(
-        environment: &Arc<dyn EnvironmentLookup + Send + Sync>,
+        environment: &BTreeMap<String, String>,
     ) -> (PassthroughEndpointRouter, Arc<WatsonxAuth<ProxiedClient>>) {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
         let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+        let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment.clone());
         let watsonx = Arc::new(
             WatsonxAuth::new(
-                WatsonxEnvironment::from_lookup(environment.as_ref()),
+                WatsonxEnvironment::from_lookup(lookup.as_ref()),
                 client,
                 Arc::new(|| 0.0_f64),
             )
@@ -520,7 +521,10 @@ impl Fixture {
             deployments: Vec::new(),
             resolve_provider: Arc::new(|_model, _provider| None),
             credentials: CredentialSnapshot::new(Vec::new()),
-            environment: Arc::clone(environment),
+            secrets: PassThroughSecrets {
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+                lookup: Arc::new(SecretLookup::environment_only()),
+            },
             vertex_by_deployment_key: BTreeMap::new(),
             default_vertex_config: None,
         };

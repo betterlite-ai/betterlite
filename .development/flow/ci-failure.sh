@@ -22,19 +22,28 @@ lines=$(head -n 60 <<< "${lines}")
 [[ -n "${lines}" ]] || lines=$(tail -n 40 <<< "${failed_log}")
 # GitHub puts a lost runner's reason in the job's annotations, not its log, so B10169 got four fix rounds with no failure in their note (11-28)
 runner=""
+hung=""
 if ! grep -q -E '^FAIL ' <<< "${lines}"; then
   jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and (.conclusion == "failure" or .conclusion == "cancelled")) | [.databaseId, .name, (((.completedAt | fromdate) - (.startedAt | fromdate)) / 60 | floor), ([.steps[] | select(.conclusion != "success" and .conclusion != "skipped") | .name][0] // "")] | @tsv' 2> /dev/null)
   while IFS=$'\t' read -r job name minutes step; do
     [[ -n "${job}" ]] || continue
-    reason=$(gh api "repos/{owner}/{repo}/check-runs/${job}/annotations" -q '.[] | select(.message | test("lost communication with the server")) | .message' 2> /dev/null)
+    notes=$(gh api "repos/{owner}/{repo}/check-runs/${job}/annotations" -q '.[].message' 2> /dev/null)
+    reason=$(grep -m 1 -E 'lost communication with the server|No space left on device|Docker pull failed' <<< "${notes}")
     awk -F'\t' -v job="${name}" '$1 == job && /The runner has received a shutdown signal/ {found = 1} END {exit !found}' <<< "${job_logs}" && reason="The runner has received a shutdown signal."
     [[ -n "${reason}" ]] && runner+="The CI runner of job ${name} died after ${minutes} minutes in step \"${step}\" before any check failed: ${reason}"$'\n'
+    # nextest hung before the unmutated baseline's first test in one mutants part while the other parts ran the same command at the same commit (B036 mutants-4, runs 49230172629 and 49294736172, 12-14)
+    started=$(find "${logs}/gate-logs-${name##* }" -path '*/mutants.out/log/baseline.log' -exec grep -c -E '^ +Starting [0-9]+ tests' {} + 2> /dev/null)
+    if grep -q 'exceeded the maximum execution time' <<< "${notes}" && [[ "${started}" = 0 ]]; then
+      hung+="The CI job ${name} hit its time limit after ${minutes} minutes before its unmutated mutants baseline started a test: nextest printed no Starting line after the build, so no mutant ran. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure."$'\n'
+    fi
   done <<< "${jobs}"
 fi
-[[ -n "${runner}" ]] && lines="${runner}No test failed: the runner ran out of memory or was stopped. Heavy builds side by side cause this, and so does a test that grows without bound or never ends. Change code only if one of your task's tests can do that; otherwise report blocked and quote this line."
+[[ -n "${runner}" ]] && lines="${runner}No test failed: the runner ran out of memory or disk, could not pull its container image, or was stopped. Heavy builds side by side cause this, and so does a test that grows without bound or never ends. Change code only if one of your task's tests can do that; otherwise report blocked and quote this line."
+[[ -n "${hung}" ]] && lines="${hung}${lines}"
 # until betterlite-server is split (.development/decisions/2026-11-29-server-split.md) its lib test build can run the 16 GB runner out of memory; the job log cuts rustc's line before its exit status, so the kill shows whole only in the part's gate logs (mutants.log in run 46270222249, server-tests.log in run 46317281388)
 killed=""
 unkilled=""
+lost=""
 failed_jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and .conclusion == "failure") | .name' 2> /dev/null)
 while IFS= read -r name; do
   [[ -n "${name}" ]] || continue
@@ -44,6 +53,11 @@ while IFS= read -r name; do
   crates=$(awk '{print $2}' <<< "${crates}")
   crates=$(sort -u <<< "${crates}")
   crates=$(paste -s -d ' ' <<< "${crates}")
+  # a part whose runner shut down beside memory kills prints no FAIL line of its own, so it reruns with them (B10548 mutants-4, run 51133081086, 12-22)
+  if [[ -z "${crates}" ]] && grep -q 'The runner has received a shutdown signal' <<< "${job_text}"; then
+    lost+="${name}, "
+    continue
+  fi
   if [[ -z "${crates}" ]]; then
     unkilled=1
     continue
@@ -51,7 +65,8 @@ while IFS= read -r name; do
   killed+="${name} (${crates}), "
 done <<< "${failed_jobs}"
 if [[ -n "${killed}" ]] && [[ -z "${unkilled}" ]]; then
-  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
+  [[ -n "${lost}" ]] && lost=" The runner of ${lost%, } received a shutdown signal in the same run."
+  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change.${lost} No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
 ${lines}"
 # a part killed beside a real failure gets a fix round, and dispatch-flow reruns on the line above, so this one starts differently (B10232 round 7, 11-30)
 elif [[ -n "${killed}" ]]; then

@@ -1,0 +1,6 @@
+task: B776
+deviations:
+  - what: Bulk failures log neither raw keys nor token-hash prefixes, and redact the failed identifier from failure text.
+    why: Persisted diagnostics and failure descriptions must not disclose credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3740-L3741
+kept_bugs: []

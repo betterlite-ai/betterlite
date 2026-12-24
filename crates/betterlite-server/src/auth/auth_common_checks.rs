@@ -11,6 +11,7 @@ use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
+use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 
@@ -18,7 +19,9 @@ use self::rule::{CommonChecksRule, CommonChecksStageInput};
 use self::wiring::{run_checks, stage_failure, store_token};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_model_patterns::max_recurse_depth_for_request;
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::request_body_safety::request_object;
+use crate::auth::route_match::decoded_route_path;
 use crate::auth::{query_json, resolver_for};
 use crate::error_body::AuthenticationFailure;
 use crate::key_headers::headers_json;
@@ -48,7 +51,7 @@ pub(crate) fn stage_input(
         CommonChecksStageInput {
             context,
             rule,
-            route: request.uri().path().to_owned(),
+            route: request_route(request),
             method: Some(request.method().as_str().to_uppercase()),
             body: request_body(request, body),
             headers: headers_json(request.headers()),
@@ -177,13 +180,28 @@ fn settings_for(state: Option<&Arc<ServerState>>) -> (CommonSettings, PricingSet
     (settings, pricing_settings)
 }
 
+// WebSocket auth carries the decoded route in its synthetic body input, which the URI re-encodes
+fn request_route(request: &Request<Body>) -> String {
+    if request.extensions().get::<WebSocketBody>().is_none() {
+        return request.uri().path().to_owned();
+    }
+    if let Some(input) = request.extensions().get::<RequestBodyInput>() {
+        return input.route_path.clone();
+    }
+    decoded_route_path(request.uri().path()).unwrap_or_else(|| request.uri().path().to_owned())
+}
+
 // LiteLLM reads the parsed JSON or form body the auth chain already buffered
 fn request_body(request: &Request<Body>, body: Option<&Bytes>) -> JsonObject {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
+    let content_type = if request.extensions().get::<WebSocketBody>().is_some() {
+        "application/json"
+    } else {
+        request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    };
     let Some(bytes) = body else {
         return JsonObject::new();
     };

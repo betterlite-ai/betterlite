@@ -1,0 +1,30 @@
+kind: http_scenario
+name: video-extension-body
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: leading-zeroes-and-prompt
+    request:
+      method: POST
+      path: /v1/videos/extensions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: video_2, seconds: "005"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, object: video, status: queued}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []

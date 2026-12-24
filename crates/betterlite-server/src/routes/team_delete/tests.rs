@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::ptr;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
@@ -12,10 +13,44 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_management::team_delete::error::{TeamDeleteError, TeamDeleteRejection};
 
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::audit_sink::Slot as AuditSinkSlot;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::shared_config;
 
 use super::delete_teams;
 use super::engine::build;
 use super::respond;
+
+#[test]
+fn delete_route_audits_through_the_shared_pipeline() {
+    let state = state_for(&shared_config());
+    let engine = build(&state);
+    let audit = engine
+        .audit
+        .as_ref()
+        .expect("a writer store makes the route audit");
+    let parts = AuditSinkSlot::parts(&state);
+    assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
+    assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
+    assert!(Arc::ptr_eq(&audit.key_audit.settings, &parts.settings));
+    assert!(Arc::ptr_eq(&audit.key_audit.scheduler, &parts.scheduler));
+}
+
+#[test]
+fn team_delete_engine_shares_the_server_values() {
+    let state = state_for(&shared_config());
+    let engine = build(&state);
+    assert!(ptr::eq(
+        &raw const *engine.reconcile_lock,
+        &raw const *state.shared.model_reconcile_lock
+    ));
+    assert!(Arc::ptr_eq(
+        &engine.eviction,
+        &state.shared.model_sync.eviction
+    ));
+    let usage = engine.usage_redis.as_ref().map(Arc::as_ptr);
+    assert_eq!(usage, state.shared.redis.usage.as_ref().map(Arc::as_ptr));
+}
 
 async fn with_dev_token(body: Bytes) -> Response {
     let state = state_for(&empty_config());
@@ -87,13 +122,17 @@ async fn team_id_items_must_be_strings() {
     assert!(text.contains(r#"["body","team_ids",0]"#), "got {text}");
 }
 
-#[test]
-fn build_wires_the_local_invalidation() {
-    let state = state_for(&empty_config());
-    assert!(
-        build(&state).invalidation.is_some(),
-        "the local cache stack is built without Redis"
-    );
+#[tokio::test]
+async fn delete_route_evicts_through_the_slot_invalidation() {
+    let state = state_for(&shared_config());
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.invalidation))
+        .expect("the installed slot hands out its writer");
+    let invalidation = build(&state)
+        .invalidation
+        .expect("the route holds the shared writer");
+    assert!(Arc::ptr_eq(&invalidation, &shared));
 }
 
 #[test]

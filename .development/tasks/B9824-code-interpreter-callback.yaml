@@ -96,6 +96,7 @@ dod:
     proof: [http-corpus]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::code_interpreter_interception::/) | test(/^state::sdk_callbacks::code_interpreter::tests::/)'
   commands:
     - id: config-tests
       why: the params are not loaded, the precedence or a default differs, or a wrong type passes

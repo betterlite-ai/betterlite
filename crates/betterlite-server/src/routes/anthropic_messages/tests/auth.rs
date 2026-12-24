@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -58,12 +56,7 @@ async fn server_router_rejects_missing_and_invalid_keys(
     }
     .load("general_settings:\n  master_key: sk-route-test\n  enable_claude_code_gateway: true\n")
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let mut request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header("anthropic-version", "2023-06-01");
@@ -110,12 +103,7 @@ async fn a_disabled_gateway_answers_before_authentication(
     }
     .load("general_settings:\n  master_key: sk-route-test\n")
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header("anthropic-version", "2023-06-01");

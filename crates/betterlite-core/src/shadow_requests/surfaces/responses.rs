@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 
@@ -8,7 +11,7 @@ use crate::api::responses_chat_options::{
 use crate::shadow_requests::Object;
 use crate::shadow_requests::error::ShadowRequestError;
 
-use super::environment::{NoBridge, NoParameters, empty_cache};
+use super::environment::{NoBridge, NoParameters};
 use super::{ChatRequestFuture, model, or_value, proxy_wire_body};
 
 const INSTRUCTIONS: &str = "instructions";
@@ -83,7 +86,7 @@ fn responses_params(kwargs: &Object) -> Result<ResponsesApiRequestParams, Shadow
 }
 
 fn chat_params(params: &ResponsesApiRequestParams) -> Result<Object, ShadowRequestError> {
-    let cache = empty_cache()?;
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64))?;
     let parameters = NoParameters;
     let probe = NoBridge;
     let mut assembly = RequestAssembly {

@@ -1,0 +1,6 @@
+task: B10317
+deviations:
+  - what: The per-request stash reaches the success, failure and disconnect callbacks through a map keyed by litellm_call_id, not a ContextVar.
+    why: The logger event cannot carry a rate-limit type and the rules forbid task-local state; the call id is the owner B3031's stash already checks.
+    link: ""
+kept_bugs: []

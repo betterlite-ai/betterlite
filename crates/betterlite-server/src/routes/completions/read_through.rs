@@ -1,28 +1,33 @@
+use crate::api::request_intake::IntakeCaller;
 use std::sync::Arc;
 
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::route_read_through::route_with_read_through;
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::routing::router_weights;
 use crate::state::ServerState;
 
 use super::error::FailureAnswer;
 
-pub(super) async fn deployment_or_answer(
+pub(super) async fn route(
     state: &ServerState,
     model: Option<&str>,
+    caller: &IntakeCaller,
 ) -> Result<ChatDeployment, FailureAnswer> {
     let model_text = model.map(str::to_owned);
+    let scope = router_weights::scope(caller, model).await;
     let executor = Arc::clone(&state.executor);
     // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
     let attempt = move || {
         let shared_executor = Arc::clone(&executor);
         let shared_model = model_text.clone();
+        let scoped = Arc::clone(&scope);
         async move {
             let text = shared_model.as_deref().unwrap_or("None");
             let route = route_endpoint("atext_completion").unwrap_or("atext_completion");
-            let deployment = pick_deployment(&shared_executor, text)
+            let deployment = scoped
+                .pick(&shared_executor)
                 .map_err(|_error| ProxyModelNotFoundError::new(route, text, true))?;
             Ok::<ChatDeployment, ProxyModelNotFoundError>(deployment.clone())
         }

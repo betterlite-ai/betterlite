@@ -1,9 +1,12 @@
+pub mod callback_lists;
 pub mod callbacks;
+pub mod config_params;
 mod credentials;
 pub mod database;
 pub mod error;
 mod json;
 pub mod ports;
+pub mod router_port;
 mod router_settings;
 mod router_sync;
 mod steps;
@@ -27,6 +30,7 @@ use betterlite_server_inference::router_preview_validation::catalog::{
 };
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome as ServerReconcileOutcome;
+use betterlite_server_management::model_team_assignment::types::ModelEviction;
 
 use self::callbacks::CallbackState;
 use self::error::DeploymentSyncError;
@@ -55,7 +59,7 @@ pub struct DeploymentSync {
     data: ReconcileData,
     master_key_set: bool,
     reconcile_lock: ModelReconcileLock,
-    catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
+    pub(crate) catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
     router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,
@@ -188,26 +192,32 @@ impl DeploymentSync {
         }
         BTreeSet::new()
     }
-
-    // remove_catalog_entries: the route that deleted a model row drops its catalog entry without another row read
-    pub fn remove_catalog_entries(&self, removed: &BTreeSet<String>) {
-        let mut catalog = lock(&self.catalog);
-        let Some(entries) = catalog.as_ref() else {
-            return;
-        };
-        let kept: Vec<AutoRouterCatalogEntry> = entries
-            .iter()
-            .filter(|entry| !removed.contains(&entry.model_id))
-            .cloned()
-            .collect();
-        *catalog = Some(kept);
-    }
 }
 
 // auto_router_db_catalog: the readers B10021's route preview uses get the catalog the last successful row read built
 impl AutoRouterCatalog for DeploymentSync {
     fn catalog(&self) -> Option<Arc<Vec<AutoRouterCatalogEntry>>> {
         lock(&self.catalog).clone().map(Arc::new)
+    }
+}
+
+// remove_auto_router_catalog_entries: a route that deleted model rows drops their catalog entries without another row read
+impl ModelEviction for DeploymentSync {
+    fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>) {
+        let mut catalog = lock(&self.catalog);
+        let Some(entries) = catalog.as_ref() else {
+            return;
+        };
+        let kept: Vec<AutoRouterCatalogEntry> = entries
+            .iter()
+            .filter(|entry| !model_ids.contains(&entry.model_id))
+            .cloned()
+            .collect();
+        *catalog = Some(kept);
+    }
+
+    fn delete_deployment(&self, model_id: &str) {
+        self.ports.router.delete_deployment(model_id);
     }
 }
 

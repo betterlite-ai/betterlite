@@ -1,3 +1,4 @@
+use crate::state::ServerState;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
 use betterlite_models::catalog::ModelCatalog;
@@ -37,7 +38,8 @@ mod persist;
 
 // The collaborators every effect reads, all borrowed from the booted server for one request.
 pub(super) struct UpdateEffects<'state> {
-    pub(super) store: Option<&'state Arc<PostgresStore>>,
+    pub(super) server: &'state ServerState,
+    pub(super) stores: Option<&'state RoutedStores>,
     pub(super) access: Option<&'state TeamAccess>,
     pub(super) view: &'state dyn ModelAccessView,
     pub(super) global_model_aliases: &'state BTreeMap<String, String>,
@@ -73,11 +75,11 @@ impl<'state> UpdateEffects<'state> {
 #[cfg_attr(test, mutants::skip)]
 impl TeamUpdateEffects for UpdateEffects<'_> {
     fn database_connected(&self) -> bool {
-        self.store.is_some()
+        self.stores.is_some()
     }
 
     async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
-        db::find_team(self.store, team_id).await
+        db::find_team(self.stores, team_id).await
     }
 
     async fn strongest_role(
@@ -93,7 +95,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         router_settings: &BTreeMap<String, JsonData>,
         team_id: &str,
     ) -> Result<(), TeamUpdateError> {
-        db::validate_router_weights(self.store, team_id, router_settings, self.cipher).await
+        db::validate_router_weights(self.stores, team_id, router_settings, self.server).await
     }
 
     async fn validate_metadata(
@@ -125,7 +127,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         organization_id: &str,
         request: &UpdateTeamRequest,
     ) -> Result<(), TeamUpdateError> {
-        org::check_org_limits(organization_id, request, self.store).await
+        org::check_org_limits(organization_id, request, self.stores).await
     }
 
     async fn model_budget_ceiling(
@@ -158,7 +160,13 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         roster: &[Member],
         budget_id: &str,
     ) -> Result<(), TeamUpdateError> {
-        membership::backfill_member_budgets(team_id, roster, budget_id, self.store).await
+        membership::backfill_member_budgets(
+            team_id,
+            roster,
+            budget_id,
+            self.stores.map(|stores| &stores.writer),
+        )
+        .await
     }
 
     async fn evict_member_caches(
@@ -179,7 +187,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
             requested_mcp_servers,
             existing_object_permission_id,
             is_proxy_admin,
-            self.store,
+            self.stores,
         )
         .await
     }
@@ -189,7 +197,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         updated_kv: &mut BTreeMap<String, JsonData>,
         existing_object_permission_id: Option<&str>,
     ) -> Result<(), TeamUpdateError> {
-        org::update_object_permission(updated_kv, existing_object_permission_id, self.store).await
+        org::update_object_permission(updated_kv, existing_object_permission_id, self.stores).await
     }
 
     fn encrypt_callback_vars(&self, metadata: &mut JsonData) -> Result<(), TeamUpdateError> {
@@ -201,7 +209,13 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         aliases: Option<&BTreeMap<String, JsonData>>,
         model_id: Option<i64>,
     ) -> Result<Option<i64>, TeamUpdateError> {
-        persist::update_model_aliases(aliases, model_id, self.user_id, self.store).await
+        persist::update_model_aliases(
+            aliases,
+            model_id,
+            self.user_id,
+            self.stores.map(|stores| &stores.writer),
+        )
+        .await
     }
 
     async fn write_team(
@@ -211,11 +225,23 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         guard: Option<MaxBudgetGuard>,
         now: DateTime<Utc>,
     ) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
-        persist::write_team(team_id, data, guard, now, self.store).await
+        persist::write_team(
+            team_id,
+            data,
+            guard,
+            now,
+            self.stores.map(|stores| &stores.writer),
+        )
+        .await
     }
 
     async fn sync_access_groups(&self, team_id: &str) -> Result<(), TeamUpdateError> {
-        persist::sync_access_groups(team_id, self.store, self.invalidation).await
+        persist::sync_access_groups(
+            team_id,
+            self.stores.map(|stores| &stores.writer),
+            self.invalidation,
+        )
+        .await
     }
 
     async fn refresh_cache(&self, team: &LiteLLMTeamTable) -> Result<(), TeamUpdateError> {

@@ -11,6 +11,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use super::audit::CacheSettingsAudit;
@@ -23,13 +24,13 @@ use betterlite_server_base::error_body::unauthenticated;
 
 use self::pipeline::UpdateError;
 use self::pipeline::update;
+use crate::settings_api::audit_header::changed_by_header;
 
 mod pipeline;
 mod tests;
 mod validation;
 
 const ADMIN_REQUIRED: &str = "Admin access required to update cache settings";
-const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 const NO_DATABASE: &str = "Database not connected. Please connect a database.";
 const STORE_MODEL_IN_DB_REQUIRED: &str =
     "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
@@ -61,16 +62,6 @@ struct ErrorDetail<'message> {
     error: &'message str,
 }
 
-#[derive(Serialize)]
-struct ObjectDetail<'message> {
-    detail: ErrorDetail<'message>,
-}
-
-#[derive(Serialize)]
-struct TextDetail {
-    detail: String,
-}
-
 async fn update_cache_settings(
     State(state): State<CacheSettingsUpdateState>,
     caller: Option<Extension<AuthContext>>,
@@ -93,14 +84,7 @@ async fn update_cache_settings(
     if !state.store_model_in_db.store_model_in_db() {
         return configuration_failure(STORE_MODEL_IN_DB_REQUIRED);
     }
-    let changed_by = headers.get(CHANGED_BY_HEADER).map(|value| {
-        value
-            .as_bytes()
-            .iter()
-            .copied()
-            .map(char::from)
-            .collect::<String>()
-    });
+    let changed_by = changed_by_header(&headers);
     match update(
         &state,
         repository,
@@ -118,7 +102,7 @@ async fn update_cache_settings(
 fn forbidden() -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(TextDetail {
+        Json(DetailBody {
             detail: ADMIN_REQUIRED.to_owned(),
         }),
     )
@@ -128,7 +112,7 @@ fn forbidden() -> Response {
 fn configuration_failure(message: &str) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ObjectDetail {
+        Json(DetailBody {
             detail: ErrorDetail { error: message },
         }),
     )
@@ -140,7 +124,7 @@ fn failure(error: &UpdateError) -> Response {
     tracing::error!("{detail}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(TextDetail { detail }),
+        Json(DetailBody { detail }),
     )
         .into_response()
 }

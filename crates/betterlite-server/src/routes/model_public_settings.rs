@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_management::model_public_settings::error::UpdateError;
 use betterlite_server_management::model_public_settings::request::{
@@ -27,8 +28,8 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body::denial_response;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::json_body::decode_body;
 
 mod tests;
@@ -129,7 +130,7 @@ fn failure(error: &UpdateError) -> Response {
     match error {
         UpdateError::Forbidden { .. } => (
             StatusCode::FORBIDDEN,
-            Json(ObjectDetail {
+            Json(DetailBody {
                 detail: ErrorObject {
                     error: error.to_string(),
                 },
@@ -138,7 +139,7 @@ fn failure(error: &UpdateError) -> Response {
             .into_response(),
         UpdateError::StoreModelInDbDisabled => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ObjectDetail {
+            Json(DetailBody {
                 detail: ErrorObject {
                     error: error.to_string(),
                 },
@@ -169,9 +170,4 @@ fn proxy_exception(message: &str) -> Response {
 #[derive(Serialize)]
 struct ErrorObject {
     error: String,
-}
-
-#[derive(Serialize)]
-struct ObjectDetail {
-    detail: ErrorObject,
 }

@@ -7,12 +7,20 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_error::openai::body::OpenaiErrorBody;
+use betterlite_http::proxy::ProxiedClient;
 use rstest::rstest;
 use secrecy::SecretString;
-use std::fs;
-use std::path::PathBuf;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{RouteMatchAdmitted, admit};
@@ -32,12 +40,7 @@ fn production_router(calls: Arc<AtomicUsize>) -> Router {
         .route("/v1/a2a/{agent_id}/message/send", get(downstream))
         .with_state(calls);
     let config = empty_config();
-    routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::router(state_for(&config), chat, Router::new())
 }
 
 fn request_to(path: &str) -> Request<Body> {
@@ -65,8 +68,79 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[rstest]
+#[case::list("GET", "/v1/access_group")]
+#[case::create("POST", "/v1/access_group")]
+#[case::detail("GET", "/v1/access_group/g1")]
+#[case::edit("PUT", "/v1/access_group/g1")]
+#[case::delete("DELETE", "/v1/access_group/g1")]
+#[tokio::test]
+async fn access_groups_require_auth_and_reach_the_database_guard(
+    #[case] method: &str,
+    #[case] path: &str,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
+    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let request = Request::builder().method(method).uri(path);
+    let anonymous = request.body(Body::empty()).unwrap();
+    let denied = router.clone().oneshot(anonymous).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    let admin = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, "Bearer sk-access-admin")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(admin).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(body.starts_with(br#"{"detail":{"error":"DB not connected."#));
+}
+
+#[rstest]
+#[case::project_list("GET", "/project/list")]
+#[case::project_info("GET", "/project/info?project_id=p1")]
+#[case::project_create("POST", "/project/new")]
+#[case::project_update("POST", "/project/update")]
+#[case::encoded_separator("GET", "/v1/access_group/g%2F1")]
+#[case::extra_segment("PUT", "/v1/access_group/g1/more")]
+#[case::empty_id("DELETE", "/v1/access_group/")]
+#[case::plural("POST", "/v1/access_groups")]
+#[tokio::test]
+async fn unmatched_dashboard_paths_answer_before_auth(#[case] method: &str, #[case] path: &str) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
+    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+}
+
+#[tokio::test]
+async fn mounted_project_path_still_requires_auth() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mounted = Router::new()
+        .route("/project/list", get(downstream))
+        .with_state(Arc::clone(&calls));
+    let router = routes::router(state_for(&config), mounted, Router::new());
+    let response = router.oneshot(request_to("/project/list")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -78,6 +152,97 @@ async fn report_route_passes_the_stage_to_its_handler() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[derive(Deserialize)]
+struct EvalFailure {
+    error: OpenaiErrorBody,
+}
+
+#[tokio::test]
+async fn eval_run_provider_after_auth() {
+    let mut servers = JoinSet::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (client, url) = Box::pin(eval_gateway(&mut servers, Arc::clone(&calls))).await;
+    let list = |provider: &str| {
+        client
+            .client
+            .get(format!("{url}?custom_llm_provider={provider}"))
+            .header("x-litellm-model", "judge")
+            .timeout(Duration::from_secs(10))
+    };
+    let denied = list("azure").send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    // B10113 returns 400 for an unsupported provider, while LiteLLM returns 500.
+    let rejected = list("azure").bearer_auth("sk-master").send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let bytes = rejected.bytes().await.unwrap();
+    let failure = serde_json::from_slice::<EvalFailure>(&bytes).unwrap();
+    assert_eq!(failure.error.kind.as_deref(), Some("invalid_request_error"));
+    assert_eq!(failure.error.code.as_deref(), Some("400"));
+    assert_eq!(failure.error.param, None);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let accepted = list("openai")
+        .bearer_auth("sk-master")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    servers.shutdown().await;
+}
+
+async fn eval_gateway(
+    servers: &mut JoinSet<()>,
+    calls: Arc<AtomicUsize>,
+) -> (ProxiedClient, String) {
+    let path = "/v1/evals/eval_42/runs";
+    let upstream = Router::new()
+        .route(
+            path,
+            get(|State(count): State<Arc<AtomicUsize>>| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"data":[]}"#,
+                )
+            }),
+        )
+        .with_state(calls);
+    let provider = listen(servers, upstream).await;
+    let source = format!(
+        "general_settings: {{master_key: sk-master}}
+model_list:
+  - model_name: judge
+    litellm_params: {{model: openai/gpt-4o-mini, api_key: sk-judge, api_base: 'http://{provider}'}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    let installed =
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default());
+    assert!(installed.unwrap());
+    let client = state.shared.client.clone();
+    let app = routes::router(state, Router::new(), Router::new());
+    let address = listen(servers, app).await;
+    (client, format!("http://{address}{path}"))
+}
+
+async fn listen(servers: &mut JoinSet<()>, router: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    servers.spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    address
 }
 
 #[rstest]
@@ -111,6 +276,27 @@ fn nested_file_paths_are_admitted(#[case] path: &str) {
 #[case::check("/credentials/migrate-encryption/check", "GET")]
 fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: &str) {
     admit(path, method).unwrap();
+}
+
+#[tokio::test]
+async fn credential_list_requires_auth() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
+    let app = routes::router(state_for(&config), Router::new(), Router::new());
+    let denied = app
+        .clone()
+        .oneshot(request_to("/credentials"))
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let request = Request::get("/credentials")
+        .header(header::AUTHORIZATION, "Bearer sk-credential-admin")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(&*body, br#"{"success":true,"credentials":[]}"#);
 }
 
 #[rstest]
@@ -191,6 +377,49 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
     assert_ne!(response.status(), StatusCode::NOT_FOUND);
 }
 
+// LiteLLM's route tables list no customer, end_user or agent daily activity report, and its router serves them all
+#[rstest]
+#[case::customer_aggregated("/customer/daily/activity/aggregated")]
+#[case::customer_keys("/customer/daily/activity/aggregated/keys")]
+#[case::customer_search("/customer/daily/activity/aggregated/search")]
+#[case::customer_model_top_keys("/customer/daily/activity/aggregated/model_top_keys")]
+#[case::customer_export("/customer/daily/activity/export")]
+#[case::end_user_aggregated("/end_user/daily/activity/aggregated")]
+#[case::end_user_keys("/end_user/daily/activity/aggregated/keys")]
+#[case::end_user_search("/end_user/daily/activity/aggregated/search")]
+#[case::end_user_model_top_keys("/end_user/daily/activity/aggregated/model_top_keys")]
+#[case::end_user_export("/end_user/daily/activity/export")]
+#[case::agent_aggregated("/agent/daily/activity/aggregated")]
+#[case::agent_keys("/agent/daily/activity/aggregated/keys")]
+#[case::agent_search("/agent/daily/activity/aggregated/search")]
+#[case::agent_model_top_keys("/agent/daily/activity/aggregated/model_top_keys")]
+#[case::agent_export("/agent/daily/activity/export")]
+fn entity_daily_activity_reports_are_admitted(#[case] path: &str) {
+    admit(path, "GET").unwrap();
+}
+
+#[rstest]
+#[case::customer_cache_leakage("/customer/daily/activity/aggregated/cache_leakage_keys")]
+#[case::agent_cache_leakage("/agent/daily/activity/aggregated/cache_leakage_keys")]
+#[case::end_user_trailing_slash("/end_user/daily/activity/export/")]
+fn entity_daily_activity_near_misses_stay_unknown(#[case] path: &str) {
+    admit(path, "GET").unwrap_err();
+}
+
+#[rstest]
+#[case::customer("/customer/daily/activity/aggregated")]
+#[case::end_user("/end_user/daily/activity/aggregated/keys")]
+#[case::agent("/agent/daily/activity/export")]
+#[tokio::test]
+async fn entity_daily_activity_passes_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[test]
 fn organization_daily_activity_is_admitted() {
     admit("/organization/daily/activity", "GET").unwrap();
@@ -247,12 +476,7 @@ fn team_filter_ui_route_admission(#[case] path: &str, #[case] expected: bool) {
 async fn team_filter_ui_passes_the_route_match_stage() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-b813-route-admission"));
-    let router = routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = routes::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder()
         .uri("/team/filter/ui")
         .header(header::AUTHORIZATION, "Bearer sk-b813-route-admission")
@@ -352,36 +576,91 @@ async fn model_deprecation_paths_pass_the_route_match_stage(#[case] path: &str) 
 #[case::provider_config("/scim/v2/ServiceProviderConfig", true)]
 #[case::bulk("/scim/v2/Bulk", false)]
 #[case::me("/scim/v2/Me", false)]
-#[case::users("/scim/v2/Users", false)]
+#[case::users("/scim/v2/Users", true)]
+#[case::user("/scim/v2/Users/u-ann", true)]
+#[case::groups("/scim/v2/Groups", true)]
+#[case::group("/scim/v2/Groups/t-alpha", true)]
+#[case::nested_user("/scim/v2/Users/a/b", false)]
+#[case::nested_group("/scim/v2/Groups/a/b", false)]
 #[case::empty_resource_type("/scim/v2/ResourceTypes/", false)]
 #[case::deep_resource_type("/scim/v2/ResourceTypes/User/extra", false)]
 #[case::empty_schema("/scim/v2/Schemas/", false)]
-fn scim_discovery_route_admission(#[case] path: &str, #[case] expected: bool) {
+fn scim_route_admission(#[case] path: &str, #[case] expected: bool) {
     assert_eq!(admit(path, "GET").is_ok(), expected);
 }
 
 #[rstest]
-#[case::slash("/a%2Fb", Some("/a/b"))]
-#[case::newline("/a%0Ab", Some("/a\nb"))]
-#[case::unicode("/%C3%A9", Some("/\u{e9}"))]
-#[case::invalid_utf8("/%FF", None)]
-#[case::malformed_escape("/%GG%", Some("/%GG%"))]
-#[case::single_decode("/%252F", Some("/%2F"))]
-fn path_decoder(#[case] encoded: &str, #[case] expected: Option<&str>) {
-    assert_eq!(super::decoded_route_path(encoded).as_deref(), expected);
+#[case::list("/scim/v2/placeholders", "GET", true)]
+#[case::merge("/scim/v2/placeholders/person@example.org/merge", "POST", true)]
+#[case::empty("/scim/v2/placeholders//merge", "POST", false)]
+#[case::nested("/scim/v2/placeholders/a/b/merge", "POST", false)]
+#[case::extra("/scim/v2/placeholders/a", "GET", false)]
+fn placeholder_admission(#[case] path: &str, #[case] method: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, method).is_ok(), expected);
 }
 
-#[test]
-fn path_decoder_size_limit() {
-    assert!(super::decoded_route_path(&"/".repeat(8_192)).is_some());
-    assert!(super::decoded_route_path(&"/".repeat(8_193)).is_none());
+enum Area {
+    Management,
+    Models,
+    Spend,
+    Agents,
+    Inference,
+    Operations,
+}
+
+impl Area {
+    fn admits(self, route: &str, method: &str) -> bool {
+        match self {
+            Self::Management => super::management::admits(route),
+            Self::Models => super::models::admits(route),
+            Self::Spend => super::spend::admits(route),
+            Self::Agents => super::agents::admits(route, method),
+            Self::Inference => super::inference::admits(route, method),
+            Self::Operations => super::operations::admits(route),
+        }
+    }
 }
 
 #[rstest]
-fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: PathBuf) {
-    let encoded = fs::read_to_string(path).unwrap();
-    if let Some(decoded) = super::decoded_route_path(&encoded) {
-        assert!(encoded.len() <= 8_192);
-        assert!(decoded.len() <= encoded.len());
-    }
+#[case::management_routes(Area::Management, "POST", "/user/new")]
+#[case::self_managed_routes(Area::Management, "POST", "/session/logout")]
+#[case::admin_viewer_routes(Area::Management, "GET", "/audit")]
+#[case::keyed_paths(Area::Management, "POST", "/invitation/update")]
+#[case::customer_write_routes(Area::Management, "POST", "/customer/new")]
+#[case::budget_routes(Area::Management, "POST", "/budget/new")]
+#[case::tag_route_paths(Area::Management, "POST", "/tag/new")]
+#[case::team_filter_ui(Area::Management, "GET", "/team/filter/ui")]
+#[case::team_model_add(Area::Management, "POST", "/team/model/add")]
+#[case::team_model_delete(Area::Management, "POST", "/team/model/delete")]
+#[case::prompts(Area::Management, "GET", "/prompts/list")]
+#[case::organization_create(Area::Management, "POST", "/organization/new")]
+#[case::organization_admin_only(Area::Management, "GET", "/organization/info")]
+#[case::organization_v2_patch(Area::Management, "PATCH", "/v2/organization/org-1")]
+#[case::credential_methods(Area::Management, "GET", "/credentials")]
+#[case::scim_routes(Area::Management, "GET", "/scim/v2/Users")]
+#[case::scim_placeholder_routes(Area::Management, "GET", "/scim/v2/placeholders")]
+#[case::model_block_routes(Area::Models, "POST", "/model/block")]
+#[case::model_deprecation_routes(Area::Models, "GET", "/model/deprecations")]
+#[case::make_public_path(Area::Models, "POST", "/model_group/make_public")]
+#[case::useful_links_path(Area::Models, "POST", "/model_hub/update_useful_links")]
+#[case::router_settings_paths(Area::Models, "GET", "/router/settings")]
+#[case::auto_router_read_paths(Area::Models, "GET", "/auto_router/benchmarks")]
+#[case::shadow_eval_routes(Area::Models, "GET", "/auto_router/shadow_eval")]
+#[case::spend_facet_paths(Area::Spend, "GET", "/management/v1/spend_logs/end_users")]
+#[case::daily_activity_registered(Area::Spend, "GET", "/customer/daily/activity/aggregated")]
+#[case::cache_activity_path(Area::Spend, "GET", "/global/activity/cache_hits")]
+#[case::organization_activity_path(Area::Spend, "GET", "/organization/daily/activity")]
+#[case::tool_route_patterns(Area::Agents, "POST", "/v1/tool/my_tool/overrides")]
+#[case::mcp_discovery(Area::Agents, "GET", "/v1/mcp/server")]
+#[case::llm_api_route(Area::Inference, "POST", "/v1/chat/completions")]
+#[case::resource_route_patterns(Area::Inference, "GET", "/v1/models/gpt-4o")]
+#[case::vector_route(Area::Inference, "GET", "/v1/indexes")]
+#[case::event_logging_path(Area::Inference, "POST", "/api/event_logging/batch")]
+#[case::info_routes(Area::Operations, "GET", "/health")]
+#[case::authenticated_health_paths(Area::Operations, "GET", "/health/backlog")]
+#[case::debug_report_path(Area::Operations, "GET", "/debug/report")]
+#[case::callback_logs_path(Area::Operations, "POST", "/v1/rust_control_plane/logs")]
+fn area_admission(#[case] area: Area, #[case] method: &str, #[case] route: &str) {
+    assert!(area.admits(route, method));
+    admit(route, method).unwrap();
 }

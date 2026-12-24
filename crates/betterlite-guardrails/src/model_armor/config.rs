@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_base::error::GuardrailBaseError;
-use crate::guardrail_base::settings::GuardrailSettings;
+use crate::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 
 pub const DEFAULT_LOCATION: &str = "us-central1";
 
@@ -21,6 +21,15 @@ pub const SUPPORTED_EVENT_HOOKS: [GuardrailEventHooks; 6] = [
     GuardrailEventHooks::DuringMcpCall,
     GuardrailEventHooks::LoggingOnly,
 ];
+
+// The class sets use_native_lifecycle_hooks and uses_apply_guardrail_interface on itself
+pub const MODEL_ARMOR_SWITCHES: GuardrailSwitches = GuardrailSwitches {
+    use_native_during_call_hook: false,
+    use_native_lifecycle_hooks: true,
+    records_own_information: false,
+    uses_apply_guardrail_interface: true,
+    deny_text_on_error: false,
+};
 
 const DEFAULT_EVENT_HOOKS: [&str; 3] = ["pre_call", "during_call", "post_call"];
 
@@ -108,8 +117,7 @@ impl ModelArmorGuardrail {
         if settings.supported_event_hooks.is_none() {
             settings.supported_event_hooks = Some(SUPPORTED_EVENT_HOOKS.to_vec());
         }
-        settings.switches.use_native_lifecycle_hooks = true;
-        settings.switches.uses_apply_guardrail_interface = true;
+        settings.switches = MODEL_ARMOR_SWITCHES;
         let base = GuardrailBase::new(settings, params.strict_modes)?;
         let location = params
             .location

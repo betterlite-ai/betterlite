@@ -228,6 +228,7 @@ fn owned_handler(complete: Json, logger: &Arc<DetailLogger>) -> OwnedSuccessHand
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         privacy: Settings::default(),
+        cost: None,
     }
 }
 

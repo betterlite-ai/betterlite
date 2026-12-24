@@ -1,0 +1,22 @@
+kind: helper
+name: rag-store-managed-store-overrides
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores:
+      - vector_store_id: shared
+        team_id: blue
+        litellm_params:
+          custom_llm_provider: bedrock
+          aws_region_name: us-east-1
+          embedding_model: server
+          litellm_credential_name: configured
+          file_description: null
+          timeout: null
+          wait_for_ingestion: false
+          max_embedding_requests_per_min: 0
+    ingest_options:
+      vector_store: {vector_store_id: shared, file_description: caller}
+env: {}
+compare: {ignore: []}

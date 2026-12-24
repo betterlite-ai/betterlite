@@ -14,8 +14,8 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, StoredCipher};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-use crate::cli_team_grants::records::CliSsoTeamDetail;
-use crate::cli_team_grants::selection::selected_cli_sso_team_detail;
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
+use betterlite_server_management::cli_team_grants::selection::selected_cli_sso_team_detail;
 
 use super::user_reload::ActiveUserLoad as _;
 use super::{ActiveSubjects, SharedNonces, SubjectStore, UserRowSource};

@@ -63,6 +63,7 @@ pub mod azure_responses;
 pub mod azure_search;
 pub mod azure_transcription;
 pub mod azure_url_policy;
+pub mod background_job_settings;
 pub mod batch_cost_finalize;
 pub mod batch_create_route;
 pub mod batch_limit_descriptors;
@@ -176,6 +177,8 @@ pub mod deployment_catalog;
 pub mod deployment_clients;
 pub mod deployment_construction;
 pub mod deployment_identity;
+pub mod deployment_pricing_params;
+pub mod deployment_request_params;
 pub mod detailed_timing;
 pub mod drop_params;
 pub mod dynamic_rate_limit_health;
@@ -223,6 +226,7 @@ pub mod health_probe_policy;
 pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
+pub mod hook_callback_args;
 pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
@@ -314,6 +318,7 @@ pub mod model_rate_limits;
 pub mod model_visibility;
 pub mod moderation_model;
 pub mod native_messages_hosts_settings;
+pub mod non_llm_config;
 pub mod oauth_tokens;
 pub mod ollama_model_metadata;
 pub mod openai_chat_content;
@@ -363,6 +368,7 @@ pub mod rag_records_and_chunking;
 pub mod rate_limit_usage;
 pub mod rate_limiter_settings;
 pub mod rds_credentials;
+pub mod realtime_deployments;
 pub mod redis_cache;
 pub mod redis_cache_primitives;
 pub mod redis_credentials;
@@ -385,6 +391,7 @@ pub mod resource_sdk_settings;
 pub mod responses_id_security;
 pub mod responses_mcp_execute;
 pub mod responses_parameters;
+pub mod responses_session_lookup;
 pub mod responses_ws_auth;
 pub mod responses_ws_native;
 pub mod retry_policy;
@@ -479,10 +486,20 @@ use crate::api::responses_hook_policy;
 use crate::api::responses_poll_state;
 use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
+use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::scim_role_settings::gateway as scim_role_settings;
+use crate::search_settings;
+use crate::spend_storage;
+use crate::sso_status_debug;
 
 pub trait Section: DeserializeOwned + Default {
     type Settings;
+
+    // A section whose keys need the document's own scalar text reads the file itself; every other view parses once.
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        parse_view(source)
+    }
 
     fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
@@ -518,9 +535,9 @@ fn parse_section<Raw>(
     ignored: &mut Vec<BTreeSet<String>>,
 ) -> Result<Box<Raw>, ConfigError>
 where
-    Raw: DeserializeOwned,
+    Raw: Section,
 {
-    let (raw, paths) = parse_view(source)?;
+    let (raw, paths) = <Raw as Section>::parse(source)?;
     ignored.push(paths);
     Ok(Box::new(raw))
 }
@@ -566,6 +583,7 @@ macro_rules! sections {
 }
 
 sections! {
+    search_settings,
     access_windows, adaptive_classification, admission_control, agent_host_settings, agent_routes, agent_search, agent_tracing,
     aim_inspection, aiohttp_transport_toggle, akto_mirroring, alert_settings,
     alice_conduct_decisions, anthropic_beta_config, anthropic_capability_catalog,
@@ -580,7 +598,8 @@ sections! {
     azure_client_secret, azure_content_safety, azure_credentials, azure_default_chain, azure_endpoints,
     azure_image_transport, azure_managed_identity, azure_oidc_exchange, azure_provider_globals,
     azure_responses,
-    azure_search, azure_transcription, azure_url_policy, batch_cost_finalize, batch_create_route,
+    azure_search, azure_transcription, azure_url_policy, background_job_settings,
+    batch_cost_finalize, batch_create_route,
     batch_limit_descriptors, batch_managed_records, batch_provider_cancel, batch_provider_create,
     batch_provider_list, batch_provider_read, batch_read_routes, batch_route_support,
     bedrock_agentcore_request, bedrock_aws_endpoints, bedrock_aws_settings,
@@ -595,7 +614,7 @@ sections! {
     callback_settings, capability_classifier, capability_forecast, catalog_source, catalog_updates,
     cato_lifecycle, cato_projections, central_auth_checks, chatgpt_headers, chatgpt_token_store,
     cisco_verdict_contracts, classifier_context, classifier_message_text, claude_gateway_oauth,
-    claude_gateway_policy, claude_platform_inputs, claude_skill_write, clickhouse_spend_logging,
+    claude_gateway_policy, claude_platform_inputs, claude_skill_write, cli_login_flow, clickhouse_spend_logging,
     cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings, cometapi_embedding_credentials,
     compatible_embedding_settings, compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
     complexity_adaptive_placement, complexity_config, complexity_placement,
@@ -607,7 +626,7 @@ sections! {
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
     deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
-    deployment_clients, deployment_construction, deployment_identity, detailed_timing,
+    deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, deployment_request_params, detailed_timing,
     drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
     embedding_host_settings,
     embedding_provider_settings, end_user_registry, enkryptai_detection, env_credential_login,
@@ -617,7 +636,7 @@ sections! {
     gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
     jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
@@ -632,7 +651,7 @@ sections! {
     migration_recovery, mistral_credentials, mistral_options, mistral_resources, mock_response, mock_testing_params,
     model_create, model_effective_fields, model_generalizations, model_info_v1, model_management,
     model_patch, model_public_settings, model_rate_limits, model_visibility, moderation_model,
-    native_messages_hosts_settings, oauth_tokens, ollama_model_metadata, openai_chat_content,
+    native_messages_hosts_settings, non_llm_config, oauth_tokens, ollama_model_metadata, openai_chat_content,
     openai_credentials, openai_like_settings, openai_mock_transport, openai_provider,
     openai_realtime, openai_workload_identity, org_admin_keys, otel_settings, panw_prisma_airs,
     pass_through_registry, passthrough_request_policies, passthrough_runtime, passthrough_websocket, password_login, password_policy, payload_exclusions, pillar_runtime, pointfive_params, policy_engine,
@@ -640,17 +659,17 @@ sections! {
     prometheus_exporter, prometheus_request_budget, prompt_affinity, prompt_cache_accounting, prompt_injection, prompt_repositories, prompt_runtime, provider_resolution,
     provider_url_destination, proxy_base_url, proxy_custom_dispatch, proxy_hook_selection, proxy_provider_options, public_discovery, public_router_presets,
     quality_router, rag_records_and_chunking, rate_limit_usage, rate_limiter_settings,
-    rds_credentials, realtime_session_state, redis_cache, redis_cache_primitives, redis_credentials, redis_failure_policy,
+    rds_credentials, realtime_deployments, realtime_session_state, redis_cache, redis_cache_primitives, redis_credentials, redis_failure_policy,
     request_body, request_body_safety, request_form, request_headers, request_intake,
     request_metadata_safety, request_model_overrides, request_records, request_root_paths,
     request_scheduler, request_setup, request_setup_options, request_size_limit, resource_sdk_settings,
-    response_chat_request, responses_hook_policy, responses_poll_state, responses_id_security, responses_mcp_execute, responses_parameters, responses_ws_auth,
+    response_chat_request, responses_hook_policy, responses_poll_state, responses_id_security, responses_mcp_execute, responses_parameters, responses_session_lookup, responses_ws_auth,
     responses_ws_native, retry_policy, router_compaction, router_core, router_weights,
     routing_budgets, routing_groups, routing_plugins, routing_state, routing_state_store,
-    routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, secret_manager_bootstrap,
+    routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, scim_role_settings, secret_manager_bootstrap,
     security_headers, self_hosted_dispatch, semantic_embedding_inputs, semantic_router, sensitive_data_routing, service_callback,
-    session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed,
-    sso_callback_input, sso_presence, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
+    session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed, spend_storage,
+    sso_callback_input, sso_presence, sso_status_debug, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
     team_admin_fields, team_create, team_fields, team_limits, team_state, tier_artifact_predictor,
     tier_definitions, tinyfish_route, token_counting, tokenizer_engines, transcription_call, trusted_network,
     two_solver_classifier, ui_discovery, ui_session_cleanup, ui_session_token, usage_routing, usage_routing_v2,

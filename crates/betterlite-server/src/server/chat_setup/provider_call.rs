@@ -5,17 +5,16 @@ use betterlite_models::controls::control_options::{
     ControlOptions, InvalidControlOption, parse_control_options,
 };
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
-use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::gateway::service_failure;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -23,6 +22,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::vertex_dispatch::{VertexAiRequest, VertexAiResult};
 use http::HeaderMap;
 use std::sync::Arc;
@@ -98,11 +98,12 @@ async fn provider_chat(
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
     inputs.subscription = runtimes.subscription.cloned();
-    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+    let merged = merged_request(deployment, request);
+    let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
         None => OperationRequest::Chat(Box::new(ChatOperation {
             model: inputs.model.clone(),
-            request: request.clone(),
+            request: merged,
             control,
         })),
     };
@@ -141,30 +142,6 @@ fn completed_vertex(
     ))))
 }
 
-// The typed delta rejects every key outside its seven, so a provider's other ones (provider_specific_fields included) leave the chunk.
-#[rustfmt::skip]
-const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
-
-// The streaming counterpart of completed_vertex: one relayed event read as the chunk the client parses.
-pub(crate) fn frame(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<Chunk>, ChunkError> {
-    let mut body: JsonObject = serde_json::from_slice(event)?;
-    if let Some(Json::List(choices)) = body.get_mut("choices") {
-        for choice in choices {
-            let Json::Object(fields) = choice else {
-                continue;
-            };
-            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
-                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
-            }
-        }
-    }
-    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
-}
-
 // The provider slug and the model LiteLLM's get_llm_provider splits off a model_list entry's model.
 fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
     let DeploymentProvider::Unsupported { model } = &deployment.provider else {
@@ -176,7 +153,8 @@ fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
 pub(crate) fn vertex_entry(deployment: &ChatDeployment) -> Option<VertexEntry> {
     match vertex_slug(deployment)? {
         "vertex_ai" => Some(VertexEntry::Normal),
-        "vertex_ai_beta" => Some(VertexEntry::Beta),
+        // Gemini chat is B031's beta entry with provider=gemini, selected in the dispatch by the model prefix
+        "vertex_ai_beta" | "gemini" => Some(VertexEntry::Beta),
         _ => None,
     }
 }
@@ -189,9 +167,15 @@ pub(crate) fn vertex_operation(
     model: String,
 ) -> Option<OperationRequest> {
     let entry = vertex_entry(deployment)?;
+    // the dispatch tells a Studio deployment by the prefix LiteLLM's get_llm_provider strips
+    let dispatched_model = if vertex_slug(deployment) == Some("gemini") {
+        format!("{MODEL_PREFIX}{model}")
+    } else {
+        model
+    };
     let call = VertexChatRequest {
         entry,
-        model,
+        model: dispatched_model,
         request: request.clone(),
         project: deployment.vertex_project.clone(),
         location: deployment.vertex_location.clone(),
@@ -229,6 +213,10 @@ pub(crate) enum CallError<Route> {
 }
 
 pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
+    if let Some(failure) = service_failure(&error) {
+        let response = Box::new(failure.response());
+        return CallError::Route(ChatError::Provider { response });
+    }
     let route = match error {
         OperationError::Provider { response } => ChatError::Provider { response },
         OperationError::MissingApiKey => ChatError::MissingApiKey,

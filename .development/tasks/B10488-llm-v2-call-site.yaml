@@ -1,0 +1,202 @@
+id: B10488
+title: The llm_v2 classifier calls its model through its own call port, and the JEV classifier holds its transport
+description: >-
+  LiteLLM's complexity router sends classifier_type llm_v2 (classifier_llm_config is required for it) to
+  _llm_classifier_outcome (complexity_router.py L1926-L1929, L2106-L2157). That takes a circuit permit and runs
+  _classify_with_llm_v2 (L2571-L2626): the task context is the caller constraints and the human asks oldest first, or
+  the delegated-task line for an encrypted task; the system role is the llm_v2 prompt __init__ builds once from the
+  first model of the efficient and the capable tier pool (L1491-L1494); the user role is the task JSON, with image
+  parts after it. It then calls _call_classifier_model (L2628-L2700) with the llm_v2 response format
+  (llm_v2_response_format, L1446-L1450 and llm_v2.py L227-L231) and max_output_tokens = llm_v2_config.max_output_tokens,
+  which goes in as max_tokens on the chat leg and as max_output_tokens on the native leg of an encrypted task. A reply
+  that fails LLMV2Verdict validation logs the rejected verdict and answers _classifier_failure_outcome("Invalid LLM V2
+  forecast") with the call's classifier_cost kept; a valid one answers the efficient or the capable tier by
+  LLMV2Config.classify, its signals, cause llm_v2_classifier, the cost and the llm_v2_forecast. The breaker records a
+  failure (never a timeout) for an llm_v2_fallback outcome and a success otherwise; an exception records a failure with
+  _is_classifier_timeout and answers the failure outcome with no cost; a cancellation records a failure and propagates.
+  The failure outcome's first arm is llm_v2's (L2267-L2278): the capable tier, the signal llm-v2:fallback-capable, plus
+  classifier-circuit-open when the permit was denied, cause llm_v2_fallback.
+
+
+  B353 built the pieces in betterlite-router two_solver_classifier (message::task_context and messages,
+  prompt::system_prompt and response_format, reply::parse_solver_reply, decision::classify_reply and Decision), and B332
+  built capability_classifier::decision::LlmV2Forecast for the routing decision, but nothing makes the call:
+  llm_classifier::service::ClassifierService::classify sends LlmV2 to the local scorer, failure_outcome
+  (llm_classifier/short_circuit.rs) has no llm_v2 arm, and llm_classifier::settings::Settings::resolve builds the tier
+  prompt and the tier response format for every llm kind. ClassifierCall cannot carry this call: its response_format is
+  TierClassificationFormat and it has no output limit. This task writes the call site in the router crate. B10489 builds
+  the production completion over B10455's RouterClassifier and registers the llm_v2 strategy; B366 composes the service
+  into aclassify.
+
+
+  The call. In two_solver_classifier/call.rs (declare it and the files below in two_solver_classifier.rs) write
+  SolverCall with CapabilityCall's fields, except that response_format is the Json of the body prompt::response_format
+  builds and max_output_tokens is a u32, and the port `SolverCompletion: Send + Sync` with `async fn complete(&self,
+  call: &SolverCall) -> Result<ClassifierReply, ClassifierCallError>`, reusing llm_classifier::call's reply and error
+  types. Build it with one builder. capability_classifier/call.rs's capability_call already puts its output limit into
+  the chat body as max_tokens or into the native payload as max_output_tokens, and into proxy_server_request's body
+  (LiteLLM builds that body from the same payload, L2662-L2674), and keeps a private copy of masked_originating_request;
+  llm_classifier/call.rs's classifier_call builds the same body without a limit. Make llm_classifier/call.rs's builder
+  the one: its CallRequest takes the response format as Json and an optional output limit, ClassifierCall (no limit),
+  CapabilityCall and SolverCall are built from what it answers, and capability's private body builder and its
+  masked_originating_request copy go. CapabilityCall's fields stay as they are.
+
+
+  The service. two_solver_classifier/settings.rs resolves `SolverSettings` from llm_classifier's SettingsInputs plus
+  the validated two-solver Config: model, reasoning effort and timeout from classifier_llm_config, the system prompt
+  from prompt::system_prompt with the first model of the efficient and the capable pool, the response format JSON,
+  max_output_tokens, the circuit cooldown when classifier_llm_config.circuit_breaker_enabled, and the context, vision
+  and gate settings as Settings::resolve reads them. two_solver_classifier/service.rs holds `TwoSolverService::new(settings,
+  completion: Arc<dyn SolverCompletion>, clock)` with `async fn classify(&self, request: &ClassifierRequest<'_>) ->
+  Result<SolverOutcome, ClassifierError>`; outcome.rs holds `SolverOutcome { tier, signals, cause, classifier_cost,
+  forecast: Option<LlmV2Forecast> }`, the forecast mapped from the Decision so B332's with_classifier_forecast attaches
+  it. Reuse llm_classifier's ClassifierCircuit and PermitGuard and classifier_verdict's rejected-verdict diagnostics
+  (diagnostics.rs), with the raw reply withheld when message logging is off. A zero timeout fails as a timeout before
+  the call, as ClassifierService::attempt does. classify_reply already falls back on an unusable reply; keep the call's
+  cost on that fallback and drop it on a call failure.
+
+
+  JEV. JevClassifierService::classify takes `transport: &mut dyn JevTransport` per call (jev_classifier/service.rs), so
+  a composition that holds the service needs a mutable transport per request and cannot hold one behind a lock across
+  the await. Make JevTransport::call take `&self` (HttpJevTransport only reads its client), add `transport: Arc<dyn
+  JevTransport>` to JevServiceDeps, and let classify(&self, request) and verdict.rs's evaluate use the service's
+  transport. Scripted test transports keep their state behind a std Mutex released before any await; update the
+  jev_classifier tests and the oracle probe's harness (tools/oracle/src/router_probes/jev_classifier) to the new
+  constructor. B10489 builds the production transport and response observer.
+
+
+  Tests in two_solver_classifier/tests.rs, names starting `solver_call_`, over a recording SolverCompletion and a
+  paused clock: a chat-leg call carries the model, the packaged system prompt naming both pools' first models, the task
+  JSON, the json_schema response format and max_output_tokens 1024, and its proxy_server_request body holds max_tokens
+  1024; an encrypted task sends the native payload with max_output_tokens and no max_tokens; an efficient forecast
+  inside the quality gap answers the efficient tier with the eleven llm-v2 signals, the cost and the forecast; a
+  malformed reply answers the capable tier, llm-v2:fallback-capable, cause llm_v2_fallback and the call's cost, and
+  counts one breaker failure; a timeout and a provider error answer the same fallback with no cost; two timeouts open
+  the circuit and the next call is not made and adds classifier-circuit-open; json_object mode puts the schema in the
+  prompt and sends {"type": "json_object"}. The llm_classifier and capability_classifier tests keep passing over the shared builder; the jev_classifier tests pass with the transport in the deps.
+
+
+  Oracle. Extend the two-solver-classifier probe (tools/oracle/src/router_probes/two_solver_classifier.rs and
+  tools/oracle/litellm/probes/two_solver_classifier.py) with a `classify` function: the Python side builds a
+  ComplexityRouter subclass for classifier_type llm_v2 and runs _llm_classifier_outcome with the router's acompletion
+  and aresponses patched to a scripted reply, as tools/oracle/litellm/probes/llm_classifier.py L164-L224 does, and
+  reports the kwargs the patched call received (leg, model, messages, response_format, max_tokens or
+  max_output_tokens, timeout, stream, num_retries, disable_fallbacks) with the outcome (tier, signals, cause,
+  classifier_cost, forecast); the Rust side drives TwoSolverService with a scripted SolverCompletion that records the
+  SolverCall and reports the same fields. Cases in tools/oracle/cases/routing/two-solver-classifier/.
+scope:
+  paths:
+  - crates/betterlite-router/src/two_solver_classifier.rs
+  - crates/betterlite-router/src/two_solver_classifier/call.rs
+  - crates/betterlite-router/src/two_solver_classifier/settings.rs
+  - crates/betterlite-router/src/two_solver_classifier/service.rs
+  - crates/betterlite-router/src/two_solver_classifier/outcome.rs
+  - crates/betterlite-router/src/two_solver_classifier/tests.rs
+  - crates/betterlite-router/src/two_solver_classifier/tests/**
+  - crates/betterlite-router/src/llm_classifier/call.rs
+  - crates/betterlite-router/src/llm_classifier/service.rs
+  - crates/betterlite-router/src/llm_classifier/tests.rs
+  - crates/betterlite-router/src/llm_classifier/tests/**
+  - crates/betterlite-router/src/capability_classifier/call.rs
+  - crates/betterlite-router/src/capability_classifier/tests.rs
+  - crates/betterlite-router/src/capability_classifier/tests/**
+  - crates/betterlite-router/src/jev_classifier/transport.rs
+  - crates/betterlite-router/src/jev_classifier/transport/**
+  - crates/betterlite-router/src/jev_classifier/service.rs
+  - crates/betterlite-router/src/jev_classifier/verdict.rs
+  - crates/betterlite-router/src/jev_classifier/tests.rs
+  - crates/betterlite-router/src/jev_classifier/tests/**
+  - tools/oracle/src/router_probes/jev_classifier.rs
+  - tools/oracle/src/router_probes/jev_classifier/**
+  - tools/oracle/src/router_probes/two_solver_classifier.rs
+  - tools/oracle/src/router_probes/two_solver_classifier/**
+  - tools/oracle/litellm/probes/two_solver_classifier.py
+  - tools/oracle/cases/routing/two-solver-classifier/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2106-L2157
+  why: _llm_classifier_outcome, the permit, the llm_v2 branch and how the breaker reads its outcome.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2571-L2626
+  why: _classify_with_llm_v2, the call site this task builds.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2628-L2700
+  why: _call_classifier_model, where the output limit and the response format enter the payload and proxy_server_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2254-L2299
+  why: _classifier_failure_outcome, whose first arm is llm_v2's capable-tier fallback.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1436-L1470
+  why: __init__ builds the llm_v2 system prompt, its response format and the shared circuit breaker.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1481-L1494
+  why: The llm_v2 system prompt takes the first model of each tier pool.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/llm_v2.py#L138-L231
+  why: LLMV2Config's max_output_tokens default 1024, classify, the decision signals and llm_v2_response_format.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L455-L464
+  why: _log_rejected_classifier_verdict, the warning a malformed forecast logs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L78-L84
+  why: JevClassifierClient.evaluate, a client the router builds once and calls per request.
+dod:
+- text: >-
+    TwoSolverService sends LiteLLM's llm_v2 classifier call through SolverCompletion, with the llm_v2 prompt and response
+    format and the output limit on the leg it takes, and answers LiteLLM's tier, signals, cause, cost and forecast.
+  proof: [solver-tests, probe-python, oracle]
+- text: >-
+    A malformed forecast, a timeout, a call failure and an open circuit answer the capable-tier fallback, with the cost
+    kept only for a malformed forecast, and the breaker counts as LiteLLM's does.
+  proof: [solver-tests, oracle]
+- text: ClassifierCall, CapabilityCall and SolverCall come from one builder, and the llm and capability classifier tests still pass.
+  proof: [one-builder, regressions]
+- text: JevClassifierService holds its transport, classify takes only the request, and the JEV tests and probe still pass.
+  proof: [jev-tests, oracle]
+checks:
+  mutants_tests: 'test(/^two_solver_classifier::/) | test(/^llm_classifier::/) | test(/^jev_classifier::/)'
+  optional: [mutants]
+  commands:
+  - id: solver-tests
+    why: the llm_v2 call, its reply reading or its fallback differs from LiteLLM's
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^two_solver_classifier::tests::solver_call_/)'
+  - id: one-builder
+    why: SolverCall or CapabilityCall is built by a second body builder, or the port is missing
+    run: >-
+      grep -q 'trait SolverCompletion' crates/betterlite-router/src/two_solver_classifier/call.rs &&
+      test -z "$(grep -n 'fn proxy_server_request' crates/betterlite-router/src/two_solver_classifier/call.rs crates/betterlite-router/src/two_solver_classifier/service.rs)" &&
+      test -z "$(grep -nE 'fn (proxy_server_request|masked_originating_request)' crates/betterlite-router/src/capability_classifier/call.rs)"
+  - id: regressions
+    why: the shared builder changed the llm or capability classifier call
+    run: >-
+      grep -q 'trait SolverCompletion' crates/betterlite-router/src/two_solver_classifier/call.rs &&
+      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^llm_classifier::/) | test(/^capability_classifier::/) | test(/^two_solver_classifier::/)'
+  - id: jev-tests
+    why: the JEV service still takes a transport per call, or its tests fail
+    run: >-
+      grep -q 'transport: Arc<dyn JevTransport>' crates/betterlite-router/src/jev_classifier/service.rs &&
+      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^jev_classifier::/)'
+  - id: probe-python
+    why: the probe's Python side does not run the llm_v2 call site, or fails the strict checks
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/litellm/probes/two_solver_classifier.py)" &&
+      grep -q '_llm_classifier_outcome' tools/oracle/litellm/probes/two_solver_classifier.py &&
+      uv run --locked --project tools/oracle/litellm ruff check tools/oracle/litellm/probes &&
+      uv run --locked --project tools/oracle/litellm basedpyright tools/oracle/litellm/probes
+oracle_cases:
+- tools/oracle/cases/routing/two-solver-classifier/call-chat-leg.yaml
+- tools/oracle/cases/routing/two-solver-classifier/call-native-leg.yaml
+- tools/oracle/cases/routing/two-solver-classifier/call-invalid-verdict-keeps-cost.yaml
+- tools/oracle/cases/routing/two-solver-classifier/call-timeout-opens-circuit.yaml
+- tools/oracle/cases/routing/two-solver-classifier/call-json-object-mode.yaml
+- tools/oracle/cases/routing/jev-classifier/jev-direct-versus-deployment.yaml
+- tools/oracle/cases/routing/jev-classifier/jev-timeout-fallback.yaml
+deviations: []
+out_of_scope:
+- "The production SolverCompletion over B10455's RouterClassifier, the llm_v2 and JEV registration, the JEV deployment client and its response observer: B10489."
+- "aclassify's dispatch to this service and the routing decision that attaches the forecast: B366, after this task. with_classifier_forecast itself: B332, built."
+- "The llm_v2 messages, prompt, response format, verdict parsing and decision: B353, built; this task calls them."
+- "Classifier audit logging (classifier_logging.py): B021."
+pitfalls:
+- "The proxy_server_request body carries the output limit too (body = {model, **payload}), so a test that only checks the call's max_output_tokens field misses half of L2662-L2674."
+- "A malformed forecast keeps classifier_cost through `._replace(classifier_cost=...)`, but a call that raises never got a cost; do not carry the last cost into the exception path."
+- "The breaker sees the llm_v2_fallback cause as a plain failure, never a timeout, even when the reply was empty."
+- "LLMV2Config.system_prompt takes `pools[tier][0]`, the first model name of each pool after the tier list is normalized, not the tier label."
+- "JevTransport::call becoming `&self` means the probe's Scripted transport and the boundary tests' SlowThenVerdictTransport hold their queue behind a std Mutex; never hold that guard across the scripted await."
+- "serde_json has arbitrary_precision in this crate: build the response format Json through serde_json::to_value of prompt::response_format, never by hand, so the schema's RawValue stays byte-identical."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

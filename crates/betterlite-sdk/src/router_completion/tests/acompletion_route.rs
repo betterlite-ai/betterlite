@@ -48,7 +48,19 @@ async fn acompletion_route_integer_priority_schedules_the_call() {
     let AsyncAnswer::Response(body) = answer else {
         panic!("the provider answers with a response");
     };
-    assert_eq!(*body, Json::Object(object(&[("ok", Json::Bool(true))])));
+    assert_eq!(
+        *body,
+        Json::Object(object(&[
+            ("ok", Json::Bool(true)),
+            (
+                "_hidden_params",
+                Json::Object(object(&[
+                    ("model_id", text("dep-1")),
+                    ("api_base", text("https://dep.example"))
+                ]))
+            )
+        ]))
+    );
     assert_eq!(*lock(&harness.scheduler.priorities), vec![3_i64]);
     let scheduled = lock(&harness.scheduler.requests).clone();
     assert_eq!(scheduled.len(), 1);

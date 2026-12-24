@@ -138,6 +138,7 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
         scim: None,
         discovery_skills: None,
         search_tools: None,
+        credentials: None,
         dashboard: Some(DashboardSeed { logs }),
         dashboard_governance: None,
     }

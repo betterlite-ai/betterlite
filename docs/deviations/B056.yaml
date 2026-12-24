@@ -1,0 +1,6 @@
+task: B056
+deviations:
+  - what: User creation does not count billable users or enforce a license cap.
+    why: README Decisions removes paid tiers and user caps.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L569-L575
+kept_bugs: []

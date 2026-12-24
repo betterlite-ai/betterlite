@@ -1,0 +1,95 @@
+{
+  "kind": "helper",
+  "name": "bedrock-invoke-unknown-provider",
+  "call": {
+    "bedrock_invoke_request": {
+      "transform": {
+        "requests": [
+          {
+            "model": "unknown-model",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "calls": [
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "qwen2.5-coder",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "qwen3-coder",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "stability.sd3",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "moonshot.kimi",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

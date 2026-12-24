@@ -1,0 +1,165 @@
+id: B10324
+title: Cost adjustments, message logging redaction and the public model groups read the override store per call
+description: >-
+  Three more litellm_settings overrides that LiteLLM applies without a restart (proxy_server.py L8058-L8062) are
+  copied once in betterlite. This task reads them through B10322's `Shared.runtime_overrides` with the startup config
+  value as the fallback, and makes the one runtime writer that already has a production path write the same store.
+
+
+  Cost adjustments. LiteLLM reads litellm.cost_discount_config and litellm.cost_margin_config on every cost
+  calculation (cost_calculator.py L1139-L1140 and L1176-L1189, gated at L1876 and L1890). betterlite's
+  `CostService::new` (betterlite-server cost_service.rs) clones both maps when state/cost_service.rs's Slot builds it
+  once, and the per-call `calculator` borrows them as `SpecialBorrows`; passthrough_runtime/media.rs (L138-L148)
+  borrows them a second way. Keep the startup maps on CostService, and at each call take the stored value of each key
+  when one is set, parsed through betterlite-config cost_adjustments' own entry parser (`Global` and
+  `resolve_adjustment_entries`, made reachable for a single JSON value), owned for the call by the existing
+  `Bound`/`bound()` path so the borrows stay as they are. A stored map replaces the config map for that key, as
+  setattr does; it is not merged.
+
+
+  turn_off_message_logging. LiteLLM reads it per call or event in 29 places, among them the success payload
+  (litellm_logging.py L1339, L1382, L1587), the redaction hub (redact_messages.py L377) and request intake
+  (litellm_pre_call_utils.py L2246). betterlite copies it at startup in three live places: server/logging_start.rs
+  (L83, `privacy` of the success inputs), routes/callback_replay/build.rs (L48, the replayer) and
+  state/request_intake.rs (L37, the core request intake settings). In betterlite-logging, `logging_privacy` gains
+  `pub trait PrivacySource: Send + Sync { fn current(&self) -> Settings; }`, implemented for `Settings` itself (a fixed
+  value). The two public holders that live for the process, `PayloadBuilderConfig.privacy`
+  (payload/builder.rs L28, kept by PayloadBuilder at L37) and `OwnedSuccessHandler.privacy` (logging_success/owned.rs
+  L18), become `Arc<dyn PrivacySource>`, read once per event where the per-call values are built (owned.rs L30,
+  builder.rs L60, lifecycle.rs L100 and L139); logging_service_events/wiring.rs (L58) clones the Arc. The per-call
+  SuccessHandler (handler.rs L41) and the functions that take `Settings` by value keep it. Every literal of the two
+  structs gets `Arc::new(<its Settings>)`: 21 files across betterlite-logging, betterlite-core, betterlite-python,
+  betterlite-sdk, betterlite-server-ops and betterlite-server, listed in the scope. The server passes one live source over the store and config.sections.logging_privacy from logging_start.rs,
+  `pub(crate) struct LivePrivacy { overrides: Arc<RuntimeOverrides>, startup: Settings }` declared there (B10328
+  reuses the type for the callback catalog), and
+  callback_replay/build.rs uses the same one. state/request_intake.rs `Slot::run` (L78-L95) puts the stored flag into
+  the per-request intake settings it hands over, parsed with the request_intake section's own flag convert.
+
+
+  public_model_groups. LiteLLM reads litellm.public_model_groups per request in /model_group/info
+  (proxy_server.py L16346-L16348) and the model hubs, and /model_group/make_public writes the same attribute
+  (model_management_endpoints.py L2789-L2850). betterlite copies the config value into routes/model_management
+  state at mount (state.rs L48) and answers it in `RoutePorts::public_model_groups` (ports.rs L41); the make_public
+  service (betterlite-server-management model_public_settings/service.rs) keeps its own `Memory` that nothing reads
+  (written at L75, seeded at routes/model_public_settings.rs L60-L65). Make the store the one cell: ports.rs answers
+  the stored value, else the config value, per request, parsed by the model_management section's own list parser;
+  and the service's update writes the stored value through RuntimeOverrides::set (B10289) (the service takes a small trait
+  declared beside it in service.rs, implemented in routes/model_public_settings.rs over Shared), so a make_public call is seen by the next
+  /model_group/info. Do the same for the service's public_model_groups_links write (L94), whose public reader B10325
+  wires.
+
+
+  Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
+  `db_override_<key>_<mechanism>`, which the key's filter runs together; not one per route): a stored cost_discount_config and cost_margin_config
+  change the next completion cost and the next pass-through media cost; a stored turn_off_message_logging redacts the
+  next success payload, the next replayed callback and the next request intake metadata; a stored public_model_groups
+  shows on the next /model_group/info, and `db_override_public_model_groups_make_public` shows a make_public call
+  there. betterlite-logging logging_privacy tests named `privacy_source_` cover the fixed source and a source that
+  changes between two events.
+scope:
+  paths:
+    - crates/betterlite-config/src/cost_adjustments.rs
+    - crates/betterlite-config/src/sections/cost_adjustments.rs
+    - crates/betterlite-config/src/sections/cost_adjustments/**
+    - crates/betterlite-config/src/sections/request_intake.rs
+    - crates/betterlite-config/src/sections/request_intake/**
+    - crates/betterlite-config/src/sections/model_management.rs
+    - crates/betterlite-config/src/sections/model_management/**
+    - crates/betterlite-server/src/cost_service.rs
+    - crates/betterlite-server/src/cost_service/**
+    - crates/betterlite-server/src/state/cost_service.rs
+    - crates/betterlite-server/src/passthrough_runtime/media.rs
+    - crates/betterlite-server/src/passthrough_runtime/tests.rs
+    - crates/betterlite-server/src/passthrough_runtime/tests/**
+    - crates/betterlite-logging/src/logging_privacy.rs
+    - crates/betterlite-logging/src/logging_privacy/tests.rs
+    - crates/betterlite-logging/src/logging_privacy/tests/**
+    - crates/betterlite-logging/src/logging_success/handler.rs
+    - crates/betterlite-logging/src/logging_success/owned.rs
+    - crates/betterlite-logging/src/logging_success/tests.rs
+    - crates/betterlite-logging/src/logging_success/tests/**
+    - crates/betterlite-logging/src/payload/builder.rs
+    - crates/betterlite-logging/src/payload/lifecycle.rs
+    - crates/betterlite-logging/src/payload/tests.rs
+    - crates/betterlite-logging/src/payload/tests/**
+    - crates/betterlite-logging/src/logging_service_events/wiring.rs
+    - crates/betterlite-logging/src/logging_service_events/tests/**
+    - crates/betterlite-logging/src/logging_interactions/tests.rs
+    - crates/betterlite-logging/src/logging_streams/tests/support.rs
+    - crates/betterlite-logging/src/passthrough_logging_state/tests/support.rs
+    - crates/betterlite-logging/src/passthrough_stream_logging/tests/support.rs
+    - crates/betterlite-core/src/api/passthrough_call/tests/success/support.rs
+    - crates/betterlite-core/src/api/realtime_session_logging/tests.rs
+    - crates/betterlite-core/src/caching/hit_callbacks/tests/support.rs
+    - crates/betterlite-core/src/caching/lookup/tests/support.rs
+    - crates/betterlite-core/src/relay/comprehend_medical/tests.rs
+    - crates/betterlite-core/src/relay/cursor/tests.rs
+    - crates/betterlite-core/src/relay/typesafe/tests.rs
+    - crates/betterlite-python/src/realtime_calls/wiring.rs
+    - crates/betterlite-sdk/src/router_passthrough/tests/support/fixtures.rs
+    - crates/betterlite-server-ops/src/callback_replay/tests.rs
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes/callback_replay/build.rs
+    - crates/betterlite-server/src/routes/callback_replay/tests.rs
+    - crates/betterlite-server/src/routes/callback_replay/tests/**
+    - crates/betterlite-server/src/state/request_intake.rs
+    - crates/betterlite-server/src/state/request_intake/**
+    - crates/betterlite-server/src/routes/model_management/state.rs
+    - crates/betterlite-server/src/routes/model_management/ports.rs
+    - crates/betterlite-server/src/routes/model_management/tests.rs
+    - crates/betterlite-server/src/routes/model_management/tests/**
+    - crates/betterlite-server/src/routes/model_public_settings.rs
+    - crates/betterlite-server/src/routes/model_public_settings/**
+    - crates/betterlite-server-management/src/model_public_settings/service.rs
+    - crates/betterlite-server-management/src/model_public_settings/tests.rs
+    - crates/betterlite-server-management/src/model_public_settings/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1135-L1190
+    why: The per-call reads of cost_discount_config and cost_margin_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L370-L380
+    why: A per-event read of turn_off_message_logging in the redaction hub.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2240-L2250
+    why: The request intake read of turn_off_message_logging.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16340-L16350
+    why: _get_model_group_info reads public_model_groups per request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2789-L2850
+    why: update_public_model_groups writes the same module attribute.
+dod:
+  - text: A stored cost_discount_config or cost_margin_config changes the next completion and pass-through media cost.
+    proof: [cost-logging-group-readers]
+  - text: A stored turn_off_message_logging changes the next success payload, callback replay and request intake, through one PrivacySource the long-lived holders read per event.
+    proof: [privacy-source, cost-logging-group-readers]
+  - text: /model_group/info answers the stored public_model_groups, and a make_public call writes the same store.
+    proof: [cost-logging-group-readers]
+  - text: The cost, logging, intake and model management tests the change touches still pass.
+    proof: [cost-logging-group-regression]
+checks:
+  optional: []
+  commands:
+    - id: privacy-source
+      why: a holder still keeps the startup flag, or the fixed source changes what config-only setups log
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_privacy::tests::privacy_source_/)'
+    - id: cost-logging-group-readers
+      why: a reader still uses its startup copy, or make_public writes a second cell
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_cost_discount_config/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_cost_margin_config/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_turn_off_message_logging/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_public_model_groups/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_public_model_groups_make_public/)'
+    - id: cost-logging-group-regression
+      why: a parser made reachable or a holder moved to a source changed what a config-only setup does
+      run: grep -q 'trait PrivacySource' crates/betterlite-logging/src/logging_privacy.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^cost_adjustments::/) | test(/^sections::cost_adjustments::/) | test(/^sections::request_intake::/) | test(/^sections::model_management::/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_privacy::/) | test(/^logging_success::/) | test(/^payload::/) | test(/^logging_service_events::/) | test(/^logging_interactions::/) | test(/^logging_streams::/) | test(/^passthrough_logging_state::/) | test(/^passthrough_stream_logging::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::passthrough_call::/) | test(/^api::realtime_session_logging::/) | test(/^caching::/) | test(/^relay::/)' && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_passthrough::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^callback_replay::/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_public_settings::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::/) | test(/^passthrough_runtime::/) | test(/^server::/) | test(/^routes::callback_replay::/) | test(/^state::/) | test(/^routes::model_management::/) | test(/^routes::model_public_settings::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "datadog_params, newrelic_params, pointfive_params and aws_sqs_callback_params: LiteLLM builds each global logger in ProxyLogging.startup_event (proxy_server.py L1415) and caches it (litellm_logging.py L4618-L4625) before the first database sync (L1505), so a stored value never reaches it, not even after a restart; betterlite's catalog building them once from the config matches."
+  - "datadog_llm_observability_params: only LiteLLM's per-request key or team callbacks build a new logger that sees it (litellm_logging.py L4634-L4637). betterlite builds no per-request callback logger yet, so nothing reads it; the code that builds them reads the store."
+  - "The runtime writers B8675 mounts: the config field runtime is B10312's LiveFieldRuntime, and the cost settings port and the settings publisher are B10329's, which B10314 carries into Shared."
+  - "The five loggers that hardcode turn_off_message_logging false: B10328."
+  - "Logging readers only tests build today (pass-through handler sse.rs and buffered.rs settings, the PointFive, Zerobus and Datadog LLM Obs catalog arms, spend bodies, latency alerts, router diagnostics): each reads the PrivacySource when its production wiring is built."
+pitfalls:
+  - "A stored cost map replaces the configured map for that key; merging the two would charge a discount the admin removed."
+  - "logging_privacy::Settings is Copy and passed by value into per-event functions; only the holders that live for the process need the source, or the change spreads into every call."
+  - "/model_group/make_public and the database sync write the same LiteLLM attribute, so the last writer wins; two cells would let the next sync tick hide a make_public."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

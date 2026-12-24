@@ -1,0 +1,76 @@
+id: B10297
+title: Collector subcommand in the proxy CLI over the lifespan's startup and shutdown
+description: >-
+  B1709 put the collector subcommand on its own `Cli` in crates/betterlite/src/collector.rs, which main.rs parses, and
+  backs it with `PendingLifecycle`, which refuses to start. B8375's proxy CLI (crates/betterlite/src/proxy_cli.rs,
+  `run_cli`) is the root LiteLLM's proxy_cli.py ports, has no subcommand, and keeps the LifespanInputs builder
+  `pub(super)` in proxy_cli::launch::lifespan. LiteLLM's collector runs proxy_startup_event and its shutdown without
+  the HTTP listener. This task moves the subcommand onto the proxy CLI and gives it a real lifecycle.
+
+
+  Subcommand. Add `collector { --address }` to `proxy_cli::args::Cli` with B1709's flag and help text, and dispatch it
+  from `run_cli` after the shared option resolution and before the database setup the serve path runs: it builds the
+  same `LifespanInputs` as the proxy through proxy_cli::launch::lifespan (make the builder `pub(crate)`), loads
+  B1709's `CollectorBootstrap` and calls `run_collector` with a `LifespanCollector` and the handler `CliParts` carries
+  (a new `collector_handler: Option<Arc<dyn SpendEventHandler>>` field in proxy_cli/deps.rs; None answers the same
+  RunError::Unavailable the serve path gives without startup steps). main.rs is untouched here: B8610 points it at
+  run_cli.
+
+
+  Lifecycle. crates/betterlite/src/collector/lifespan.rs (declared by collector.rs, which this task owns) holds
+  `LifespanCollector` implementing `CollectorLifecycle`, written against B10294's reshaped step traits and its test
+  doubles: startup calls `lifespan::startup::run` with the inputs and
+  keeps what it returns, shutdown calls `lifespan::shutdown::run` with it; a shutdown without a startup does nothing.
+  Delete `PendingLifecycle` and `PendingLifecycleError` once nothing uses them, and keep collector.rs's other
+  functions where they are.
+
+
+  Tests: collector/lifespan/tests.rs, names starting `collector_`, assert startup runs the startup steps once,
+  shutdown runs the shutdown steps with what startup returned, and a failed startup makes shutdown do nothing.
+  proxy_cli/tests/collector.rs (declared from proxy_cli/tests.rs) asserts `collector --address` parses, reaches
+  run_collector with the address and without a handler answers Unavailable.
+scope:
+  paths:
+    - "crates/betterlite/src/lifespan/production/tests/database_cases.rs"
+    - "crates/betterlite/src/lifespan/production/shutdown_ports.rs"
+    - "crates/betterlite/src/proxy_cli/tests/support.rs"
+    - crates/betterlite/src/collector.rs
+    - crates/betterlite/src/collector/**
+    - crates/betterlite/src/proxy_cli.rs
+    - crates/betterlite/src/proxy_cli/args.rs
+    - crates/betterlite/src/proxy_cli/deps.rs
+    - crates/betterlite/src/proxy_cli/launch.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite/src/proxy_cli/tests.rs
+    - crates/betterlite/src/proxy_cli/tests/collector.rs
+    - tools/oracle/src/helpers/server/b8375.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1231-L1250
+    why: proxy_startup_event, the lifecycle the collector runs without the listener.
+dod:
+  - text: The proxy CLI parses the collector subcommand and runs the collector through LifespanCollector with the same LifespanInputs as the proxy.
+    proof: [collector-cli, collector-lifecycle]
+  - text: LifespanCollector maps startup and shutdown to the lifespan's startup and shutdown runs.
+    proof: [collector-lifecycle]
+checks:
+  optional: []
+  commands:
+    - id: collector-lifecycle
+      why: startup or shutdown is skipped, or shutdown runs without a startup
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^collector::lifespan::.*collector_/)'
+    - id: collector-cli
+      why: the subcommand is not parsed, the address is lost, or a missing handler starts anyway
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^proxy_cli::tests::collector::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Switching main.rs to run_cli with the production startup and shutdown steps: B8610."
+  - "Moving LifespanCollector from startup::run and shutdown::run to start and stop: B10298."
+  - "A production SpendEventHandler for the collector: no task builds one yet (B8613's notes)."
+pitfalls:
+  - "LiteLLM's collector still runs the whole proxy startup, database and Redis included; a collector path that skips run_cli's option resolution reads a different config than the proxy."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -110,7 +110,7 @@ pub(super) fn tiers(names: &[&str]) -> TierSet {
     }
 }
 
-pub(super) fn pools(names: &[&str]) -> BTreeMap<String, TierPool> {
+pub(super) fn pools(names: &[&str]) -> IndexMap<String, TierPool> {
     names
         .iter()
         .map(|name| ((*name).to_owned(), pool()))
@@ -229,10 +229,12 @@ pub(super) fn service(
     settings: Settings,
     observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
     clock: Arc<AtomicU64>,
+    transport: Arc<dyn super::transport::JevTransport>,
 ) -> JevClassifierService {
     JevClassifierService::new(
         settings,
         JevServiceDeps {
+            transport,
             scorer: scorer(),
             catalog: catalog(),
             observer,

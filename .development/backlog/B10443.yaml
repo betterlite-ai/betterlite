@@ -1,0 +1,13 @@
+id: B10443
+milestone: M8 platform
+title: The batch_redis_requests callback warms the proxy's memory cache from Redis and reads the response cache memory first
+status: todo
+depends_on: [B10414, B10415, B9560]
+file: tasks/B10443-batch-redis-requests-hook.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

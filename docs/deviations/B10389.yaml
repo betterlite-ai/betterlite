@@ -1,0 +1,13 @@
+task: B10389
+deviations:
+  - what: >-
+      The update_database failure line prints the request key's hash where LiteLLM prints the token as the request
+      carried it, which can be a raw sk- key.
+    why: A virtual key in a log line is a leaked credential; the hash still identifies the key's row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L595-L606
+  - what: >-
+      The three spend writer failure lines carry the caught error's text as their traceback field, where LiteLLM's
+      logger renders the Python traceback of the active exception.
+    why: Rust errors carry no stack; the text is the cause the traceback would end with, and the suppression policy still drops it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_log_error_logger.py#L36-L85
+kept_bugs: []

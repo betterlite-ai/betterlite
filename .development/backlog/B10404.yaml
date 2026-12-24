@@ -1,0 +1,13 @@
+id: B10404
+milestone: M8 platform
+title: Failed and served calls feed the cooldown service and the minute counters through request logging
+status: todo
+depends_on: [B10403, B10344, B10353, B10346, B10376, B10324]
+file: tasks/B10404-cooldown-writers.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

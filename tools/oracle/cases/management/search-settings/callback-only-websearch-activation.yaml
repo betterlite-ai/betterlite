@@ -1,0 +1,58 @@
+{
+  "kind": "helper",
+  "name": "search-settings-callback-only-websearch-activation",
+  "call": {
+    "b1663": {
+      "kind": "WebSearch",
+      "body": null,
+      "config": {},
+      "connected": true,
+      "active": true,
+      "admin": true
+    }
+  },
+  "calls": [
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": null
+        },
+        "connected": true,
+        "active": true,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": []
+        },
+        "connected": true,
+        "active": true,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": {
+            "websearch_interception_params": []
+          }
+        },
+        "connected": true,
+        "active": true,
+        "admin": true
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

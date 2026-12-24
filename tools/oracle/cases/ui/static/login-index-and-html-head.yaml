@@ -1,0 +1,18 @@
+name: dashboard-static-login-index-and-html-head
+config: |
+  model_list: []
+  general_settings: {master_key: oracle-master}
+env:
+  LITELLM_UI_PATH: tools/oracle/fixtures/dashboard-static/ready
+upstream: []
+steps:
+  - request: {method: GET, path: '/ui/login/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: HEAD, path: '/ui/login/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/connect/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/onboarding/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/connect%2F', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}

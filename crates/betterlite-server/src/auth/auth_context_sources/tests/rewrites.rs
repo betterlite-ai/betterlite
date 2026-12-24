@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -154,7 +154,6 @@ async fn rewrites_before_authorization(
 ) {
     let app = routes::router(
         state_for(&model_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo)),
         Router::new(),
     );
@@ -213,7 +212,6 @@ async fn virtual_key_on_llm_route_authenticates_before_rewrite() {
     });
     let app = routes::router(
         state_for(&model_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo)),
         Router::new(),
     )
@@ -300,7 +298,6 @@ fn unreachable_resolver() -> Arc<JwksResolver> {
 async fn unavailable_signing_key_answers_before_the_early_lookup() {
     let app = routes::router(
         state_for(&model_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo)),
         Router::new(),
     );

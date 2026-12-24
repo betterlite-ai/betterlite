@@ -1,0 +1,5 @@
+task: B10379
+deviations:
+  - {what: "A pod lock acquired or released before the server installs its service pipeline logs its event at debug and drops it, where LiteLLM hands every lock event to the module-level ServiceLogging, which exists from import.", why: "The lock manager is made in the lifespan start, before the server's ServicePipeline exists; B10375 fills the PipelineSlot when the server installs its logging wiring, and the slot keeps no backlog so nothing grows without bound before then.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/pod_lock_manager.py#L192-L219"}
+  - {what: "A DEFAULT_CRON_JOB_LOCK_TTL_SECONDS that is not a positive integer stops the start at the step named spend_leases, where LiteLLM's int() raises when litellm.constants is imported.", why: "betterlite reads the setting once, when start makes the lock manager, and reports the variable by name instead of failing on import.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1813"}
+kept_bugs: []

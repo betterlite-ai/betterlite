@@ -7,7 +7,9 @@ use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::logging_service_events::pipeline::{PipelineConfig, PipelineError, ServicePipeline};
 use crate::logging_service_events::sink::ServiceEventSink;
 use crate::logging_success::owned::OwnedSuccessHandler;
-use crate::logging_success::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
+use crate::logging_success::ports::{
+    StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost,
+};
 use crate::payload::builder::{PayloadBuilder, PayloadBuilderConfig};
 use crate::registry::CallbackRegistry;
 use crate::registry::phases::CallbackList;
@@ -28,6 +30,7 @@ pub struct SuccessInputs {
     pub payload: PayloadBuilderConfig,
     pub excluded_fields: Vec<String>,
     pub known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub cost: Option<Arc<dyn SuccessCost>>,
 }
 
 // The one place the server builds the logging parts: clock, sink, callback registry and stream assembler.
@@ -66,6 +69,7 @@ impl LoggingWiring {
             excluded_fields: inputs.success.excluded_fields,
             known_callback: inputs.success.known_callback,
             privacy,
+            cost: inputs.success.cost,
         });
         let pipeline = ServicePipeline::start(PipelineConfig {
             settings: worker_settings,

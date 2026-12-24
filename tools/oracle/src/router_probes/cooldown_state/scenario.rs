@@ -117,6 +117,7 @@ impl<'case> Scenario<'case> {
                         step.status_code,
                         step.cooldown_time.map(|time| time.0),
                     )
+                    .await
                     .map_err(|_error| ScenarioError::CooldownKey)?;
                 let model_ids = slice::from_ref(&step.model_id);
                 output.local_expiry = self.expiries(model_ids)?.pop().flatten();

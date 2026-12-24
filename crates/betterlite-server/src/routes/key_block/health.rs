@@ -37,13 +37,13 @@ use uuid::Uuid;
 use super::deps::KeyBlockState;
 use super::failure::{facts, failure_response};
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::key_create_caller::CreateCaller;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
-use crate::tracing_routes::router::unauthenticated;
 
 // B2304 decrypt_callback_vars: only the callback_vars values carry the encrypted prefix
 pub(super) struct CipherDecryptor {

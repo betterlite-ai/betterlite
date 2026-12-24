@@ -711,6 +711,7 @@ impl Fixture {
             excluded_fields: Vec::new(),
             known_callback: Arc::new(|_name: &str| false),
             privacy: Settings::default(),
+            cost: None,
         })
     }
 

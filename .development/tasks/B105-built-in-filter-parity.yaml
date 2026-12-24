@@ -6,7 +6,7 @@ description: >-
   _check_blocked_words at L1173-L1207: upstream tests call it, although production
   filtering uses the separate all-word loop in _filter_single_text. Build its typed
   lookup and add HTTP parity cases for the built-in combinations that the earlier
-  helper-only tasks could not reach. B8613 installs B8666's real classes, B8399 runs
+  helper-only tasks could not reach. B8613 installs B8666's real classes (B10304 builds the content filter), B8399 runs
   proxy hooks, and B8668 mounts apply_guardrail. Call those
   existing paths; no route, callback registry, constructor, matcher or stream wrapper
   is registered or implemented again here. B8850 supplies the missing prompt-injection

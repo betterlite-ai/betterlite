@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::routing::router_weights;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, OriginalUri, State};
@@ -16,6 +17,7 @@ use betterlite_db::team_repository::repository::{
 };
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_management::caller::{CallerFlag, KeyCaller};
+use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
@@ -37,6 +39,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
+use crate::routes::key_update::hooks::LoadedHooks;
 
 const NORMAL_FUNCTION: &str = "generate_key_fn";
 const SERVICE_FUNCTION: &str = "generate_service_account_key_fn";
@@ -58,19 +61,27 @@ pub(super) async fn generate(
     Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
-    let Some(context) = caller else {
+    let Some(Extension(AuthContext { principal })) = caller else {
         return unauthenticated();
     };
-    let principal = context.0.principal;
     let Ok(auth) = default_management_auth(principal.source_key.0.as_ref()) else {
         return internal_response();
     };
-    let data = match decode(&body) {
+    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
+    let data = match decode_request(&state, service, body.as_ref()) {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
-    let settings = route_settings(&state);
+    let hooks = match route_hooks(&state, service).await {
+        Ok(hooks) => hooks,
+        Err(response) => return *response,
+    };
+    let sections = &state.server.config.sections;
+    let settings = KeyManagementSettings {
+        org_admin: sections.org_admin_keys.clone(),
+        key_generation: sections.key_access.key_generation.clone(),
+        hook: hooks.hooks.generate.as_ref(),
+    };
     let call = Call {
         state: &state,
         auth: &auth,
@@ -82,20 +93,44 @@ pub(super) async fn generate(
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let outcome = Box::pin(wrap(
-        &call,
-        if service {
-            SERVICE_FUNCTION
-        } else {
-            NORMAL_FUNCTION
-        },
-        run_flow(&call, data, changed_by.as_deref(), service),
+    respond_generation(&call, &hooks, data, changed_by, service).await
+}
+
+async fn respond_generation(
+    call: &Call<'_>,
+    hooks: &LoadedHooks,
+    data: GenerateKeyRequest,
+    changed_by: Option<String>,
+    service: bool,
+) -> Response {
+    let function_name = if service {
+        SERVICE_FUNCTION
+    } else {
+        NORMAL_FUNCTION
+    };
+    Box::pin(wrap(
+        call,
+        function_name,
+        run_flow(call, hooks, data, changed_by.as_deref(), service),
     ))
-    .await;
-    match outcome {
-        Ok(json) => Json(json).into_response(),
-        Err(error) => render(*error),
-    }
+    .await
+    .map_or_else(|error| render(*error), |json| Json(json).into_response())
+}
+
+async fn route_hooks(
+    state: &KeyManagementState,
+    service: bool,
+) -> Result<Arc<LoadedHooks>, Box<Response>> {
+    let hooks = state.loaded_hooks().await;
+    let Some(error) = hooks.error.as_ref() else {
+        return Ok(hooks);
+    };
+    let route = if service {
+        RouteError::Service(error.clone())
+    } else {
+        RouteError::Normal(caught_proxy(&state.server, error))
+    };
+    Err(Box::new(render(route)))
 }
 
 // B865's wrapper around one handler: no alert, no parent span and no cached key, as both generate routes pass.
@@ -130,11 +165,12 @@ where
 
 async fn run_flow(
     call: &Call<'_>,
+    hooks: &LoadedHooks,
     mut data: GenerateKeyRequest,
     changed_by: Option<&str>,
     service: bool,
 ) -> Result<JsonData, Box<ManagementFailure<RouteError>>> {
-    let effects = ProductionEffects::new(call.state, call.auth, call.principal, call.tasks);
+    let effects = ProductionEffects::new(call.state, hooks, call.auth, call.principal, call.tasks);
     let caller = key_caller(call.auth)
         .map_err(|error| Box::new(failure(call, service, error.to_string())))?;
     let route = RouteCall {
@@ -162,20 +198,11 @@ async fn run_flow(
         .map_err(|error| Box::new(failure(call, service, error.to_string())))
 }
 
-fn route_settings(state: &KeyManagementState) -> KeyManagementSettings<'_> {
-    let sections = &state.server.config.sections;
-    KeyManagementSettings {
-        org_admin: sections.org_admin_keys.clone(),
-        key_generation: sections.key_access.key_generation.clone(),
-        hook: None,
-    }
-}
-
 fn team_directory(state: &KeyManagementState) -> Option<TeamRepository<'_>> {
-    state.database.as_deref().map(|store| TeamRepository {
+    state.database.as_ref().map(|stores| TeamRepository {
         database: RepositoryTeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: stores.writer.as_ref(),
         },
         use_writer: true,
     })
@@ -193,7 +220,24 @@ fn failure(call: &Call<'_>, service: bool, message: String) -> ManagementFailure
     management_failure(error)
 }
 
-fn decode(body: &[u8]) -> Result<GenerateKeyRequest, Box<Response>> {
+// Both generate routes reject router_settings values over the one MiB bound before decoding either request shape.
+fn decode_request(
+    state: &KeyManagementState,
+    service: bool,
+    body: &[u8],
+) -> Result<GenerateKeyRequest, Box<Response>> {
+    if let Err(error) = router_weights::parse_request_settings(body) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        let route = if service {
+            RouteError::Service(failure)
+        } else {
+            RouteError::Normal(caught_proxy(&state.server, &failure))
+        };
+        return Err(Box::new(render(route)));
+    }
     decode_key_request(body)
         .and_then(|value| GenerateKeyRequest::read(&value))
         .map_err(|error| {

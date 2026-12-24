@@ -1,0 +1,67 @@
+kind: http_scenario
+name: video-content-remix-failures
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: content-not-found
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz/content
+      headers:
+        authorization: Bearer oracle-master
+    upstream:
+      - status: 404
+        headers: {content-type: application/octet-stream, x-litellm-origin: upstream}
+        body: gone
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
+  - name: remix-not-found
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new}
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: video not found}}
+    compare:
+      upstream_headers: [authorization]
+      ignore: [{pointer: /error/message, why: each proxy writes its own provider error message}]
+  - name: invalid-remix-json
+    request:
+      method: POST
+      path: /videos/video_123/remix
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: bytes
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
+    upstream: []
+    compare:
+      ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
+  - name: invalid-content-json
+    request:
+      method: GET
+      path: /videos/video_123/content
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: bytes
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
+    upstream: []
+    compare:
+      ignore: [{pointer: /error/message, why: each proxy writes its own error message}]

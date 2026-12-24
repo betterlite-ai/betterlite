@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::config_param_cache::ConfigParamCacheError;
 use async_trait::async_trait;
 use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_config::loader::EnvironmentLookup as _;
@@ -14,6 +15,7 @@ use betterlite_db::database_faults::reconnect::DbReconnect;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableOpsError};
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
@@ -25,8 +27,8 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::db_settings_reload::SettingsReloader;
 use crate::db_settings_reload::ports::{
-    NoReconnect, SecretManagerSelection, SemanticFilterConfig, SemanticFilterReload, SettingsRows,
-    WebsearchInterception,
+    ConfigReadError, NoReconnect, OverrideReadError, SecretManagerSelection, SemanticFilterConfig,
+    SemanticFilterReload, SettingsRowError, SettingsRows, WebsearchInterception,
 };
 use betterlite_server_management::config_override_support::environment::{
     EnvironmentSnapshot, RuntimeEnvironment,
@@ -129,19 +131,32 @@ impl FakeRows {
 
 #[async_trait]
 impl SettingsRows for FakeRows {
-    async fn litellm_settings(&self) -> Result<Option<JsonValue>, DbError> {
+    async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         self.fail.as_ref().map_or_else(
             || Ok(self.litellm_settings.clone()),
-            |error| Err(error.clone()),
+            |error| {
+                Err(Box::new(SettingsRowError {
+                    database: error.clone(),
+                    source: ConfigParamCacheError::Table {
+                        source: TableOpsError::NoDbConnected,
+                    },
+                }))
+            },
         )
     }
 
-    async fn config_override(&self, kind: OverrideKind) -> Result<Option<JsonValue>, DbError> {
+    async fn config_override(
+        &self,
+        kind: OverrideKind,
+    ) -> Result<Option<JsonValue>, OverrideReadError> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(error) = &self.fail
             && (!self.fail_once || call == 0)
         {
-            return Err(error.clone());
+            return Err(Box::new(SettingsRowError {
+                database: error.clone(),
+                source: TableOpsError::NoDbConnected,
+            }));
         }
         Ok(match kind {
             OverrideKind::HashicorpVault => self.vault.clone(),
@@ -349,16 +364,17 @@ where
     Client: Send,
 {
     SettingsReloader {
-        cipher: cipher(),
+        cipher: Arc::new(cipher()),
         environment: RuntimeEnvironment::default(),
         control: Box::new(FakeControl {
             control: control.clone(),
         }),
-        warnings: Warnings::default(),
+        warnings: Arc::new(Warnings::default()),
         state: OverrideRuntimeState::default(),
         reconnect,
         last_websearch: None,
         last_semantic_filter: None,
+        semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
     }
 }
 
@@ -426,7 +442,7 @@ impl FakeFilter {
 
 #[async_trait]
 impl<Router: ?Sized + Sync> SemanticFilterReload<Router> for FakeFilter {
-    fn is_ready(&self) -> bool {
+    async fn is_ready(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
     }
 

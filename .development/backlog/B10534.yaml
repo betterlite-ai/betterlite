@@ -1,0 +1,13 @@
+id: B10534
+milestone: M8 platform
+title: The image edit route runs LiteLLM's image_edit, so Azure, Bedrock and Stability edits reach their providers
+status: todo
+depends_on: [B999, B2451, B536, B634, B638, B10470]
+file: tasks/B10534-image-edit-route-on-sdk.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

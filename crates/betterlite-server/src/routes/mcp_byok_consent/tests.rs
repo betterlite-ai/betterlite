@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -636,12 +635,7 @@ async fn the_post_uses_an_ampersand_when_the_redirect_uri_has_a_query() {
 fn assembled_router() -> Router {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER_KEY));
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 #[tokio::test]

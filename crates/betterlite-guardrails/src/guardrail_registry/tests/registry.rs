@@ -271,6 +271,53 @@ async fn registry_read_wraps_a_failure() {
     );
 }
 
+#[tokio::test]
+async fn registry_reads_the_raw_row_by_name_without_decoding() {
+    let rows = FakeRows::default();
+    let seen = Arc::clone(&rows.seen);
+    let mut stored = row("g-1", "pii-guard");
+    stored.litellm_params = Some("{not json".to_owned());
+    stored.status = "inactive".to_owned();
+    *rows.by_name.lock().unwrap() = Some(Ok(Some(stored)));
+    let registry = GuardrailRegistry::new(rows);
+    let found = registry
+        .find_guardrail_row_by_name("pii-guard")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.guardrail_id, "g-1");
+    assert_eq!(found.status, "inactive");
+    assert_eq!(found.litellm_params.as_deref(), Some("{not json"));
+    assert_eq!(seen.lock().unwrap().by_name.as_deref(), Some("pii-guard"));
+}
+
+#[tokio::test]
+async fn registry_raw_row_read_returns_none_without_a_row() {
+    let rows = FakeRows::default();
+    *rows.by_name.lock().unwrap() = Some(Ok(None));
+    let registry = GuardrailRegistry::new(rows);
+    let found = registry
+        .find_guardrail_row_by_name("missing")
+        .await
+        .unwrap();
+    assert!(found.is_none());
+}
+
+#[tokio::test]
+async fn registry_raw_row_read_wraps_a_failure() {
+    let rows = FakeRows::default();
+    *rows.by_name.lock().unwrap() = Some(Err(RowsError::MissingRow));
+    let registry = GuardrailRegistry::new(rows);
+    let error = registry
+        .find_guardrail_row_by_name("pii-guard")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Error getting guardrail from DB: guardrail row is missing"
+    );
+}
+
 #[test]
 fn registry_finds_the_first_callback_by_name() {
     let mut handler = handler();
@@ -292,5 +339,27 @@ fn registry_finds_the_first_callback_by_name() {
         registry
             .get_initialized_guardrail_callback(&handler, "other")
             .is_none()
+    );
+}
+
+#[test]
+fn registry_returns_the_stored_callback_arc() {
+    let mut handler = handler();
+    handler
+        .initialize_guardrail(
+            guardrail(None, "pii-guard", BEDROCK_PARAMS),
+            GuardrailDefinitionLocation::Config,
+        )
+        .unwrap();
+    let registry = GuardrailRegistry::new(FakeRows::default());
+    let callback = registry
+        .get_initialized_guardrail_callback(&handler, "pii-guard")
+        .unwrap();
+    let stored = handler.primary_callbacks().next().unwrap();
+    assert!(Arc::ptr_eq(&callback, stored));
+    drop(handler);
+    assert_eq!(
+        callback.base.settings.guardrail_name.as_deref(),
+        Some("pii-guard")
     );
 }

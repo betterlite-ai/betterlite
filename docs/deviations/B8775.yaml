@@ -1,0 +1,10 @@
+task: B8775
+deviations:
+  - what: On a successful eval update, betterlite returns HTTP 200 and forwards caller metadata and pre-call queue time while stripping internal fields such as user_api_key_alias.
+    why: >-
+      LiteLLM adds litellm_received_at as a datetime
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2421).
+      The update filter retains that value, so the HTTP client cannot serialize the request and LiteLLM returns 500 before contacting OpenAI.
+      Betterlite keeps the filtered metadata JSON-serializable so callers can update an eval without overriding metadata.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/evals/main.py#L686-L728
+kept_bugs: []

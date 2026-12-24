@@ -1,0 +1,14 @@
+kind: helper
+name: bedrock-services-batch-retrieve-list-cancel
+call:
+  bedrock_services_services: {"action": {"kind": "status", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 200, "body": "{\"jobArn\": \"arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123\", \"status\": \"Completed\", \"inputDataConfig\": {\"s3InputDataConfig\": {\"s3Uri\": \"s3://store/base/litellm-bedrock-files-amazon.titan-embed-text-v2-0-11111111-2222-4333-8444-555555555555.jsonl\"}}, \"outputDataConfig\": {\"s3OutputDataConfig\": {\"s3Uri\": \"s3://export/out/\"}}}"}]}
+calls:
+  - bedrock_services_services: {"action": {"kind": "retrieve", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 200, "body": "{\"jobArn\": \"arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123\", \"status\": \"Completed\", \"inputDataConfig\": {\"s3InputDataConfig\": {\"s3Uri\": \"s3://store/base/litellm-bedrock-files-amazon.titan-embed-text-v2-0-11111111-2222-4333-8444-555555555555.jsonl\"}}, \"outputDataConfig\": {\"s3OutputDataConfig\": {\"s3Uri\": \"s3://export/out/\"}}}"}]}
+  - bedrock_services_services: {"action": {"kind": "cancel", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 200, "body": ""}, {"status": 200, "body": "{\"jobArn\": \"arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123\", \"status\": \"Stopping\"}"}]}
+  - bedrock_services_services: {"action": {"kind": "list_batches"}, "replies": []}
+  - bedrock_services_services: {"action": {"kind": "retrieve", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 404, "body": "{\"jobArn\": \"arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123\", \"message\": \"job missing\"}"}]}
+  - bedrock_services_services: {"action": {"kind": "retrieve", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 200, "body": "not json"}]}
+  - bedrock_services_services: {"action": {"kind": "status", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 400, "body": ""}]}
+  - bedrock_services_services: {"action": {"kind": "cancel", "value": "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123"}, "replies": [{"status": 400, "body": "{\"code\": \"AccessDeniedException\"}"}]}
+env: {LITELLM_RUST: "false", LITELLM_LOCAL_MODEL_COST_MAP: "True"}
+compare: {ignore: []}

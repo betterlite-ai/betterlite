@@ -1,0 +1,13 @@
+id: B10330
+milestone: M8 platform
+title: The embedded-Python sandbox host that runs custom code guardrails
+status: done
+depends_on: [B3801, B3802, B3803, B165]
+file: tasks/B10330-custom-code-python-host.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4088

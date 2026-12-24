@@ -1,6 +1,7 @@
 use crate::cost_service::Call;
 use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::response_synthetic_events::billing::{UsageSource, usage_as_model};
 use betterlite_core::api::response_synthetic_events::stamping::{
@@ -21,7 +22,6 @@ use betterlite_core::cost::special::replicate::ReplicateStamps;
 use betterlite_core::cost::special::request::{ImageParts, LoggingView, TranscriptionDuration};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::routes::CallType;
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
 use betterlite_models::decisions::Json;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
@@ -52,20 +52,18 @@ impl StreamCost {
         server: &Arc<ServerState>,
         setup: &StreamSetup,
         counter: Option<Arc<Counter>>,
+        tool_calls: Arc<DualLocalCache>,
     ) -> Self {
         let tokenization =
             setup
                 .request_data
                 .as_ref()
                 .zip(counter)
-                .and_then(|(_data, token_counter)| {
-                    let cache = empty_cache().ok()?;
-                    Some(StreamTokenization {
-                        counter: TokenizerCounter {
-                            counter: token_counter,
-                        },
-                        cache,
-                    })
+                .map(|(_data, token_counter)| StreamTokenization {
+                    counter: TokenizerCounter {
+                        counter: token_counter,
+                    },
+                    cache: tool_calls,
                 });
         Self {
             server: Arc::clone(server),

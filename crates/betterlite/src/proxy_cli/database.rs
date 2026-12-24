@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
@@ -14,16 +16,20 @@ use betterlite_db::database_urls::settings::{
 };
 use betterlite_db::migration_recovery::{V2_RESOLVER_ENV_VAR, resolve_v2_migration_resolver};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::shared_ports::secrets::production_secret_lookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::database_startup::native::NativeStartup;
 use betterlite_server_ops::database_startup::serving::StartupDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
 
 use super::args::Cli;
+use super::deps::ports::PortError;
 use super::deps::{CliParts, Ports};
 use super::error::RunError;
 use super::style::YELLOW;
 use crate::lifespan::config_source;
+use crate::lifespan::error::LifespanError;
 use crate::terminal_styling::{color, supports_color};
 
 mod url;
@@ -44,13 +50,29 @@ pub(crate) async fn run(
     ports: &Ports<'_>,
 ) -> Result<DatabaseSetup, RunError> {
     prepare_environment(cli, environment, ports.parts).await?;
-    let config = load_config(cli, environment)?;
-    let mut settings = if cli.config.is_some() {
-        config.sections.database_urls.clone()
+    let secrets = production_secret_lookup(environment);
+    let (config, mut settings) = if let Some(path) = cli.config.as_deref() {
+        let python_hooks = Arc::new(PythonHooks::new(Some(PathBuf::from(path))));
+        match config_source::load(path, environment, &secrets, &python_hooks).await {
+            Ok(loaded) => {
+                let urls = loaded.sections.database_urls.clone();
+                (loaded, urls)
+            }
+            Err(LifespanError::ConfigFile { .. }) => {
+                ports.io.config_failed.store(true, Ordering::Relaxed);
+                return Err(RunError::Reported { exit_code: 1 });
+            }
+            Err(error) => return Err(RunError::from(error)),
+        }
     } else {
-        DatabaseSettings::default()
+        let empty = ConfigLoader {
+            lookup: environment.clone(),
+        }
+        .load("")
+        .map_err(failure)?;
+        (empty, DatabaseSettings::default())
     };
-    apply_writer_url(&settings, environment)?;
+    apply_writer_url(&secrets, &settings, environment)?;
     let mut tasks = JoinSet::new();
     let database_configured = ["DATABASE_URL", "DIRECT_URL"]
         .iter()
@@ -87,10 +109,7 @@ async fn prepare_environment(
         }
     }
     if toggles.iam_token_db_auth || toggles.azure_postgresql_auth {
-        let applier = parts.tokens.as_deref().ok_or(RunError::Unavailable {
-            feature: "database token authentication",
-        })?;
-        applier.apply(environment, toggles)?;
+        apply_tokens(environment, toggles, parts).await?;
     }
     if environment
         .get("USE_AWS_KMS")
@@ -105,6 +124,27 @@ async fn prepare_environment(
     Ok(())
 }
 
+async fn apply_tokens(
+    environment: &mut BTreeMap<String, String>,
+    toggles: TokenToggles,
+    parts: &CliParts,
+) -> Result<(), RunError> {
+    let applier = Arc::clone(parts.tokens.as_ref().ok_or(RunError::Unavailable {
+        feature: "database token authentication",
+    })?);
+    let mut prepared = environment.clone();
+    let mut appliers = JoinSet::new();
+    appliers.spawn_blocking(move || {
+        applier.apply(&mut prepared, toggles)?;
+        Ok::<_, PortError>(prepared)
+    });
+    *environment = appliers
+        .join_next()
+        .await
+        .ok_or_else(|| failure("the database token task returned no result"))???;
+    Ok(())
+}
+
 fn env_flag(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, RunError> {
     let value = environment
         .get(name)
@@ -112,26 +152,13 @@ fn env_flag(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, 
     token_auth_flag_enabled(value.as_ref(), name).map_err(failure)
 }
 
-fn load_config(cli: &Cli, environment: &BTreeMap<String, String>) -> Result<Config, RunError> {
-    cli.config.as_deref().map_or_else(
-        || {
-            ConfigLoader {
-                lookup: environment.clone(),
-            }
-            .load("")
-            .map_err(failure)
-        },
-        |path| config_source::load(path, environment).map_err(RunError::from),
-    )
-}
-
 fn apply_writer_url(
+    secrets: &SecretLookup,
     settings: &DatabaseSettings,
     environment: &mut BTreeMap<String, String>,
 ) -> Result<(), RunError> {
-    let secrets = SecretLookup::environment_only();
     if let Some(url) = settings
-        .cli_writer_url(environment, &secrets)
+        .cli_writer_url(environment, secrets)
         .map_err(failure)?
         && !url.expose_secret().is_empty()
     {

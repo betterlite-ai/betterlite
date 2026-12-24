@@ -5,6 +5,8 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
 
+pub mod watsonx;
+
 use crate::api::rerank_contracts::{
     BaseRerankConfig, OptionalRerankParams, ReturnDocuments as ProviderReturnDocuments,
     get_optional_rerank_params,
@@ -41,12 +43,12 @@ pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
         SelectedConfig::CohereV2 => FamilyChoice::Family(RerankConfig::CohereV2),
         SelectedConfig::Infinity => FamilyChoice::Family(RerankConfig::Infinity),
         SelectedConfig::JinaAi => FamilyChoice::Family(RerankConfig::JinaAi),
+        SelectedConfig::Deepinfra => FamilyChoice::Family(RerankConfig::Deepinfra),
         SelectedConfig::Voyage => FamilyChoice::Family(RerankConfig::Voyage),
         SelectedConfig::HostedVllm => FamilyChoice::HostedVllm,
         SelectedConfig::NvidiaRetrieval | SelectedConfig::NvidiaRanking => FamilyChoice::Nvidia,
         SelectedConfig::AzureAi
         | SelectedConfig::HuggingFace
-        | SelectedConfig::Deepinfra
         | SelectedConfig::VertexAi
         | SelectedConfig::FireworksAi
         | SelectedConfig::Watsonx

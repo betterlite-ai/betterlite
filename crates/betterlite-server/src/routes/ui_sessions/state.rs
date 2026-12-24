@@ -1,23 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::password_policy::Settings as PolicySettings;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry,
-    AuditLogCallback, TrackerSpawner,
-};
-use betterlite_server_base::audit_events::record::AuditLogRecord;
-use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
-use betterlite_server_base::audit_events::sink::{
-    AuditEventSink, AuditLogRepository, AuditRepositoryError, SystemAuditClock,
-};
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::password_policy::breach::{
     BreachChecker, HIBP_RANGE_API_BASE, HIBP_TIMEOUT,
 };
@@ -29,11 +16,10 @@ use betterlite_server_management::ui_sessions::ports::{
 };
 use betterlite_server_management::ui_sessions::postgres::PostgresUiSessions;
 use betterlite_server_management::ui_sessions::revoke::Revocation;
-use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::audit_sink;
 
 // scrypt holds 16 MiB per hash, so the pool bounds both CPU and memory.
 const PASSWORD_HASH_WORKERS: usize = 4;
@@ -52,6 +38,9 @@ pub(crate) struct UiSessionState {
 impl UiSessionState {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
+        let audit_parts = audit_sink::Slot::parts(state);
+        let sink = Arc::clone(&audit_parts.sink);
+        let audit: Arc<dyn UiSessionAudit> = sink;
         let passwords = store.as_ref().map(|writer| -> Arc<dyn UserPasswords> {
             Arc::new(PostgresUiSessions {
                 store: Arc::clone(writer),
@@ -72,7 +61,6 @@ impl UiSessionState {
             &state.shared.environment,
             policy.check_breached_passwords,
         ));
-        let audit: Arc<dyn UiSessionAudit> = Arc::new(audit_sink(state));
         Self {
             passwords,
             rows,
@@ -130,62 +118,4 @@ pub(super) fn breach_checker(
         timeout: HIBP_TIMEOUT,
         enabled,
     })
-}
-
-fn audit_sink(state: &Arc<ServerState>) -> AuditEventSink {
-    let store = cli_writer_store(state).map(|store| (*store).clone());
-    AuditEventSink {
-        settings: Arc::new(ConfiguredAuditSettings {
-            config: state.config.sections.audit_events.clone(),
-            callbacks: Vec::<AuditCallbackConfig>::new(),
-        }),
-        callbacks: Arc::new(AuditCallbackDispatcher::new(
-            Arc::new(UnregisteredAuditCallbacks),
-            Arc::new(TrackerSpawner {
-                tasks: TaskTracker::new(),
-            }),
-        )),
-        repository: Arc::new(LazyAuditRepository { store }),
-        clock: Arc::new(SystemAuditClock),
-        new_id: Arc::new(|| Uuid::new_v4().to_string()),
-    }
-}
-
-// The audit database is resolved per record, so a server that connects its writer later still audits.
-pub(super) struct LazyAuditRepository {
-    pub(super) store: Option<PostgresStore>,
-}
-
-#[async_trait]
-impl AuditLogRepository for LazyAuditRepository {
-    fn available(&self) -> bool {
-        self.store.is_some()
-    }
-
-    async fn insert_audit_log(&self, record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
-        let Some(store) = &self.store else {
-            return Err(AuditRepositoryError::Unavailable);
-        };
-        PostgresAuditLogRepository {
-            store: store.clone(),
-        }
-        .insert_audit_log(record)
-        .await
-    }
-}
-
-// B8872 owns the callback registry startup; until then a named callback resolves to nothing, as an unregistered logger does in LiteLLM.
-struct UnregisteredAuditCallbacks;
-
-impl AuditCallbackRegistry for UnregisteredAuditCallbacks {
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
-    }
 }

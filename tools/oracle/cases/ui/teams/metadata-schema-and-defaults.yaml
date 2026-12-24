@@ -1,0 +1,129 @@
+name: ui-teams-metadata-schema-and-defaults
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_auto_add_proxy_admin_to_teams: true
+    team_metadata_schema: [{key: cost_center, label: Cost center}]
+  litellm_settings:
+    # The dashboard edits these defaults in default-team-settings-roundtrip.yaml (B8675).
+    default_team_params:
+      models: [gpt-4o]
+      max_budget: "12.5"
+      budget_duration: 7d
+      tpm_limit: "500"
+      rpm_limit: "10"
+      team_member_permissions: [/key/generate]
+env: {ORACLE_CASE_GROUP: ui-teams-metadata}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner}]
+    keys: [{token: sk-admin, user_id: owner, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: /team/metadata_schema, headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /fields/0/key
+          reference: cost_center
+          rust: cost_center
+          why: The form submits the field key in the metadata object.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5236
+        - pointer: /fields/0/label
+          reference: Cost center
+          rust: Cost center
+          why: The form displays the configured metadata label.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/teams/useTeamMetadataSchema.ts#L20
+  - request:
+      method: POST
+      path: /team/new
+      headers: *admin
+      body:
+        team_alias: Operations
+        metadata: {cost_center: Ops}
+        max_budget: null
+        models: []
+    captures:
+      - {name: team, source: {body: {pointer: /team_id}}}
+      - {name: reset, source: {body: {pointer: /budget_reset_at}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /team_id, why: &id Each gateway generates its own team ID}
+        - {pointer: /created_at, why: &clock Each gateway uses its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /budget_reset_at, why: *clock}
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: Float and decimal serializers spell the initial zero differently.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+        - pointer: /budget_duration
+          reference: 7d
+          rust: 7d
+          why: The create form leaves the duration unset to use the configured default.
+          link: &defaults https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L1530
+        - pointer: /max_budget
+          reference: 12.5
+          rust: 12.5
+          why: A null maximum inherits the configured amount.
+          link: *defaults
+        - pointer: /tpm_limit
+          reference: 500
+          rust: 500
+          why: The omitted token limit inherits the configured default.
+          link: *defaults
+        - pointer: /rpm_limit
+          reference: 10
+          rust: 10
+          why: The omitted request limit inherits the configured default.
+          link: *defaults
+        - pointer: /models
+          reference: []
+          rust: []
+          why: Default models only apply to automatic SSO group creation.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/ui_sso.py#L206
+        - pointer: /team_member_permissions
+          reference: [/key/generate]
+          rust: [/key/generate]
+          why: The form omits permissions and inherits the configured grant.
+          link: *defaults
+  # Reload the legacy team array used by the dashboard. The edit flow separately reads /team/info.
+  - request: {method: GET, path: "/team/list?team_id={{capture:team:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/team_id, why: *id}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /0/budget_reset_at, why: *clock}
+      expected_difference:
+        - pointer: /0/team_alias
+          reference: Operations
+          rust: Operations
+          why: The new team appears in the admin's team selector.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L1164
+        - pointer: /0/metadata/cost_center
+          reference: Ops
+          rust: Ops
+          why: The saved team retains the value under the declared key.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5239
+        - pointer: /0/budget_duration
+          reference: 7d
+          rust: 7d
+          why: The team row retains the default reset interval.
+          link: *defaults
+        - pointer: /0/team_member_permissions
+          reference: [/key/generate]
+          rust: [/key/generate]
+          why: Only the inherited grant should survive the reload.
+          link: *defaults

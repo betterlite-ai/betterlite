@@ -17,8 +17,8 @@ use betterlite_secrets::secret_codec::NonceSource;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 
-use crate::cli_team_grants::records::CliSsoTeamDetail;
 use crate::mcp::outbound_credentials::WallClock;
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
 
 mod tests;
 

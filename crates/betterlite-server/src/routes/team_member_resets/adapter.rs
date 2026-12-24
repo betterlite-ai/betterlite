@@ -1,22 +1,11 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
-use betterlite_auth::auth_invalidation::clock::SystemClock;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
-use betterlite_auth::auth_invalidation::ports::{AuthInvalidationCache, SpendCounterCache};
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
-use betterlite_auth::auth_pubsub::eviction::LocalEviction;
-use betterlite_auth::auth_pubsub::message::Invalidation;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_cache::backend::BackendError;
-use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::disk::Clock;
-use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
-use betterlite_config::types::Config;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_server_base::team_access::access::{TEAM_OR_ORG_ADMIN, TeamAccess};
 use betterlite_server_base::team_access::caller::TeamCaller;
@@ -29,21 +18,21 @@ use betterlite_server_spend::team_budget_source::{
 };
 use rust_decimal::Decimal;
 
-// the memory tiers expire by wall time, like every other gateway cache in the server
-const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
-const ACCESS_GROUP_TTL_SECONDS: f64 = 60.0;
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
 
-// B734's invalidate_team_member_spend, with the membership in-flight registry this route owns.
+// B734's invalidate_team_member_spend, over the slot's shared writer with the membership in-flight registry this route owns.
 pub(super) struct GatewaySpendReset {
-    invalidation: Option<AuthInvalidation>,
+    pub(super) invalidation: Option<Arc<AuthInvalidation>>,
     inflight: MembershipInflight<()>,
 }
 
 impl GatewaySpendReset {
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(config: &Config) -> Self {
+    pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
-            invalidation: build(config),
+            invalidation: Slot::composed(&state.auth_key_lookup)
+                .map(|composed| Arc::clone(&composed.invalidation)),
             inflight: MembershipInflight::default(),
         }
     }
@@ -66,72 +55,6 @@ impl ResetInvalidation for GatewaySpendReset {
         invalidation
             .invalidate_team_member_spend(&self.inflight, user_id, team_id, new_spend)
             .await
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn build(config: &Config) -> Option<AuthInvalidation> {
-    let settings = config.sections.auth_cache;
-    let clock: Clock = Arc::new(wall_clock);
-    let dual = DualCacheSettings {
-        default_in_memory_ttl: Some(settings.gateway_memory_ttl),
-        default_redis_ttl: settings.gateway_redis_ttl,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    };
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::new(gateway_cache(
-        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, Arc::clone(&clock)).ok()?),
-        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, clock).ok()?),
-        None,
-        dual,
-        settings.management_object_ttl,
-    ));
-    let spend: Arc<dyn SpendCounterCache> = Arc::new(DualCache::new(
-        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, Arc::new(wall_clock)).ok()?),
-        None,
-        dual,
-    ));
-    Some(AuthInvalidation {
-        auth,
-        usage: None,
-        spend,
-        transport: Arc::new(LocalBroadcast),
-        clock: Arc::new(SystemClock),
-        access_group_ttl: ACCESS_GROUP_TTL_SECONDS,
-    })
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn wall_clock() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-}
-
-// Without a pubsub endpoint the transport only evicts this process's copies, the same local half LiteLLM's evict_and_broadcast runs before it publishes.
-struct LocalBroadcast;
-
-#[async_trait]
-#[cfg_attr(test, mutants::skip)]
-impl InvalidationTransport for LocalBroadcast {
-    async fn publish(&self, _cache_key: &str, _new_value: Option<f64>, _ttl: Option<f64>) {}
-
-    async fn evict_and_broadcast(&self, cache_keys: &[String], local: &dyn LocalEviction) {
-        for cache_key in cache_keys {
-            let invalidation = Invalidation {
-                cache_key: cache_key.clone(),
-                new_value: None,
-                ttl: None,
-            };
-            if let Err(error) = local.apply(invalidation) {
-                tracing::warn!(
-                    subject = cache_key.as_str(),
-                    error = %error,
-                    "Failed to evict cached entry {cache_key}; a stale object may be served until its TTL expires: {error}"
-                );
-            }
-        }
     }
 }
 

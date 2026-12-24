@@ -1,4 +1,5 @@
 use crate::auth::auth_headers::lowercased_headers;
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::request_body_safety::request_object;
 use crate::request_body::read_request_body;
 use crate::state::ServerState;
@@ -11,10 +12,15 @@ use betterlite_auth::auth_errors::request_state::{
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
+use betterlite_core::api::request_destination::parameters::populate_request_parameters;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
+use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+
 pub(crate) type Headers = BTreeMap<String, String>;
 #[derive(Clone, Default)]
 pub(crate) struct Received {
@@ -48,6 +54,12 @@ impl BodySource for Source<'_> {
     }
     fn cache_parsed_body(&mut self, _body: JsonObject) {}
     async fn read_body(&mut self) -> Result<JsonObject, BodyReadError> {
+        if let Some(socket) = self.parts.extensions.get::<WebSocketBody>() {
+            return Ok(JsonObject::from([(
+                "model".to_owned(),
+                Json::Text(socket.model.clone()),
+            )]));
+        }
         let input = RequestBodyInput {
             method: self.parts.method.to_string(),
             route_path: self.parts.uri.path().to_owned(),
@@ -76,9 +88,39 @@ impl BodySource for Source<'_> {
             .map_err(|_error| BodyReadError::Unreadable)
     }
     fn populate_path_params(&self, body: JsonObject) -> Result<JsonObject, PathParamsError> {
-        Ok(body)
+        if self.parts.extensions.get::<WebSocketBody>().is_none() {
+            return Ok(body);
+        }
+        let uri = &self.parts.uri;
+        let path_params = populate_request_parameters(
+            &JsonObject::new(),
+            &JsonObject::new(),
+            &IndexMap::new(),
+            uri.path(),
+        );
+        let mut populated = body;
+        for (name, value) in decode_query(uri.query().unwrap_or_default()) {
+            // LiteLLM lets the path-derived vector_store_ids list replace a scalar query value.
+            if name == "vector_store_ids" && path_params.contains_key(&name) {
+                continue;
+            }
+            populated
+                .entry(name)
+                .or_insert_with(|| Json::Text(value.expose_secret().to_owned()));
+        }
+        for (name, value) in path_params {
+            populated.entry(name).or_insert(value);
+        }
+        Ok(populated)
     }
 }
+
+fn decode_query(raw: &str) -> IndexMap<String, SecretString> {
+    form_urlencoded::parse(raw.as_bytes())
+        .map(|(name, value)| (name.into_owned(), SecretString::from(value.into_owned())))
+        .collect()
+}
+
 fn parse_exception(error: &RequestBodyError) -> ProxyException {
     let facts = error.facts();
     ProxyException::new(ProxyExceptionInit {

@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use super::handler::{CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
+use crate::api::response_tail::logging_view;
 use crate::auth::auth_identity::AuthContext;
-use crate::custom_headers::input::{
-    CustomHeadersError, CustomHeadersInput, KeyHeaderView, LoggingHeaderView,
-};
+use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
@@ -18,7 +17,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
 
-use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::error::{failure_response, pre_call_failure};
@@ -123,21 +122,16 @@ pub(super) fn headers(
     source_key: Option<&UserAPIKeyAuth>,
 ) -> Result<CustomHeadersInput, HeaderError> {
     let auth = default_management_auth(source_key)?;
-    let PreCallOutput { data, logging } = prepared;
+    let (logging, request_data) = logging_view(prepared)?;
     let key = KeyHeaderView::from_key(&auth)?;
     let model_region = key.allowed_model_region.clone();
     Ok(CustomHeadersInput {
         key,
-        call_id: Some(logging.litellm_call_id.clone()),
+        call_id: Some(prepared.logging.litellm_call_id.clone()),
         version: Some(version.to_owned()),
         model_region,
-        request_data: data.clone(),
-        logging: Some(LoggingHeaderView {
-            cost_breakdown: logging.cost_breakdown.as_ref().map(transcode).transpose()?,
-            call_type: logging.call_type.clone(),
-            litellm_params: Some(transcode(&logging.litellm_params)?),
-            response_timing_metrics: Some(transcode(&logging.response_timing_metrics)?),
-        }),
+        request_data,
+        logging: Some(logging),
         read_timing_from_logging: true,
         model_id: None,
         cache_key: None,

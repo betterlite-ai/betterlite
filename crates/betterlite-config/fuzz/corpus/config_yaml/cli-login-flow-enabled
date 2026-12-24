@@ -1,0 +1,3 @@
+general_settings:
+  allow_cli_sso_verification_uri_complete: true
+  use_x_forwarded_for: true

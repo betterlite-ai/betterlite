@@ -33,6 +33,7 @@ description: >-
   B1100 registers routes/management_v1.rs as a stub, so fill only crates/betterlite-server/src/routes/management_v1.rs and leave routes.rs as it is.
 scope:
   paths:
+    - crates/betterlite-server/src/auth/route_match.rs
     - crates/betterlite-server/src/management/v1.rs
     - crates/betterlite-server/src/management/v1/**
     - crates/betterlite-server/src/management/member_actions.rs

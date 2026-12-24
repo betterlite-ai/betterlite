@@ -1,5 +1,6 @@
 use betterlite_auth::auth_identity::records::{CredentialRef, Principal};
 use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::auth_key_lookup::KeyLookupOutcome;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::master_key_admin::{MasterKeyAdminError, master_key_admin_auth};
 use betterlite_error::proxy_enums::special_proxy_strings::{
@@ -46,3 +47,24 @@ pub fn master_key_context(
     };
     Ok(Some(AuthContext { principal }))
 }
+
+// The fallback path projects the key exactly as IdentityStore::resolve_as does, so both paths agree.
+#[must_use]
+pub fn key_context(outcome: &KeyLookupOutcome) -> AuthContext {
+    let projection = Projection {
+        auth_method: AuthMethod::ApiKey,
+        issuer: None,
+        subject_fallback: Some(&outcome.hashed_token),
+        scopes: &[],
+        credential_ref: Some(CredentialRef {
+            key_id: None,
+            token_id: Some(outcome.hashed_token.clone()),
+        }),
+        network: None,
+    };
+    AuthContext {
+        principal: principal_from_key(&outcome.auth, projection),
+    }
+}
+
+mod tests;

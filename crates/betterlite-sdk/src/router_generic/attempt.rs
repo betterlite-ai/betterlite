@@ -48,6 +48,7 @@ pub(super) async fn generic_attempt(
         &messages,
         specific_deployment_name(specific, &group),
         &request,
+        None,
     );
     let deployment = match parts.completion.parts.routing.select(&selection).await {
         Ok(deployment) => deployment,
@@ -121,7 +122,8 @@ async fn run_with_deployment(
         .completion
         .parts
         .clients
-        .slot(&call.deployment, request);
+        .slot(&call.deployment, request)
+        .map_err(|error| GenericError::from(error.class))?;
     if let Err(error) = call
         .parts
         .completion

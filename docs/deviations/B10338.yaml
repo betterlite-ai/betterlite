@@ -1,0 +1,5 @@
+task: B10338
+deviations:
+  - what: Skill lookup waits at most 10 seconds for a PostgreSQL connection and query, with a transaction-local server statement timeout, then treats the skill as missing.
+    why: LiteLLM awaits the Prisma query with no deadline, so a stalled database blocks the skill pre-call indefinitely; a finite deadline keeps the hook bounded while preserving the warning and missing-skill fallback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L342

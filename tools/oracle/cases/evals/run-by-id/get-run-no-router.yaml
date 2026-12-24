@@ -1,0 +1,15 @@
+name: get-run-no-router
+config: |-
+  general_settings: {master_key: oracle-master}
+env: {OPENAI_API_KEY: ""}
+request:
+  method: GET
+  path: /v1/evals/ev_42/runs/run_7
+  headers: {authorization: Bearer oracle-master, x-litellm-model: missing}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

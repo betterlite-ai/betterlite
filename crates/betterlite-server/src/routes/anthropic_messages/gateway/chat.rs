@@ -4,6 +4,7 @@ use std::time::Duration;
 use super::GatewaySetupError;
 use super::chunk_source::GatewayChunkSource;
 use crate::routes::chat::streaming::ChatCalls;
+use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::types::Config;
@@ -193,7 +194,8 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
         }));
     }
     let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
-    let request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
+    let mut request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
+    strip_untrusted_root_controls(&mut request.passthrough);
     Ok((request, ChatOverrides { api_base, timeout }))
 }
 

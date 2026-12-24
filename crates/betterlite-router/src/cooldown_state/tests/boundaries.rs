@@ -23,7 +23,7 @@ pub(crate) async fn run(name: &str) {
         "the_staleness_ttl_truncates_a_fractional_expiry" => the_fractional_expiry(),
         "a_key_at_the_length_limit_is_accepted_and_one_past_it_is_not" => the_key_limit().await,
         "a_cancelled_read_leaves_the_key_readable" => a_cancelled_read().await,
-        "a_re_add_at_the_exact_expiry_takes_the_new_ttl" => a_re_add_at_the_expiry(),
+        "a_re_add_at_the_exact_expiry_takes_the_new_ttl" => a_re_add_at_the_expiry().await,
         "set_states_replaces_a_local_ttl_ending_exactly_now" => set_states_at_the_expiry(),
         "the_minimum_cooldown_of_a_zero_entry_is_zero" => a_zero_cooldown_stays_zero(),
         "an_unstorable_expiry_is_an_error" => an_unstorable_expiry_is_an_error(),
@@ -161,11 +161,11 @@ async fn the_key_limit() {
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
     let at_limit = "a".repeat(MAX_KEY_BYTES.saturating_sub(20));
-    cache.add(&at_limit, "boom", 429, None).unwrap();
+    cache.add(&at_limit, "boom", 429, None).await.unwrap();
     assert_eq!(shared.writes().len(), 1);
     let past = "a".repeat(MAX_KEY_BYTES.saturating_sub(19));
     let bytes = format!("deployment:{past}:cooldown").len();
-    let add_error = cache.add(&past, "boom", 429, None).unwrap_err();
+    let add_error = cache.add(&past, "boom", 429, None).await.unwrap_err();
     assert!(
         matches!(add_error, StoreError::KeyTooLong { bytes: seen, limit } if seen == bytes && limit == MAX_KEY_BYTES)
     );
@@ -203,13 +203,13 @@ async fn a_cancelled_read() {
     );
 }
 
-fn a_re_add_at_the_expiry() {
+async fn a_re_add_at_the_expiry() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     clock.set(5.0);
-    cache.add("a", "boom", 429, Some(30.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(30.0_f64)).await.unwrap();
     // InMemoryCache.set_cache prunes a TTL ending exactly now, so the re-add replaces it instead of keeping it
     assert_eq!(
         cache.local_expiries(&ids(&["a"])).unwrap(),

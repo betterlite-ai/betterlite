@@ -1,0 +1,26 @@
+kind: probe
+name: call-json-object-mode
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: classify
+        config:
+          efficient_profile: fast
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+          response_format: json_object
+        efficient_model: probe-fast
+        capable_model: probe-strong
+        task:
+          prompt: explain routing
+          cost: "0.0012"
+        reply:
+          kind: text
+          content: >-
+            {"crux":"explain","demands":{"reasoning":"multistep","scope":"coupled","specification":"clear"},
+            "verification":"partial","forecasts":{"efficient":{"likely_failure":"omission","p_solve":0.6},
+            "capable":{"likely_failure":"error","p_solve":0.7}}}
+compare: {ignore: []}

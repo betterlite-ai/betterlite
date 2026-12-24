@@ -1,3 +1,5 @@
+pub mod adapters;
+pub mod bodies;
 pub mod heartbeat;
 pub mod inputs;
 pub mod model_info;

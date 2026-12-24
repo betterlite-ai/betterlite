@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::callback_settings;
@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::state::{
     CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
 };
@@ -46,7 +47,7 @@ pub fn register_callback_loggers(
     Ok(())
 }
 
-// litellm/proxy/hooks/__init__.py's PROXY_HOOKS in its order; the bool marks a prisma_client argument
+// litellm's PROXY_HOOKS in its order; the bool marks a prisma_client argument
 pub const PROXY_HOOKS: [(&str, bool); 9] = [
     ("parallel_request_limiter", false),
     ("cache_control_check", false),
@@ -58,6 +59,13 @@ pub const PROXY_HOOKS: [(&str, bool); 9] = [
     ("prompt_cache_prediction", false),
     ("autorouter_baseline_cache", true),
 ];
+
+#[derive(Default)]
+pub(crate) struct StartedFlags {
+    pub(crate) daily_report: AtomicBool,
+    pub(crate) hanging_requests: AtomicBool,
+    pub(crate) deprecation: AtomicBool,
+}
 
 // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
 pub fn startup_event(
@@ -140,6 +148,14 @@ pub fn init_callbacks(
     Ok(())
 }
 
+fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {
+    match logging.limiter.inner.get() {
+        Some(InstalledLimiter::V3(set)) => Some(Arc::clone(&set.callbacks.proxy_hook)),
+        Some(InstalledLimiter::Legacy(limiter)) => Some(Arc::clone(&limiter.proxy_hook)),
+        None => None,
+    }
+}
+
 fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
     let usage_cache = logging.internal_usage_cache();
     for (name, requires_database) in PROXY_HOOKS {
@@ -150,12 +166,23 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
             );
             continue;
         }
-        let Some(builtin) = logging.builtin_proxy_hooks.get(name) else {
-            return Err(RegistryError::UnavailableAdapter {
-                name: name.to_owned(),
-            });
+        let installed = if name == "parallel_request_limiter" {
+            installed_limiter_hook(logging)
+        } else {
+            None
         };
-        let callback = builtin(&usage_cache);
+        let callback = if let Some(callback) = installed {
+            callback
+        } else {
+            let builtin = logging
+                .builtin_hooks
+                .get()
+                .and_then(|hooks| hooks.entries.get(name))
+                .ok_or_else(|| RegistryError::UnavailableAdapter {
+                    name: name.to_owned(),
+                })?;
+            builtin(&usage_cache)
+        };
         logging
             .callbacks
             .write()

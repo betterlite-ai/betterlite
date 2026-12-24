@@ -7,8 +7,9 @@ use betterlite_config::tls::Verification;
 use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::interactions::base::access::{AccessFuture, InteractionAccess, ProviderAccess};
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::tests::support as base;
 use crate::interactions::base::{
@@ -33,6 +34,8 @@ pub(crate) enum FixtureError {
     Body,
     #[error("the stream is refused")]
     Stream,
+    #[error("access refused")]
+    Access,
 }
 
 pub(crate) type Failure = CreateInteractionError<FixtureError>;
@@ -65,6 +68,13 @@ pub(crate) fn client_error<Output>(result: Result<Output, Failure>) -> ClientErr
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SeenAccess {
+    pub(crate) target: &'static str,
+    pub(crate) token: Option<String>,
+    pub(crate) project: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Fixture {
     pub(crate) calls: Mutex<Vec<String>>,
@@ -72,12 +82,40 @@ pub(crate) struct Fixture {
     pub(crate) data: Params,
     pub(crate) fail_transform_status: Option<u16>,
     pub(crate) refuse_stream: bool,
+    pub(crate) seen_params: Mutex<Vec<Params>>,
+    pub(crate) seen_keys: Mutex<Vec<Option<String>>>,
+    pub(crate) access_answer: Option<ProviderAccess>,
+    pub(crate) fail_access: bool,
+    pub(crate) seen_accesses: Mutex<Vec<SeenAccess>>,
 }
 
 impl Fixture {
     // the base a test names one field on, since a struct update over Default::default() is banned
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    fn note_access(&self, target: &'static str, access: Option<&ProviderAccess>) {
+        if let Ok(mut seen) = self.seen_accesses.lock() {
+            seen.push(SeenAccess {
+                target,
+                token: access.map(|found| found.token.expose_secret().to_owned()),
+                project: access.map(|found| found.project.clone()),
+            });
+        }
+    }
+
+    pub(crate) fn seen_accesses(&self) -> Vec<SeenAccess> {
+        self.seen_accesses
+            .lock()
+            .map_or_else(|_poisoned| Vec::new(), |seen| seen.clone())
+    }
+
+    fn answer_access(&self) -> Result<Option<ProviderAccess>, FixtureError> {
+        if self.fail_access {
+            return Err(FixtureError::Access);
+        }
+        Ok(self.access_answer.clone())
     }
 
     fn record(&self, call: String) {
@@ -90,6 +128,30 @@ impl Fixture {
         self.calls
             .lock()
             .map_or_else(|_poisoned| Vec::new(), |calls| calls.clone())
+    }
+
+    fn note_params(&self, params: &Params) {
+        if let Ok(mut seen) = self.seen_params.lock() {
+            seen.push(params.clone());
+        }
+    }
+
+    fn note_key(&self, api_key: Option<&SecretString>) {
+        if let Ok(mut seen) = self.seen_keys.lock() {
+            seen.push(api_key.map(|key| key.expose_secret().to_owned()));
+        }
+    }
+
+    pub(crate) fn seen_params(&self) -> Vec<Params> {
+        self.seen_params
+            .lock()
+            .map_or_else(|_poisoned| Vec::new(), |seen| seen.clone())
+    }
+
+    pub(crate) fn seen_keys(&self) -> Vec<Option<String>> {
+        self.seen_keys
+            .lock()
+            .map_or_else(|_poisoned| Vec::new(), |seen| seen.clone())
     }
 
     fn respond(&self, response: &UpstreamResponse) -> Result<String, FixtureError> {
@@ -149,6 +211,24 @@ impl SyncStreamingConfig for Fixture {
     }
 }
 
+impl InteractionAccess for Fixture {
+    fn access<'call>(
+        &'call self,
+        litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        self.record(format!("access|{}", litellm_params.len()));
+        Box::pin(async move { self.answer_access() })
+    }
+
+    fn access_blocking(
+        &self,
+        litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        self.record(format!("access_blocking|{}", litellm_params.len()));
+        self.answer_access()
+    }
+}
+
 impl CreateInteractionConfig for Fixture {
     type Output = String;
 
@@ -162,7 +242,22 @@ impl CreateInteractionConfig for Fixture {
             request.headers.len(),
             request.litellm_params.map_or(0, Params::len)
         ));
-        Ok(self.headers.clone())
+        if let Some(params) = request.litellm_params {
+            self.note_params(params);
+        }
+        self.note_key(request.api_key);
+        self.note_access("environment", request.access);
+        let mut headers = self.headers.clone();
+        if let Some(api_key) = request.api_key {
+            headers.insert("x-goog-api-key".to_owned(), api_key.clone());
+        }
+        if let Some(access) = request.access {
+            headers.insert(
+                "authorization".to_owned(),
+                SecretString::from(format!("Bearer {}", access.token.expose_secret())),
+            );
+        }
+        Ok(headers)
     }
 
     fn get_complete_url(&self, request: &CompleteUrlRequest<'_>) -> Result<String, FixtureError> {
@@ -174,7 +269,19 @@ impl CreateInteractionConfig for Fixture {
             request.litellm_params.len(),
             request.stream
         ));
-        Ok(format!("{}/v1beta/interactions", request.api_base))
+        self.note_params(request.litellm_params);
+        self.note_key(request.api_key);
+        self.note_access("url", request.access);
+        let url = request.access.map_or_else(
+            || format!("{}/v1beta/interactions", request.api_base),
+            |found| {
+                format!(
+                    "{}/projects/{}/interactions",
+                    request.api_base, found.project
+                )
+            },
+        );
+        Ok(url)
     }
 
     fn transform_request(&self, request: &TransformRequest<'_>) -> Result<Params, FixtureError> {
@@ -187,6 +294,7 @@ impl CreateInteractionConfig for Fixture {
             request.litellm_params.len(),
             request.headers.len()
         ));
+        self.note_params(request.litellm_params);
         Ok(self.data.clone())
     }
 
@@ -218,6 +326,7 @@ pub(crate) struct Call {
     pub(crate) extra_headers: RequestHeaders,
     pub(crate) timeout: Option<Duration>,
     pub(crate) request_timeout: Duration,
+    pub(crate) api_key: Option<SecretString>,
 }
 
 impl Call {
@@ -239,6 +348,7 @@ impl Call {
             // the compiler's view of litellm.request_timeout, which defaults to 6000 seconds
             request_timeout: Duration::from_mins(100),
             timeout: None,
+            api_key: None,
         }
     }
 
@@ -252,6 +362,7 @@ impl Call {
             input,
             optional_params: &self.optional_params,
             litellm_params: &self.params,
+            api_key: self.api_key.as_ref(),
             provider: self.provider,
             stream: self.stream,
             extra_headers: self.extra_headers.clone(),

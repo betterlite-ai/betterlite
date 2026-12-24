@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_rate_limit::limiter_assembly::selection::{LimiterChoice, select_call_type_limiter};
+use betterlite_rate_limit::limiter_assembly::selection::{
+    LimiterChoice, select_hook_call_type_limiter,
+};
 use betterlite_rate_limit::pre_call_hook::{
     PreCallHookError, PreCallHookRejection, PreCallHookRequest, RateLimitPreCallHook,
 };
@@ -20,7 +24,7 @@ use serde::Serialize;
 mod tests;
 
 pub enum LimiterSelection {
-    V3(RateLimitPreCallHook),
+    V3(Arc<RateLimitPreCallHook>),
     Legacy,
 }
 
@@ -37,7 +41,7 @@ pub struct RequestRateLimitState {
 pub struct RateLimitGateRequest<'request> {
     pub auth: &'request UserAPIKeyAuth,
     pub data: &'request mut RequestData,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub endpoint: CapEndpoint,
     pub state: &'request RequestRateLimitState,
 }
@@ -45,14 +49,9 @@ pub struct RateLimitGateRequest<'request> {
 #[derive(Debug, thiserror::Error)]
 pub enum RateLimitPreCallError {
     #[error("the batch rate limiter is not registered for {call_type:?}")]
-    MissingBatchLimiter { call_type: CallType },
+    MissingBatchLimiter { call_type: HookCallType },
     #[error(transparent)]
     Hook(#[from] PreCallHookError),
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]
@@ -68,9 +67,9 @@ struct ProxyErrorEnvelope {
 
 impl RateLimitPreCallGate {
     #[must_use]
-    pub const fn main_limiter(&self) -> Option<&RateLimitPreCallHook> {
+    pub fn main_limiter(&self) -> Option<&RateLimitPreCallHook> {
         match &self.selection {
-            LimiterSelection::V3(limiter) => Some(limiter),
+            LimiterSelection::V3(limiter) => Some(limiter.as_ref()),
             LimiterSelection::Legacy => None,
         }
     }
@@ -89,7 +88,7 @@ impl RateLimitPreCallGate {
         let LimiterSelection::V3(limiter) = &self.selection else {
             return Ok(());
         };
-        if select_call_type_limiter(call_type) == LimiterChoice::Batch
+        if select_hook_call_type_limiter(call_type) == LimiterChoice::Batch
             && limiter.assembly.batch_limiter().is_none()
         {
             return Err(RateLimitPreCallError::MissingBatchLimiter { call_type });

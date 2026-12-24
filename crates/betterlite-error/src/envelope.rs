@@ -39,6 +39,12 @@ pub struct ErrorResponse {
     pub error: ErrorObject,
 }
 
+// FastAPI's exception handlers put an HTTPException's detail or the validation errors under one "detail" key
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DetailBody<T> {
+    pub detail: T,
+}
+
 pub const BARE_RATE_LIMIT_HEADERS: [&str; 4] = [
     "x-ratelimit-limit-requests",
     "x-ratelimit-remaining-requests",

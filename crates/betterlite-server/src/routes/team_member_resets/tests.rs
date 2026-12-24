@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::body::{Bytes, to_bytes};
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
@@ -11,6 +13,11 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
+use crate::routes::tests::state_for;
+use crate::state::auth_key_lookup::Slot;
+use crate::state::auth_key_lookup::tests::shared_config;
+
+use super::adapter::GatewaySpendReset;
 use super::error::ResetRouteError;
 use super::{BUDGET_PATH, SPEND_PATH, management_call, spend_target};
 
@@ -44,6 +51,21 @@ fn management_call_carries_the_function_name() {
 fn the_reset_paths_are_litellms() {
     assert_eq!(SPEND_PATH, "/team/{team_id}/member/{user_id}/reset_spend");
     assert_eq!(BUDGET_PATH, "/team/{team_id}/member/{user_id}/reset_budget");
+}
+
+#[tokio::test]
+async fn resets_route_evicts_through_the_slot_invalidation() {
+    let state = state_for(&shared_config());
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let shared = Slot::composed(&state.auth_key_lookup)
+        .map(|composed| Arc::clone(&composed.invalidation))
+        .expect("the installed slot hands out its writer");
+    let resets = GatewaySpendReset::new(&state);
+    let invalidation = resets
+        .invalidation
+        .as_ref()
+        .expect("the route holds the shared writer");
+    assert!(Arc::ptr_eq(invalidation, &shared));
 }
 
 #[rstest]

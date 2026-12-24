@@ -1,0 +1,1 @@
+g{"schemas":[],"id":"staff","externalId":"external","displayName":"Staff","members":[{"value":"ivy@example.com"},{"value":"nested","type":"Group"}]}

@@ -1,0 +1,33 @@
+name: master-missing-key
+config: |
+  general_settings:
+    master_key: os.environ/oidc/env/ORACLE_PROXY_SECRET
+  model_list:
+    - model_name: secret-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: os.environ/ORACLE_PROVIDER_SECRET
+  router_settings:
+    num_retries: 0
+env:
+  ORACLE_PROXY_SECRET: oracle-oidc-master
+  ORACLE_PROVIDER_SECRET: oracle-unused-provider
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+  body:
+    model: secret-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

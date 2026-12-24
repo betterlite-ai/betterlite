@@ -14,6 +14,7 @@ use betterlite_db::postgres_store::rows::KeyColumn;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::user_repository::UserRepository;
 use betterlite_db::user_repository::projection::{UserRecordError, user_record_to_model};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
@@ -129,18 +130,8 @@ pub async fn read_user_object(
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: &'static str,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: &'static str,
-}
-
-#[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorDetail,
 }
 
 #[derive(Serialize)]
@@ -167,7 +158,7 @@ impl IntoResponse for OrgAccessError {
                 .into_response(),
             Self::DatabaseNotConnected => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorBody {
+                Json(DetailBody {
                     detail: ErrorDetail {
                         error: CommonProxyErrors::DbNotConnectedError.as_str(),
                     },

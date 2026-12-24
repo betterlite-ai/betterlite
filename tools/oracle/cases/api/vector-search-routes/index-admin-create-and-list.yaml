@@ -1,0 +1,24 @@
+kind: http_scenario
+name: index-admin-create-and-list
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: index-create
+    request:
+      method: POST
+      path: /v1/indexes
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-index-create}
+      body: {index_name: docs, litellm_params: {vector_store_index: real, vector_store_name: azure-ai-search}}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: index-list
+    request:
+      method: GET
+      path: /v1/indexes
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-index-list}
+      body: null
+    upstream: []
+    compare: {headers: [content-type], body: whole}

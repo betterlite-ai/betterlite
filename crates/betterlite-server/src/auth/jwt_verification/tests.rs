@@ -165,12 +165,7 @@ async fn reached_handler(Extension(reached): Extension<Arc<AtomicBool>>) -> &'st
 
 fn chat_application(config: &Config) -> Router {
     let chat = Router::new().route("/v1/chat/completions", get(reached_handler));
-    routes::router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::router(state_for(config), chat, Router::new())
 }
 
 #[test]

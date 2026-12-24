@@ -1,0 +1,40 @@
+kind: helper
+name: stream-log-assembly-responses-completed-cost-number
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: aresponses
+    result:
+      type: response.completed
+      response:
+        id: resp_1
+        created_at: 1700000000
+        error: null
+        incomplete_details: null
+        instructions: null
+        metadata: null
+        model: upstream
+        object: response
+        output: []
+        parallel_tool_calls: null
+        temperature: null
+        tool_choice: null
+        tools: null
+        top_p: null
+        max_output_tokens: null
+        previous_response_id: null
+        reasoning: null
+        status: completed
+        text: null
+        truncation: null
+        usage:
+          input_tokens: 6
+          output_tokens: 4
+          total_tokens: 10
+          cost: 0.125
+        user: null
+        store: null
+env: {}
+compare:
+  ignore: []

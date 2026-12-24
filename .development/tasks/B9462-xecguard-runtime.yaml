@@ -107,7 +107,7 @@ out_of_scope:
   - "Scan and grounding payloads, the POST helper, history assembly, message normalization, grounding documents, block messages, scan result redaction and the sync logging_hook (xecguard.py L59-L63 and L275-L579): B3800."
   - "get_config_model: B6561's form tables. get_supported_event_hooks: B8521's supported hook list."
   - "The initializer: B8218. The spec variant: B8521. Building this value with the pooled client: B8666."
-  - "Calling a held guardrail's logging hooks for logging_only mode from the logging pipeline has no owner yet; see the B108 report notes."
+  - "The logging pipeline's call into a held XecGuard guardrail's logging hooks for logging_only mode: B10332."
   - "The booted-proxy cases: B9464."
 pitfalls:
   - "An empty policy_names list means the three default policies in LiteLLM, but B3800's conversion only defaults on none, so the constructor has to turn an empty list into none."

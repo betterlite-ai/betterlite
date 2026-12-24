@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::thread::park_timeout;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,7 @@ use betterlite_openai::copilot::device_auth::sleeper::TokioSleeper;
 use betterlite_openai::copilot::device_auth::transport::HttpTransport;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex;
 use tokio::time::sleep;
 
 pub mod model_info;
@@ -51,6 +53,8 @@ pub struct SubscriptionRuntime {
     pub experimental_handler: bool,
     pub client: ProxiedClient,
     pub copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
+    // the one lock every xAI token service the runtime serves refreshes under
+    pub refresh_lock: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for SubscriptionRuntime {
@@ -77,6 +81,7 @@ impl SubscriptionRuntime {
             experimental_handler: config.sections.openai_provider.experimental_handler,
             client: client.clone(),
             copilot_model_info: CopilotModelInfo::new(config),
+            refresh_lock: Arc::new(Mutex::new(())),
         }
     }
 

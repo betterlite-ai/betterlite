@@ -15,11 +15,14 @@ use super::super::rows::{
     DailySpend, KeyDailySpend, KeySpend, ModelSpend, TeamSpend, TotalSpendRow, UserKeyDailySpend,
     UserModelSpend,
 };
+use super::super::state::TotalsState;
+use super::super::store::TotalsStore;
 use super::support::{
     DailyBody, DetailMessageEnvelope, ErrorEnvelope, FakeFailure, FakePrometheus, FakeStore,
     InternalEnvelope, KeyBody, KeyDailyBody, ModelBody, TeamsBody, TotalBody, UserKeyDailyBody,
     UserModelBody, ValidationEnvelope, admin, body_text, call, date, decimal, decode, internal,
-    internal_without_user, master_key, prometheus, role_holder, spend_store, state,
+    internal_without_user, master_key, production_source, prometheus, prometheus_server,
+    role_holder, spend_store, state,
 };
 
 fn daily(day: &str, spend: &str) -> DailySpend {
@@ -246,6 +249,33 @@ async fn logs_use_prometheus_for_a_global_caller() {
     assert_eq!(body[0].spend, decimal("9.5"));
     assert!(store.calls().is_empty());
     assert_eq!(source.calls(), vec!["daily_spend(sk-one)".to_owned()]);
+}
+
+#[tokio::test]
+async fn global_spend_logs_reads_the_production_prometheus_source() {
+    let serving = prometheus_server();
+    let mut fake = spend_store();
+    fake.global_daily = vec![daily("2026-01-01", "1")];
+    let store = store_with(fake);
+    let totals: Arc<dyn TotalsStore> = Arc::<FakeStore>::clone(&store);
+    let production = TotalsState {
+        store: Some(totals),
+        prometheus: Some(production_source(serving.address)),
+        max_budget: Decimal::ZERO,
+    };
+    let reply = call("/global/spend/logs", Some(&admin()), production).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let body: Vec<DailyBody> = decode(&reply);
+    assert_eq!(body.len(), 2);
+    assert_eq!(body[0].date, "2024-08-19T00:00:00+00:00");
+    assert_eq!(body[1].spend, decimal("2"));
+    assert!(store.calls().is_empty());
+    let sent = serving.finish().unwrap();
+    assert!(
+        sent.line.starts_with("GET /api/v1/query_range?"),
+        "{}",
+        sent.line
+    );
 }
 
 #[tokio::test]

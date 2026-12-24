@@ -1,0 +1,33 @@
+kind: probe
+name: routing-plugins-classifier-candidate-mutation-no-effect
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [6755399441055744]
+    operation:
+      routing_plugins:
+        stage: tier
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        classifier: {label: COMPLEX}
+        plugins:
+          - {signal: pool}
+        messages:
+          - {role: user, content: hello}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0]
+    operation:
+      routing_plugins:
+        stage: tier
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        classifier: {label: COMPLEX}
+        plugins:
+          - {keep: [m-c2], signal: pool}
+        messages:
+          - {role: user, content: hello}

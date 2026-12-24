@@ -1,0 +1,5 @@
+general_settings:
+  proxy_budget_rescheduler_min_time: null
+  proxy_budget_rescheduler_max_time: null
+  proxy_batch_write_at: null
+  disable_reset_budget: null

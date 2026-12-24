@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -119,12 +118,7 @@ async fn listing_reads_authorized_models() {
         authorized,
         ["oracle-shared", "oracle-azure", "oracle-bare"].map(str::to_owned)
     );
-    let application = routes::router(
-        Arc::clone(&state),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = routes::router(Arc::clone(&state), Router::new(), Router::new());
     let response = application
         .oneshot(
             Request::get("/v1/models")

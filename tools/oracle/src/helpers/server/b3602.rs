@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::sync::Arc;
 
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
@@ -9,13 +10,17 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughDeployment, PassthroughEndpointRouter,
+    PassThroughDeployment, PassThroughSecrets, PassthroughEndpointRouter,
 };
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::runtime::Builder;
+use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) struct Op;
 
@@ -59,11 +64,14 @@ impl Helper for Op {
         let mut router = router_from(input);
         let result = match &input.call {
             Call::Credentials { provider, region } => {
-                json!(
-                    router
-                        .get_credentials(provider, region.as_deref())
-                        .map(|key| key.expose_secret().to_owned())
-                )
+                let runtime = Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| failure("RuntimeError", error))?;
+                let key = runtime
+                    .block_on(router.get_credentials(provider, region.as_deref()))
+                    .map_err(|error| failure("RuntimeError", error))?;
+                json!(key.map(|secret| secret.expose_secret().to_owned()))
             }
             Call::VertexDeployments { model } => {
                 json!(router.vertex_deployment_credentials(model.as_deref()))
@@ -102,10 +110,27 @@ fn router_from(input: &Input) -> PassthroughEndpointRouter {
         deployments: input.deployments.clone(),
         resolve_provider: Arc::new(resolve_provider),
         credentials,
-        environment: Arc::new(input.environment.clone()),
+        secrets: PassThroughSecrets {
+            environment: Arc::new(AsyncMutex::new(input.environment.clone())),
+            lookup: Arc::new(SecretLookup::environment_only()),
+        },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }
+}
+
+fn failure<Error>(class: &str, error: Error) -> Box<HelperError>
+where
+    Error: Display,
+{
+    Box::new(HelperError {
+        class: class.to_owned(),
+        status: None,
+        error_type: None,
+        param: None,
+        code: None,
+        message: error.to_string(),
+    })
 }
 
 fn resolve_provider(model: &str, custom_llm_provider: Option<&str>) -> Option<String> {

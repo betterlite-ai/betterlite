@@ -1,0 +1,45 @@
+kind: helper
+name: route-error-mapping
+call:
+  b791:
+    calls:
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: false
+        users: []
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+      - endpoint: v2
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: false
+        users: []
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com}
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: the team service failed
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

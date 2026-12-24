@@ -1,0 +1,74 @@
+id: B10287
+title: Database settings reloads behind the object sync store
+description: >-
+  Half of B8384's `DbObjectStore` (crates/betterlite/src/db_object_sync/ports.rs) reloads settings rows rather than
+  objects, and none of it has a production impl. This task builds that half as
+  `DatabaseSettingsReloads` in crates/betterlite/src/db_object_sync/settings_reloads.rs (the skeleton declares the
+  module), with one inherent async method per settings method of the trait, each with the trait method's exact name
+  and signature, so B10299's store delegates to it line by line. B10286 builds the object half in parallel.
+
+
+  Methods and what each calls:
+
+  - `reload_beta_headers`: betterlite-server-ops' `PeriodicReloadChecks::check_beta_headers_reload` over the one
+  `Arc<PeriodicReloads>` it is given, with `DatabaseReloadConfigRows` (periodic_reloads/config_rows.rs). betterlite-db's
+  `ConfigParamEvictor` (reload_schedule/evictor.rs) has no impl: implement it over the shared `ConfigParamCache`.
+
+  - `reload_sso_settings`, `reload_vault_config`, `reload_cyberark_config`, `reload_websearch_interception` and
+  `reload_semantic_filter`: one `tokio::sync::Mutex<SettingsReloader>` (betterlite-server-ops db_settings_reload.rs)
+  and its `reload_sso`, `reload_vault`, `reload_cyberark`, `reload_websearch` and `reload_semantic_filter`. The SSO
+  rows are betterlite-auth's `DatabaseSsoSettings`. `SettingsRows`, `WebsearchInterception`, `SemanticFilterReload` and
+  `SecretManagerSelection` (db_settings_reload/ports.rs) have no production impls: write them here over the store, the
+  callback list B8399's ProxyLogging holds, the semantic filter router LifespanInputs carries (None today, so the
+  reload follows LiteLLM's path for a filter that is not registered) and B8500's secret manager selection.
+
+  - `reload_cache_settings`: `CacheSettingsManager::init_from_db` (betterlite-server-ops cache_settings_update) with
+  `DatabaseCacheConfigStore`, the `ResponseCacheReinit` from B8612's `CacheRuntime.reinit` and the one `Arc<DbCipher>`.
+
+
+  `DatabaseSettingsReloads::new` takes the `DatabaseHandle` (deployment_sync/ports.rs), the PeriodicReloads, the
+  CacheRuntime parts, the cipher, the warnings and the one `Arc<ConfigParamCache>` B10299 makes, and builds its own
+  SettingsReloader; it makes none of the shared
+  values. Every reload logs its own failure as the LiteLLM loader does and returns nothing. Tests in
+  settings_reloads/tests.rs run against the nextest Postgres server: a stored SSO row, a vault row, a cache settings row
+  and a beta header reload request each reach their target.
+scope:
+  paths:
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/**
+    - crates/betterlite-server-ops/src/db_settings_reload.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/ports.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/overrides.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/settings_value.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/tests/support.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/tests/reload.rs
+    - deny.toml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8311-L8587
+    why: The semantic filter, SSO, websearch, vault and CyberArk reloads from their stored rows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8636-L8748
+    why: The beta header reload and the cache settings reload.
+dod:
+  - text: DatabaseSettingsReloads reloads beta headers, SSO, semantic filter, websearch, vault, CyberArk and cache settings from their rows with the DbObjectStore method signatures.
+    proof: [settings-reloads]
+checks:
+  optional: []
+  commands:
+    - id: settings-reloads
+      why: a reload reads the wrong row, skips its target, raises instead of logging, or a reload runs twice at once
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::settings_reloads::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The object loaders of DbObjectStore: B10286. initialize_pass_through: B10288. The DbObjectStore impl that delegates to both halves: B10299. get_config_param: B10288's CachedConfigParams."
+  - "The semantic filter runtime itself: B138."
+  - "One live secret manager selection that every SecretLookup reads, so the gateway's lookups see a reloaded or removed Vault or CyberArk manager (SecretLookup copies its manager on clone, and production builds each lookup with manager None): B10365. Here the vault and CyberArk reloads replace or remove the manager in the SecretManagerSelection they hold, and B10365 points that selection at the shared one."
+  - "Statement deadlines inside the route readers that open their own sessions (vault_config_routes and cyberark_config_routes store.rs, cache_settings_read stored.rs, sso_mappings repository.rs): LiteLLM awaits these Prisma reads with no deadline, so the outer reload timeout here already goes past it."
+  - "Registering the websearch pre-request hook on the gateway (routes/anthropic_messages/gateway/service.rs pre_request_hooks, ServerState.sdk_callbacks) and the end-to-end claude-search Bedrock request through it: B9825 runs the anthropic_messages pre-request hooks on the gateway from B9821's list, and B9823 puts the websearch callback in that list (architect, 12-15)."
+pitfalls:
+  - "SettingsReloader's methods take `&mut self`; one shared value behind a tokio Mutex keeps the reloads serialized the way LiteLLM's single event loop does, and a second reloader would drop the warn-once memory."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

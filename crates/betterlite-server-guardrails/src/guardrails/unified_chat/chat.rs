@@ -106,17 +106,19 @@ where
         &self,
         mut response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
-        _call: TranslationCall<'_, Self::LogTarget>,
+        call: TranslationCall<'_, Self::LogTarget>,
     ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
         let mut parsed: ChatResponse = serde_json::from_value(serde_json::to_value(&response)?)?;
         let before = parsed.clone();
-        chat_rewrites::process_output_response(
+        chat_rewrites::process_output_with_request(
             &mut parsed,
             guardrail.guardrail.as_ref(),
-            &guardrail.principal,
+            call.logging_obj,
+            call.user_api_key_dict,
+            call.request_data,
         )
         .await?;
         write_back(&mut response, &before, &parsed);

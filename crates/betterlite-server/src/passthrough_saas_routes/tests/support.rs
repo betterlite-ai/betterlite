@@ -25,6 +25,7 @@ use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::pass_through_credentials::error::PassThroughSecretError;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::deps::{ProviderCredentials, SaasRouteDeps};
@@ -131,17 +132,18 @@ impl RecordingCredentials {
     }
 }
 
+#[async_trait]
 impl ProviderCredentials for RecordingCredentials {
-    fn provider_key(
+    async fn provider_key(
         &self,
         custom_llm_provider: &str,
         region: Option<&str>,
-    ) -> Option<SecretString> {
+    ) -> Result<Option<SecretString>, PassThroughSecretError> {
         self.calls.lock().unwrap().push(CredentialCall {
             provider: custom_llm_provider.to_owned(),
             region: region.map(str::to_owned),
         });
-        self.key.lock().unwrap().clone()
+        Ok(self.key.lock().unwrap().clone())
     }
 }
 

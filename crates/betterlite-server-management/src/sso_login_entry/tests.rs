@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod cli;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -45,8 +47,11 @@ use super::routes;
 use super::state::{GoogleLogin, SamlLogin, SharedEntropy, SsoLoginEntryState};
 use super::verifier::{VerifierPayload, VerifierStore, VerifierStoreError, VerifierStores};
 use crate::admin_setup::ProxyAvailability;
+use crate::cli_login_flow::Login;
+use crate::cli_login_flow::cache::{Local, Stores};
 use crate::sso_pkce::VerifierEntropy;
 use crate::sso_return_targets::cookie::quoted_cookie_value;
+use betterlite_config::cli_login_flow::Settings;
 use betterlite_server_base::custom_url::CustomUrls;
 
 const CALLBACK_ENCODED: &str = "https%3A%2F%2Fproxy.test%2Fsso%2Fcallback";
@@ -280,7 +285,21 @@ fn discovery_fixture() -> Serving {
 
 async fn get(state: SsoLoginEntryState, uri: &str) -> Response {
     let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
-    routes(state).oneshot(request).await.unwrap()
+    let cli = cli_login(&state);
+    routes(state, cli).oneshot(request).await.unwrap()
+}
+
+fn cli_login(state: &SsoLoginEntryState) -> Login {
+    let local = Local::new(Arc::new(|| 1.0_f64)).unwrap();
+    Login {
+        stores: Stores {
+            local: Some(Arc::new(local)),
+            redis: None,
+        },
+        settings: Settings::default(),
+        urls: state.custom_urls.clone(),
+        entropy: state.entropy.clone(),
+    }
 }
 
 fn cookies(response: &Response) -> Vec<String> {
@@ -334,15 +353,15 @@ async fn shows_the_missing_env_page_before_the_cli_answer() {
 }
 
 #[tokio::test]
-async fn answers_the_cli_source_with_a_501_detail() {
+async fn checks_cli_before_google() {
     let built = build(google_settings(Some("google-secret")));
     let uri = format!("{LOGIN_PATH}?source=litellm-cli&key=login-1");
     let response = get(built.state, &uri).await;
 
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_text(response).await,
-        r#"{"detail":"the CLI SSO login is not installed"}"#
+        r#"{"detail":"Invalid CLI login session id"}"#
     );
 }
 
@@ -819,10 +838,10 @@ async fn returns_the_cli_answer_before_the_saml_branch() {
     let uri = format!("{LOGIN_PATH}?source=litellm-cli");
     let response = get(built.state, &uri).await;
 
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_text(response).await,
-        r#"{"detail":"the CLI SSO login is not installed"}"#
+        r#"{"detail":"Invalid CLI login session id"}"#
     );
     assert!(built.saml.calls().is_empty());
 }

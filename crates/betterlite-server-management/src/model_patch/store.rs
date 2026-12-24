@@ -127,7 +127,7 @@ fn update_write(
 }
 
 // Deployment(**row.model_dump(exclude_none=True)) beside the row dump: prices mirrored, timestamps as Python isoformat.
-fn stored_row(row: &ProxyModelTable) -> Result<StoredRow, ModelTeamAssignmentError> {
+pub(super) fn stored_row(row: &ProxyModelTable) -> Result<StoredRow, ModelTeamAssignmentError> {
     let encode = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
     let encoded = serde_json::to_string(&row.fields).map_err(encode)?;
     let mut dump: JsonObject = serde_json::from_str(&encoded).map_err(encode)?;

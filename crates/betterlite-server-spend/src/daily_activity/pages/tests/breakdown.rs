@@ -253,6 +253,23 @@ fn entities_without_an_id_use_unassigned() {
 }
 
 #[test]
+fn entities_with_an_empty_id_use_unassigned() {
+    let fixture = BreakdownFixture::default()
+        .with_entity_field("user_id")
+        .with_entity_metadata(entity_metadata(&[(
+            "Unassigned",
+            fields(&[("plan", "free")]),
+        )]));
+    let mut record = spend_record("2025-03-10", "sk-real");
+    record.entity_id = Some(text(""));
+    record.spend = money("1.25");
+    let breakdown = breakdown_of(&[record], &fixture).unwrap();
+    let entity = &breakdown.entities["Unassigned"];
+    assert_eq!(entity.metrics.spend, money("1.25"));
+    assert_eq!(entity.metadata, fields(&[("plan", "free")]));
+}
+
+#[test]
 fn entities_without_a_metadata_map_get_empty_metadata() {
     let fixture = BreakdownFixture::default().with_entity_field("user_id");
     let mut record = spend_record("2025-03-10", "sk-real");

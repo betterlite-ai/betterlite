@@ -4,9 +4,26 @@ use betterlite_db::spend_retention::batches::settings::{
     CleanupBounds, CleanupGeneralSettings, CleanupSettings,
 };
 use betterlite_env::EnvError;
+use serde::Deserialize;
 
 use super::partition_switch::load_switch;
 use crate::loader::{ConfigError, EnvironmentLookup};
+
+pub const DEFAULT_BOUNDS: CleanupBounds = CleanupBounds {
+    batch_size: 1_000,
+    max_batches: 500,
+    run_budget: Duration::from_secs(300),
+    batch_timeout: Duration::from_secs(30),
+    max_consecutive_failures: 3,
+    failure_backoff: Duration::from_millis(500),
+    remaining_count_cap: 100_000,
+};
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RetentionView {
+    #[serde(default)]
+    pub(super) general_settings: CleanupGeneralSettings,
+}
 
 pub const ENV_BATCH_SIZE: &str = "SPEND_LOG_CLEANUP_BATCH_SIZE";
 pub const ENV_RUN_LOOPS: &str = "SPEND_LOG_RUN_LOOPS";
@@ -40,26 +57,26 @@ where
             ENV_BATCH_SIZE,
             &lookup.lookup(ENV_BATCH_SIZE).unwrap_or_default(),
         )?
-        .unwrap_or(1_000),
+        .unwrap_or(DEFAULT_BOUNDS.batch_size),
         max_batches: betterlite_env::number(
             ENV_RUN_LOOPS,
             &lookup.lookup(ENV_RUN_LOOPS).unwrap_or_default(),
         )?
-        .unwrap_or(500),
-        run_budget: seconds(lookup, ENV_RUN_BUDGET)?.unwrap_or(Duration::from_secs(300)),
-        batch_timeout: seconds(lookup, ENV_BATCH_TIMEOUT)?.unwrap_or(Duration::from_secs(30)),
+        .unwrap_or(DEFAULT_BOUNDS.max_batches),
+        run_budget: seconds(lookup, ENV_RUN_BUDGET)?.unwrap_or(DEFAULT_BOUNDS.run_budget),
+        batch_timeout: seconds(lookup, ENV_BATCH_TIMEOUT)?.unwrap_or(DEFAULT_BOUNDS.batch_timeout),
         max_consecutive_failures: betterlite_env::number(
             ENV_MAX_FAILURES,
             &lookup.lookup(ENV_MAX_FAILURES).unwrap_or_default(),
         )?
-        .unwrap_or(3),
+        .unwrap_or(DEFAULT_BOUNDS.max_consecutive_failures),
         failure_backoff: seconds(lookup, ENV_FAILURE_BACKOFF)?
-            .unwrap_or(Duration::from_millis(500)),
+            .unwrap_or(DEFAULT_BOUNDS.failure_backoff),
         remaining_count_cap: betterlite_env::number(
             ENV_COUNT_CAP,
             &lookup.lookup(ENV_COUNT_CAP).unwrap_or_default(),
         )?
-        .unwrap_or(100_000),
+        .unwrap_or(DEFAULT_BOUNDS.remaining_count_cap),
     })
 }
 

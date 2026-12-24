@@ -1,0 +1,54 @@
+task: B035
+deviations:
+  - what: >-
+      A Gemini image generation or edit call authenticates with the call's or the deployment's key
+      only; the ambient GEMINI_API_KEY fallback is not read, so a proxy booted with GEMINI_API_KEY
+      alone answers "GEMINI_API_KEY is not set" until the deployment or the request carries a key.
+    why: >-
+      GoogleImageGenConfig reads the call's key and then GEMINI_API_KEY from the environment, while the
+      startup settings betterlite injects hold one environment key resolved as GOOGLE_API_KEY and then
+      GEMINI_API_KEY. Using that value would let GOOGLE_API_KEY authenticate image generation, which the
+      task forbids, and VertexDispatchSettings is owned outside this task's scope, so the route passes
+      only the explicit and deployment keys. Transcription keeps both environment keys in its own leaf.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/image_generation/transformation.py#L103-L108
+  - what: >-
+      A transcription call with no key answers "Google API key is required. Set GOOGLE_API_KEY or
+      GEMINI_API_KEY." where LiteLLM appends " environment variable." to the same sentence.
+    why: >-
+      The route answers the typed error B1366's transcription leaf raises for the missing key; the
+      message lives in that leaf, which is outside this task's scope, and the route only maps its status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/audio_transcription/transformation.py#L85-L90
+  - what: >-
+      A rejected Studio image generation, image edit or transcription call answers the provider's own
+      response text as the error message; LiteLLM's message also carries the
+      "litellm.<Class>: <Provider>Exception - " prefix that its exception mapping adds while it
+      re-raises the error as an OpenAI-shaped exception. The status and code are the mapped ones on
+      both routes.
+    why: >-
+      The mounted routes read the status and code from the mapped exception and use the provider's
+      text as the message; reproducing LiteLLM's per-class message prefixes would copy the exception
+      classes this task does not own. The booted transcription case ignores this message on its
+      rejected step. A missing image key returns the credential error without LiteLLM's traceback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L1192-L1198
+  - what: >-
+      A rejected Studio transcription answers the string "None" for error.type where LiteLLM
+      writes null. Both return null for error.param.
+    why: >-
+      The error envelope is the audio route's, and B083 records the same difference for every
+      provider failure on it; its ProxyException carries error_type as a string that generic_failure
+      fills with the literal "None". Both files are outside this task's scope. The booted case
+      compares the status, param, code and headers and skips the type and message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12794-L12803
+  - what: >-
+      The native Studio capability leaves stay at their defining module paths in betterlite_vertex and
+      betterlite_core, such as betterlite_vertex::google_token_counter::counter::StudioTokenCounter for
+      B1330's counter and betterlite_vertex::studio_identity::models::get_models for B1331, instead of
+      being re-exported from a studio_dispatch::native module per capability family.
+    why: >-
+      LiteLLM keeps these handlers in concrete litellm/llms/gemini submodules whose package __init__
+      files are empty, so it offers no package-level alias either. A Rust pub use shim would expose the
+      same items a second time and needs clippy::pub_use, which the workspace denies and this task's
+      max_new_expects of 0 cannot cover. The later API tasks reach the same public items by their leaf
+      paths, and the native reachability test reads one item from each family.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/count_tokens/handler.py#L1-L20
+kept_bugs: []

@@ -25,7 +25,6 @@ use betterlite_logging::logging_service_events::types::{
     ServiceEvent, ServiceLoggerPayload, ServiceType,
 };
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
 use chrono::Utc;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -94,11 +93,6 @@ where
     }
 }
 
-pub(crate) struct IntakeOutcome {
-    pub(crate) request: ChatRequest,
-    pub(crate) result: RequestIntakeResult,
-}
-
 #[derive(Debug)]
 pub(crate) struct IntakeFailure {
     pub(crate) status: StatusCode,
@@ -134,9 +128,8 @@ impl IntakeFailure {
 pub(crate) fn run(
     server: &ServerState,
     caller: &IntakeCaller,
-    original: &ChatRequest,
     body: &[u8],
-) -> Result<IntakeOutcome, IntakeFailure> {
+) -> Result<RequestIntakeResult, IntakeFailure> {
     let key = caller
         .auth
         .as_ref()
@@ -155,10 +148,7 @@ pub(crate) fn run(
         .run(input)
         .map_err(|error| IntakeFailure::from_intake(&error))?;
     schedule_service_success(caller, &result);
-    Ok(IntakeOutcome {
-        request: replay(&result, original)?,
-        result,
-    })
+    Ok(result)
 }
 
 fn schedule_service_success(caller: &IntakeCaller, result: &RequestIntakeResult) {

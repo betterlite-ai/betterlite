@@ -1,0 +1,20 @@
+name: prometheus-scrape-metric-name-filtering
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [prometheus]
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/metrics/?name[]=not_registered&name[]=litellm_in_flight_requests&name[]=litellm_in_flight_requests"
+  headers:
+    authorization: "Bearer oracle-master"
+    accept-encoding: "identity"
+  body: null
+compare:
+  headers: [content-type, content-encoding, transfer-encoding]
+  headers_present: [transfer-encoding]
+  upstream_headers: []
+  ignore: []

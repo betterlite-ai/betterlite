@@ -1,0 +1,8 @@
+kind: helper
+name: bedrock-provider-converse-route-dispatch
+env: {}
+call: {"bedrock_provider": {"model": "converse/claude", "provider": "bedrock", "drops": [], "params": {}}}
+calls:
+  - {"bedrock_provider": {"model": "chat_completions/openai.gpt-oss-20b", "provider": "bedrock", "drops": [], "params": {"top_k": 3}}}
+  - {"bedrock_provider": {"model": "chat_completions/openai.gpt-oss-20b", "provider": "bedrock", "drops": ["top_k"], "params": {"top_k": 3}}}
+compare: {ignore: []}

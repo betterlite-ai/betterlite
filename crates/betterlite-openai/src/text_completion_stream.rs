@@ -78,11 +78,7 @@ pub fn chat_chunk(
 ) -> Result<Option<Value>, serde_json::Error> {
     let silent = chunk.choices.iter().all(|choice| {
         is_delta_empty(&choice.delta)
-            && choice
-                .delta
-                .reasoning_content
-                .as_deref()
-                .is_none_or(str::is_empty)
+            && choice.delta.reasoning_content.is_none()
             && choice.delta.thinking_blocks.is_none()
             && choice.finish_reason.is_none()
     });
@@ -91,8 +87,7 @@ pub fn chat_chunk(
     }
     let given = Some(model).filter(|name| !name.is_empty());
     let named = given.unwrap_or(chunk.model.as_str());
-    let asked = chunk.usage.clone().map(with_details);
-    let usage = serde_json::to_value(asked.filter(|_| include_usage))?;
+    let usage = serde_json::to_value(chunk.usage.as_ref().filter(|_| include_usage))?;
     let choices = chunk
         .choices
         .iter()

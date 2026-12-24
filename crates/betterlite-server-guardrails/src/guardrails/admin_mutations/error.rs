@@ -1,8 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
-use serde::Serialize;
 use thiserror::Error;
 
 use super::body::BodyError;
@@ -42,13 +42,11 @@ pub(super) enum MutationError {
     MissingAfterUpdate { guardrail_id: String },
 }
 
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
 // LiteLLM's ValueError and TypeError from a guardrail constructor, and nothing else
 pub(super) const fn is_configuration_error(error: &RegistryError) -> bool {
+    if let RegistryError::Class(source) = error {
+        return source.skips_startup();
+    }
     matches!(
         error,
         RegistryError::Unsupported { .. }

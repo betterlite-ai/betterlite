@@ -1,0 +1,134 @@
+id: B10486
+title: The vector store file routes run base_process_llm_request on the call steps
+description: >-
+  B1076's read routes (api/vector_file_routes) and B1081's mutation routes (api/vector_file_mutation_routes) resolve
+  the store and file ids, check access and then hand the data to a port, `VectorFileProcessing`
+  (vector_file_routes/processing.rs), held as `VectorFileRoutesState.processing`. Nothing outside tests implements it:
+  the only impls are the fakes in the two route modules' tests. This task builds that value: LiteLLM's
+  ProxyBaseLLMRequestProcessing.base_process_llm_request for the six route types avector_store_file_create, _list,
+  _retrieve, _content, _update and _delete (common_request_processing.py L2461-L2978) and _handle_llm_api_exception
+  (L3621-L3774), over parts that exist or are planned, the way B10199 builds it for the managed agent routes. None of
+  the six streams. B10485 built the SDK calls, the router executors, the route_call lookup and the two route-type
+  lists this pipeline runs on; B10487 builds the route state and mounts the routes. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Port change (vector_file_routes/processing.rs, read_flow.rs and list_flow.rs, and
+  vector_file_mutation_routes/flow.rs). `PreCallFailure` cannot carry a call failure's type, param, openai code or
+  provider headers, which _handle_llm_api_exception reads, so `process` answers `Result<VectorFileReply,
+  LlmApiFailure>` and `handle_exception` takes an `LlmApiFailure`, B10178's type, and answers the Response B10178's
+  `handle_llm_api_exception` builds, as B10199 changed AgentRequestProcessing. The flows hand its answer back as it is,
+  and the fakes and the route tests move to the new shapes; what they check stays.
+
+
+  Module app::inference::vector_files::pipeline (vector_files/pipeline.rs and pipeline/**, declared in vector_files.rs).
+  `VectorFileProcessor::new(state: &Arc<ServerState>, calls: &RouterCalls)` builds everything once: the Arc of the
+  state, B8802's production pre-call step `app::inference::pre_call_step(state)`, B10485's VectorFileCalls,
+  an Arc of the RouterCalls (B8631's router_calls(state), the one shared RouterCalls after B9946), config.sections.mock_testing_params and B8800's CliOverrides
+  user_model. It implements VectorFileProcessing, in LiteLLM's order:
+  1. The pre-call step over the call's data, request, key and route type with model None, the version from the call's
+  ProcessorSettings and skip_guardrails false (common_processing_pre_call_logic, L1913-L2242). From here the data is
+  the step's output and the call id is its logging state's litellm_call_id.
+  2. Build MessagesCallSteps per call for the route type name the way B10199's agent pipeline builds them: the
+  dispatch is a `VectorFileDirect` that runs VectorFileCalls::call with this call's logging state and answers
+  `MessagesOutcome::Message`, and the routing is B10418's router_routing for the route type over that RouterCalls and
+  this request's LoggingHandle, built from B8803's state Arc with a fresh correlation and no deferred log as B10418's
+  chat route builds it, when `state.shared.router_views.current()` is Some and None otherwise, since LiteLLM's
+  llm_router is None without a router. The handle reaches B10485's executors, whose AttemptMetadata writes into it. Run `proxy_logging.during_call_hook` (route type as call type) and the steps' call together, where the first
+  error ends both, as LiteLLM's gather does (L2600-L2660), then `update_request_status(call id, "success")`.
+  3. The JSON outcome (L2859-L2978): post_call_success_hook, the custom headers over api::response_tail's header input
+  with its header cost, finish_body, check_response_size and the response headers hook, answered as VectorFileReply.
+  B10178's step 5 and B10199's step 3 run the same sequence: call the function they share, and if each still holds its
+  own, move one into api::response_tail and call it from all three. A Stream outcome, which VectorFileDirect never
+  makes, is the 500 CallFailure "vector store file calls do not stream".
+  4. Every failure from steps 1 to 3 becomes an LlmApiFailure with the data held at that point; handle_exception runs
+  handle_llm_api_exception with the key, that data, the call id from its litellm_call_id, the version and the
+  redactor.
+
+
+  user_config. MessagesCallSteps answers its UserConfig arm with B9800's 400 until B10433 passes its user router routing
+  into the parts this pipeline builds; B10433 depends on this task and edits pipeline.rs for that, so no deviation row
+  is written here.
+
+
+  Tests. app::inference::vector_files::pipeline::tests build a ServerState without a database from a config whose
+  model_list has group vs-group with `model: openai/text-embedding-3-small`, `api_key: sk-deployment` and its api_base
+  on betterlite_http_fixture mock A, whose litellm_settings.api_base points at mock B and whose environment sets
+  OPENAI_API_KEY to sk-direct, use B8399's recording ProxyLogging fakes, and drive vector_file_routes::routes and
+  vector_file_mutation_routes::routes, built over the route modules' test store and grant ports and this processing
+  value, with tower's oneshot. They check: a file create without a model reaches mock B at /vector_stores/vs_a/files
+  with sk-direct and answers the file object with an x-litellm-call-id header; the same create with model vs-group
+  reaches mock A with sk-deployment; list, retrieve, content, update and delete each reach their path; a retrieve with
+  an empty model goes to the SDK without a router pick; an upstream 404 answers 404 with the provider's error type and
+  message and the call id header; a failing during-call hook leaves the mocks without a request; the success status is
+  written once per call.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/vector_files.rs
+    - crates/betterlite-server/src/app/inference/vector_files/pipeline.rs
+    - crates/betterlite-server/src/app/inference/vector_files/pipeline/**
+    - crates/betterlite-server/src/api/vector_file_routes/processing.rs
+    - crates/betterlite-server/src/api/vector_file_routes/read_flow.rs
+    - crates/betterlite-server/src/api/vector_file_routes/list_flow.rs
+    - crates/betterlite-server/src/api/vector_file_routes/failure.rs
+    - crates/betterlite-server/src/api/vector_file_routes/tests.rs
+    - crates/betterlite-server/src/api/vector_file_routes/tests/**
+    - crates/betterlite-server/src/api/vector_file_mutation_routes/flow.rs
+    - crates/betterlite-server/src/api/vector_file_mutation_routes/tests.rs
+    - crates/betterlite-server/src/api/vector_file_mutation_routes/tests/**
+    - crates/betterlite-server/src/api/response_tail.rs
+    - crates/betterlite-server/src/api/response_tail/**
+    - crates/betterlite-server/src/app/inference/google_generation/pipeline.rs
+    - crates/betterlite-server/src/app/inference/google_agents/pipeline.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2461-L2978
+    why: base_process_llm_request and _process_llm_request, the steps the pipeline runs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2242
+    why: common_processing_pre_call_logic, run first inside base_process_llm_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3774
+    why: _handle_llm_api_exception, which answers every failure of these routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L455-L1086
+    why: The six routes call base_process_llm_request with model None and their own route type.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L728
+    why: route_request, which the call steps port for these route types.
+dod:
+  - text: >-
+      VectorFileProcessing has a production impl that runs the pre-call step, the call steps with the router routing
+      or the SDK, the success hooks and headers, and answers every failure through handle_llm_api_exception.
+    proof: [pipeline-tests]
+  - text: >-
+      The port carries LlmApiFailure, so a provider failure keeps its status, type and message, and the route modules'
+      own tests still pass on the new shapes.
+    proof: [port-shape, regressions]
+  - text: The Google generation and agent pipelines and the response tail still pass with the JSON outcome shared.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: pipeline-tests
+      why: The vector file routes have no production processing, skip a hook, or never reach the router or the SDK.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::vector_files::pipeline::tests::/)'
+    - id: port-shape
+      why: The port still carries PreCallFailure, which drops the provider's error fields.
+      run: grep -q 'LlmApiFailure' crates/betterlite-server/src/api/vector_file_routes/processing.rs
+    - id: regressions
+      why: The port change or a moved outcome step broke a vector file route, a Google route or the response tail.
+      run: >-
+        grep -q 'impl VectorFileProcessing for' crates/betterlite-server/src/app/inference/vector_files/pipeline.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_file_routes::/) | test(/^api::vector_file_mutation_routes::/) | test(/^app::inference::vector_files::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::google_agents::/) | test(/^api::response_tail::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The SDK calls, the executors, the route_call lookup and the route-type lists: B10485. The route state, the mount and the HTTP cases: B10487."
+  - "The user_config branch: B10433, which passes its user router routing into these call steps."
+  - "Store access, managed id resolution and the provider permission check before processing: B1075, B1076 and B1081, on main."
+pitfalls:
+  - "LiteLLM passes model=None to base_process_llm_request for all six routes; the pre-call step must still fill data[\"model\"] from completion_model or user_model, which the route-type lists then read."
+  - "The steps are built per call, since MessagesDispatch takes only the data and the logging state rides in the dispatch value."
+  - "Keep the reply's managed-id restore in the route flows; the processing answers the provider's ids."
+  - "The content route answers the provider's bytes through the same reply; check how B1076's read_flow turns a VectorFileReply into the download before changing the reply type."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

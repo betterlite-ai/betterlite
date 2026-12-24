@@ -1,0 +1,181 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
+use betterlite_router::cooldown_decisions::failure::{
+    ErrorStatus, FailureClass, FailureFacts, Seconds,
+};
+use betterlite_router::cooldown_policy::service::{CooldownCall, CooldownSource};
+use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
+use betterlite_sdk::router_completion::ports::Routing as _;
+use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
+
+use super::{chat_request, environment, install_router, routing_adapter, server_state, state_from};
+use crate::app::inference::router_completion::inputs::Inputs;
+use crate::app::inference::router_completion::router_completion;
+use crate::state::ServerState;
+
+fn fixture_answer() -> Serving {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        super::ANSWER_JSON,
+    );
+    serve(answer, Duration::ZERO).unwrap()
+}
+
+// second_weight is a whole yaml line: with dep-two weighted and dep-one not, an unfiltered shuffle always picks dep-two
+fn two_groups(
+    id_suffix: &str,
+    first_base: &str,
+    second_base: &str,
+    other_base: &str,
+    second_weight: &str,
+) -> String {
+    format!(
+        "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {first_base}\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-two-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {second_base}\n      api_key: deployment-key\n{second_weight}  - model_name: other\n    model_info:\n      id: dep-other-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4.1\n      api_base: {other_base}\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  allowed_fails: 0\n"
+    )
+}
+
+fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> {
+    let base = "http://127.0.0.1:1/v1";
+    let state = state_from(
+        &two_groups(id_suffix, base, base, base, second_weight),
+        &environment(),
+    );
+    assert!(install_router(&state, false));
+    state
+}
+
+async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
+    let runtime = state.token_limits.as_ref().unwrap();
+    let failure = FailureFacts {
+        class: FailureClass::RateLimit,
+        status: ErrorStatus::Code(429),
+        advisor_orchestration: false,
+        background_response_cost_poll: false,
+        wrapped_exception: None,
+        caller_timeout: None,
+    };
+    let call = CooldownCall {
+        deployment_id,
+        failure: &failure,
+        exception: "rate limited",
+        time_to_cooldown: Some(Seconds(seconds)),
+        requested_model_group: None,
+    };
+    let cooling = {
+        let router = state.shared.router.get().unwrap();
+        let snapshot = router.catalog_snapshot();
+        let lookup = router.catalog_queries(&snapshot).lookup;
+        runtime
+            .cooldowns
+            .cool_deployment(&lookup, CooldownSource::Direct(&call))
+    };
+    assert!(cooling.await.unwrap());
+}
+
+async fn picked_ids(state: &Arc<ServerState>, picks: usize) -> Vec<String> {
+    let adapter = routing_adapter(state);
+    let request = chat_request();
+    let messages = request.get("messages").cloned().unwrap();
+    let mut ids = Vec::new();
+    for _pick in 0..picks {
+        let selection = Selection("chat", &messages, None, &request, None);
+        let deployment = adapter.select(&selection).await.unwrap();
+        let Some(Json::Text(id)) = deployment.model_info.get("id") else {
+            panic!("the picked deployment has no id");
+        };
+        ids.push(id.clone());
+    }
+    ids
+}
+
+#[tokio::test]
+async fn cooldown_keeps_a_cooled_deployment_out_of_every_pick() {
+    let state = unreachable_groups("cooled", "      weight: 1\n");
+    cool(&state, "dep-two-cooled", 9.0_f64).await;
+    let ids = picked_ids(&state, 20).await;
+    assert_eq!(ids, vec![String::from("dep-one-cooled"); 20]);
+}
+
+#[tokio::test]
+async fn cooldown_of_another_group_leaves_the_pick_alone() {
+    let state = unreachable_groups("other-group", "");
+    cool(&state, "dep-other-other-group", 9.0_f64).await;
+    let ids = picked_ids(&state, 60).await;
+    assert!(ids.contains(&String::from("dep-one-other-group")));
+    assert!(ids.contains(&String::from("dep-two-other-group")));
+}
+
+#[tokio::test]
+async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_request() {
+    let first = fixture_answer();
+    let second = fixture_answer();
+    let source = two_groups(
+        "all-cooled",
+        &format!("http://{}/v1", first.address),
+        &format!("http://{}/v1", second.address),
+        "http://127.0.0.1:1/v1",
+        "",
+    );
+    let state = state_from(&source, &environment());
+    assert!(install_router(&state, false));
+    cool(&state, "dep-one-all-cooled", 3.0_f64).await;
+    cool(&state, "dep-two-all-cooled", 9.0_f64).await;
+    let completion = router_completion(&state).unwrap();
+    let Err(error) = completion.acompletion(chat_request()).await else {
+        panic!("a group with every deployment cooling answered");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("All deployments for selected model are in cooldown.")
+    );
+    assert_eq!(
+        error.no_deployment,
+        Some(Box::new(NoDeploymentFacts {
+            error_type: String::from("all_deployments_in_cooldown"),
+            cooldown_time: 3.0_f64,
+        }))
+    );
+    assert!(matches!(first.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(second.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn cooldown_reads_exist_only_with_the_routing_runtime() {
+    let state = unreachable_groups("runtime-check", "");
+    cool(&state, "dep-one-runtime-check", 3.0_f64).await;
+    let ids = vec![
+        String::from("dep-one-runtime-check"),
+        String::from("dep-two-runtime-check"),
+    ];
+    let services = Inputs::load(&state).unwrap().services;
+    assert_eq!(
+        services.cooling_deployments(&ids).await,
+        vec![String::from("dep-one-runtime-check")]
+    );
+    assert_eq!(services.min_cooldown(&ids).to_bits(), 3.0_f64.to_bits());
+    let mut raw_state = server_state(
+        &two_groups(
+            "no-runtime",
+            "http://127.0.0.1:1/v1",
+            "http://127.0.0.1:1/v1",
+            "http://127.0.0.1:1/v1",
+            "",
+        ),
+        &environment(),
+    );
+    raw_state.token_limits = None;
+    let bare = Arc::new(raw_state);
+    let bare_services = Inputs::load(&bare).unwrap().services;
+    assert!(bare_services.cooling_deployments(&ids).await.is_empty());
+    assert_eq!(
+        bare_services.min_cooldown(&ids).to_bits(),
+        DEFAULT_MIN_COOLDOWN.to_bits()
+    );
+}

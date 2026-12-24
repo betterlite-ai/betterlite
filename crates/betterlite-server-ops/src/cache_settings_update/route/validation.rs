@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde::Serialize;
 
@@ -10,11 +11,6 @@ const JSON_DECODE_ERROR: &str = "JSON decode error";
 const DICT_TYPE_MESSAGE: &str = "Input should be a valid dictionary";
 const MODEL_ATTRIBUTES_MESSAGE: &str =
     "Input should be a valid dictionary or object to extract fields from";
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
 
 #[derive(Serialize)]
 struct ValidationIssue {
@@ -91,7 +87,7 @@ impl BodyError {
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![self.issue()],
         };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

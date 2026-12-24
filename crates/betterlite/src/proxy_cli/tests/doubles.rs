@@ -1,35 +1,70 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_billing::active_recorder::ActiveRecorderRegistry;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::database_startup::startup::StartupSettings;
+use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
+use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::inputs::StartupOutputs;
+use betterlite_server::shared_ports::cache::CacheRuntime;
+use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
+use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
 use betterlite_server_ops::worker_options::LaunchPlan;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 
+use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
+use crate::deployment_sync::DeploymentSync;
+use crate::deployment_sync::ports::DatabaseHandle;
 use crate::diagnostic_commands::ProcessLauncher;
-use crate::job_scheduler::BoxFuture;
+use crate::job_scheduler::{BoxFuture, ProxyScheduler};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeError, ShutdownStep, ShutdownSteps, StartupStep,
-    StartupSteps, StepError, TracingSession,
+    AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession,
+    UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
     PortError, TokenAuthApplier, XaiLogin,
 };
+use crate::startup_checks::database_steps::OpenDatabase;
+use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 use crate::startup_input::PortProber;
 use crate::verbose_levels::LevelPlan;
+
+macro_rules! no_redis_startup_method {
+    ($name:ident, $($argument:ident: $type:ty),*) => {
+        fn $name<'run>(
+            &'run self,
+            $($argument: $type),*
+        ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+            self.no_redis(stringify!($name))
+        }
+    };
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Recorder {
@@ -258,20 +293,22 @@ impl LifespanRunner for RecordingRunner {
         let shutdown = Arc::clone(&inputs.shutdown);
         let serve = Arc::clone(&inputs.serve);
         Box::pin(async move {
-            startup.run(StartupStep::Migrations).await.unwrap();
-            shutdown
-                .run(ShutdownStep::DisconnectDatabase)
-                .await
-                .unwrap();
-            serve
-                .run(
-                    inputs.config,
-                    &inputs.environment,
-                    &inputs.host,
-                    inputs.port,
-                )
-                .await
-                .unwrap();
+            startup.adaptive_router_flusher().await.unwrap();
+            shutdown.stop_view_setup().await.unwrap();
+            let random = StdRng::seed_from_u64(0_u64);
+            let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
+            let mut outputs = StartupOutputs::in_memory().unwrap();
+            outputs.python_hooks = Arc::clone(&inputs.python_hooks);
+            let app = ServeApp {
+                config: inputs.config,
+                chat,
+                startup: outputs,
+            };
+            let address = ServeAddress {
+                host: &inputs.host,
+                port: inputs.port,
+            };
+            serve.run(app, &inputs.environment, address).await.unwrap();
             Ok(())
         })
     }
@@ -279,6 +316,18 @@ impl LifespanRunner for RecordingRunner {
 
 pub(crate) struct RecordingStartup {
     pub(crate) recorder: Recorder,
+}
+
+impl RecordingStartup {
+    fn record_step(&self, step: &str) -> BoxFuture<'_, Result<(), StepError>> {
+        self.recorder.push(format!("startup {step}"));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn no_redis<'run>(&'run self, step: &str) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+        self.recorder.push(step.to_owned());
+        Box::pin(ready(Ok::<Option<Arc<RedisCache>>, StepError>(None)))
+    }
 }
 
 impl StartupSteps for RecordingStartup {
@@ -290,28 +339,49 @@ impl StartupSteps for RecordingStartup {
             .push(format!("verbose {package:?} {router:?} {proxy:?}"));
     }
 
-    fn coordination_settings(&self) -> CoordinationGeneralSettings {
-        CoordinationGeneralSettings {
+    fn coordination_settings(
+        &self,
+        _config: &Config,
+    ) -> Result<CoordinationGeneralSettings, StepError> {
+        Ok(CoordinationGeneralSettings {
             coordination_redis: None,
             use_redis_transaction_buffer: None,
-        }
+        })
     }
 
-    fn max_budget(&self) -> Decimal {
+    fn max_budget(&self, _config: &Config) -> Decimal {
         Decimal::ZERO
     }
 
-    fn database_setup(&self) -> BoxFuture<'_, Result<bool, StepError>> {
+    fn database_setup<'run>(
+        &'run self,
+        _inputs: DatabaseSetupInputs<'run>,
+    ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
-        Box::pin(async { Ok(false) })
+        Box::pin(async { Ok(None) })
     }
 
-    fn password_migration(&self) -> BoxFuture<'_, Result<String, StepError>> {
+    fn migrations<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("Migrations")
+    }
+
+    fn password_migration<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+    ) -> StepFuture<'run, String> {
         self.recorder.push("password_migration".to_owned());
         Box::pin(async { Ok(String::new()) })
     }
 
-    fn agent_grant_migration(&self) -> BoxFuture<'_, Result<AgentGrantMigration, StepError>> {
+    fn agent_grant_migration<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _agents: Arc<AgentRegistry>,
+    ) -> StepFuture<'run, AgentGrantMigration> {
         self.recorder.push("agent_grant_migration".to_owned());
         Box::pin(async {
             Ok(AgentGrantMigration {
@@ -321,46 +391,117 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
-    fn select_usage_redis(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.recorder.push("select_usage_redis".to_owned());
-        Box::pin(async { Ok(false) })
-    }
+    no_redis_startup_method!(
+        select_usage_redis,
+        _inputs: UsageRedisInputs<'run>
+    );
 
-    fn build_buffer_redis(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.recorder.push("build_buffer_redis".to_owned());
-        Box::pin(async { Ok(false) })
-    }
+    no_redis_startup_method!(
+        build_buffer_redis,
+        _usage_redis: Option<&'run Arc<RedisCache>>,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+        _factory: &'run Arc<LiveClientFactory>
+    );
 
-    fn jwt_auth<'cache>(
-        &'cache self,
-        _cache: &'cache Arc<GatewayAuthCache>,
-    ) -> BoxFuture<'cache, Result<(), StepError>> {
+    fn jwt_auth<'run>(
+        &'run self,
+        _cache: &'run Arc<GatewayAuthCache>,
+        _config: &'run Config,
+        _agents: Arc<AgentRegistry>,
+    ) -> StepFuture<'run, JwtHandler> {
         self.recorder.push("jwt_auth".to_owned());
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(JwtHandler::default()) })
     }
 
     fn install_cli_model<'model>(
         &'model self,
         model: &'model CliModelConfig,
-    ) -> BoxFuture<'model, Result<(), StepError>> {
+    ) -> StepFuture<'model, ()> {
         let cli_model = &model.model;
         self.recorder.push(format!("cli model {cli_model:?}"));
         Box::pin(async { Ok(()) })
     }
 
-    fn model_info_refresh(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.recorder.push("model_info_refresh".to_owned());
-        Box::pin(async { Ok(false) })
+    fn prompt_injection<'run>(&'run self, _config: &'run Config) -> StepFuture<'run, ()> {
+        self.record_step("PromptInjection")
     }
 
-    fn start_tracing(&self) -> BoxFuture<'_, Result<Option<Box<dyn TracingSession>>, StepError>> {
+    fn proxy_budget<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("ProxyBudget")
+    }
+
+    fn warm_spend<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+        _cache: &'run Arc<GatewayAuthCache>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("WarmSpend")
+    }
+
+    fn register_jobs(&self, _inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
+        self.recorder.push("register_jobs".to_owned());
+        Box::pin(async {
+            Err(StepError::new(
+                "register_jobs",
+                io::Error::other("not built in this test double"),
+            ))
+        })
+    }
+
+    fn default_team_budgets<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("DefaultTeamBudgets")
+    }
+
+    fn ui_settings<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, SettingsStore> {
+        self.recorder.push("startup UiSettings".to_owned());
+        Box::pin(async { Ok(SettingsStore::from(Section::GeneralSettings)) })
+    }
+
+    fn background_health_checks<'run>(
+        &'run self,
+        _database: Option<&'run DatabaseHandle>,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("BackgroundHealthChecks")
+    }
+
+    fn adaptive_router_flusher(&self) -> StepFuture<'_, ()> {
+        self.record_step("AdaptiveRouterFlusher")
+    }
+
+    fn model_info_refresh<'run>(
+        &'run self,
+        _request: ModelInfoRefreshRequest<'run>,
+    ) -> StepFuture<'run, ModelInfoRefresh> {
+        self.recorder.push("model_info_refresh".to_owned());
+        Box::pin(async { Ok(ModelInfoRefresh::Disabled) })
+    }
+
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("RoiScheduledSync")
+    }
+
+    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
         self.recorder.push("start_tracing".to_owned());
         Box::pin(async { Ok(None) })
-    }
-
-    fn run(&self, step: StartupStep) -> BoxFuture<'_, Result<(), StepError>> {
-        self.recorder.push(format!("startup {step:?}"));
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -368,13 +509,139 @@ pub(crate) struct RecordingShutdown {
     pub(crate) recorder: Recorder,
 }
 
-impl ShutdownSteps for RecordingShutdown {
-    fn run(&self, step: ShutdownStep) -> BoxFuture<'_, Result<(), StepError>> {
-        self.recorder.push(format!("shutdown {step:?}"));
+impl RecordingShutdown {
+    fn record_step(&self, step: &str) -> BoxFuture<'_, Result<(), StepError>> {
+        self.recorder.push(format!("shutdown {step}"));
         Box::pin(async { Ok(()) })
     }
+}
 
-    fn flush_langfuse(&self) -> BoxFuture<'_, Result<Option<bool>, StepError>> {
+impl ShutdownSteps for RecordingShutdown {
+    fn remove_info_job<'run>(
+        &'run self,
+        _job: &'run mut ModelInfoRefresh,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("RemoveModelInfoJob")
+    }
+
+    fn pause_scheduled_jobs<'run>(
+        &'run self,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("PauseScheduledJobs")
+    }
+
+    fn start_shutdown<'run>(&'run self, _state: &'run ShutdownState) -> StepFuture<'run, ()> {
+        self.record_step("StartShutdown")
+    }
+
+    fn wait_for_drain<'run>(&'run self, _state: &'run ShutdownState) -> StepFuture<'run, ()> {
+        self.record_step("WaitForDrain")
+    }
+
+    fn stop_token_refresh<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
+        self.record_step("StopTokenRefresh")
+    }
+
+    fn stop_health_watchdog<'run>(
+        &'run self,
+        _lifecycle: &'run DatabaseLifecycle,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("StopHealthWatchdog")
+    }
+
+    fn stop_view_setup(&self) -> StepFuture<'_, ()> {
+        self.record_step("StopViewSetup")
+    }
+
+    fn drain_spend_producer<'run>(
+        &'run self,
+        _producer: Option<&'run SpendProducerHandle>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("DrainSpendProducer")
+    }
+
+    fn stop_in_flight_jobs<'run>(
+        &'run self,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+        _environment: &'run BTreeMap<String, String>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("StopInFlightJobs")
+    }
+
+    fn flush_spend_counters<'run>(
+        &'run self,
+        _runtime: Option<&'run Arc<SpendRuntime>>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("FlushSpendCounters")
+    }
+
+    fn drain_spend_logs<'run>(
+        &'run self,
+        _runtime: Option<&'run Arc<SpendRuntime>>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("DrainSpendLogs")
+    }
+
+    fn stop_config_sync<'run>(
+        &'run self,
+        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("StopConfigSync")
+    }
+
+    fn stop_auth_invalidation<'run>(
+        &'run self,
+        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("StopAuthInvalidation")
+    }
+
+    fn deregister_heartbeat<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
+        self.record_step("DeregisterHeartbeat")
+    }
+
+    fn flush_gateway_requests<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _accumulator: &'run GatewayRequestAccumulator,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("FlushGatewayRequests")
+    }
+
+    fn disconnect_database<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
+        self.record_step("DisconnectDatabase")
+    }
+
+    fn drain_post_call_redis_batches(&self) -> StepFuture<'_, ()> {
+        self.record_step("DrainPostCallRedisBatches")
+    }
+
+    fn disconnect_response_cache<'run>(
+        &'run self,
+        _tracker: &'run CacheWriteTracker,
+        _runtime: &'run CacheRuntime,
+    ) -> StepFuture<'run, ()> {
+        self.record_step("DisconnectResponseCache")
+    }
+
+    fn close_jwt_handler(&self, _handler: &JwtHandler) -> StepFuture<'_, ()> {
+        self.record_step("CloseJwtHandler")
+    }
+
+    fn close_writer_client(&self) -> StepFuture<'_, ()> {
+        self.record_step("CloseWriterClient")
+    }
+
+    fn billing_metrics_shutdown(
+        &self,
+        _registry: Option<&Arc<ActiveRecorderRegistry>>,
+    ) -> StepFuture<'_, ()> {
+        self.record_step("BillingMetricsShutdown")
+    }
+
+    fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>> {
         self.recorder.push("flush_langfuse".to_owned());
         Box::pin(async { Ok(None) })
     }
@@ -387,14 +654,14 @@ pub(crate) struct RecordingServe {
 impl ProxyServe for RecordingServe {
     fn run<'serve>(
         &'serve self,
-        config: Config,
+        app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
-        host: &'serve str,
-        port: u16,
+        address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let ServeAddress { host, port } = address;
         self.recorder.push(format!(
             "serve {host}:{port} models={}",
-            config.model_list.len()
+            app.config.model_list.len()
         ));
         Box::pin(async { Ok(()) })
     }

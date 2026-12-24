@@ -1,0 +1,13 @@
+id: B10463
+milestone: M8 platform
+title: RouterCompletion hands the request's logging handle to every attempt, and the SDK chat dispatch keys by model_info.id and keeps the upstream headers
+status: todo
+depends_on: [B10435, B8630]
+file: tasks/B10463-router-attempts-take-the-logging-handle.yaml
+covers: []
+parent: null
+split_from: B9946
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

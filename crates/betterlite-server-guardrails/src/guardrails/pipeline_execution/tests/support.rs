@@ -7,6 +7,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
@@ -308,7 +309,7 @@ pub(crate) async fn run_with_callbacks(
         .maybe_execute_pipelines(PipelineCall {
             data,
             key: &key,
-            call_type: CallType::Completion,
+            call_type: HookCallType::Known(CallType::Completion),
             event_hook: call.mode,
             raw_snapshot: call.snapshot,
             response: call.response,

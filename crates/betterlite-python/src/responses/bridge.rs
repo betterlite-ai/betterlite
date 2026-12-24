@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream::driver::ChatResponseStream;
 use betterlite_core::api::chat_response_stream_items::{
@@ -23,9 +24,7 @@ use betterlite_core::api::responses_create::bridge::{
 use betterlite_core::api::responses_create::error::BridgeError;
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
-use betterlite_core::shadow_requests::surfaces::environment::{
-    NoBridge, NoParameters, empty_cache,
-};
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest};
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
@@ -56,12 +55,13 @@ impl ChatBridge<()> for Bridge<'_> {
         call: &BridgeCall<'_>,
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
-        let cache = empty_cache().map_err(bridge_error)?;
+        let cache =
+            Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).map_err(bridge_error)?);
         let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: &cache,
+            cache,
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,

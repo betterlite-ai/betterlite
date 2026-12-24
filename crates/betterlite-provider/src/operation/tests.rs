@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -92,9 +93,11 @@ fn vertex_ai_request() -> VertexAiRequest {
 #[case::bedrock(OperationRequest::Bedrock(BedrockRequest))]
 #[case::vertex_ai(OperationRequest::VertexAi(vertex_ai_request()))]
 #[case::gemini(OperationRequest::Gemini(GeminiRequest))]
-#[case::xai_mistral(OperationRequest::XaiMistral(XaiMistralRequest))]
+#[case::xai_mistral(OperationRequest::XaiMistral(XaiMistralRequest::Models))]
 #[case::embedding_rerank(OperationRequest::EmbeddingRerank(EmbeddingRerankRequest))]
-#[case::compatible(OperationRequest::Compatible(CompatibleRequest))]
+#[case::compatible(OperationRequest::Compatible(CompatibleRequest {
+    provider: ProviderId::OpenaiLike,
+}))]
 #[case::legacy(OperationRequest::Legacy(LegacyRequest))]
 #[case::self_hosted(OperationRequest::SelfHosted(SelfHostedRequest))]
 #[case::image(OperationRequest::Image(ImageRequest))]

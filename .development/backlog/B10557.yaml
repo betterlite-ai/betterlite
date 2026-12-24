@@ -1,0 +1,13 @@
+id: B10557
+milestone: M8 platform
+title: OpenAI-family chat bodies add stream_options only where LiteLLM's chat transport does
+status: todo
+depends_on: [B8803]
+file: tasks/B10557-openai-chat-stream-options.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

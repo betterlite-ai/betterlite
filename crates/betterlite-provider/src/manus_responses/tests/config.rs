@@ -1,3 +1,4 @@
+use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
 
 use crate::api::responses_provider_contract::config::ResponsesProviderConfig as _;
@@ -14,7 +15,12 @@ use super::support::{NOW, config, environment, globals, params, plain_config};
 
 #[test]
 fn the_provider_is_the_compatible_family() {
-    assert_eq!(plain_config().provider(), Provider::Compatible(Compatible));
+    assert_eq!(
+        plain_config().provider(),
+        Provider::Compatible(Compatible {
+            provider: ProviderId::Manus,
+        })
+    );
 }
 
 #[rstest]

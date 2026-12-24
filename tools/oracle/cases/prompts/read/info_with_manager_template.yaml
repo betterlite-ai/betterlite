@@ -1,0 +1,26 @@
+name: prompts-info-with-manager-template
+config: |
+  general_settings: {master_key: oracle-master}
+  prompts:
+    - prompt_id: managed
+      litellm_params:
+        prompt_integration: dotprompt
+        prompt_data: {content: Hello, metadata: {model: gpt-4o}}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+upstream: []
+request:
+  method: GET
+  path: /prompts/managed
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
+  expected_difference:
+    - pointer: /raw_prompt_template
+      reference: {litellm_prompt_id: managed, content: Hello, metadata: {model: gpt-4o}}
+      rust: null
+      why: B4061 documents that the registry client lacks the DotpromptManager template accessor.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L451-L459

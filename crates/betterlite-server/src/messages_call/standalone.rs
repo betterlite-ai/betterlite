@@ -90,7 +90,7 @@ impl MessagesRouting for StandaloneRouting {
         self.deployment_names.contains(model)
     }
 
-    async fn anthropic_messages(
+    async fn route_call(
         &self,
         mut data: JsonMap,
         specific_deployment: bool,

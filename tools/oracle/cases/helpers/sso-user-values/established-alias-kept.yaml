@@ -1,0 +1,30 @@
+kind: helper
+name: sso-user-values-established-alias-kept
+call:
+  sso_user_values:
+    identity:
+      kind: plain
+      id: sso-1
+      email: SSO@Example.COM
+      first_name: Sso
+      last_name: User
+      display_name: Sso User
+      provider: okta
+      team_ids: []
+      user_role: proxy_admin
+    user_email: SSO@Example.COM
+    user_info:
+      user_id: user-1
+      user_alias: Existing Alias
+      user_email: old@example.com
+      user_role: internal_user
+      models: [gpt-4]
+    user_defined_values:
+      models: []
+      user_id: sso-1
+      user_email: SSO@Example.COM
+      user_role: internal_user_viewer
+      max_budget: 25.5
+      budget_duration: 1d
+env: {}
+compare: {ignore: []}

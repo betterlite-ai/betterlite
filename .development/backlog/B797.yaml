@@ -1,7 +1,7 @@
 id: B797
 milestone: M4 keys, spend and management
 title: User deletion and user creation hooks
-status: todo
+status: done
 depends_on: [B001, B002, B003, B052, B065, B4023, B723, B724, B726, B732, B734, B738, B784, B790, B860, B865, B878, B1207, B10092, B2330]
 file: tasks/B797-user-delete.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/hooks/user_management_event_hooks.py"
 parent: B056
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3947

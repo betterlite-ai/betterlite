@@ -11,7 +11,6 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::model_secrets::PreparedModel;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_repository::decoder::TeamRecord;
 use betterlite_db::team_repository::repository::TeamQueryError;
@@ -33,12 +32,12 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::error::ModelTeamAssignmentError;
 use super::super::types::{
-    AutoRouterCatalog, ConfigChangePublisher, ModelTable, PatchSources, PreparedUpdate,
+    ConfigChangePublisher, ModelEviction, ModelTable, PatchSources, PreparedUpdate,
     StoredDeployment, TeamDeletion,
 };
 use crate::jobs::ptu::attribution::PtuAttribution;
 use crate::model_ptu_pricing::catalog::LoadedCatalog;
-use crate::model_reload::cache::{PublishedModel, ReconcileOutcome, ReloadFailure, ServingRouter};
+use crate::model_reconcile_lock::ModelReconcileLock;
 use crate::model_write_fields::teams::TeamRows;
 use crate::team_fields::rows::TeamObjectCache;
 use crate::team_model_cleanup::deployments::{DeploymentRow, DeploymentRows};
@@ -647,58 +646,48 @@ impl ConfigChangePublisher for FakePublisher {
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct FakeCatalog {
-    pub(crate) removed: Arc<Mutex<Vec<BTreeSet<String>>>>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Evicted {
+    Catalog(BTreeSet<String>),
+    Router(String),
 }
 
-impl FakeCatalog {
-    // a handle the test reads while the delete future still borrows the catalog
-    pub(crate) fn shared(&self) -> Arc<Mutex<Vec<BTreeSet<String>>>> {
-        Arc::clone(&self.removed)
+// records each eviction call in order, with whether the reconcile lock was held while it ran
+pub(crate) struct FakeEviction {
+    lock: ModelReconcileLock,
+    calls: Mutex<Vec<(Evicted, bool)>>,
+}
+
+impl FakeEviction {
+    pub(crate) fn new(lock: &ModelReconcileLock) -> Self {
+        Self {
+            lock: lock.clone(),
+            calls: Mutex::new(Vec::new()),
+        }
     }
-}
 
-impl AutoRouterCatalog for FakeCatalog {
-    fn remove_catalog_entries(&mut self, model_ids: &BTreeSet<String>) {
-        self.removed
+    pub(crate) fn calls(&self) -> Vec<(Evicted, bool)> {
+        self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(model_ids.clone());
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct FakeRouter {
-    pub(crate) deleted: Arc<Mutex<Vec<String>>>,
-}
-
-impl FakeRouter {
-    // a handle the test reads while the delete future still borrows the router
-    pub(crate) fn shared(&self) -> Arc<Mutex<Vec<String>>> {
-        Arc::clone(&self.deleted)
-    }
-}
-
-#[async_trait]
-impl ServingRouter for FakeRouter {
-    fn published_models(&self) -> Vec<PublishedModel> {
-        Vec::new()
+            .clone()
     }
 
-    fn delete_deployment(&mut self, model_id: &str) {
-        self.deleted
+    fn record(&self, call: Evicted) {
+        let held = self.lock.try_lock().is_err();
+        self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(model_id.to_owned());
+            .push((call, held));
+    }
+}
+
+impl ModelEviction for FakeEviction {
+    fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>) {
+        self.record(Evicted::Catalog(model_ids.clone()));
     }
 
-    fn drop_strategy_routers(&mut self, _model_names: &BTreeSet<String>) {}
-
-    async fn reload(
-        &mut self,
-        _repository: &ModelRepository<'_>,
-    ) -> Result<ReconcileOutcome, ReloadFailure> {
-        Ok(ReconcileOutcome::default())
+    fn delete_deployment(&self, model_id: &str) {
+        self.record(Evicted::Router(model_id.to_owned()));
     }
 }

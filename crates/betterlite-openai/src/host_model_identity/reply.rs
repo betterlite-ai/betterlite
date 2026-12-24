@@ -119,6 +119,7 @@ fn message_from_wire(message: MessageWire) -> AssistantMessage {
         annotations: message.annotations,
         audio: message.audio,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     }
 }

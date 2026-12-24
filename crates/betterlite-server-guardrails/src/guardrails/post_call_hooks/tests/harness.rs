@@ -13,7 +13,7 @@ use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::guardrails::streaming_rewrite::traits::{
     ApplySurface, HookSurface, PostCallSurface,
 };
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -62,7 +62,7 @@ use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 
 #[derive(Clone)]
 pub(crate) struct UnifiedSeen {
-    pub(crate) call_type: CallType,
+    pub(crate) call_type: HookCallType,
     pub(crate) response: JsonValue,
 }
 

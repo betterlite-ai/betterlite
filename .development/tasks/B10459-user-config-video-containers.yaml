@@ -1,0 +1,233 @@
+id: B10459
+title: Video and container calls carrying user_config run on a router built from that config
+description: >-
+  route_request's user_config branch (route_llm_request.py L513-L514) runs for the video and container route types
+  too: `_route_user_config_request` builds a Router from the config and calls `getattr(user_router,
+  route_type)(**data)`, and the Router has every video and container method (router.py L2122-L2141, L2143-L2170), so
+  the call runs on the user's deployments and never on config.yaml's. betterlite's video route choice
+  (B9944's plan_video_route, betterlite-core api/video_router_calls/route.rs) and container route choice (B7430's
+  plan_container_route) have no user_config arm: a request that carries it runs on the proxy router with user_config
+  left in the data. B10467 built the shared pieces this task uses: betterlite-core's api::user_router_ports
+  (`UserRouterPorts<Port>` and `UserConfigRefusal`) and the server's `UserRouterSource` with its `build` method. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Which calls carry it. Only a handler that reads the body into the data reaches the branch with user_config. Video:
+  generation (video_endpoints/endpoints.py L83), remix (L461), create_character (L563), edit (L770) and extension
+  (L874) read the body; list (L166), status (L253), content (L354) and get_character (L664) build the data from the
+  path and query. Containers: create (container_endpoints/endpoints.py L92) reads the JSON body and the file upload
+  reads the form (handler_factory.py L298-L299); list, retrieve, delete and the other file routes build the data from
+  the path and query. A form field is always text, and B10467's builder answers a user_config that is not an object
+  with its 400, so an upload or a multipart video call that sends one gets that refusal.
+
+
+  Video. VideoRouteInput gets `has_user_config` and VideoRoute gets `UserConfig { model: String }` (the data's model,
+  empty text when it has none). plan_video_route answers UserConfig right after the api_key or api_base check and
+  before any router check, with or without a router view, as LiteLLM runs the branch whether or not the proxy has a
+  router. Each of the nine video entries (B3343, B3344, B3345 and B6360 in betterlite-core dispatch/video_*.rs) sets
+  has_user_config from its data, removes `user_config` from the data before it builds VideoCallArgs, and on UserConfig
+  calls `for_config` on a `UserRouterPorts<dyn VideoRouterCalls>` it takes next to its VideoRouterCalls, then the
+  kind's VideoRouterCalls method on the returned port with the model and args and specific_deployment false. A
+  refusal becomes `VideoRouterError::Mapped` with ErrorClass::BadRequest for Invalid and ErrorClass::InternalServer
+  for Build and the refusal's message, so the routes' existing answer for a mapped router failure carries it; add no
+  VideoRouterError variant. In app/inference/user_router/video.rs (declared by the skeleton), UserRouterSource implements
+  `UserRouterPorts<dyn VideoRouterCalls>` with UserRouterSource::build and B6460's `RouterVideo::new` over the user RouterCalls' generic, and B093's VideoRuntime hands
+  one source to the four route groups the way it hands them RouterVideo; the route modules pass it into each entry's
+  request beside VideoRouterCalls. The source is given even when the proxy has no router.
+
+
+  Containers. ContainerRouteInput gets `has_user_config` and ContainerRoute gets `UserConfig`; plan_container_route
+  answers it right after the api_key or api_base rule and before the router rules. B7430's ContainerCall entry takes a
+  third injected value, `UserRouterPorts<dyn ContainerCalls>`, sets has_user_config from the args' fields, and on
+  UserConfig removes `user_config` from the fields, calls for_config, and calls the returned ContainerCalls with the
+  route type and the rest of the args, as the router side is called. ContainerCallError gets
+  `UserConfig(#[from] UserConfigRefusal)`, and where the entry turns a ContainerCallError into its answer this one
+  answers the refusal's status (400 for Invalid, 500 for Build) and message.
+  In app/inference/user_router/containers.rs (declared by the skeleton), UserRouterSource implements
+  `UserRouterPorts<dyn ContainerCalls>` with UserRouterSource::build and B7430's
+  RouterContainer over the user RouterCalls' generic and the same ContainerIdDecoder that B7326's ContainerRequests
+  (app/inference/containers.rs) gives the proxy's RouterContainer; ContainerRequests passes one source to the entry
+  on every call, so the create route (B7326) and the file routes (B3372) both get it.
+
+
+  Tests. betterlite-core api::video_router_calls::tests named `user_config_`: UserConfig comes after api_key or
+  api_base and before every router check, with and without a view, for a model the view does not know and for no
+  model. api::container_router_calls::tests named `user_config_`: the same order for containers. Each video entry's
+  dispatch tests gain `user_config_` tests over a fake UserRouterPorts that records the config and hands back a
+  recording VideoRouterCalls: the data's user_config reaches for_config, the kind's method gets the args without it
+  and specific_deployment false, the proxy's VideoRouterCalls gets nothing, and an Invalid refusal answers a 400.
+  dispatch::container_call::tests named `user_config_` do the same for the container entry with create and upload
+  route types. betterlite-server app::inference::user_router::video::tests and
+  app::inference::user_router::containers::tests over a ServerState from a config.yaml against betterlite_http_fixture mock upstreams: a video
+  generation through the source's video port for an `openai/sora-2` row the user_config lists on mock A reaches mock A
+  with the row's api_key while config.yaml's row of the same model_name on mock B gets nothing, and a container create
+  through the container port does the same for an `openai/gpt-4o` row.
+
+
+  HTTP cases in tools/oracle/cases/routing/user-config-video-containers/, kind http_scenario, each with general_settings
+  master_key sk-test and allow_client_side_credentials true. video-outside-user-router.yaml: config row proxy-video
+  `{model: openai/sora-2, api_base: "{{upstream}}/config/v1", api_key: sk-config}`; POST /v1/videos with a JSON body
+  {model: proxy-video, prompt: a red ball, user_config: {model_list: []}}; the user router has no proxy-video, so the
+  call fails with no upstream request; compare status, error.type, error.param and error.code, ignoring
+  error.message. OpenAI's video config has no env base (llms/openai/videos/transformation.py L93-L105), so a positive
+  video case would call api.openai.com. container-create-user-router.yaml: config row proxy-model `{model:
+  openai/gpt-4o, api_base: "{{upstream}}/config/v1", api_key: sk-config}`, environment_variables OPENAI_API_BASE
+  "{{upstream}}/env/v1"; POST /v1/containers with name box, model proxy-model and a user_config whose proxy-model row
+  is `{model: openai/gpt-4o, api_key: sk-user}` with model_info id client-row; the container call reads
+  OPENAI_API_BASE when the row has no api_base (llms/openai/containers/transformation.py L121-L127), so the request
+  reaches /env/v1/containers with sk-user; the mock answers a container object; compare status, the body ignoring id
+  (LiteLLM may encode it with the deployment id) and the upstream path, method and authorization.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/video_router_calls.rs
+    - crates/betterlite-core/src/api/video_router_calls/**
+    - crates/betterlite-core/src/api/container_router_calls.rs
+    - crates/betterlite-core/src/api/container_router_calls/**
+    - crates/betterlite-core/src/operation/container_call.rs
+    - crates/betterlite-core/src/operation/container_call/**
+    - crates/betterlite-core/src/dispatch/container_call.rs
+    - crates/betterlite-core/src/dispatch/container_call/**
+    - crates/betterlite-core/src/operation/video_generation.rs
+    - crates/betterlite-core/src/operation/video_generation/**
+    - crates/betterlite-core/src/dispatch/video_generation.rs
+    - crates/betterlite-core/src/dispatch/video_generation/**
+    - crates/betterlite-core/src/operation/video_list.rs
+    - crates/betterlite-core/src/operation/video_list/**
+    - crates/betterlite-core/src/dispatch/video_list.rs
+    - crates/betterlite-core/src/dispatch/video_list/**
+    - crates/betterlite-core/src/operation/video_status.rs
+    - crates/betterlite-core/src/operation/video_status/**
+    - crates/betterlite-core/src/dispatch/video_status.rs
+    - crates/betterlite-core/src/dispatch/video_status/**
+    - crates/betterlite-core/src/operation/video_content.rs
+    - crates/betterlite-core/src/operation/video_content/**
+    - crates/betterlite-core/src/dispatch/video_content.rs
+    - crates/betterlite-core/src/dispatch/video_content/**
+    - crates/betterlite-core/src/operation/video_remix.rs
+    - crates/betterlite-core/src/operation/video_remix/**
+    - crates/betterlite-core/src/dispatch/video_remix.rs
+    - crates/betterlite-core/src/dispatch/video_remix/**
+    - crates/betterlite-core/src/operation/video_create_character.rs
+    - crates/betterlite-core/src/operation/video_create_character/**
+    - crates/betterlite-core/src/dispatch/video_create_character.rs
+    - crates/betterlite-core/src/dispatch/video_create_character/**
+    - crates/betterlite-core/src/operation/video_get_character.rs
+    - crates/betterlite-core/src/operation/video_get_character/**
+    - crates/betterlite-core/src/dispatch/video_get_character.rs
+    - crates/betterlite-core/src/dispatch/video_get_character/**
+    - crates/betterlite-core/src/operation/video_edit.rs
+    - crates/betterlite-core/src/operation/video_edit/**
+    - crates/betterlite-core/src/dispatch/video_edit.rs
+    - crates/betterlite-core/src/dispatch/video_edit/**
+    - crates/betterlite-core/src/operation/video_extension.rs
+    - crates/betterlite-core/src/operation/video_extension/**
+    - crates/betterlite-core/src/dispatch/video_extension.rs
+    - crates/betterlite-core/src/dispatch/video_extension/**
+    - crates/betterlite-server/src/app/inference/user_router/video.rs
+    - crates/betterlite-server/src/app/inference/user_router/video/**
+    - crates/betterlite-server/src/app/inference/user_router/containers.rs
+    - crates/betterlite-server/src/app/inference/user_router/containers/**
+    - crates/betterlite-server/src/app/inference/video_runtime.rs
+    - crates/betterlite-server/src/app/inference/video_runtime/**
+    - crates/betterlite-server/src/app/inference/containers.rs
+    - crates/betterlite-server/src/app/inference/containers/**
+    - crates/betterlite-server/src/api/video_routes.rs
+    - crates/betterlite-server/src/api/video_routes/**
+    - crates/betterlite-server/src/api/video_content_remix_routes.rs
+    - crates/betterlite-server/src/api/video_content_remix_routes/**
+    - crates/betterlite-server/src/api/video_character_routes.rs
+    - crates/betterlite-server/src/api/video_character_routes/**
+    - crates/betterlite-server/src/api/video_edit_extension_routes.rs
+    - crates/betterlite-server/src/api/video_edit_extension_routes/**
+    - crates/betterlite-server/src/routes/video_create.rs
+    - crates/betterlite-server/src/routes/video_content_remix.rs
+    - crates/betterlite-server/src/routes/video_character.rs
+    - crates/betterlite-server/src/routes/video_edit.rs
+    - tools/oracle/cases/routing/user-config-video-containers/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+    why: _route_user_config_request calls the route type's method on the per-request Router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L516
+    why: The branch's place after api_key or api_base and before the video and container router branches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2122-L2170
+    why: The Router's video and container methods, so the user router answers every one of these route types.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6884-L6934
+    why: Video calls go through _dispatch_generic_call_type and container calls through _init_containers_api_endpoints on the user router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L33-L120
+    why: video_generation reads the body into the data; remix, create_character, edit and extension do the same further down.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L121-L190
+    why: video_list builds its data from the query, so it never carries user_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/endpoints.py#L29-L158
+    why: create_container reads the JSON body into the data.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/container_endpoints/handler_factory.py#L271-L345
+    why: The file upload reads the form into the data; the other file routes build it from the path and query.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/containers/transformation.py#L121-L127
+    why: OPENAI_API_BASE is the container base when the row has none, which the container case relies on.
+dod:
+  - text: >-
+      plan_video_route and plan_container_route answer UserConfig after the api_key or api_base check and before every
+      router check, with or without a router.
+    proof: [plan-tests]
+  - text: >-
+      The nine video entries and the container entry run a user_config call on the port UserRouterPorts builds from that
+      config, with user_config removed from the args and the proxy's router port untouched, and answer a refusal with
+      its status.
+    proof: [entry-tests, oracle]
+  - text: >-
+      UserRouterSource builds the video and container ports over B10467's builder, VideoRuntime and ContainerRequests
+      hand it to the entries, and the user's row is called while config.yaml's is not.
+    proof: [ports-tests, oracle]
+  - text: The video and container route, runtime and entry tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: plan-tests
+      why: A route choice has no user_config arm, puts it after a router check, or needs a router for it.
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::video_router_calls::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::container_router_calls::tests::user_config_/)'
+    - id: entry-tests
+      why: An entry ignores the UserConfig plan, keeps user_config in the args or calls the proxy's router port.
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_generation::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_list::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_status::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_content::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_remix::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_create_character::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_get_character::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_edit::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::video_extension::tests::user_config_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::container_call::tests::user_config_/)'
+    - id: ports-tests
+      why: The source has no video or container port, or the port runs on the proxy router.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/user-config-video-containers)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::video::tests::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::containers::tests::/)'
+    - id: regressions
+      why: The new plan variants, entry fields or runtime field broke a video or container test.
+      run: >-
+        grep -q 'has_user_config' crates/betterlite-core/src/api/video_router_calls/route.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::video_router_calls::/) | test(/^api::container_router_calls::/) | test(/^dispatch::video_/) | test(/^dispatch::container_call::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::/) | test(/^app::inference::video_runtime::/) | test(/^app::inference::containers::/) | test(/^api::video_routes::/) | test(/^api::video_content_remix_routes::/) | test(/^api::video_character_routes::/) | test(/^api::video_edit_extension_routes::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/user-config-video-containers/video-outside-user-router.yaml
+  - tools/oracle/cases/routing/user-config-video-containers/container-create-user-router.yaml
+deviations: []
+out_of_scope:
+  - "The user router, its refusals, UserRouterSource and the shared port: B10467. Pass-through and vector store search and create: B10458."
+  - "The container file routes' mount and handlers: B3372; they reach the entry through B7326's ContainerRequests, which this task edits."
+  - "Video list, status, content and get_character and the container reads and deletes carry no user_config at the pin, but their entries still match the new variant."
+pitfalls:
+  - "Check user_config before the video plan's `view.is_none()` branch: without a proxy router LiteLLM still runs the branch, where the old plan answers Direct or NotFound."
+  - "RouterVideo removes custom_llm_provider and client from the args; build the user port with RouterVideo::new and never call the generic dispatch by hand."
+  - "B6460's video_executors and B7430's container_executors must be in the RouterGeneric list B10467's builder assembles, or the user port answers UnknownCallType; the ports tests catch that."
+  - "VideoRouteInput already holds two bools; a third may trip clippy's struct_excessive_bools, so use the RouteFlag newtype B8692 uses for the same reason."
+  - "Remove user_config from the data before VideoCallArgs or ContainerCallArgs is built, or the SDK call sends it as a loose keyword."
+  - "Build the source inside ContainerRequests and VideoRuntime from the state they already take, so B3372, which builds its file routes over the same ContainerRequests and may land after this task, needs no change."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -12,6 +12,7 @@ use super::diagnostics::{DiagnosticInput, record_diagnostic};
 use crate::cost::prepare::ResponseView;
 use crate::helpers::{RESPONSE_COST_HEADER, set_response_cost_in_hidden_params};
 
+mod answers;
 mod recording_edges;
 mod support;
 

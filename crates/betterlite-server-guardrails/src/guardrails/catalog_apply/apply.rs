@@ -129,7 +129,7 @@ where
     let ports = state.ports.as_ref();
     let returned = invoke(
         ports,
-        callback,
+        &callback,
         GuardrailApiInputs {
             texts: Some(vec![request.text.clone()]),
             images: None,
@@ -148,10 +148,10 @@ where
     })
 }
 
-async fn lookup<'state, L, R>(
-    state: &'state CatalogApplyState<L, R>,
+async fn lookup<L, R>(
+    state: &CatalogApplyState<L, R>,
     guardrail_name: &str,
-) -> Result<&'state GuardrailCallback, CatalogApplyError>
+) -> Result<Arc<GuardrailCallback>, CatalogApplyError>
 where
     L: GuardrailLookup,
     R: Resync,

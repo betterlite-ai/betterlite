@@ -3,20 +3,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{ChatMessage, ContentPart, MessageContent, Role};
-use betterlite_redact::structured::redact::redact_credentials_in_payload;
 use indexmap::IndexMap;
 use serde::Serialize;
-use serde_json::Number;
 
 use crate::capability_forecast::config::ResponseFormat;
-use crate::capability_forecast::prompt::{ResponseFormatBody, response_format};
+use crate::capability_forecast::prompt::response_format;
 use crate::classifier_context::images::ImagePart;
-use crate::classifier_context::native::{NativePayload, NativeRequest, native_payload};
+use crate::classifier_context::native::NativePayload;
 use crate::classifier_context::payload::TaskAsks;
-use crate::classifier_verdict::call::{
-    RequestKwargs, effective_logging_off, parent_session_kwargs,
+use crate::classifier_verdict::call::RequestKwargs;
+use crate::llm_classifier::call::{
+    CallRequest as SharedRequest, ClassifierCallError, ClassifierReply, classifier_call,
 };
-use crate::llm_classifier::call::{ClassifierCallError, ClassifierReply, forwarded_metadata};
 
 use super::error::CapabilityError;
 
@@ -58,102 +56,31 @@ pub(super) struct CallRequest<'call> {
 pub(super) fn capability_call(
     request: &CallRequest<'_>,
 ) -> Result<CapabilityCall, CapabilityError> {
-    let native = match request.encrypted_task {
-        Some(task) => {
-            let encoded = serde_json::to_value(response_format(request.response_format))?;
-            let format: Json = serde_json::from_value(encoded)?;
-            Some(native_payload(&NativeRequest {
-                messages: request.messages,
-                response_format: &format,
-                encrypted_task: task,
-                reasoning_effort: request.reasoning_effort,
-            })?)
-        }
-        None => None,
-    };
+    let format = serde_json::from_value(serde_json::to_value(response_format(
+        request.response_format,
+    ))?)?;
+    let parts = classifier_call::<CapabilityError>(&SharedRequest {
+        kwargs: request.kwargs,
+        model: request.model,
+        messages: request.messages,
+        response_format: &format,
+        max_output_tokens: Some(request.max_output_tokens),
+        reasoning_effort: request.reasoning_effort,
+        encrypted_task: request.encrypted_task,
+    })?;
     Ok(CapabilityCall {
         model: request.model.to_owned(),
         messages: request.messages.to_vec(),
         response_format: request.response_format,
         max_output_tokens: request.max_output_tokens,
         reasoning_effort: request.reasoning_effort.map(str::to_owned),
-        // built before `native` moves, since it reads the Responses payload the move would take
-        proxy_server_request: proxy_server_request(request, native.as_ref())?,
-        native,
         timeout: request.timeout,
-        metadata: forwarded_metadata(request.kwargs)?,
-        turn_off_message_logging: effective_logging_off(request.kwargs)?,
-        session: parent_session_kwargs(request.kwargs),
+        native: parts.native,
+        metadata: parts.metadata,
+        proxy_server_request: parts.proxy_server_request,
+        turn_off_message_logging: parts.turn_off_message_logging,
+        session: parts.session,
     })
-}
-
-// {"originating_request_masked": ..., "body": {"model": ..., **payload}}
-fn proxy_server_request(
-    request: &CallRequest<'_>,
-    native: Option<&NativePayload>,
-) -> Result<Json, CapabilityError> {
-    let mut body = IndexMap::with_capacity(8);
-    body.insert("model".to_owned(), Json::Text(request.model.to_owned()));
-    body.extend(payload_fields(request, native)?);
-    let mut wrapper = IndexMap::with_capacity(2);
-    wrapper.insert(
-        "originating_request_masked".to_owned(),
-        masked_originating_request(request.kwargs),
-    );
-    wrapper.insert("body".to_owned(), Json::Object(body));
-    Ok(Json::Object(wrapper))
-}
-
-// the payload keys after model, in the pinned order: max_tokens for chat, max_output_tokens for Responses
-fn payload_fields(
-    request: &CallRequest<'_>,
-    native: Option<&NativePayload>,
-) -> Result<IndexMap<String, Json>, CapabilityError> {
-    let Some(payload) = native else {
-        let format = response_format(request.response_format);
-        return Ok(serde_json::from_value(serde_json::to_value(ChatBody {
-            messages: request.messages,
-            response_format: &format,
-            reasoning_effort: request.reasoning_effort,
-            max_tokens: request.max_output_tokens,
-        })?)?);
-    };
-    let mut fields: IndexMap<String, Json> =
-        serde_json::from_value(serde_json::to_value(payload)?)?;
-    fields.insert(
-        "max_output_tokens".to_owned(),
-        Json::Number(Number::from(request.max_output_tokens)),
-    );
-    Ok(fields)
-}
-
-// the chat-completions payload in the order LiteLLM builds it
-#[derive(Serialize)]
-struct ChatBody<'body> {
-    messages: &'body [ChatMessage],
-    response_format: &'body ResponseFormatBody,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_effort: Option<&'body str>,
-    max_tokens: u32,
-}
-
-// masked_originating_request: the parent request's body with every credential-named value replaced
-fn masked_originating_request(request_kwargs: Option<&RequestKwargs>) -> Json {
-    let Some(body) = request_kwargs.and_then(|kwargs| {
-        let Some(Json::Object(request)) = kwargs.get("proxy_server_request") else {
-            return None;
-        };
-        request.get("body")
-    }) else {
-        return Json::Null;
-    };
-    let Ok(serialized) = serde_json::to_value(body) else {
-        return Json::Null;
-    };
-    let Some(fields) = serialized.as_object() else {
-        return Json::Null;
-    };
-    serde_json::from_value(redact_credentials_in_payload(fields)).unwrap_or(Json::Null)
 }
 
 // _classify_with_capability_llm's message list: the packaged card, then the opening task and its follow-up

@@ -12,9 +12,7 @@ use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use indexmap::IndexMap;
 
 use crate::api::assistant_dispatch::body::decode_assistant_body;
 use crate::api::request_intake::IntakeCaller;
@@ -155,43 +153,10 @@ fn prepare_data(
     if caller.auth.is_none() {
         return Ok(());
     }
-    let outcome = request_setup::prepare(server, caller, &placeholder_request(), body)
+    let outcome = request_setup::prepare(server, caller, body)
         .map_err(|failure| ExceptionView::http(failure.message.clone(), failure.status.as_u16()))?;
-    *data = outcome.result.data.into_iter().collect();
+    *data = outcome.data.into_iter().collect();
     Ok(())
-}
-
-// The chat edge's first stage needs a request it can replay; the run body replaces its fields.
-fn placeholder_request() -> ChatRequest {
-    ChatRequest {
-        model: None,
-        messages: Vec::new(),
-        stream: false,
-        stream_options: None,
-        temperature: None,
-        top_p: None,
-        presence_penalty: None,
-        frequency_penalty: None,
-        choice_count: None,
-        max_tokens: None,
-        max_completion_tokens: None,
-        seed: None,
-        stop: None,
-        logprobs: None,
-        top_logprobs: None,
-        user: None,
-        service_tier: None,
-        reasoning_effort: None,
-        tools: None,
-        tool_choice: None,
-        parallel_tool_calls: None,
-        response_format: None,
-        fallbacks: None,
-        context_window_fallbacks: None,
-        content_policy_fallbacks: None,
-        disable_fallbacks: None,
-        passthrough: IndexMap::new(),
-    }
 }
 
 fn hook_data_of(data: &BTreeMap<String, Json>) -> JsonMap {

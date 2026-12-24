@@ -1,0 +1,4 @@
+general_settings:
+  control_plane_url: https://cp.example
+  SERVER_ROOT_PATH: /gateway
+  SERVER_ROOT_PATHS: /gateway,/alternate

@@ -1,0 +1,145 @@
+id: B10399
+title: The spend traceback policy follows environment reloads through one sender
+description: >-
+  LiteLLM reads LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS from os.environ on every spend error
+  (spend_log_error_logger.py L36-L57, "read the opt-in env var fresh each call so dynamic flips are honored"), and the
+  proxy writes database environment_variables into os.environ whenever it applies them
+  (_decrypt_and_set_db_env_variables, proxy_server.py L7585-L7610, and _prepared_db_settings_values, L8042-L8052). So
+  a variable set through /config/update or the settings UI changes the very next spend error line. betterlite reads
+  the policy through a `watch::Receiver<TracebackPolicy>` (betterlite-logging spend_error.rs), which can follow a
+  change, but nothing ever sends one: B10388's install builds SpendErrorLog over a channel holding the startup value
+  and drops the sender (its pitfall says the receiver keeps the start value, which is not what LiteLLM does), and
+  RuntimeCallbackSpendWrite (crates/betterlite-server/src/spend/callbacks/write.rs) holds a receiver of its own. The
+  live environment has two production writers: the overlay reload (crates/betterlite/src/db_config_overlay/port.rs
+  run_reload, where `current.extend(written)` runs) and the settings reloads
+  (crates/betterlite/src/db_object_sync/settings_reloads.rs `publish_environment`). This task gives the process one
+  sender, sends the startup value into it, makes both writers send the re-read value after they write, and makes every
+  spend reader subscribe to it.
+
+
+  One sender. B10298's First (crates/betterlite/src/lifespan/startup/first.rs) gains `pub(super) tracebacks:
+  watch::Sender<TracebackPolicy>`, made in made_first with `watch::Sender::new(TracebackPolicy::default())`. tokio's
+  watch::Sender is Clone, and every holder below gets a clone of this one value; nothing else calls
+  `watch::channel` for this policy.
+
+
+  Following. In crates/betterlite/src/db_config_overlay/tracebacks.rs (the architect declares `pub mod tracebacks;`
+  in db_config_overlay.rs and `mod tracebacks;` in db_config_overlay/tests.rs) write `pub fn
+  follow_tracebacks(sender: &watch::Sender<TracebackPolicy>, environment: &BTreeMap<String, String>)`. It reads
+  LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS from the map through betterlite-config's `load_spend_traceback_policy` and
+  sends the result with `send_replace`. On an EnvError it logs a warning that names the variable and sends
+  `TracebackPolicy { suppress: false }`, since LiteLLM suppresses only when str_to_bool answers True
+  (secret_managers/main.py L115-L136) and any other text leaves the tracebacks on. OverlayParts (port.rs) gains `pub
+  tracebacks: watch::Sender<TracebackPolicy>`, and run_reload calls follow_tracebacks over the merged map right after
+  the block that extends the live environment, before resolve_reload. DatabaseSettingsReloadsParts and
+  DatabaseSettingsReloads (settings_reloads.rs) gain the same field, and publish_environment calls follow_tracebacks
+  over the live map after its loop, while it still holds the lock. The two builders pass it through: OverlayInputs
+  (crates/betterlite/src/lifespan/sync_wiring/overlay.rs) and ReloadInputs (lifespan/sync_wiring/object_store.rs,
+  which settings_reloads hands to the parts) each gain `tracebacks: watch::Sender<TracebackPolicy>`, and the sync step
+  (crates/betterlite/src/lifespan/startup/sync.rs, B10372's, where B8613 adds the object_store call) passes clones of
+  First's sender to both.
+
+
+  Startup value and readers. B10388's install (crates/betterlite/src/lifespan/startup/spend.rs) stops making its own
+  channel: it reads the policy with load_spend_traceback_policy from the live environment map (the Arc that becomes
+  Started.environment, locked once, so a value the overlay already wrote at startup is the one it reads), keeps the
+  error handling B10388 gave that read, sends it with First's sender, and builds SpendErrorLog over
+  `first.tracebacks.subscribe()`. SpendRuntimeParts (crates/betterlite-server/src/spend/runtime/parts.rs) gains `pub
+  tracebacks: watch::Receiver<TracebackPolicy>` and SpendRuntime keeps it as `pub tracebacks`, set from the same
+  subscription; RuntimeCallbackSpendWrite drops its own `tracebacks` field and reads `self.runtime.tracebacks`, so
+  B8662's callback cannot start over a second channel. Update every SpendRuntimeParts and RuntimeCallbackSpendWrite
+  literal the change breaks (spend/runtime/tests.rs and tests/support.rs, background_jobs/bodies/tests/support.rs,
+  lifespan/production/tests/support.rs and B10381's spend_flush test support), each with a fresh
+  `watch::channel(TracebackPolicy::default())` receiver.
+
+
+  Tests. In db_config_overlay/tests/tracebacks.rs (names start with `follow_tracebacks_`): an rstest over the map
+  value ("true" and "on" suppress, "false" and an absent variable do not, "maybe" does not and logs the warning), each
+  checked through a receiver subscribed before the call; and `follow_tracebacks_after_an_overlay_reload`: an overlay
+  built with the db_config_overlay test support whose stored environment_variables set the variable to "true" makes
+  a subscribed receiver read suppress true after reload, and a second reload with "false" makes it read false. In
+  db_object_sync/settings_reloads/tests.rs, `publish_environment_follows_tracebacks`: a settings reload that publishes
+  the variable updates a subscribed receiver. In lifespan/startup/spend/tests.rs,
+  `handoff_spend_tracebacks_share_one_sender`: after start the runtime's `tracebacks` receiver is `same_channel` with
+  a receiver subscribed from First's sender, and it holds the startup value of the variable. In
+  spend/runtime/tests.rs, `runtime_tracebacks_reach_the_callback_write`: a send on the runtime's sender changes what
+  RuntimeCallbackSpendWrite's payload build reads.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/startup/first.rs
+    - crates/betterlite/src/lifespan/startup/spend.rs
+    - crates/betterlite/src/lifespan/startup/spend/**
+    - crates/betterlite/src/lifespan/startup/sync.rs
+    - crates/betterlite/src/lifespan/sync_wiring/overlay.rs
+    - crates/betterlite/src/lifespan/sync_wiring/object_store.rs
+    - crates/betterlite/src/lifespan/sync_wiring/tests.rs
+    - crates/betterlite/src/lifespan/sync_wiring/tests/**
+    - crates/betterlite/src/db_config_overlay/port.rs
+    - crates/betterlite/src/db_config_overlay/tracebacks.rs
+    - crates/betterlite/src/db_config_overlay/tests/tracebacks.rs
+    - crates/betterlite/src/db_config_overlay/tests/support.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/**
+    - crates/betterlite/src/background_jobs/bodies/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_flush/tests.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_flush/tests/**
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite-server/src/spend/runtime.rs
+    - crates/betterlite-server/src/spend/runtime/parts.rs
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/spend/runtime/tests/**
+    - crates/betterlite-server/src/spend/callbacks/write.rs
+  lint_tables: false
+references:
+  - why: LiteLLM reads the suppression variable on every spend error so a changed value is honored.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_log_error_logger.py#L36-L57
+  - why: The proxy writes database environment_variables into os.environ when it applies them.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7585-L7610
+  - why: The settings overlay writes the normalized environment variables into os.environ too.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8042-L8052
+  - why: Only "true" reads as True; anything else leaves the tracebacks on.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L115-L136
+dod:
+  - text: follow_tracebacks sends the policy the map gives, and a value that does not parse sends tracebacks on with a warning.
+    proof: [follow]
+  - text: An overlay reload and a settings reload that write the live environment both send the re-read policy.
+    proof: [follow, writers]
+  - text: >-
+      The install sends the startup policy into First's one sender, the runtime and SpendErrorLog subscribe to it, and
+      RuntimeCallbackSpendWrite reads the runtime's receiver instead of its own.
+    proof: [readers, spend-regression]
+checks:
+  optional: []
+  commands:
+    - id: follow
+      why: the follow function is missing, reads the wrong variable, or a bad value keeps the old policy silently
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::tests::tracebacks::follow_tracebacks_/)'
+    - id: writers
+      why: the settings reload writes the environment without sending the policy
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::settings_reloads::/) & test(/publish_environment_follows_tracebacks/)'
+    - id: readers
+      why: the install makes its own channel, or the runtime or the callback write reads a receiver of another sender
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::spend::/) & test(/handoff_spend_tracebacks_share_one_sender/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::tests::runtime_tracebacks_reach_the_callback_write$/)'
+    - id: spend-regression
+      why: the new fields broke a runtime, callback, overlay, settings reload or lifespan test
+      run: >-
+        test -z "$(grep -n 'pub tracebacks' crates/betterlite-server/src/spend/callbacks/write.rs)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::(runtime|callbacks)::/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::/) | test(/^db_object_sync::settings_reloads::/) | test(/^lifespan::sync_wiring::/) | test(/^lifespan::startup::/) | test(/^background_jobs::bodies::/) | test(/^background_jobs::adapters::spend_flush::/) | test(/^lifespan::production::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "B8662's spend startup: SpendSettings.tracebacks (spend/startup.rs) takes `runtime.tracebacks.clone()` from the installed runtime when B8662 starts the callback (edge in the planner notes)."
+  - "FailureSettings.tracebacks (spend/failure/record.rs) is a plain TracebackPolicy with no production caller yet; whoever builds FailurePorts reads it from the runtime's receiver at call time."
+  - "Making the debug-level check follow a log level changed at runtime: should_suppress_tracebacks already takes the level at each call."
+pitfalls:
+  - "Send after the environment write, never before it: a reader that sees the new policy must see the environment that caused it."
+  - "Do not call `watch::channel` for this policy anywhere in production code; a second channel is exactly the bug this task fixes."
+  - "betterlite_env::flag accepts true, 1, yes and on at startup, so keep load_spend_traceback_policy as the one parser and do not write a str_to_bool copy."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

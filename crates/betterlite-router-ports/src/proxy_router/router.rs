@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -21,6 +21,7 @@ use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 
 use super::build::{
@@ -62,25 +63,25 @@ pub struct ProxyRouter {
     pub settings: RouterSettings,
     pub cache_responses: AtomicBool,
     pub redis: RwLock<Option<Arc<RedisCache>>>,
+    // startup's resolved operator plugins: router_settings.plugins in order, and each complexity router's own by its deployment id
+    pub routing_plugins: Vec<Arc<dyn RoutingPlugin>>,
+    pub tier_plugins: BTreeMap<String, TierPlugins>,
 }
 
 impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        let aliases = alias::from_config(&parts.model_group_alias);
         let bytes = (BundledCatalog::default().asset)()?;
         let bundled_cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
         let lookup = Arc::new(model_cost_lookup(&bytes, &parts.entries)?);
-        let inferred = inferred_names(Arc::clone(&lookup));
         let mut registry = seeded_registry(&bytes)?;
         let hf = hf_client();
         let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
-        let resolution = lookup.resolution();
         let model_info = RouterModelInfo {
             cost_map: &bundled_cost_map,
-            resolution: &resolution,
+            resolution: &lookup.resolution(),
             hf: &hf,
             cache: &model_info_cache,
         };
@@ -89,18 +90,17 @@ impl ProxyRouter {
         let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
         let routing_groups = routing_group_index(&parts, &known)?;
         let discovery = DiscoveryCache::for_deployments(catalog.models.len());
-        let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
         Ok(Self {
             catalog: RwLock::new(catalog),
-            aliases,
+            aliases: alias::from_config(&parts.model_group_alias),
             routing_groups,
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery,
             registry: Mutex::new(registry),
             cost_map,
-            fast_mode,
-            inferred,
+            fast_mode: serde_json::from_slice(&bytes)?,
+            inferred: inferred_names(Arc::clone(&lookup)),
             lookup,
             hf,
             model_info_cache,
@@ -108,6 +108,8 @@ impl ProxyRouter {
             settings: parts.settings,
             cache_responses: AtomicBool::new(parts.cache_responses),
             redis: RwLock::new(None),
+            routing_plugins: Vec::new(),
+            tier_plugins: BTreeMap::new(),
         })
     }
 

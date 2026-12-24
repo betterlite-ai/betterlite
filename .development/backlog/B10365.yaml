@@ -1,0 +1,13 @@
+id: B10365
+milestone: M8 platform
+title: One secret manager cell that every clone of a secret lookup reads and the boot and settings reloads write
+status: done
+depends_on: [B10287, B10292, B10357]
+file: tasks/B10365-shared-secret-manager.yaml
+covers: []
+parent: B8613
+split_from: B10287
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4122

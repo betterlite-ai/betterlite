@@ -14,6 +14,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
@@ -35,7 +36,7 @@ use crate::state::ServerState;
 mod error;
 mod tests;
 
-use self::error::{IssuesBody, RouteError};
+use self::error::RouteError;
 
 pub(crate) const ADD_PATH: &str = "/team/model/add";
 pub(crate) const DELETE_PATH: &str = "/team/model/delete";
@@ -82,7 +83,7 @@ async fn team_model_handler(
         Err(issues) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(IssuesBody { detail: issues }),
+                Json(DetailBody { detail: issues }),
             )
                 .into_response();
         }

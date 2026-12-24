@@ -1,0 +1,18 @@
+name: prompts-list-prompts-admin
+config: |
+  general_settings: {master_key: oracle-master}
+  prompts:
+    - {prompt_id: hello.v1, litellm_params: {prompt_integration: dotprompt, dotprompt_content: First}}
+    - {prompt_id: hello.v2, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Second}}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+upstream: []
+request:
+  method: GET
+  path: /prompts/list
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
