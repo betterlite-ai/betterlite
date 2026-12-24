@@ -20,12 +20,13 @@ pub struct TraceSession<Storage: ClickHouseStorage> {
 
 impl<Storage: ClickHouseStorage> TraceSession<Storage> {
     pub async fn close(self, registry: &RwLock<CallbackRegistry>) {
-        // the guard is gone before the batch shutdown awaits, so the close future stays Send
-        let mut callbacks = registry.write().unwrap_or_else(PoisonError::into_inner);
-        for list in REGISTRATION_LISTS {
-            let _removed = callbacks.remove_from_list(&self.identity, list);
+        // the guard's block ends before the batch shutdown awaits, so the close future stays Send
+        {
+            let mut callbacks = registry.write().unwrap_or_else(PoisonError::into_inner);
+            for list in REGISTRATION_LISTS {
+                let _removed = callbacks.remove_from_list(&self.identity, list);
+            }
         }
-        drop(callbacks);
         self.logger.spend.batch.shutdown().await;
     }
 }
