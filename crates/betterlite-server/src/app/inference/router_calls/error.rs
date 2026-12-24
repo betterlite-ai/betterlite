@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigError;
+use betterlite_redact::error::RedactionError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use thiserror::Error;
 
@@ -29,4 +30,6 @@ pub enum RouterCallsError {
     Logging(#[source] Box<ServerError>),
     #[error("the messages host could not be built: {0}")]
     Messages(#[source] MessagesSetup),
+    #[error("the generate content session's redactor could not be built: {0}")]
+    Genai(#[source] RedactionError),
 }

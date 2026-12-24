@@ -168,7 +168,7 @@ impl AdvisorGateway {
         }
         let outcome = match path {
             SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
-            SubCallPath::Router => wired(&self.routing)?.anthropic_messages(data, false).await,
+            SubCallPath::Router => wired(&self.routing)?.route_call(data, false).await,
         }
         .map_err(sub_call_failure)?;
         response_json(outcome)
