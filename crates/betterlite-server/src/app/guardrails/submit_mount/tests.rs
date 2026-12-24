@@ -26,7 +26,6 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::validation::without_input;
 use super::{mount, states};
 use crate::app::guardrails::routes::GuardrailRouteState;
 use crate::auth::route_match::admit;
@@ -230,43 +229,16 @@ async fn mount_register_name_type_matches_pydantic() {
     );
 }
 
-#[rstest]
-#[case::other_field(r#"["body","litellm_params"]"#)]
-#[case::below_name(r#"["body","guardrail_name",0]"#)]
 #[tokio::test]
-async fn mount_validation_keeps_other_value_errors(#[case] loc: &str) {
-    let issue = format!(r#"{{"detail":[{{"type":"value_error","loc":{loc},"msg":"bad"}}]}}"#);
-    let response = Response::builder()
-        .status(StatusCode::UNPROCESSABLE_ENTITY)
-        .body(Body::from(issue.clone()))
-        .unwrap();
-    assert_eq!(text(without_input(response).await).await, issue);
-}
-
-#[rstest]
-#[case::at_limit(0x0040_0000, StatusCode::UNPROCESSABLE_ENTITY)]
-#[case::above_limit(0x0040_0001, StatusCode::INTERNAL_SERVER_ERROR)]
-#[tokio::test]
-async fn mount_validation_bounds_issue_bodies(#[case] size: usize, #[case] status: StatusCode) {
-    let mut payload =
-        br#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":{}}]}"#
-            .to_vec();
-    payload.resize(size, b' ');
-    let response = Response::builder()
-        .status(StatusCode::UNPROCESSABLE_ENTITY)
-        .body(Body::from(payload))
-        .unwrap();
-    assert_eq!(without_input(response).await.status(), status);
-}
-
-#[tokio::test]
-async fn mount_validation_refuses_other_documents() {
-    let response = Response::builder()
-        .status(StatusCode::UNPROCESSABLE_ENTITY)
-        .body(Body::from("not an issue list"))
-        .unwrap();
-    let result = without_input(response).await;
-    assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
+async fn mount_register_keeps_array_index_in_validation_error() {
+    let state = state_for(&config(""));
+    let body = r#"{"litellm_params":{"items":[null,?]}}"#;
+    let response = send(&mounted(&state), Method::POST, "/guardrails/register", body).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        text(response).await,
+        r#"{"detail":[{"type":"json_invalid","loc":["body","litellm_params","items",1],"msg":"JSON decode error"}]}"#
+    );
 }
 
 #[tokio::test]

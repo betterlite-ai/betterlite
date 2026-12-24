@@ -1,7 +1,6 @@
 mod rows;
 mod runner;
 mod tests;
-mod validation;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,9 +24,9 @@ use betterlite_server_guardrails::guardrails::submissions::route::routes as subm
 use betterlite_server_guardrails::guardrails::submissions::{SubmissionsState, SystemClock};
 
 use self::runner::HeldClasses;
-use self::validation::without_input;
 use super::routes::GuardrailRouteState;
 use super::routes::database::Database;
+use super::routes::validation::public_errors;
 use crate::shared_ports::agents::ProxyDbObjects;
 use crate::state::ServerState;
 
@@ -98,7 +97,7 @@ fn content_roots() -> Arc<[PathBuf]> {
 
 pub fn mount(router: Router, state: &Arc<ServerState>, guardrails: &GuardrailRouteState) -> Router {
     let built = states(state, guardrails);
-    let submissions = submission_routes(built.submissions).route_layer(map_response(without_input));
+    let submissions = submission_routes(built.submissions).route_layer(map_response(public_errors));
     router
         .merge(submissions)
         .merge(catalog_apply::routes(built.catalog))
