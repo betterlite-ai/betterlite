@@ -9,7 +9,11 @@ use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_openapi::docs_settings::DocsUrls;
+use betterlite_server_management::model_insights_routes::{
+    MODEL_INSIGHT_TASKS_PATH, MODEL_INSIGHTS_PATH,
+};
 use betterlite_server_ops::reload_routes::{
     BETA_HEADERS_RELOAD_PATH, BETA_HEADERS_SCHEDULE_PATH, BETA_HEADERS_STATUS_PATH,
     COST_MAP_RELOAD_PATH, COST_MAP_SCHEDULE_PATH, COST_MAP_SOURCE_PATH, COST_MAP_STATUS_PATH,
@@ -134,6 +138,8 @@ fn docs_at_root() -> DocsUrls {
 #[case::metrics("GET", METRICS_PATH)]
 #[case::slow_responses("GET", SLOW_RESPONSES_PATH)]
 #[case::exceptions("GET", EXCEPTIONS_PATH)]
+#[case::model_insights("GET", MODEL_INSIGHTS_PATH)]
+#[case::model_insight_tasks("GET", MODEL_INSIGHT_TASKS_PATH)]
 #[tokio::test]
 async fn every_path_is_mounted_and_admitted(#[case] method: &str, #[case] path: &str) {
     let state = state_for(&empty_config());
@@ -245,4 +251,29 @@ async fn the_cost_map_source_counts_the_shared_cost_map() {
     let reply = call(&app, "GET", COST_MAP_SOURCE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json()["model_count"], expected);
+}
+
+#[rstest]
+#[case::model_insights(MODEL_INSIGHTS_PATH)]
+#[case::model_insight_tasks(MODEL_INSIGHT_TASKS_PATH)]
+#[tokio::test]
+async fn the_booted_proxy_answers_the_model_insights_without_a_database(#[case] path: &str) {
+    let app = booted(&[]);
+    let missing_key = call(&app, "GET", path, None).await;
+    assert_eq!(missing_key.status, StatusCode::UNAUTHORIZED);
+    let reply = call(&app, "GET", path, Some(MASTER_KEY)).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.json()["detail"],
+        CommonProxyErrors::DbNotConnectedError.as_str()
+    );
+    assert_eq!(reply.content_type.as_deref(), Some("application/json"));
+    let bad_metric = call(
+        &app,
+        "GET",
+        &format!("{path}?metric=latency"),
+        Some(MASTER_KEY),
+    )
+    .await;
+    assert_eq!(bad_metric.status, StatusCode::UNPROCESSABLE_ENTITY);
 }

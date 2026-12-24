@@ -1,0 +1,30 @@
+task: B8272
+deviations:
+  - what: >-
+      A task's value and share are Decimal sums and a Decimal quotient, turned into a float only when the response is
+      written, and each spend sum is read from PostgreSQL as a float and kept as a Decimal from there on. LiteLLM adds and
+      divides Python floats, so a share such as one third of the grand total can differ from LiteLLM in the last printed
+      digit.
+    why: rules.yaml money-is-decimal keeps spend in Decimal from the moment it is read and denies float arithmetic. The
+      oracle cases stop before any row is read, so no case compares a float sum.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_insights_endpoints.py#L131-L157
+  - what: >-
+      A total that does not fit in a Decimal answers the proxy's generic 500 body instead of an infinite or rounded
+      Python float.
+    why: Decimal arithmetic is checked, and a value past 7.9e28 tokens or dollars cannot come from a real usage table.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_insights_endpoints.py#L98-L103
+  - what: >-
+      The four grouped reads order their rows by their group columns (the daily and per-date reads by date first), so
+      equal metric values keep that order in the stable ranking and tasks are first seen in task_type order. LiteLLM's
+      group_by passes no order for the deployment and task reads and orders the other two by date alone, so PostgreSQL
+      decides the order of equal groups.
+    why: the task asks for a fixed read order so the stable ranking has a defined tie order; any order LiteLLM can print
+      is still one of the orders PostgreSQL may return.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_insights_endpoints.py#L194-L220
+  - what: >-
+      A read that fails while the database is down answers the generic 500 internal_server_error body. LiteLLM's global
+      handler answers 503 no_db_connection when the exception chain names a database outage.
+    why: the routes turn every read failure into the handler's own internal body, so it never reaches betterlite's
+      unhandled-error projection that classifies the chain. B821 and B822 record the same difference for their routes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2049-L2057
+kept_bugs: []
