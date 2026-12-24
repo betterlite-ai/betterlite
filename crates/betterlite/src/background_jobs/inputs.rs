@@ -29,8 +29,6 @@ pub struct BackgroundJobHandles {
     pub spend_logs_monitor: Option<StartTask>,
     pub periodic_reload: JobFn,
     pub fallback_stats: LockedJobFactory,
-    pub key_rotation: LockedJobFactory,
-    pub ui_session_cleanup: LockedJobFactory,
     pub cleanup: JobFn,
 }
 
