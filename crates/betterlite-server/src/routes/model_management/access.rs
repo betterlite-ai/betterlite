@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::access_group_read::protocols::postgres::PgAccessGroupTables;
 use betterlite_server_management::access_group_read::protocols::records::AccessGroupRecord;
 use betterlite_server_management::access_group_read::protocols::tables::AccessGroupTable as _;
@@ -23,21 +23,12 @@ pub(crate) struct RouteAccess<'state> {
 }
 
 impl RouteAccess<'_> {
-    fn client(&self) -> Option<PrismaClient<'_>> {
-        let store = self.state.store.as_deref()?;
-        Some(PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.state.availability,
-        })
-    }
-
     // _get_models_from_access_groups: every listed group's models, an unreadable group skipped.
     async fn models_for_groups(&self, group_ids: &[String]) -> Vec<String> {
-        let Some(store) = self.state.store.as_deref() else {
+        let Some(stores) = self.state.stores.as_ref() else {
             return Vec::new();
         };
-        let Ok(session) = store.session().await else {
+        let Ok(session) = stores.writer.session().await else {
             return Vec::new();
         };
         let tables = PgAccessGroupTables { client: &session };
@@ -55,7 +46,7 @@ impl RouteAccess<'_> {
 #[async_trait]
 impl AccessLookups for RouteAccess<'_> {
     async fn team(&self, team_id: &str) -> Result<Option<TeamListing>, TeamMissing> {
-        let Some(client) = self.client() else {
+        let Some(client) = self.state.stores.as_ref().map(RoutedStores::client) else {
             return Ok(None);
         };
         let table = team_table(Some(client)).map_err(|_error| TeamMissing {
@@ -95,7 +86,7 @@ impl AccessLookups for RouteAccess<'_> {
             });
         };
         let reads = PostgresScopeReads {
-            client: self.client(),
+            client: self.state.stores.as_ref().map(RoutedStores::client),
         };
         let teams = reads
             .user_teams(&user_id)
@@ -137,10 +128,10 @@ impl AccessLookups for RouteAccess<'_> {
             .as_deref()
             .or_else(|| team.map(|listed| listed.team_id.as_str()));
         let token = fields.token.as_deref();
-        let Some(store) = self.state.store.as_deref() else {
+        let Some(stores) = self.state.stores.as_ref() else {
             return Vec::new();
         };
-        let Ok(session) = store.session().await else {
+        let Ok(session) = stores.writer.session().await else {
             return Vec::new();
         };
         let tables = PgAccessGroupTables { client: &session };
@@ -158,8 +149,8 @@ impl AccessLookups for RouteAccess<'_> {
 
     // resolve_agent_access_group_ceiling: None when the agent has no groups, else their union.
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
-        let store = self.state.store.as_ref()?;
-        let agents = get_all_agents_from_db(store).await.ok()?;
+        let stores = self.state.stores.as_ref()?;
+        let agents = get_all_agents_from_db(&stores.writer).await.ok()?;
         let agent = agents
             .into_iter()
             .find(|agent| agent.agent_id == agent_id)?;
