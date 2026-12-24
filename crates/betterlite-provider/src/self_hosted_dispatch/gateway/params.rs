@@ -90,7 +90,8 @@ pub(super) fn chat_options(
     logging::convert(&ordered).map_err(dispatch_error)
 }
 
-fn supported_names(
+// the member config's get_supported_openai_params, which ChatParams answers for the same tags
+pub(crate) fn supported_names(
     member: SelfHosted,
     model: &str,
     catalog: &CatalogCapabilities,

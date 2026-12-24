@@ -1,0 +1,28 @@
+kind: helper
+name: chat-params-self-hosted-and-regional
+call:
+  b10542:
+    calls:
+      - {model: meta-llama/Llama-3.1-8B-Instruct, custom_llm_provider: hosted_vllm, base_model: null}
+      - {model: qwen2.5-7b-instruct, custom_llm_provider: lm_studio, base_model: null}
+      - {model: LLaMA_CPP, custom_llm_provider: llamafile, base_model: null}
+      - {model: ai/smollm2, custom_llm_provider: docker_model_runner, base_model: null}
+      - {model: local-model, custom_llm_provider: oobabooga, base_model: null}
+      - {model: llama3, custom_llm_provider: ollama, base_model: null}
+      - {model: llama3.1, custom_llm_provider: ollama_chat, base_model: null}
+      - {model: my-ensemble, custom_llm_provider: triton, base_model: null}
+      - {model: petals-team/StableBeluga2, custom_llm_provider: petals, base_model: null}
+      - {model: GigaChat-2-Pro, custom_llm_provider: gigachat, base_model: null}
+      - {model: MiniMax-M2, custom_llm_provider: minimax, base_model: null}
+      - {model: abab6.5s-chat, custom_llm_provider: minimax, base_model: null}
+      - {model: dolphin, custom_llm_provider: nlp_cloud, base_model: null}
+      - {model: qwen-turbo, custom_llm_provider: dashscope, base_model: null}
+      - {model: qwen-plus, custom_llm_provider: qwencloud, base_model: null}
+      - {model: qwen-max, custom_llm_provider: qwen_ai_platform, base_model: null}
+      - {model: jamba-1.5-large, custom_llm_provider: ai21_chat, base_model: null}
+      - {model: Qwen/Qwen2.5-7B-Instruct, custom_llm_provider: modelscope, base_model: null}
+      - {model: minimax-m3, custom_llm_provider: tencent, base_model: null}
+      - {model: hunyuan-turbos-latest, custom_llm_provider: tencent, base_model: null}
+      - {model: doubao-pro-32k, custom_llm_provider: volcengine, base_model: null}
+env: {}
+compare: {ignore: []}
