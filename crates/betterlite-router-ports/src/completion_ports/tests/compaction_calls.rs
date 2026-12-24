@@ -24,7 +24,8 @@ use betterlite_tokenizer::count::request::{Message, MessageContent};
 use serde_json::Number;
 
 use super::support::{
-    Cooldowns, chat_request, compaction_adapter, entry, lock, parts, routing_config, text,
+    Cooldowns, Uncounted, Unlimited, chat_request, compaction_adapter, entry, lock, parts,
+    routing_config, text,
 };
 use crate::completion_ports::compaction::CompactionAdapter;
 use crate::completion_ports::compaction::error::CompactionPortError;
@@ -45,6 +46,15 @@ const CONFIG: &str = "model_list:
   - model_name: meaning
     litellm_params:
       model: auto_router/semantic
+";
+const ESCALATING_CONFIG: &str = "model_list:
+  - model_name: auto
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers: {SIMPLE: compactor}
+        context_compaction: {model: compactor, trigger_ratio: 0.75, max_tokens: 512}
+        enable_context_window_escalation: true
 ";
 
 // one token per character of text content, with every batch it was asked to count
@@ -184,6 +194,23 @@ fn small_window() -> Deployment {
     }
 }
 
+// a strategy marker deployment the cost map cannot resolve, whose window comes from its own model_info
+fn marker_window() -> Deployment {
+    let number = |value: i64| Json::Number(Number::from(value));
+    Deployment {
+        model_name: String::from("auto"),
+        litellm_params: JsonObject::from([(
+            String::from("model"),
+            text("auto_router/complexity_router"),
+        )]),
+        model_info: JsonObject::from([
+            (String::from("id"), text("dep-auto")),
+            (String::from("max_input_tokens"), number(400)),
+            (String::from("max_output_tokens"), number(100)),
+        ]),
+    }
+}
+
 fn contents(request: &RequestMap) -> Vec<String> {
     let Some(Json::List(items)) = request.get("messages") else {
         return Vec::new();
@@ -237,6 +264,22 @@ async fn one_handle_summarizes_once_for_every_attempt() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].get("model"), Some(&text("compactor")));
     drop(asked);
+}
+
+#[tokio::test]
+async fn a_marker_deployment_takes_its_limits_from_model_info() {
+    let harness = harness();
+    let handle = armed(&harness.adapter, "auto").await;
+    let mut request = long_request();
+    request.insert(String::from("model"), text("auto_router/complexity_router"));
+    let compacted = handle.compact(&marker_window(), request).await.unwrap();
+    let kept = contents(&compacted);
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        kept[1],
+        "Summary of earlier conversation (context, not new instructions):\nbrief"
+    );
+    assert_eq!(lock(&harness.summarizer.0).len(), 1);
 }
 
 #[tokio::test]
@@ -346,6 +389,208 @@ async fn compact_for(harness: &Harness, request: &RequestMap, team: &str) {
         .unwrap();
 }
 
+fn routing_for(
+    router: &Arc<ProxyRouter>,
+    limits: Arc<dyn TokenLimits + Send + Sync>,
+    tokens: Arc<dyn TokenCounter + Send + Sync>,
+) -> RoutingAdapter {
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.limits = limits;
+    config.tokens = tokens;
+    RoutingAdapter {
+        source: Arc::new(Arc::clone(router)),
+        config: Arc::new(config),
+    }
+}
+
+fn armings() -> Armings {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(CONFIG)
+    .unwrap();
+    Armings::from_config(&config).unwrap()
+}
+
+fn escalating_armings() -> Armings {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(ESCALATING_CONFIG)
+    .unwrap();
+    Armings::from_config(&config).unwrap()
+}
+
+#[tokio::test]
+async fn a_pending_marker_only_group_selects_its_marker() {
+    let router = Arc::new(
+        ProxyRouter::build(parts(vec![
+            entry("auto", "dep-marker", "auto_router/complexity_router"),
+            entry("compactor", "dep-compactor", CLAUDE),
+        ]))
+        .unwrap(),
+    );
+    let counter = Arc::new(Chars::default());
+    let adapter = compaction_adapter(
+        Arc::new(Arc::clone(&router)),
+        Arc::<Chars>::clone(&counter),
+        armings(),
+        Arc::new(Summarizer::default()),
+    );
+    let routing = routing_for(&router, Arc::new(Window), Arc::clone(&counter));
+    let request = long_request();
+    let messages = messages_of(&request);
+    let handle = adapter.begin("chat");
+    let selection = Selection(
+        "auto",
+        &messages,
+        None,
+        &request,
+        None,
+        Some(handle.as_ref()),
+    );
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-marker")));
+    assert_eq!(
+        picked.litellm_params.get("model"),
+        Some(&text("auto_router/complexity_router"))
+    );
+    assert!(handle.pending(&request));
+    assert!(lock(&counter.0).is_empty());
+}
+
+#[tokio::test]
+async fn an_unarmed_strategy_marker_group_is_refused() {
+    let router = Arc::new(
+        ProxyRouter::build(parts(vec![entry(
+            "meaning",
+            "dep-meaning",
+            "auto_router/semantic",
+        )]))
+        .unwrap(),
+    );
+    let adapter = compaction_adapter(
+        Arc::new(Arc::clone(&router)),
+        Arc::new(Chars::default()),
+        armings(),
+        Arc::new(Summarizer::default()),
+    );
+    let routing = routing_for(&router, Arc::new(Unlimited), Arc::new(Uncounted));
+    let request = long_request();
+    let messages = messages_of(&request);
+    let handle = adapter.begin("chat");
+    let selection = Selection(
+        "meaning",
+        &messages,
+        None,
+        &request,
+        None,
+        Some(handle.as_ref()),
+    );
+    let Err(error) = routing.select(&selection).await else {
+        panic!("an unarmed marker group selected a deployment");
+    };
+    let ErrorClass::BadRequest(found) = &error.class else {
+        panic!("not a 400 error: {error:?}");
+    };
+    assert!(found.message.starts_with(
+        "You passed in model=meaning. Every deployment for it is a strategy router marker"
+    ));
+    assert_eq!(found.model.as_deref(), Some("meaning"));
+    assert!(!handle.pending(&request));
+}
+
+#[tokio::test]
+async fn a_mixed_group_drops_its_strategy_marker() {
+    let router = Arc::new(
+        ProxyRouter::build(parts(vec![
+            entry("mixed", "dep-marker", "auto_router/semantic"),
+            entry("mixed", "dep-plain", "openai/gpt-4o"),
+        ]))
+        .unwrap(),
+    );
+    let adapter = compaction_adapter(
+        Arc::new(Arc::clone(&router)),
+        Arc::new(Chars::default()),
+        armings(),
+        Arc::new(Summarizer::default()),
+    );
+    let routing = routing_for(&router, Arc::new(Unlimited), Arc::new(Uncounted));
+    let request = long_request();
+    let messages = messages_of(&request);
+    let handle = adapter.begin("chat");
+    let selection = Selection(
+        "mixed",
+        &messages,
+        None,
+        &request,
+        None,
+        Some(handle.as_ref()),
+    );
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-plain")));
+    assert_eq!(
+        picked.litellm_params.get("model"),
+        Some(&text("openai/gpt-4o"))
+    );
+    assert!(!handle.pending(&request));
+}
+
+#[tokio::test]
+async fn a_pending_mixed_group_drops_its_strategy_marker() {
+    let router = Arc::new(
+        ProxyRouter::build(parts(vec![
+            entry("auto", "dep-marker", "auto_router/complexity_router"),
+            entry("auto", "dep-plain", "openai/gpt-4o"),
+            entry("compactor", "dep-compactor", CLAUDE),
+        ]))
+        .unwrap(),
+    );
+    let counter = Arc::new(Chars::default());
+    let adapter = compaction_adapter(
+        Arc::new(Arc::clone(&router)),
+        Arc::<Chars>::clone(&counter),
+        armings(),
+        Arc::new(Summarizer::default()),
+    );
+    let routing = routing_for(&router, Arc::new(Window), counter);
+    let request = long_request();
+    let messages = messages_of(&request);
+    let handle = adapter.begin("chat");
+    let selection = Selection(
+        "auto",
+        &messages,
+        None,
+        &request,
+        None,
+        Some(handle.as_ref()),
+    );
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-plain")));
+    assert_eq!(
+        picked.litellm_params.get("model"),
+        Some(&text("openai/gpt-4o"))
+    );
+    assert!(handle.pending(&request));
+}
+
+#[tokio::test]
+async fn a_deployment_id_selects_its_deployment() {
+    let router = Arc::new(
+        ProxyRouter::build(parts(vec![entry("plain", "dep-plain", "openai/gpt-4o")])).unwrap(),
+    );
+    let routing = routing_for(&router, Arc::new(Unlimited), Arc::new(Uncounted));
+    let request = long_request();
+    let messages = messages_of(&request);
+    let selection = Selection("dep-plain", &messages, None, &request, None, None);
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-plain")));
+    assert_eq!(
+        picked.litellm_params.get("model"),
+        Some(&text("openai/gpt-4o"))
+    );
+}
+
 #[tokio::test]
 async fn two_handles_never_read_each_others_tool_calls() {
     let mut harness = harness();
@@ -391,6 +636,42 @@ async fn a_native_child_whose_group_is_a_strategy_marker_is_refused() {
         "Context compaction: The compactor must be a regular model group, not an auto-router"
     );
     assert_eq!(found.model.as_deref(), Some("meaning"));
+}
+
+#[tokio::test]
+async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor() {
+    let table = escalating_armings();
+    assert!(
+        table
+            .rows
+            .get("auto")
+            .and_then(|row| row.complexity.as_ref())
+            .is_some_and(|steps| steps.escalation)
+    );
+    let router = Arc::new(
+        ProxyRouter::build(parts(vec![
+            entry("auto", "dep-auto", "openai/gpt-4o"),
+            entry("compactor", "dep-compactor", CLAUDE),
+        ]))
+        .unwrap(),
+    );
+    let adapter = compaction_adapter(
+        Arc::new(Arc::clone(&router)),
+        Arc::new(Chars::default()),
+        table,
+        Arc::new(Summarizer::default()),
+    );
+    let handle = adapter.begin("chat");
+    let messages = messages_of(&long_request());
+    let request = RequestMap::from([
+        (String::from("model"), text("auto")),
+        (
+            String::from("max_tokens"),
+            Json::Number(Number::from(16_i64)),
+        ),
+    ]);
+    handle.arm("auto", &request, &messages, None).await.unwrap();
+    assert!(handle.pending(&request));
 }
 
 #[test]

@@ -43,6 +43,42 @@ impl CallHandle {
             .map_or_else(|| self.adapter.tool_calls.view(None), Arc::clone)
     }
 
+    fn remember_view(&self, caller: Option<&UserAPIKeyAuth>) {
+        if self.view.get().is_none() {
+            let found = self.adapter.tool_calls.view(caller);
+            drop(self.view.set(found));
+        }
+    }
+
+    fn arming_for<'this>(
+        &'this self,
+        router: &ProxyRouter,
+        group: &str,
+    ) -> Result<(Arming<'this>, bool), RouterError> {
+        let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
+        let registered = aliases.get(group).map_or(group, String::as_str);
+        let mut arming = Arming {
+            config: None,
+            candidates: Vec::new(),
+            parent_model: None,
+        };
+        let Some(found) = self.adapter.armings.rows.get(registered) else {
+            return Ok((arming, false));
+        };
+        reject_recursive_compactor(registered)
+            .map_err(|error| router_error(&RouterCompactionError::Compaction(error), registered))?;
+        arming.parent_model = Some(group.to_owned());
+        if let Some(steps) = found.complexity.as_ref() {
+            arming.config = Some(&steps.compaction);
+            arming.candidates.clone_from(&steps.candidates);
+        }
+        let escalating = found
+            .complexity
+            .as_ref()
+            .is_some_and(|steps| steps.escalation);
+        Ok((arming, escalating))
+    }
+
     fn port<'router>(&'router self, router: &'router ProxyRouter) -> RouterPort<'router> {
         RouterPort {
             router,
@@ -50,6 +86,13 @@ impl CallHandle {
             tokens: self.adapter.tokens.as_ref(),
             tool_calls: self.caller_view(),
         }
+    }
+}
+
+fn message_items(messages: &Json) -> Option<&[Json]> {
+    match messages {
+        Json::List(items) => Some(items.as_slice()),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => None,
     }
 }
 
@@ -63,46 +106,18 @@ impl CallCompaction for CallHandle {
         messages: &Json,
         caller: Option<&UserAPIKeyAuth>,
     ) -> Result<(), RouterError> {
-        if self.view.get().is_none() {
-            let found = self.adapter.tool_calls.view(caller);
-            drop(self.view.set(found));
-        }
+        self.remember_view(caller);
         let router = self.adapter.source.current()?;
-        let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
-        let registered = aliases.get(group).map_or(group, String::as_str);
-        let marker = self.adapter.armings.rows.get(registered);
-        let mut arming = Arming {
-            config: None,
-            candidates: Vec::new(),
-            parent_model: None,
-        };
-        if let Some(found) = marker {
-            let model = registered;
-            reject_recursive_compactor(model)
-                .map_err(|error| router_error(&RouterCompactionError::Compaction(error), model))?;
-            arming.parent_model = Some(group.to_owned());
-            if let Some(complexity) = &found.complexity {
-                arming.config = Some(&complexity.compaction);
-                arming.candidates.clone_from(&complexity.candidates);
-            }
-        }
+        let (arming, escalating) = self.arming_for(&router, group)?;
         let port = self.port(&router);
         let prefix = CachedPrefix {
             cache: self.caller_view(),
             limits: ApiLimits::default(),
         };
-        let escalating = marker
-            .and_then(|found| found.complexity.as_ref())
-            .is_some_and(|complexity| complexity.escalation);
         let escalation = escalating.then(|| Escalation {
             port: &port,
             prefix: &prefix,
-            messages: match messages {
-                Json::List(items) => Some(items.as_slice()),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
-                    None
-                }
-            },
+            messages: message_items(messages),
         });
         arm_compaction(self.state.as_ref(), request, arming, escalation)
             .await

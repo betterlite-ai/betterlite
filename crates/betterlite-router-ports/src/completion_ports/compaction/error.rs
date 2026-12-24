@@ -1,6 +1,6 @@
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
-use betterlite_router::compaction_history::error::ErrorKind;
+use betterlite_router::compaction_history::error::{CompactionError, ErrorKind};
 use betterlite_router::router_compaction::error::{RouterCompactionError, SummaryError};
 use betterlite_router::static_eligibility::tokens::TokenCountError;
 use betterlite_sdk::router_completion::types::RouterError;
@@ -20,6 +20,24 @@ pub enum CompactionPortError {
 
 type Status400 = fn(Box<ResponseDetails<400>>) -> ErrorClass;
 
+fn failed_compaction(
+    error: &RouterCompactionError<CompactionPortError>,
+) -> Option<&CompactionError> {
+    match error {
+        RouterCompactionError::Compaction(found) => Some(found),
+        RouterCompactionError::Summary(summary) => match summary.as_ref() {
+            SummaryError::Incomplete(found) => Some(found),
+            SummaryError::Executor(_)
+            | SummaryError::Dispatch(_)
+            | SummaryError::Timeout(_)
+            | SummaryError::Response(_) => None,
+        },
+        RouterCompactionError::Admission(_)
+        | RouterCompactionError::Count(_)
+        | RouterCompactionError::Privacy(_) => None,
+    }
+}
+
 #[must_use]
 pub fn router_error(
     error: &RouterCompactionError<CompactionPortError>,
@@ -30,19 +48,7 @@ pub fn router_error(
     {
         return child.clone();
     }
-    let compaction = match error {
-        RouterCompactionError::Compaction(compaction) => Some(compaction),
-        RouterCompactionError::Summary(summary) => match summary.as_ref() {
-            SummaryError::Incomplete(compaction) => Some(compaction),
-            SummaryError::Executor(_)
-            | SummaryError::Dispatch(_)
-            | SummaryError::Timeout(_)
-            | SummaryError::Response(_) => None,
-        },
-        RouterCompactionError::Admission(_)
-        | RouterCompactionError::Count(_)
-        | RouterCompactionError::Privacy(_) => None,
-    };
+    let compaction = failed_compaction(error);
     let (class, message, origin): (Status400, String, &str) =
         if let RouterCompactionError::Admission(exceeded) = error {
             let message = format!("litellm._pre_call_checks: {exceeded}");
