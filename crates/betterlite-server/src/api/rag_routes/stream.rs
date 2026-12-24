@@ -122,7 +122,7 @@ fn item(value: Json) -> Result<StreamItem, StreamFailure> {
     }))
 }
 
-fn failure(message: String, status_code: Option<u16>) -> StreamFailure {
+const fn failure(message: String, status_code: Option<u16>) -> StreamFailure {
     StreamFailure {
         message,
         error_type: FailureType::Missing,
@@ -134,7 +134,7 @@ fn failure(message: String, status_code: Option<u16>) -> StreamFailure {
     }
 }
 
-pub(super) fn error_response(error: &SseFailure) -> Box<Response> {
+pub(super) fn error_response(error: &SseFailure) -> Response {
     let code = error
         .status_code
         .and_then(|code| StatusCode::from_u16(code).ok())
@@ -144,5 +144,5 @@ pub(super) fn error_response(error: &SseFailure) -> Box<Response> {
         .as_deref()
         .and_then(JsonValue::as_str)
         .unwrap_or_default();
-    rejection(code, text)
+    rejection(code, text.to_owned())
 }

@@ -125,23 +125,14 @@ struct Detail {
     error: String,
 }
 
-fn rejection<E>(status: StatusCode, error: E) -> Box<Response>
-where
-    E: ToString,
-{
+fn rejection(status: StatusCode, error: String) -> Response {
     let body = DetailBody {
-        detail: Detail {
-            error: error.to_string(),
-        },
+        detail: Detail { error },
     };
-    Box::new((status, Json(body)).into_response())
+    (status, Json(body)).into_response()
 }
 
-fn failed<E>(operation: &str, error: E) -> Box<Response>
-where
-    E: ToString,
-{
-    let text = error.to_string();
+fn failed(operation: &str, text: String) -> Response {
     tracing::error!("RAG {operation} failed: {text}");
     rejection(StatusCode::INTERNAL_SERVER_ERROR, text)
 }

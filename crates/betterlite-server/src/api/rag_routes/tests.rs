@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::str;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +28,7 @@ use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use futures_util::StreamExt as _;
 use rstest::rstest;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 use tracing::Level;
 use tracing::subscriber::DefaultGuard;
@@ -137,7 +139,7 @@ impl Calls for Script {
         metadata(&request.extras);
         locked(&self.queries).push(request);
         if !self.delay.is_zero() {
-            tokio::time::sleep(self.delay).await;
+            sleep(self.delay).await;
         }
         if let Some(error) = &self.failure {
             return Err(error.clone());
@@ -154,7 +156,7 @@ impl Calls for Script {
 
 #[async_trait]
 impl Persistence for Script {
-    async fn save(&self, call: SaveCall<'_>) {
+    async fn record(&self, call: SaveCall<'_>) {
         locked(&self.saves).push(Saved {
             result: call.ingested.clone(),
             options: call.options.clone(),
@@ -531,7 +533,7 @@ async fn query_streaming() {
     let bytes = to_bytes(response.into_body(), RESPONSE_LIMIT)
         .await
         .unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
     assert!(text.contains("delta"));
     assert!(text.ends_with("data: [DONE]\n\n"));
 }
@@ -617,9 +619,9 @@ async fn ingest_upload_metadata() {
 struct Logs(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        locked(&self.0).extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        locked(&self.0).extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -678,7 +680,7 @@ async fn upload(router: &Router, content: &str) -> Response {
 async fn ingest_multipart_scan() {
     let script = Arc::new(Script::default());
     let router = app(&script, true);
-    let signature = std::str::from_utf8(EICAR_TEST_SIGNATURE).unwrap();
+    let signature = str::from_utf8(EICAR_TEST_SIGNATURE).unwrap();
     check(
         upload(&router, signature).await,
         StatusCode::BAD_REQUEST,
@@ -698,8 +700,8 @@ struct BrokenRows(Mutex<Vec<String>>);
 
 #[async_trait]
 impl VectorStoreRows for BrokenRows {
-    async fn find(&self, id: &str) -> Result<Option<StoredVectorStore>, RowError> {
-        locked(&self.0).push(id.to_owned());
+    async fn find(&self, vector_store_id: &str) -> Result<Option<StoredVectorStore>, RowError> {
+        locked(&self.0).push(vector_store_id.to_owned());
         Err(RowError::MetadataShape)
     }
 

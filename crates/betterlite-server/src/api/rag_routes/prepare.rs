@@ -16,73 +16,75 @@ use crate::api::request_intake::request::request_facts;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::request_body::read_request_body;
 
-impl RagRoutes {
-    pub(super) fn body(&self, parts: &Parts, bytes: &[u8]) -> Result<BodyFields, Box<Response>> {
-        let input = RequestBodyInput {
-            method: parts.method.to_string(),
-            route_path: parts.uri.path().to_owned(),
-            headers: parts
-                .headers
-                .iter()
-                .filter_map(|(name, value)| {
-                    Some((name.to_string(), value.to_str().ok()?.to_owned()))
-                })
-                .collect(),
-            body: bytes.to_vec(),
-            query_params: BTreeMap::new(),
-            client_requested_model: None,
-            cached_body: None,
-            form_fields: None,
-        };
-        read_request_body(
-            &input,
-            &self.server.config.sections.request_body,
-            &self.limits(),
-        )
-        .map(|result| result.body)
-        .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
-    }
+pub(super) fn body(
+    state: &RagRoutes,
+    parts: &Parts,
+    bytes: &[u8],
+) -> Result<BodyFields, Box<Response>> {
+    let input = RequestBodyInput {
+        method: parts.method.to_string(),
+        route_path: parts.uri.path().to_owned(),
+        headers: parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
+            .collect(),
+        body: bytes.to_vec(),
+        query_params: BTreeMap::new(),
+        client_requested_model: None,
+        cached_body: None,
+        form_fields: None,
+    };
+    read_request_body(
+        &input,
+        &state.server.config.sections.request_body,
+        &state.limits(),
+    )
+    .map(|result| result.body)
+    .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
+}
 
-    pub(super) fn prepare(
-        &self,
-        operation: &str,
-        caller: &IntakeCaller,
-        key: &UserAPIKeyAuth,
-    ) -> Result<JsonObject, Box<Response>> {
-        let facts = request_facts(caller, &JsonObject::new());
-        let client = ClientAddress {
-            forwarded_for: facts.headers.get("x-forwarded-for").cloned(),
-            client_host: facts.client_host.clone(),
-        };
-        let principal = principal(key).map_err(|error| failed(operation, error))?;
-        let budget = carried_metadata(key).map_err(|error| failed(operation, error))?;
-        let input = RequestIntakeInput {
-            request: facts,
-            principal: principal.clone(),
-            version: Some(self.version.clone()),
-            carried_budget: budget
-                .into_iter()
-                .map(|(name, raw)| serde_json::from_str(raw.get()).map(|value| (name, value)))
-                .collect::<Result<_, _>>()
-                .map_err(|error| failed(operation, error))?,
-            data: JsonObject::new(),
-        };
-        let intake =
-            self.server.request_intake.run(input).map_err(|error| {
-                Box::new(detail_response(error.facts().status, &error.to_string()))
-            })?;
-        self.server
-            .request_setup
-            .run(RequestSetupInput {
-                client,
-                principal,
-                data: intake.data,
-                source: JsonObject::new(),
-                metadata_variable_name: intake.metadata_variable_name,
-            })
-            .map(|result| result.data)
-            .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
-    }
+pub(super) fn metadata(
+    state: &RagRoutes,
+    operation: &str,
+    caller: &IntakeCaller,
+    key: &UserAPIKeyAuth,
+) -> Result<JsonObject, Box<Response>> {
+    let facts = request_facts(caller, &JsonObject::new());
+    let client = ClientAddress {
+        forwarded_for: facts.headers.get("x-forwarded-for").cloned(),
+        client_host: facts.client_host.clone(),
+    };
+    let principal = principal(key).map_err(|error| failed(operation, error.to_string()))?;
+    let budget = carried_metadata(key).map_err(|error| failed(operation, error.to_string()))?;
+    let input = RequestIntakeInput {
+        request: facts,
+        principal: principal.clone(),
+        version: Some(state.version.clone()),
+        carried_budget: budget
+            .into_iter()
+            .map(|(name, raw)| serde_json::from_str(raw.get()).map(|value| (name, value)))
+            .collect::<Result<_, _>>()
+            .map_err(|error| failed(operation, error.to_string()))?,
+        data: JsonObject::new(),
+    };
+    let intake = state
+        .server
+        .request_intake
+        .run(input)
+        .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))?;
+    state
+        .server
+        .request_setup
+        .run(RequestSetupInput {
+            client,
+            principal,
+            data: intake.data,
+            source: JsonObject::new(),
+            metadata_variable_name: intake.metadata_variable_name,
+        })
+        .map(|result| result.data)
+        .map_err(|error| Box::new(detail_response(error.facts().status, &error.to_string())))
 }
 
 // Flattened budget decimals accept an omitted field but reject a null.

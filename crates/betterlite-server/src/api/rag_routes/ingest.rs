@@ -32,7 +32,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_rag::rag_ingest_entry::entry::IngestCall;
 use serde::Serialize;
 
-use super::{RagRoutes, caller, failed, rejection};
+use super::{RagRoutes, caller, failed, prepare, rejection};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_boundaries::redaction::redact_litellm_params;
 use crate::api::vector_search_routes::registry::registration;
@@ -49,151 +49,159 @@ pub(super) async fn rag_ingest(
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    let result = async {
+    let result = Box::pin(async {
         let key = caller(&parts)?;
-        let parsed = state.decode(&parts, &body)?;
-        state.ingest(parsed, &key, &intake).await
-    }
+        let parsed = decode(&state, &parts, &body)?;
+        ingest(&state, parsed, &key, &intake).await
+    })
     .await;
     result.unwrap_or_else(|response| *response)
 }
 
-impl RagRoutes {
-    fn decode(&self, parts: &Parts, bytes: &[u8]) -> Result<ParsedIngestRequest, Box<Response>> {
-        let content = parts
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default();
-        let headers = BTreeMap::from([("content-type".to_owned(), content.to_owned())]);
-        let form;
-        let json;
-        let body = if content.contains("multipart/form-data") {
-            form = decode_request_form(bytes, content.as_bytes(), &self.limits())
-                .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
-            IngestBody::Multipart(&form)
-        } else {
-            json = self.body(parts, bytes)?;
-            IngestBody::Json(&json)
-        };
-        parse_rag_ingest_request(
-            &IngestRequest {
-                headers: &headers,
-                body,
-            },
-            MAX_UPLOAD_SIZE_BYTES,
-            &EicarTestMalwareScanner,
-            self.server.executor.next_id,
-        )
-        .map_err(parse_error)
-    }
+fn decode(
+    state: &RagRoutes,
+    parts: &Parts,
+    bytes: &[u8],
+) -> Result<ParsedIngestRequest, Box<Response>> {
+    let content = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let headers = BTreeMap::from([("content-type".to_owned(), content.to_owned())]);
+    let form;
+    let json;
+    let body = if content.contains("multipart/form-data") {
+        form = decode_request_form(bytes, content.as_bytes(), &state.limits())
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error.to_string()))?;
+        IngestBody::Multipart(&form)
+    } else {
+        json = prepare::body(state, parts, bytes)?;
+        IngestBody::Json(&json)
+    };
+    parse_rag_ingest_request(
+        &IngestRequest {
+            headers: &headers,
+            body,
+        },
+        MAX_UPLOAD_SIZE_BYTES,
+        &EicarTestMalwareScanner,
+        state.server.executor.next_id,
+    )
+    .map_err(|error| Box::new(parse_error(error)))
+}
 
-    async fn merge(
-        &self,
-        options: &mut Object,
-        key: &UserAPIKeyAuth,
-    ) -> Result<bool, Box<Response>> {
-        let record = options
-            .get("vector_store")
-            .and_then(JsonValue::as_object)
-            .ok_or_else(|| {
-                rejection(
-                    StatusCode::BAD_REQUEST,
-                    "ingest_options.vector_store must be an object",
-                )
-            })?;
-        let id = record.get("vector_store_id");
-        if key_identity(key).user_role == Some(UserRole::InternalUserViewer) && !is_truthy(id) {
-            return Err(rejection(StatusCode::FORBIDDEN, VIEW_ONLY));
-        }
-        let resolved = self
-            .authorize(&JsonValue::Object(options.clone()), key)
-            .await?;
-        self.check_store(record)?;
-        let managed = id
-            .and_then(JsonValue::as_str)
-            .and_then(|name| resolved.as_ref().get(name));
-        let merged = merge_ingest_options(record, managed, registration)
-            .map_err(|error| failed("Ingest", error))?;
-        if let Some(message) = ingest_provider_error(merged.as_ref()) {
-            return Err(rejection(StatusCode::BAD_REQUEST, message));
-        }
-        options.insert(
-            "vector_store".to_owned(),
-            JsonValue::Object(merged.as_ref().clone()),
-        );
-        Ok(managed.is_some())
+async fn merge(
+    state: &RagRoutes,
+    options: &mut Object,
+    key: &UserAPIKeyAuth,
+) -> Result<bool, Box<Response>> {
+    let record = options
+        .get("vector_store")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| {
+            rejection(
+                StatusCode::BAD_REQUEST,
+                "ingest_options.vector_store must be an object".to_owned(),
+            )
+        })?;
+    let id = record.get("vector_store_id");
+    if key_identity(key).user_role == Some(UserRole::InternalUserViewer) && !is_truthy(id) {
+        return Err(Box::new(rejection(
+            StatusCode::FORBIDDEN,
+            VIEW_ONLY.to_owned(),
+        )));
     }
-
-    fn check_store(&self, record: &Object) -> Result<(), Box<Response>> {
-        let slot = &self.server.request_body_safety;
-        let body = serde_json::from_value(JsonValue::Object(record.clone()))
-            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
-        is_request_body_safe(&RequestBodySafety {
-            body: &body,
-            model: "",
-            grants: slot,
-            metadata: &CoreMetadata,
-            allowed_hosts: &slot.settings.allowed_hosts,
-            max_fallbacks: slot.settings.max_fallbacks,
-            allow_client_side_credentials: slot.settings.allow_client_side_credentials,
-        })
-        .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))
+    let resolved = state
+        .authorize(&JsonValue::Object(options.clone()), key)
+        .await?;
+    check_store(state, record)?;
+    let managed = id
+        .and_then(JsonValue::as_str)
+        .and_then(|name| resolved.as_ref().get(name));
+    let merged = merge_ingest_options(record, managed, registration)
+        .map_err(|error| failed("Ingest", error.to_string()))?;
+    if let Some(message) = ingest_provider_error(merged.as_ref()) {
+        return Err(Box::new(rejection(StatusCode::BAD_REQUEST, message)));
     }
+    options.insert(
+        "vector_store".to_owned(),
+        JsonValue::Object(merged.as_ref().clone()),
+    );
+    Ok(managed.is_some())
+}
 
-    async fn ingest(
-        &self,
-        parsed: ParsedIngestRequest,
-        key: &UserAPIKeyAuth,
-        intake: &IntakeCaller,
-    ) -> Result<Response, Box<Response>> {
-        let mut options: Object = parsed.ingest_options.into_iter().collect();
-        let original: JsonObject = serde_json::from_value(JsonValue::Object(options.clone()))
-            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?;
-        let managed = self.merge(&mut options, key).await?;
-        let data = self.prepare("Ingest", intake, key)?;
-        let mut call = ingest_call(&original, options, parsed.file_id, parsed.file_url.clone())?;
-        call.file_data = parsed.file.map(|doc| FileData {
-            filename: doc.safe_filename,
-            content: doc.content,
-            content_type: doc.content_type,
-        });
-        let info = call.file_data.as_ref().map(|upload| UploadedFileInfo {
-            filename: upload.filename.clone(),
-            content_type: upload.content_type.clone(),
-            size: u64::try_from(upload.content.len()).unwrap_or(u64::MAX),
-        });
-        let response = self
-            .calls
-            .ingest(call, data)
-            .await
-            .map_err(|error| failed("Ingest", class_message(&error)))?;
-        let ingested = IngestedFile {
-            file_id: response.file_id.clone(),
-            vector_store_id: response.vector_store_id.clone(),
-        };
-        self.persist(SaveCall {
+fn check_store(state: &RagRoutes, record: &Object) -> Result<(), Box<Response>> {
+    let slot = &state.server.request_body_safety;
+    let body = serde_json::from_value(JsonValue::Object(record.clone()))
+        .map_err(|error| rejection(StatusCode::BAD_REQUEST, error.to_string()))?;
+    is_request_body_safe(&RequestBodySafety {
+        body: &body,
+        model: "",
+        grants: slot,
+        metadata: &CoreMetadata,
+        allowed_hosts: &slot.settings.allowed_hosts,
+        max_fallbacks: slot.settings.max_fallbacks,
+        allow_client_side_credentials: slot.settings.allow_client_side_credentials,
+    })
+    .map_err(|error| Box::new(rejection(StatusCode::BAD_REQUEST, error.to_string())))
+}
+
+async fn ingest(
+    state: &RagRoutes,
+    parsed: ParsedIngestRequest,
+    key: &UserAPIKeyAuth,
+    intake: &IntakeCaller,
+) -> Result<Response, Box<Response>> {
+    let mut options: Object = parsed.ingest_options.into_iter().collect();
+    let original: JsonObject = serde_json::from_value(JsonValue::Object(options.clone()))
+        .map_err(|error| rejection(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let managed = merge(state, &mut options, key).await?;
+    let data = prepare::metadata(state, "Ingest", intake, key)?;
+    let mut call = ingest_call(&original, options, parsed.file_id, parsed.file_url.clone())?;
+    call.file_data = parsed.file.map(|doc| FileData {
+        filename: doc.safe_filename,
+        content: doc.content,
+        content_type: doc.content_type,
+    });
+    let info = call.file_data.as_ref().map(|upload| UploadedFileInfo {
+        filename: upload.filename.clone(),
+        content_type: upload.content_type.clone(),
+        size: u64::try_from(upload.content.len()).unwrap_or(u64::MAX),
+    });
+    let response = state
+        .calls
+        .ingest(call, data)
+        .await
+        .map_err(|error| failed("Ingest", class_message(&error)))?;
+    let ingested = IngestedFile {
+        file_id: response.file_id.clone(),
+        vector_store_id: response.vector_store_id.clone(),
+    };
+    persist(
+        state,
+        SaveCall {
             ingested: &ingested,
             options: &original,
             auth: &key_identity(key),
             file: info.as_ref(),
             file_url: parsed.file_url.as_deref(),
             store_is_managed: managed,
-        })
-        .await;
-        Ok(Reply(response).into_response())
-    }
+        },
+    )
+    .await;
+    Ok(Reply(response).into_response())
+}
 
-    async fn persist(&self, call: SaveCall<'_>) {
-        let database = self.save.is_some();
-        tracing::debug!(
-            "RAG Ingest - Checking database save conditions: prisma_client={database}, response=true, response_type=RAGIngestResponse"
-        );
-        if let Some(store) = &self.save {
-            store.save(call).await;
-        } else {
-            tracing::warn!("Skipping database save: prisma_client=false, response=true");
-        }
+async fn persist(state: &RagRoutes, call: SaveCall<'_>) {
+    let database = state.save.is_some();
+    tracing::debug!(
+        "RAG Ingest - Checking database save conditions: prisma_client={database}, response=true, response_type=RAGIngestResponse"
+    );
+    if let Some(store) = &state.save {
+        store.record(call).await;
+    } else {
+        tracing::warn!("Skipping database save: prisma_client=false, response=true");
     }
 }
 
@@ -214,10 +222,11 @@ fn ingest_call(
     );
     // The database consumes this field. The ingestion SDK accepts only the pipeline settings.
     options.remove("litellm_vector_store_params");
-    let bytes = serde_json::to_vec(&options).map_err(|error| failed("Ingest", error))?;
+    let bytes =
+        serde_json::to_vec(&options).map_err(|error| failed("Ingest", error.to_string()))?;
     Ok(IngestCall {
         options: serde_json::from_slice(&bytes)
-            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error))?,
+            .map_err(|error| rejection(StatusCode::BAD_REQUEST, error.to_string()))?,
         file_data: None,
         file: None,
         file_id,
@@ -232,9 +241,9 @@ struct UploadError {
     reason: &'static str,
 }
 
-fn parse_error(error: IngestRequestError) -> Box<Response> {
+fn parse_error(error: IngestRequestError) -> Response {
     let IngestRequestError::UploadRejected { upload } = error else {
-        return rejection(StatusCode::BAD_REQUEST, error);
+        return rejection(StatusCode::BAD_REQUEST, error.to_string());
     };
     let reason = match upload.reason {
         RejectionReason::EmptyFile => "empty_file",
@@ -251,5 +260,5 @@ fn parse_error(error: IngestRequestError) -> Box<Response> {
             reason,
         },
     };
-    Box::new((StatusCode::BAD_REQUEST, Reply(body)).into_response())
+    (StatusCode::BAD_REQUEST, Reply(body)).into_response()
 }

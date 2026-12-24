@@ -39,12 +39,12 @@ pub trait Calls: Send + Sync {
 
 #[async_trait]
 pub trait Persistence: Send + Sync {
-    async fn save(&self, call: SaveCall<'_>);
+    async fn record(&self, call: SaveCall<'_>);
 }
 
 #[async_trait]
 impl Persistence for RagIngestStore {
-    async fn save(&self, call: SaveCall<'_>) {
+    async fn record(&self, call: SaveCall<'_>) {
         self.save(call).await;
     }
 }
