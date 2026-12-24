@@ -1,0 +1,11 @@
+name: claude-skill-read-auth-missing
+config: "general_settings: {master_key: oracle-master}"
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /v1/skills?custom_llm_provider=litellm_proxy
+  headers: {content-type: application/json}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [],
+  ignore: [{pointer: /error/message, why: betterlite writes its own message}]}

@@ -146,7 +146,12 @@ fn build_harness(store: Arc<PostgresStore>) -> Harness {
     assert!(slot.set(Arc::clone(&store)).err().is_none());
     let availability = Arc::new(Availability::default());
     let publish: PublishChange<TableError> = redis_config_change_publisher(None);
-    let adapter = DatabaseGuardrailRows::new(Arc::clone(&slot), Arc::clone(&availability), publish);
+    let adapter = DatabaseGuardrailRows::new(
+        Arc::clone(&slot),
+        Arc::clone(&slot),
+        Arc::clone(&availability),
+        publish,
+    );
     let guardrails = Arc::new(GuardrailRuntime::new(
         handler(),
         GuardrailRegistry::new(adapter),
@@ -156,6 +161,7 @@ fn build_harness(store: Arc<PostgresStore>) -> Harness {
     let tool_policies = Arc::new(Mutex::new(ToolPolicyRegistry::default()));
     let rows = DatabaseObjectRows::new(
         DatabaseHandle {
+            reader: Arc::clone(&store),
             store,
             availability,
             reconnect: None,

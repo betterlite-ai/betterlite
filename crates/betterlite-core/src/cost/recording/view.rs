@@ -88,7 +88,7 @@ pub(super) fn typed_body(
 }
 
 // is_background_response: a mapping reads its key, every other shape carries no such attribute.
-pub(super) fn background(body: &Json) -> bool {
+pub fn background(body: &Json) -> bool {
     object_value(body)
         .and_then(|fields| fields.get("background"))
         .is_some_and(|value| matches!(value, Json::Bool(true)))
