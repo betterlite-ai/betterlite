@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
 use crate::app::callbacks::hooks::names::HookName;
+use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
@@ -52,6 +53,8 @@ pub struct Slot {
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
     pub(crate) catalog: Arc<LoggerCatalog>,
+    // the two dynamic limiter builds, which hooks::hook_for and this resolver share
+    pub(crate) limiters: Arc<LimiterHandlers>,
     server: Arc<ServerLoggers>,
 }
 
@@ -69,6 +72,11 @@ impl LoggerResolver for Slot {
                 ResolvedLogger::LitellmAgent(_) => Arc::clone(&self.server.agent),
                 ResolvedLogger::GenericApi(generic) => generic,
             };
+            return Ok(Some(logger));
+        }
+        // LiteLLM keeps one v3 handler in litellm.callbacks, so its token accounting logs through the hook's build
+        if let Ok(HookName::DynamicRateLimiterV3) = HookName::try_from(name) {
+            let logger: Arc<dyn CallbackLogger> = self.limiters.v3();
             return Ok(Some(logger));
         }
         // Only New Relic also has a global trace logger in the catalog.
@@ -113,6 +121,7 @@ impl Slot {
             management,
             otel_v2_enabled,
             catalog,
+            limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
                 callbacks: CallbackLoggers::new(config, shared),
                 agent: Arc::new(HookLogger { name: AGENT_NAME }),
@@ -130,6 +139,7 @@ impl Slot {
             management: self.management.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
             catalog: Arc::clone(&self.catalog),
+            limiters: Arc::clone(&self.limiters),
             server: Arc::clone(&self.server),
         })
     }

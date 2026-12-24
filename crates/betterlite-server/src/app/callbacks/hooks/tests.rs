@@ -1,17 +1,31 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::callback_logger::CallbackLogger as _;
+use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_rate_limit::dynamic_limits::ports::{DynamicLimitRouter, RouterReadError};
+use betterlite_rate_limit::provider_attribution::ModelGroupLimits;
 use rstest::rstest;
 
 use super::names::HookName;
+use super::rate_limit::legacy;
 use super::{NamedHook, configured, hook_for};
 use crate::app::callbacks::start;
 use crate::app::tests::started_state;
-use crate::proxy_logging::state::callbacks::get_proxy_hook;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::ProxyCallback as _;
+use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
 use crate::proxy_logging::testing::stub_callback;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::sdk_callbacks::names::InterceptionName;
@@ -43,19 +57,15 @@ fn stub_hooks(source: &str) -> (Vec<NamedHook>, Vec<(HookName, String)>) {
     (hooks, builds)
 }
 
-#[rstest]
-#[case::dynamic_rate_limiter("dynamic_rate_limiter")]
-#[case::dynamic_rate_limiter_v3("dynamic_rate_limiter_v3")]
-#[case::vector_store_pre_call_hook("vector_store_pre_call_hook")]
 #[tokio::test]
-async fn a_configured_hook_without_a_built_arm_stops_startup_naming_it(#[case] hook: &str) {
-    let state = state_with(&format!(
-        "litellm_settings:\n  callbacks: [prometheus, {hook}, dynamic_rate_limiter]\n"
-    ));
+async fn the_vector_store_hook_still_stops_startup_naming_it() {
+    let state = state_with(
+        "litellm_settings:\n  callbacks: [prometheus, vector_store_pre_call_hook, dynamic_rate_limiter]\n",
+    );
     let Err(RegistryError::UnavailableAdapter { name }) = configured_hooks(&state) else {
         panic!("the hook name has no built arm");
     };
-    assert_eq!(name, hook);
+    assert_eq!(name, "vector_store_pre_call_hook");
 }
 
 #[rstest]
@@ -237,4 +247,134 @@ async fn startup_passes_with_the_cache_control_hook_in_callbacks() {
         .pipeline
         .stop()
         .await;
+}
+
+// every request has spent the group's rpm this minute, so the project share is zero
+struct SpentRouter;
+
+#[async_trait]
+impl DynamicLimitRouter for SpentRouter {
+    async fn get_model_group_info(
+        &self,
+        _model_group: &str,
+    ) -> Result<Option<ModelGroupLimits>, RouterReadError> {
+        Ok(Some(ModelGroupLimits {
+            rpm: Some(10),
+            tpm: None,
+        }))
+    }
+
+    async fn get_model_group_usage(
+        &self,
+        _model_group: &str,
+    ) -> Result<(Option<i64>, Option<i64>), RouterReadError> {
+        Ok((None, Some(10)))
+    }
+
+    fn get_model_info(&self, _id: &str) -> Option<String> {
+        None
+    }
+}
+
+const BOTH_LIMITERS: &str = "litellm_settings:\n  callbacks: [dynamic_rate_limiter, dynamic_rate_limiter_v3, dynamic_rate_limiter]\n";
+
+#[tokio::test]
+async fn each_limiter_name_builds_once_for_every_position() {
+    let state = state_with(BOTH_LIMITERS);
+    let hooks = configured_hooks(&state).unwrap();
+    let [(first, legacy), (second, v3), (third, again)] = hooks.as_slice() else {
+        panic!("three configured positions");
+    };
+    assert_eq!(
+        [first, second, third],
+        [
+            "dynamic_rate_limiter",
+            "dynamic_rate_limiter_v3",
+            "dynamic_rate_limiter"
+        ]
+    );
+    let limiters = &state.callback_loggers.limiters;
+    let built_legacy = limiters.legacy();
+    let built_v3 = limiters.v3();
+    assert!(addr_eq(Arc::as_ptr(legacy), Arc::as_ptr(&built_legacy)));
+    assert!(addr_eq(Arc::as_ptr(again), Arc::as_ptr(&built_legacy)));
+    assert!(addr_eq(Arc::as_ptr(v3), Arc::as_ptr(&built_v3)));
+    assert_eq!(built_legacy.class_name(), "_PROXY_DynamicRateLimitHandler");
+    assert_eq!(built_v3.class_name(), "_PROXY_DynamicRateLimitHandlerV3");
+    let rebuilt = hook_for(HookName::DynamicRateLimiterV3, None, &state)
+        .unwrap()
+        .expect("the v3 name registers a proxy hook");
+    assert!(addr_eq(Arc::as_ptr(&rebuilt), Arc::as_ptr(&built_v3)));
+}
+
+#[tokio::test]
+async fn the_v3_name_is_one_object_as_hook_and_as_logger() {
+    let state = state_with("litellm_settings:\n  callbacks: [dynamic_rate_limiter_v3]\n");
+    let loggers = &state.callback_loggers;
+    let logger = loggers
+        .resolve("dynamic_rate_limiter_v3", &BTreeMap::new())
+        .unwrap()
+        .expect("the v3 handler logs its token accounting");
+    let hooks = configured_hooks(&state).unwrap();
+    let [(_, hook)] = hooks.as_slice() else {
+        panic!("one configured position");
+    };
+    assert!(addr_eq(Arc::as_ptr(hook), Arc::as_ptr(&logger)));
+    let built = loggers.limiters.v3();
+    assert_eq!(built.callback_name(), "_PROXY_DynamicRateLimitHandlerV3");
+    // the legacy handler overrides no log event, so its name stays without a logger
+    let legacy = loggers.resolve("dynamic_rate_limiter", &BTreeMap::new());
+    assert!(legacy.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn startup_installs_the_dynamic_limiters_by_name() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(BOTH_LIMITERS)
+    .unwrap();
+    let state = started_state(&config).await;
+    start(&state).await.unwrap();
+    let listed = callbacks(&state.shared.proxy_logging).await;
+    let limiters = &state.callback_loggers.limiters;
+    let legacy = limiters.legacy();
+    let v3 = limiters.v3();
+    let installed = |built: *const ()| {
+        listed
+            .iter()
+            .filter(|hook| addr_eq(Arc::as_ptr(hook), built))
+            .count()
+    };
+    assert_eq!(installed(Arc::as_ptr(&legacy).cast()), 2);
+    assert_eq!(installed(Arc::as_ptr(&v3).cast()), 1);
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+#[tokio::test]
+async fn the_pre_call_hook_refuses_a_request_the_handler_has_no_capacity_for() {
+    let state = state_with("litellm_settings:\n  callbacks: [dynamic_rate_limiter]\n");
+    let hook = legacy::build(
+        &state.callback_loggers.limiters.inputs,
+        Arc::new(SpentRouter),
+    );
+    let fields: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"api_key": "sk-project"}"#).unwrap();
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let mut data: JsonMap = serde_json::from_str(r#"{"model": "gpt-4"}"#).unwrap();
+    let call_type = HookCallType::Known(CallType::Acompletion);
+    let Err(ProxyHookError::Proxy(refused)) = hook.pre_call(&auth, &mut data, call_type).await
+    else {
+        panic!("a spent share is a 429");
+    };
+    assert_eq!(refused.code, "429");
+    assert!(
+        refused.message.contains("over available RPM=0"),
+        "{}",
+        refused.message
+    );
 }

@@ -177,14 +177,14 @@ async fn start_without_the_builtin_hooks_names_the_missing_hook() {
 #[tokio::test]
 async fn start_stops_on_a_configured_hook_name_naming_it() {
     let state = started_state(&loaded(
-        "litellm_settings:\n  callbacks: [dynamic_rate_limiter]\n",
+        "litellm_settings:\n  callbacks: [vector_store_pre_call_hook]\n",
     ))
     .await;
     let error = start(&state).await.unwrap_err();
     let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
         panic!("the hook name has no built arm: {error}");
     };
-    assert_eq!(name, "dynamic_rate_limiter");
+    assert_eq!(name, "vector_store_pre_call_hook");
 }
 
 #[tokio::test]

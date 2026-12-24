@@ -1,4 +1,5 @@
 pub mod names;
+pub mod rate_limit;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -69,18 +70,26 @@ fn path_hooks(
     Ok(hooks)
 }
 
-// each owner swaps its name for a build call: the limiters and vector_store_pre_call_hook B8749, detect_prompt_injection B8850, azure_content_safety B106, lakera and aporia B107, presidio B10415
+// each owner swaps its name for a build call: detect_prompt_injection B8850, azure_content_safety B106, lakera and aporia B107, presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
 pub fn hook_for(
     name: HookName,
     _args: HookArgs<'_>,
-    _state: &ServerState,
+    state: &ServerState,
 ) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError> {
+    let limiters = &state.callback_loggers.limiters;
     match name {
         // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
         HookName::AnthropicCacheControlHook => Ok(None),
-        HookName::DynamicRateLimiter
-        | HookName::DynamicRateLimiterV3
-        | HookName::VectorStorePreCallHook
+        HookName::DynamicRateLimiter => {
+            let hook: Arc<dyn ProxyCallback> = limiters.legacy();
+            Ok(Some(hook))
+        }
+        // the logger resolver hands out this same build for the token accounting
+        HookName::DynamicRateLimiterV3 => {
+            let hook: Arc<dyn ProxyCallback> = limiters.v3();
+            Ok(Some(hook))
+        }
+        HookName::VectorStorePreCallHook
         | HookName::DetectPromptInjection
         | HookName::AzureContentSafety
         | HookName::LakeraPromptInjection
