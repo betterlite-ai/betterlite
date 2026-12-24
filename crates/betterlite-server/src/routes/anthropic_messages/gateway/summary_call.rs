@@ -72,20 +72,35 @@ impl GatewayCompletion {
     }
 }
 
-fn request_data(call: &SummaryCall<'_>) -> Result<JsonMap, serde_json::Error> {
+// _call_summary_model's whole call_kwargs: user and allowed_model_region only when the editor set them
+pub(super) fn request_data(call: &SummaryCall<'_>) -> Result<JsonMap, serde_json::Error> {
     let mut data = JsonMap::new();
-    data.insert(
-        String::from("model"),
-        JsonValue::String(call.model.to_owned()),
-    );
     data.insert(
         String::from("messages"),
         serde_json::to_value(call.messages)?,
     );
     data.insert(
+        String::from("model"),
+        JsonValue::String(call.model.to_owned()),
+    );
+    data.insert(String::from("max_tokens"), JsonValue::from(call.max_tokens));
+    data.insert(
+        String::from("timeout"),
+        JsonValue::from(call.timeout_seconds),
+    );
+    data.insert(
         String::from("litellm_metadata"),
         serde_json::to_value(call.metadata)?,
     );
+    if let Some(user) = call.user {
+        data.insert(String::from("user"), JsonValue::String(user.to_owned()));
+    }
+    if let Some(region) = call.allowed_model_region {
+        data.insert(
+            String::from("allowed_model_region"),
+            JsonValue::String(region.to_owned()),
+        );
+    }
     Ok(data)
 }
 

@@ -3,6 +3,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::summary_execution::completion::SummaryCall;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::logging_state::events::claim_async_success_log;
@@ -10,8 +12,10 @@ use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamComplet
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use futures_util::StreamExt as _;
 
+use super::super::summary_call::request_data;
 use super::{
     COMPLETION, GatewayMessagesDispatch, SUMMARY_COMPLETION, answer_of, answering, chat_config,
     clock, no_interceptors, object, openai_request, summary_config, text_of,
@@ -207,4 +211,42 @@ async fn gateway_bridge_log_the_compaction_summary_logs_its_own_acompletion_row(
         .find(|row| row.call_id == CALL_ID)
         .expect("the bridged reply logs on the request's state");
     assert_eq!(parent.call_type, "anthropic_messages");
+}
+
+#[test]
+fn gateway_bridge_log_the_summary_state_reads_every_call_kwarg() {
+    let messages: Vec<PromptJson> =
+        serde_json::from_str(r#"[{"role":"user","content":"summarize"}]"#).unwrap();
+    let metadata: PromptObject =
+        serde_json::from_str(&format!(r#"{{"user_api_key":"{KEY_HASH}"}}"#)).unwrap();
+    let mut call = SummaryCall {
+        model: "openai/gpt-4o-mini",
+        messages: &messages,
+        max_tokens: 2048,
+        timeout_seconds: 120.5,
+        metadata: &metadata,
+        user: Some("end-user-1"),
+        allowed_model_region: Some("eu"),
+    };
+    let data = request_data(&call).unwrap();
+    assert_eq!(
+        data.get("model").and_then(JsonValue::as_str),
+        Some("openai/gpt-4o-mini")
+    );
+    assert_eq!(data.get("max_tokens"), Some(&JsonValue::from(2048_u64)));
+    assert_eq!(data.get("timeout"), Some(&JsonValue::from(120.5_f64)));
+    assert_eq!(
+        data.get("user").and_then(JsonValue::as_str),
+        Some("end-user-1")
+    );
+    assert_eq!(
+        data.get("allowed_model_region").and_then(JsonValue::as_str),
+        Some("eu")
+    );
+    assert!(data.contains_key("messages") && data.contains_key("litellm_metadata"));
+    call.user = None;
+    call.allowed_model_region = None;
+    let unset = request_data(&call).unwrap();
+    assert!(!unset.contains_key("user"), "{unset:?}");
+    assert!(!unset.contains_key("allowed_model_region"), "{unset:?}");
 }
