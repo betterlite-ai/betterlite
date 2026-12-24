@@ -452,37 +452,16 @@ async fn a_configured_worker_registry_is_refused_with_the_premium_message() {
 }
 
 #[tokio::test]
-async fn a_configured_mcp_tools_value_is_refused_as_not_built() {
-    let mut config = config_from("model_list: []\n");
-    inject(
-        &mut config,
-        "mcp_tools",
-        list(vec![object(vec![("name", text("one"))])]),
-    );
-    let error = load_non_llm(inputs(&config, environment(&[])))
+async fn a_configured_mcp_tools_entry_without_a_handler_is_skipped() {
+    let config = config_from("model_list: []\nmcp_tools:\n  - name: one\n");
+    let loaded = load_non_llm(inputs(&config, environment(&[])))
         .await
-        .err()
-        .expect("the mcp tools are refused");
-    assert_eq!(error.to_string(), "mcp_tools failed");
-    let ConfigLoadError::ConfigBoot(step_source) = error else {
-        panic!("the error is the mcp tools step");
-    };
-    let ConfigBootError::Step {
-        step,
-        source: cause,
-    } = step_source.as_ref()
-    else {
-        panic!("the error is a config boot step");
-    };
-    assert_eq!(*step, "mcp_tools");
-    assert_eq!(
-        cause.to_string(),
-        "mcp_tools is set in the config, but its support is not built yet"
-    );
+        .expect("load_tools_from_config skips an entry without a description or handler");
+    assert!(loaded.mcp.tools.list_tools(None).is_empty());
 }
 
 #[tokio::test]
-async fn a_configured_mcp_servers_value_is_refused_as_not_built() {
+async fn a_configured_mcp_servers_list_is_refused_as_the_mcp_servers_step() {
     let mut config = config_from("model_list: []\n");
     inject(
         &mut config,
