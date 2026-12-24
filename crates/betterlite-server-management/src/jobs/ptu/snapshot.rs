@@ -3,10 +3,15 @@ use betterlite_db::ptu::charges::deployment::RouterEntry;
 use betterlite_models::decisions::Json;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
-// The config side of a rollup scan: B844's deployments cloned once, so a catalog reload never changes a run's inputs.
-#[derive(Default)]
+// The config side of a rollup scan: B844's deployments cloned once per run, so a catalog reload mid-run never changes that run's inputs.
+#[derive(Clone, Default)]
 pub struct CatalogSnapshot {
     pub entries: Vec<RouterEntry>,
+}
+
+// run_scheduled_ptu_rollup reads llm_router on every run, so a deployment added later accrues PTU cost from the next run on.
+pub trait PtuDeployments: Send + Sync {
+    fn snapshot(&self) -> CatalogSnapshot;
 }
 
 impl CatalogSnapshot {
@@ -15,6 +20,13 @@ impl CatalogSnapshot {
         Self {
             entries: specs.iter().map(entry_of).collect(),
         }
+    }
+}
+
+// a fixed catalog answers the same deployments on every run
+impl PtuDeployments for CatalogSnapshot {
+    fn snapshot(&self) -> CatalogSnapshot {
+        self.clone()
     }
 }
 

@@ -1,5 +1,6 @@
 pub mod error;
 pub mod event;
+pub mod prometheus_jobs;
 pub mod resolver;
 mod tests;
 
@@ -9,6 +10,7 @@ use async_trait::async_trait;
 
 use error::LoggerError;
 use event::{LoggerEvent, SuccessCall};
+use prometheus_jobs::PrometheusJobs;
 
 use crate::audit::payload::StandardAuditLogPayload;
 use crate::cold_storage_key::ColdStorageTarget;
@@ -40,6 +42,11 @@ pub trait CallbackLogger: Send + Sync {
 
     // only the Prometheus logger has increment_callback_logging_failure, so a failed call counts there
     fn failure_counter(&self) -> Option<&dyn CallbackFailureCounter> {
+        None
+    }
+
+    // only the Prometheus logger serves the capture rate and budget refresh jobs, which look it up in the registry on every run
+    fn prometheus_jobs(&self) -> Option<&dyn PrometheusJobs> {
         None
     }
 
