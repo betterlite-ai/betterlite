@@ -29,7 +29,7 @@ pub struct BootRegistries {
     agents: Arc<AgentRegistry>,
     // config.sections.mcp_tools, whose os.environ references the loader already resolved, as LiteLLM resolves the whole config first
     tool_entries: Vec<McpToolEntry>,
-    pub mcp: Arc<McpRegistry>,
+    mcp: Arc<McpRegistry>,
     python_hooks: Arc<PythonHooks>,
 }
 
