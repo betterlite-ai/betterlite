@@ -5,12 +5,12 @@ use ::http::HeaderMap;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::source::CatalogStore;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use serde_json::Value;
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
@@ -69,8 +69,9 @@ pub struct CompletionStreamAnswer {
 
 pub struct CompletionExecutor {
     pub client: ProxiedClient,
-    pub bundled_catalog: Arc<ModelCatalog>,
-    pub catalog: OnceCell<CompletionCatalog>,
+    // each route reads the chat and text sets grown over every map this store has held
+    pub model_cost: Arc<CatalogStore>,
+    pub catalog: CatalogDerived<CompletionCatalog>,
 }
 
 pub struct CompletionSend<'call> {
@@ -82,30 +83,38 @@ pub struct CompletionSend<'call> {
 }
 
 impl CompletionExecutor {
-    pub async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
-        if matches!(self.route(deployment).await, CompletionRoute::Text { .. }) {
+    #[must_use]
+    pub fn new(client: ProxiedClient, model_cost: Arc<CatalogStore>) -> Self {
+        Self {
+            client,
+            model_cost,
+            catalog: CatalogDerived::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
+        if matches!(self.route(deployment), CompletionRoute::Text { .. }) {
             CompletionEndpoint::Text
         } else {
             CompletionEndpoint::Chat
         }
     }
 
-    async fn route(&self, deployment: &ChatDeployment) -> CompletionRoute {
-        let bundled = self
-            .catalog
-            .get_or_init(async || CompletionCatalog::new(&self.bundled_catalog))
-            .await;
-        route_for(deployment, bundled)
+    fn route(&self, deployment: &ChatDeployment) -> CompletionRoute {
+        let snapshot = self.model_cost.load();
+        let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
+        route_for(deployment, &sets)
     }
 
     // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
-    pub async fn text_transport(
+    pub fn text_transport(
         &self,
         deployment: &ChatDeployment,
         request: &CompletionRequest,
         streamed: bool,
     ) -> Result<TransportRequest, CompletionFailure> {
-        let route = self.route(deployment).await;
+        let route = self.route(deployment);
         let CompletionRoute::Text { model } = &route else {
             return Err(CompletionFailure::route(&route));
         };

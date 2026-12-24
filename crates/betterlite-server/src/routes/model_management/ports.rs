@@ -153,13 +153,14 @@ impl GroupInfoPorts for RoutePorts<'_> {
     }
 }
 
-// model_deprecations: collect_model_deprecations over the router's deployments and the bundled catalog.
+// model_deprecations: collect_model_deprecations over the router's deployments and the map loaded for this request.
 impl DeprecationSource for RoutePorts<'_> {
     fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse {
+        let model_cost = self.state.model_cost.load();
         let Some(router) = self.state.router.as_ref() else {
             return collect_model_deprecations(
                 &[],
-                self.state.catalog.as_ref(),
+                model_cost.catalog.as_ref(),
                 &SystemClock,
                 warn_within_days,
                 None,
@@ -170,7 +171,7 @@ impl DeprecationSource for RoutePorts<'_> {
             snapshot.models.iter().map(Deployment::from_spec).collect();
         collect_model_deprecations(
             &deployments,
-            self.state.catalog.as_ref(),
+            model_cost.catalog.as_ref(),
             &SystemClock,
             warn_within_days,
             None,

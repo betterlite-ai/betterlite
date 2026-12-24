@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod model_cost;
 mod object_permissions;
 
 use std::collections::BTreeMap;

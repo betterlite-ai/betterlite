@@ -133,7 +133,7 @@ fn settled_shared() -> Shared {
     let budget = build(ProductionBudget {
         db: Some(Arc::new(PostgresStore { pool: None })),
         auth_cache: Arc::clone(&resources.auth_cache),
-        catalog: Arc::clone(&resources.model_cost.load().catalog),
+        model_cost: Arc::clone(&resources.model_cost),
         tasks: TaskTracker::new(),
         reservations_enabled: false,
         spend_counter_cache: Arc::clone(&resources.spend_counter_cache),

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
@@ -27,13 +28,14 @@ use uuid::Uuid;
 use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
 use super::super::flow::support::{NoProviders, pre_call_envelope};
 use super::super::key::ContentKey;
-use super::super::open::{environment_variables, failure, integer, kwargs, stream, text, text_map};
+use super::super::open::environment::environment_variables;
+use super::super::open::{ProductionOpener, failure, integer, kwargs, stream, text, text_map};
 use super::super::ports::{OpenCall, OpenFailure};
 use super::support;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{snapshot_over, state_for};
 use crate::state::entity_model_access::content::production_rule;
 
 fn dispatch() -> ContentDispatch {
@@ -441,4 +443,39 @@ fn azure_catalog() -> support::Catalog {
         "azure-model",
         r#"{"model":"azure-model","custom_llm_provider":"azure","api_base":"https://az.test","api_key":"sk-az","api_version":"2024-01-01"}"#,
     )])
+}
+
+fn opener_provider(opener: &ProductionOpener, model: &str) -> Option<String> {
+    let model_cost = opener.model_cost.load();
+    let known = BTreeSet::new();
+    let custom = BTreeSet::new();
+    let request = ResolutionRequest {
+        model,
+        custom_llm_provider: None,
+        api_base: None,
+        api_key: None,
+    };
+    let context = opener.resolution(&model_cost, &known, &custom);
+    let resolved = resolve(&request, &context).ok()?;
+    Some(resolved.provider.slug().to_owned())
+}
+
+#[test]
+fn production_opener_follows_a_swapped_cost_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_for(&config);
+    let opener = ProductionOpener::new(&state);
+    let model = "file-model-only-the-new-map-lists";
+    assert_eq!(opener_provider(&opener, model), None);
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"file-model-only-the-new-map-lists": {"litellm_provider": "anthropic"}}"#,
+    ));
+    assert_eq!(
+        opener_provider(&opener, model).as_deref(),
+        Some("anthropic")
+    );
 }

@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::source::CatalogSnapshot;
 
 use crate::chat::deployment::{ChatDeployment, Provider};
 
@@ -27,6 +28,17 @@ impl CompletionCatalog {
                 .remove(&ProviderModelSet::OpenAiTextCompletion)
                 .unwrap_or_default(),
         }
+    }
+
+    // add_known_models only adds, so a reload keeps every model an earlier map listed routable
+    #[must_use]
+    pub fn grown(snapshot: &CatalogSnapshot, previous: Option<&Self>) -> Self {
+        let mut grown = Self::new(&snapshot.catalog);
+        if let Some(kept) = previous {
+            grown.chat_models.extend(kept.chat_models.iter().cloned());
+            grown.text_models.extend(kept.text_models.iter().cloned());
+        }
+        grown
     }
 }
 

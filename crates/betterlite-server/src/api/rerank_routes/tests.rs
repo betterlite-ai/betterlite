@@ -7,6 +7,7 @@ mod headers;
 mod hooks;
 mod hosted;
 mod live_secrets;
+mod model_cost;
 mod watsonx_reads;
 
 use std::collections::BTreeMap;

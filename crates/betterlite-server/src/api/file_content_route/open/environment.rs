@@ -1,6 +1,10 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_config::types::Config;
 use secrecy::ExposeSecret as _;
+
+use crate::state::ServerState;
 
 pub(crate) fn resource_settings(config: &Config) -> Settings {
     let mut settings = config.sections.resource_sdk_settings.clone();
@@ -30,4 +34,18 @@ pub(crate) fn resource_settings(config: &Config) -> Settings {
         }
     }
     settings
+}
+
+pub(crate) fn environment_variables(state: &ServerState) -> BTreeMap<String, String> {
+    state
+        .config
+        .environment_variables
+        .iter()
+        .map(|(name, value)| {
+            let text = value
+                .as_ref()
+                .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
+            (name.clone(), text)
+        })
+        .collect()
 }

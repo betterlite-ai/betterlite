@@ -49,9 +49,7 @@ struct ProductionStep {
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
-        tables: Arc::new(CatalogTables::new(Arc::clone(
-            &state.shared.model_cost.load().catalog,
-        ))),
+        tables: Arc::new(CatalogTables::new(Arc::clone(&state.shared.model_cost))),
         preparer: Arc::new(Preparation {
             state: Arc::clone(state),
         }),

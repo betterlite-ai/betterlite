@@ -6,7 +6,7 @@ use std::time::Duration;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{
@@ -18,7 +18,7 @@ use futures_util::StreamExt as _;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::sync::{OnceCell, oneshot};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -54,11 +54,7 @@ fn client() -> ProxiedClient {
 }
 
 fn text_executor() -> CompletionExecutor {
-    CompletionExecutor {
-        client: client(),
-        bundled_catalog: BundledCatalog::default().get(),
-        catalog: OnceCell::new(),
-    }
+    CompletionExecutor::new(client(), Arc::new(CatalogStore::bundled()))
 }
 
 // The provider sends one event, waits for the client to consume it, then sends the next and holds the connection
@@ -113,7 +109,6 @@ async fn text_stream(
     let mut logger = TracingCompletionLog;
     let transport = executor
         .text_transport(deployment, request, true)
-        .await
         .expect("transport");
     let answered = executor
         .send(CompletionSend {

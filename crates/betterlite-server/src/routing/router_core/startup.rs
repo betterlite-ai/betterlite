@@ -107,7 +107,7 @@ fn model_rate_limits_check(state: &ServerState, counter: Arc<Counter>) -> Option
     let reservations = IoTokenReservations {
         counter: io,
         estimator: Arc::new(TokenizerInputCounter { counter, pool }),
-        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+        model_cost: Arc::clone(&state.shared.model_cost),
         clock: Arc::new(SystemTime::now),
     };
     let stores = ModelRateLimitStores {

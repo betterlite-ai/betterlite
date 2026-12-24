@@ -76,6 +76,17 @@ impl CatalogSnapshot {
     }
 }
 
+// a snapshot over a catalog alone, with no raw cost map and no provenance, for callers handed a fixed catalog
+impl From<Arc<ModelCatalog>> for CatalogSnapshot {
+    fn from(catalog: Arc<ModelCatalog>) -> Self {
+        Self {
+            catalog,
+            cost_map: Arc::default(),
+            provenance: CatalogProvenance::default(),
+        }
+    }
+}
+
 // Readers take the whole snapshot or the previous one; a replacement never leaves a mixed pair
 #[derive(Default)]
 pub struct CatalogStore {

@@ -23,7 +23,7 @@ use tower::ServiceExt as _;
 use super::routes;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{snapshot_over, state_for};
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -217,4 +217,46 @@ async fn db_override_public_model_groups() {
         vec!["second"],
         "the next request reads the stored list over the config one"
     );
+}
+
+fn deprecated_names(body: &Json) -> Vec<String> {
+    let Json::Object(fields) = body else {
+        panic!("body object");
+    };
+    let Some(Json::List(upcoming)) = fields.get("upcoming") else {
+        panic!("upcoming list");
+    };
+    upcoming
+        .iter()
+        .map(|row| {
+            let Json::Object(info) = row else {
+                panic!("row object");
+            };
+            let Some(Json::Text(name)) = info.get("model_name") else {
+                panic!("model_name text");
+            };
+            name.clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn model_management_follows_a_swapped_cost_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list:\n  - model_name: retiring\n    litellm_params: {model: openai/retiring-model}\n")
+    .expect("config");
+    let state = state_for(&config);
+    let app = routes(&state);
+    let master = master_caller();
+    let (_status, before) =
+        call_with_agents(&app, Some(&master), "/model/deprecations", None).await;
+    assert!(deprecated_names(&before).is_empty());
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"retiring-model": {"litellm_provider": "openai", "deprecation_date": "2999-01-01"}}"#,
+    ));
+    let (status, after) = call_with_agents(&app, Some(&master), "/model/deprecations", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deprecated_names(&after), vec!["retiring"]);
 }

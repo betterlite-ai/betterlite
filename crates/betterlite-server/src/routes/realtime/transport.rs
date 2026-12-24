@@ -29,11 +29,11 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::realtime_http_transport::TransportDeps;
 use betterlite_provider::api::realtime_http_transport::calls::calls_post;
@@ -54,6 +54,7 @@ use crate::state::ServerState;
 use self::endpoint::{EndpointCall, endpoint_request};
 
 mod endpoint;
+mod tests;
 
 const CALL_TYPE: &str = "arealtime_calls";
 
@@ -61,7 +62,8 @@ const CALL_TYPE: &str = "arealtime_calls";
 pub(super) struct Transport {
     executor: Arc<ChatExecutor>,
     client: ProxiedClient,
-    catalog: Arc<ModelCatalog>,
+    // each call resolves its provider over the map this store holds when the call starts
+    model_cost: Arc<CatalogStore>,
     environment: BTreeMap<String, String>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
@@ -77,7 +79,7 @@ impl Transport {
         Self {
             executor: Arc::clone(&state.executor),
             client: state.shared.client.clone(),
-            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             environment: state.shared.environment.clone(),
             known_model_names: config
                 .model_list
@@ -91,9 +93,12 @@ impl Transport {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn resolution(&self) -> ResolutionContext<'_> {
+    fn resolution<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -220,10 +225,11 @@ impl RealtimeCallsDispatch for Transport {
         let mut logging = self
             .logging_state()
             .map_err(|error| RealtimeFailure::internal(error.to_string()))?;
+        let model_cost = self.model_cost.load();
         let calls = RealtimeHttpCalls {
             dispatch: self,
             settings: &self.settings,
-            resolution: self.resolution(),
+            resolution: self.resolution(&model_cost),
         };
         match calls.arealtime_calls(call, &mut logging).await {
             Ok(response) => Ok(answer(response)),

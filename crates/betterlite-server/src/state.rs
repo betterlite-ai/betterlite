@@ -179,7 +179,7 @@ impl ServerState {
             executor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
-            routing: RoutingState::new(config),
+            routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
             routing_budgets: routing_budgets::Slot::new(),
             token_limits: io_token_limits::Runtime::new(config)
                 .inspect_err(|error| {

@@ -8,6 +8,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::CatalogSnapshot;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -24,6 +26,13 @@ pub(crate) fn empty_config() -> Config {
     }
     .load("")
     .unwrap()
+}
+
+// the snapshot a swap test stores, over a cost map given as JSON text
+#[must_use]
+pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
+    let catalog = ModelCatalog::parse(json.as_bytes(), UnknownFields::Warn).unwrap();
+    Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
 }
 
 #[must_use]

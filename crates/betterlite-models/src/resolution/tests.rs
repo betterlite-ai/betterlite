@@ -14,6 +14,7 @@ use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
 use crate::provider_defaults_a::policies::ProviderPolicies;
 use crate::provider_defaults_b::globals::GlobalCredentials;
+use crate::source::{CatalogSnapshot, CatalogStore};
 
 const CATALOG: &str = r#"{
     "gpt-4o": {"litellm_provider": "openai", "mode": "chat"},
@@ -595,7 +596,8 @@ const SMALL_CATALOG: &str = r#"{"only-in-the-small-catalog": {"litellm_provider"
 
 fn small_tables() -> CatalogTables {
     let catalog = ModelCatalog::parse(SMALL_CATALOG.as_bytes(), UnknownFields::Reject).unwrap();
-    CatalogTables::new(Arc::new(catalog))
+    let snapshot = CatalogSnapshot::from(Arc::new(catalog));
+    CatalogTables::new(Arc::new(CatalogStore::from(Arc::new(snapshot))))
 }
 
 fn bare<'request>(
@@ -614,17 +616,21 @@ fn bare<'request>(
 fn catalog_tables_resolve_over_the_catalog_they_were_given() {
     let tables = small_tables();
     let request = bare("only-in-the-small-catalog", None);
-    let resolved = resolve(&request, &tables.context()).unwrap();
+    let snapshot = tables.model_cost.load();
+    let resolved = resolve(&request, &tables.context(&snapshot)).unwrap();
     assert_eq!(resolved.provider.slug(), "anthropic");
-    let other = CatalogTables::new(Arc::new(test_catalog()));
-    let missing = resolve(&request, &other.context()).unwrap_err();
+    let other_map = CatalogSnapshot::from(Arc::new(test_catalog()));
+    let other = CatalogTables::new(Arc::new(CatalogStore::from(Arc::new(other_map))));
+    let other_snapshot = other.model_cost.load();
+    let missing = resolve(&request, &other.context(&other_snapshot)).unwrap_err();
     assert!(matches!(missing, ResolutionError::MissingProvider { .. }));
 }
 
 #[test]
 fn catalog_tables_hold_no_configured_names_or_custom_providers() {
     let tables = small_tables();
-    let empty = tables.context();
+    let snapshot = tables.model_cost.load();
+    let empty = tables.context(&snapshot);
     assert!(empty.known_model_names.is_empty());
     assert!(empty.custom_providers.is_empty());
     assert!(empty.environment.is_empty());
@@ -634,4 +640,21 @@ fn catalog_tables_hold_no_configured_names_or_custom_providers() {
     let resolved = resolve(&groq, &empty).unwrap();
     assert_eq!(resolved.provider.slug(), "groq");
     assert!(resolved.api_key.is_none());
+}
+
+#[test]
+fn catalog_tables_follow_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::from(
+        Arc::new(test_catalog()),
+    ))));
+    let tables = CatalogTables::new(Arc::clone(&store));
+    let request = bare("only-in-the-small-catalog", None);
+    let before = tables.model_cost.load();
+    let missing = resolve(&request, &tables.context(&before)).unwrap_err();
+    assert!(matches!(missing, ResolutionError::MissingProvider { .. }));
+    let small = ModelCatalog::parse(SMALL_CATALOG.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(small))));
+    let after = tables.model_cost.load();
+    let resolved = resolve(&request, &tables.context(&after)).unwrap();
+    assert_eq!(resolved.provider.slug(), "anthropic");
 }

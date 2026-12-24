@@ -5,7 +5,6 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use betterlite_core::api::responses_usage::{UsageInput, normalize_usage};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_tokenizer::reservation::RequestBody;
@@ -95,7 +94,7 @@ fn attempt(counts: &Arc<Counts>, cache: Arc<FakeCache>) -> Attempt {
     let reservations = IoTokenReservations {
         counter,
         estimator,
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         clock: Arc::new(|| UNIX_EPOCH),
     };
     Attempt::bind(Arc::new(reservations), TaskTracker::new(), |hook| {

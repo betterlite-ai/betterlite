@@ -13,11 +13,13 @@ use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::available_models::{EnumerationRequest, get_valid_models};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::state::shared::Shared;
 
-use self::endpoint::ProviderEndpointListing;
+use self::endpoint::{EndpointCall, ProviderEndpointListing, ollama_catalog};
 
 mod endpoint;
 mod tests;
@@ -43,8 +45,17 @@ impl Slot {
             .authorized_models(request, &self.providers, None)
     }
 }
-struct CatalogModels {
+
+// what one listing reads: add_known_models grows the sets on each swap, and the ollama names come from the map itself
+struct ProviderListings {
+    sets: ProviderModelSets,
     models_by_provider: BTreeMap<ProviderId, Vec<String>>,
+    ollama: Vec<String>,
+}
+
+struct CatalogModels {
+    model_cost: Arc<CatalogStore>,
+    listings: CatalogDerived<ProviderListings>,
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,
     check_provider_endpoint: bool,
@@ -52,17 +63,9 @@ struct CatalogModels {
 }
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared) -> Self {
-        let mut sets = ProviderModelSets::default();
-        sets.add_known_models(&shared.model_cost.load().catalog);
         Self {
-            models_by_provider: sets
-                .models_by_provider
-                .iter()
-                .filter_map(|(name, models)| {
-                    let provider = name.parse::<ProviderId>().ok()?;
-                    Some((provider, models.iter().cloned().collect()))
-                })
-                .collect(),
+            model_cost: Arc::clone(&shared.model_cost),
+            listings: CatalogDerived::default(),
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
@@ -70,14 +73,39 @@ impl CatalogModels {
         }
     }
 }
+
+// LiteLLM's adopt_model_cost_map calls add_known_models over the sets it already has, so a swap never drops a model
+fn grown_listings(
+    snapshot: &CatalogSnapshot,
+    previous: Option<&ProviderListings>,
+) -> ProviderListings {
+    let mut sets = previous.map_or_else(ProviderModelSets::default, |kept| kept.sets.clone());
+    sets.add_known_models(&snapshot.catalog);
+    let models_by_provider = sets
+        .models_by_provider
+        .iter()
+        .filter_map(|(name, models)| {
+            let provider = name.parse::<ProviderId>().ok()?;
+            Some((provider, models.iter().cloned().collect()))
+        })
+        .collect();
+    ProviderListings {
+        sets,
+        models_by_provider,
+        ollama: ollama_catalog(&snapshot.catalog),
+    }
+}
+
 impl ProviderModels for CatalogModels {
     fn valid_models(
         &self,
         provider: Option<&str>,
         parameters: Option<&ModelParameters>,
     ) -> Option<Vec<String>> {
+        let snapshot = self.model_cost.load();
+        let listings = self.listings.get(&snapshot, grown_listings);
         if let Some(requested) = provider
-            && !self
+            && !listings
                 .models_by_provider
                 .keys()
                 .any(|known| known.to_string() == requested)
@@ -92,12 +120,16 @@ impl ProviderModels for CatalogModels {
             api_key: None,
             api_base: None,
             provider_list: &self.provider_list,
-            models_by_provider: &self.models_by_provider,
+            models_by_provider: &listings.models_by_provider,
             environment: &self.environment,
+        };
+        let endpoint = EndpointCall {
+            endpoint: &self.endpoint,
+            ollama_catalog: &listings.ollama,
         };
         // the cache lives for one enumeration, so the clock never has to advance for an entry to live
         let mut cache = AvailableModelsCache::with_clock(Arc::new(|| 0.0_f64));
-        let enumeration = get_valid_models(&request, &mut cache, &self.endpoint);
+        let enumeration = get_valid_models(&request, &mut cache, &endpoint);
         Some(enumeration.models)
     }
 }

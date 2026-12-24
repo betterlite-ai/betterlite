@@ -89,7 +89,7 @@ async fn answer_for(
         .iter()
         .filter_map(|name| arguments.extra.get(*name))
         .any(|value| !matches!(value, Json::Null));
-    if answered || session.executor.endpoint(deployment).await == CompletionEndpoint::Chat {
+    if answered || session.executor.endpoint(deployment) == CompletionEndpoint::Chat {
         return chat_messages(arguments, answered, facts.provider)
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
@@ -115,7 +115,6 @@ async fn sent_text(
     let streamed = arguments.stream == Some(true);
     let mut transport = executor
         .text_transport(deployment, &request, streamed)
-        .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
     forward_parameters(&request, &mut transport);
     let mut logger = TracingCompletionLog;

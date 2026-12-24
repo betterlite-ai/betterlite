@@ -34,7 +34,6 @@ use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRunti
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use tokio::sync::OnceCell;
 
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
@@ -53,6 +52,8 @@ pub(crate) struct ChatCalls {
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
     pub(crate) azure: Arc<Composition>,
+    // the one text executor bridged chat calls send through, so its completion sets are built once per map
+    pub(crate) completion: CompletionExecutor,
 }
 
 impl ChatCalls {
@@ -66,6 +67,8 @@ impl ChatCalls {
             &Arc::new(executor.client.clone()),
             &BundledCatalog::default().get(),
         )?;
+        let completion =
+            CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
         Ok(Self {
             executor,
             counter: Arc::new(counter),
@@ -74,6 +77,7 @@ impl ChatCalls {
             self_hosted: state.self_hosted_runtime.runtime.clone()?,
             subscription: Arc::clone(&state.subscription_runtime),
             azure: Arc::clone(&state.azure_runtime.composition),
+            completion,
         })
     }
 }
@@ -221,12 +225,8 @@ async fn bridged_send(
     let transport =
         text_request(&call.deployment, call.request, &model).map_err(completion_failure)?;
     let mut logger = TracingCompletionLog;
-    let executor = CompletionExecutor {
-        client: calls.executor.client.clone(),
-        bundled_catalog: Arc::clone(&calls.executor.model_cost.load().catalog),
-        catalog: OnceCell::new(),
-    };
-    executor
+    calls
+        .completion
         .send(CompletionSend {
             deployment: &call.deployment,
             request: transport,

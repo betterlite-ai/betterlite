@@ -18,6 +18,7 @@ use betterlite_interactions::types::response::InteractionsStreamChunk;
 use betterlite_models::api_base_lookup::ApiBaseContext;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 
 use crate::model_urls::base_url::VertexApiBaseHooks;
 use crate::studio_interactions::decode;
@@ -55,10 +56,13 @@ struct StreamResources<'config> {
 }
 
 impl<'config> StreamResources<'config> {
-    fn for_config(config: &'config GoogleInteractionsConfig) -> Self {
+    fn for_config(
+        config: &'config GoogleInteractionsConfig,
+        snapshot: &'config CatalogSnapshot,
+    ) -> Self {
         Self {
             hooks: VertexApiBaseHooks,
-            resolution: config.shared.tables.context(),
+            resolution: config.shared.tables.context(snapshot),
             model_alias_map: &config.shared.model_alias_map,
         }
     }
@@ -97,7 +101,8 @@ fn async_stream_iterator(
     InteractionsStreamIterator<StreamResponse, GoogleInteractionsConfig, CallStreamLogging>,
     GoogleInteractionError,
 > {
-    let resources = StreamResources::for_config(config);
+    let snapshot = config.shared.tables.model_cost.load();
+    let resources = StreamResources::for_config(config, &snapshot);
     let api_base = resources.api_base();
     let setup = interactions_stream_setup(config, model, &api_base);
     InteractionsStreamIterator::new(response, setup).map_err(GoogleInteractionError::from)
@@ -136,7 +141,8 @@ impl SyncStreamingConfig for GoogleInteractionsConfig {
                     headers: response.headers.into_iter().collect(),
                     body: response.body,
                 };
-                let resources = StreamResources::for_config(self);
+                let snapshot = self.shared.tables.model_cost.load();
+                let resources = StreamResources::for_config(self, &snapshot);
                 let api_base = resources.api_base();
                 let setup = interactions_stream_setup(self, model, &api_base);
                 SyncInteractionsStreamIterator::new(buffered, setup)

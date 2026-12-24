@@ -50,10 +50,10 @@ use betterlite_logging::logging_success::ports::{
 use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::call_helpers::metadata::MetadataMap;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{CatalogTables, ResolutionContext};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -440,19 +440,20 @@ impl InteractionConfigLookup for Lookup {
 
 pub(super) struct ResolutionFixture {
     tables: CatalogTables,
+    snapshot: Arc<CatalogSnapshot>,
 }
 
 impl ResolutionFixture {
     #[must_use]
     pub(super) fn new() -> Self {
-        Self {
-            tables: CatalogTables::new(Arc::new(ModelCatalog::default())),
-        }
+        let tables = CatalogTables::new(Arc::default());
+        let snapshot = tables.model_cost.load();
+        Self { tables, snapshot }
     }
 
     #[must_use]
     pub(super) fn context(&self) -> ResolutionContext<'_> {
-        self.tables.context()
+        self.tables.context(&self.snapshot)
     }
 }
 
