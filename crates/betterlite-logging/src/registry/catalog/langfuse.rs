@@ -22,20 +22,24 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
             name: CallbackName::Langfuse.as_str().to_owned(),
         });
     }
+    Ok(Arc::new(prompt_management(inputs)?))
+}
+
+// LangfusePromptManagement() itself: the logger arm above and the server's prompt factory both build through here
+pub fn prompt_management(inputs: &CatalogInputs) -> Result<LangfusePromptManagement, CatalogError> {
     let services = services(inputs)?;
     let trace_cache = Arc::new(ServiceTraceIDCache::new(Arc::new(unix_seconds)).map_err(
         |error| CatalogError::Init {
             message: error.to_string(),
         },
     )?);
-    let manager = run_async_function(LangfusePromptManagement::new(services, trace_cache))
+    run_async_function(LangfusePromptManagement::new(services, trace_cache))
         .map_err(|error| CatalogError::Init {
             message: error.to_string(),
         })?
         .map_err(|error| CatalogError::Init {
             message: error.to_string(),
-        })?;
-    Ok(Arc::new(manager))
+        })
 }
 
 // set_callbacks only builds the callbacks the config lists, in any of the three lists

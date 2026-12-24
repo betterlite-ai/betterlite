@@ -154,15 +154,15 @@ async fn aggregator_start_completes() {
 
 #[tokio::test]
 async fn application_stops_on_an_uninstalled_callback_before_start() {
-    let config = loaded("litellm_settings:\n  callbacks: [bitbucket]\n");
+    let config = loaded("litellm_settings:\n  callbacks: [wandb]\n");
     let Err(error) = application_state(&config).await else {
-        panic!("bitbucket has no installed adapter");
+        panic!("wandb has no installed adapter");
     };
-    assert!(error.to_string().contains("bitbucket"));
+    assert!(error.to_string().contains("wandb"));
     let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
         panic!("unexpected startup error: {error}");
     };
-    assert_eq!(name, "bitbucket");
+    assert_eq!(name, "wandb");
 }
 
 #[tokio::test]
@@ -242,7 +242,7 @@ impl MakeWriter<'_> for LogBuffer {
 
 #[rstest]
 #[case::no_logger("generic_api", true)]
-#[case::unavailable("bitbucket", true)]
+#[case::unavailable("wandb", true)]
 #[case::built_logger("pagerduty", false)]
 #[tokio::test]
 async fn application_warns_for_a_service_callback_it_builds_no_logger_for(

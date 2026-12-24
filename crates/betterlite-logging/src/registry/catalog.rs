@@ -131,7 +131,7 @@ impl CallbackLogger for BaseLogger {
 type ArmBuild = Arc<dyn Fn(CallbackName, &CatalogInputs, Option<&LoggerRuntime>, &SharedOtel, &mut Vec<Arc<dyn CallbackLogger>>) -> Result<Arc<dyn CallbackLogger>, CatalogError> + Send + Sync>;
 
 pub struct LoggerCatalog {
-    inputs: CatalogInputs,
+    pub inputs: CatalogInputs,
     runtime: Option<Arc<LoggerRuntime>>,
     build: ArmBuild,
     built: Mutex<BTreeMap<CallbackName, Arc<dyn CallbackLogger>>>,

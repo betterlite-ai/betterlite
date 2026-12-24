@@ -15,8 +15,9 @@ use names::HookName;
 
 // the args map named after the hook in its path, None when that path has none
 pub type HookArgs<'args> = Option<&'args BTreeMap<String, GuardrailValue>>;
-pub type HookBuilder<'build> =
-    dyn FnMut(HookName, HookArgs<'_>) -> Result<Arc<dyn ProxyCallback>, RegistryError> + 'build;
+// None is a name that registers no proxy hook, such as the cache hook the prompt factory serves
+pub type HookBuilder<'build> = dyn FnMut(HookName, HookArgs<'_>) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError>
+    + 'build;
 type NamedHook = (String, Arc<dyn ProxyCallback>);
 
 // the hooks of litellm_settings.callbacks, then those of the legacy guardrail plan, which LiteLLM appends after them
@@ -48,34 +49,37 @@ fn path_hooks(
     args: &CallbackArgs,
     build: &mut HookBuilder<'_>,
 ) -> Result<Vec<NamedHook>, RegistryError> {
-    let mut built: Vec<(HookName, Arc<dyn ProxyCallback>)> = Vec::new();
+    let mut built: Vec<(HookName, Option<Arc<dyn ProxyCallback>>)> = Vec::new();
     let mut hooks = Vec::new();
     for name in names {
         let Ok(hook) = HookName::try_from(name.as_str()) else {
             continue;
         };
         let callback = if let Some((_, ready)) = built.iter().find(|(seen, _)| *seen == hook) {
-            Arc::clone(ready)
+            ready.as_ref().map(Arc::clone)
         } else {
             let fresh = build(hook, args.get(name))?;
-            built.push((hook, Arc::clone(&fresh)));
+            built.push((hook, fresh.as_ref().map(Arc::clone)));
             fresh
         };
-        hooks.push((name.clone(), callback));
+        if let Some(registered) = callback {
+            hooks.push((name.clone(), registered));
+        }
     }
     Ok(hooks)
 }
 
-// each owner swaps its name for a build call: the first four B8747 and B8749, detect_prompt_injection B8850, azure_content_safety B106, lakera and aporia B107, presidio B10415
+// each owner swaps its name for a build call: the limiters and vector_store_pre_call_hook B8749, detect_prompt_injection B8850, azure_content_safety B106, lakera and aporia B107, presidio B10415
 pub fn hook_for(
     name: HookName,
     _args: HookArgs<'_>,
     _state: &ServerState,
-) -> Result<Arc<dyn ProxyCallback>, RegistryError> {
+) -> Result<Option<Arc<dyn ProxyCallback>>, RegistryError> {
     match name {
+        // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
+        HookName::AnthropicCacheControlHook => Ok(None),
         HookName::DynamicRateLimiter
         | HookName::DynamicRateLimiterV3
-        | HookName::AnthropicCacheControlHook
         | HookName::VectorStorePreCallHook
         | HookName::DetectPromptInjection
         | HookName::AzureContentSafety

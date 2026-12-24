@@ -315,7 +315,7 @@ async fn an_unknown_name_is_an_unavailable_adapter_naming_it() {
 #[tokio::test]
 async fn an_uninstalled_catalog_arm_preserves_its_name() {
     let slot = slot_with("", &[]);
-    assert_eq!(unavailable_name(resolve(&slot, "bitbucket")), "bitbucket");
+    assert_eq!(unavailable_name(resolve(&slot, "wandb")), "wandb");
 }
 
 fn builtin_inputs(state: &Arc<ServerState>) -> BuiltinHookInputs {

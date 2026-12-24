@@ -37,7 +37,7 @@ fn stub_hooks(source: &str) -> (Vec<NamedHook>, Vec<(HookName, String)>) {
     let mut builds = Vec::new();
     let hooks = configured(&state.config, &mut |name, args| {
         builds.push((name, serde_json::to_string(&args).unwrap()));
-        Ok(stub_callback(name.into_str()))
+        Ok(Some(stub_callback(name.into_str())))
     })
     .unwrap();
     (hooks, builds)
@@ -46,7 +46,6 @@ fn stub_hooks(source: &str) -> (Vec<NamedHook>, Vec<(HookName, String)>) {
 #[rstest]
 #[case::dynamic_rate_limiter("dynamic_rate_limiter")]
 #[case::dynamic_rate_limiter_v3("dynamic_rate_limiter_v3")]
-#[case::anthropic_cache_control_hook("anthropic_cache_control_hook")]
 #[case::vector_store_pre_call_hook("vector_store_pre_call_hook")]
 #[tokio::test]
 async fn a_configured_hook_without_a_built_arm_stops_startup_naming_it(#[case] hook: &str) {
@@ -187,4 +186,55 @@ async fn hook_listed_twice_shares_one_arc() {
     assert_eq!([first, second, third], ["presidio"; 3]);
     assert!(Arc::ptr_eq(listed, again));
     assert!(!Arc::ptr_eq(listed, legacy));
+}
+
+#[rstest]
+#[case::listed_in_callbacks(
+    "litellm_settings:\n  callbacks: [prometheus, anthropic_cache_control_hook]\n"
+)]
+#[case::listed_by_a_legacy_guardrail(
+    "litellm_settings:\n  guardrails:\n    - cache:\n        callbacks: [anthropic_cache_control_hook]\n        default_on: true\n"
+)]
+#[tokio::test]
+async fn the_cache_control_hook_registers_no_proxy_hook(#[case] source: &str) {
+    assert!(configured_hooks(&state_with(source)).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_name_without_a_proxy_hook_is_left_out_and_built_once() {
+    let state = state_with(
+        "litellm_settings:\n  callbacks: [anthropic_cache_control_hook, presidio, anthropic_cache_control_hook]\n",
+    );
+    let mut builds = Vec::new();
+    let hooks = configured(&state.config, &mut |name, _args| {
+        builds.push(name);
+        if name == HookName::AnthropicCacheControlHook {
+            Ok(None)
+        } else {
+            Ok(Some(stub_callback(name.into_str())))
+        }
+    })
+    .unwrap();
+    let names: Vec<&str> = hooks.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["presidio"]);
+    assert_eq!(
+        builds,
+        [HookName::AnthropicCacheControlHook, HookName::Presidio]
+    );
+}
+
+#[tokio::test]
+async fn startup_passes_with_the_cache_control_hook_in_callbacks() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  callbacks: [anthropic_cache_control_hook]\n")
+    .unwrap();
+    let state = started_state(&config).await;
+    assert!(get_proxy_hook(&state.shared.proxy_logging, "anthropic_cache_control_hook").is_none());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
 }

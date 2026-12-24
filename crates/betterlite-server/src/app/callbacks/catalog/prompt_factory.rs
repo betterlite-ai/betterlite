@@ -1,8 +1,22 @@
+pub mod error;
+pub mod gitlab_transport;
+pub mod humanloop;
+pub mod langfuse;
+pub mod managers;
+mod tests;
+pub mod widened;
+
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::ready;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_config::sections::prompt_repositories;
+use betterlite_config::types::Config;
+use betterlite_core::api::prompt_hook_dispatch::{CompatibleLoggerFactory, PromptManager};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::registry::catalog::LoggerCatalog;
 use betterlite_models::prompt_contracts::{
     PromptAsyncCompileRequest, PromptManagementClient, StandardCallbackDynamicParams,
 };
@@ -12,8 +26,112 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
     BoxFuture, ChatCompletionPrompt, ChatCompletionPromptRequest, CompletionFuture,
     PromptManagementBackend,
 };
+use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+
+use self::error::PromptFactoryError;
+use super::INIT_ERROR;
+use crate::state::shared::Shared;
 
 pub const INTEGRATION_NAME: &str = "litellm_agent";
+
+pub type FactoryManager = Arc<dyn PromptManager<PromptFactoryError> + Send + Sync>;
+
+// the callback names _init_custom_logger_compatible_class answers with a prompt manager
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, strum::EnumString)]
+#[strum(serialize_all = "snake_case")]
+pub enum PromptArm {
+    LitellmAgent,
+    Dotprompt,
+    Gitlab,
+    Bitbucket,
+    Humanloop,
+    Langfuse,
+    AnthropicCacheControlHook,
+}
+
+impl PromptArm {
+    // get_custom_loggers_for_type(CustomPromptManagement): Humanloop, Langfuse and the agent resolver are plain CustomLoggers
+    const fn custom_prompt_management(self) -> bool {
+        match self {
+            Self::Dotprompt | Self::Gitlab | Self::Bitbucket | Self::AnthropicCacheControlHook => {
+                true
+            }
+            Self::LitellmAgent | Self::Humanloop | Self::Langfuse => false,
+        }
+    }
+}
+
+// LiteLLM's _in_memory_loggers for the prompt names: an arm builds once and every later init returns that instance
+pub struct PromptLoggerFactory {
+    // B8655's one resolver, the instance CallbackLoggers answers litellm_agent with
+    pub agent: Arc<LitellmAgentResolver>,
+    // the Langfuse arm builds from the logger catalog's inputs, as the catalog's own langfuse arm does
+    pub logging: Arc<LoggerCatalog>,
+    pub repositories: prompt_repositories::Settings,
+    pub http: ProxiedClient,
+    pub environment: BTreeMap<String, String>,
+    built: Mutex<BTreeMap<PromptArm, FactoryManager>>,
+}
+
+impl PromptLoggerFactory {
+    #[must_use]
+    pub fn new(
+        config: &Config,
+        shared: &Shared,
+        agent: Arc<LitellmAgentResolver>,
+        logging: Arc<LoggerCatalog>,
+    ) -> Self {
+        Self {
+            agent,
+            logging,
+            repositories: config.sections.prompt_repositories.clone(),
+            http: shared.http.clone(),
+            environment: shared.environment.clone(),
+            built: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    // the prompt managers of a callbacks list in its order, each once, as LiteLLM's registered CustomPromptManagement loggers
+    #[must_use]
+    pub fn configured(&self, names: &[String]) -> Vec<FactoryManager> {
+        let mut managers: Vec<FactoryManager> = Vec::new();
+        for name in names {
+            let Ok(arm) = PromptArm::try_from(name.as_str()) else {
+                continue;
+            };
+            if !arm.custom_prompt_management() {
+                continue;
+            }
+            let Some(manager) = self.init(name) else {
+                continue;
+            };
+            if !managers.iter().any(|known| Arc::ptr_eq(known, &manager)) {
+                managers.push(manager);
+            }
+        }
+        managers
+    }
+}
+
+impl CompatibleLoggerFactory<PromptFactoryError> for PromptLoggerFactory {
+    fn known_callbacks(&self) -> &[&'static str] {
+        &KNOWN_CALLBACKS
+    }
+
+    // a failed arm caches nothing, so the next init tries again and logs again, as LiteLLM's except branch does
+    fn init(&self, name: &str) -> Option<FactoryManager> {
+        let arm = PromptArm::try_from(name).ok()?;
+        let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(manager) = built.get(&arm) {
+            return Some(Arc::clone(manager));
+        }
+        let manager = managers::build(self, arm)
+            .inspect_err(|error| tracing::error!("{INIT_ERROR}: {error}"))
+            .ok()?;
+        built.insert(arm, Arc::clone(&manager));
+        Some(manager)
+    }
+}
 
 // B4058's prompt manager over the catalog's one resolver; the orphan rule needs a type of this crate, and the dispatcher picks the error type
 pub struct AgentPrompts<CompileError> {
