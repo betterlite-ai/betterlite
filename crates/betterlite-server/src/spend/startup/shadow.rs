@@ -11,6 +11,7 @@ use betterlite_db::shadow_tables::rows::{
     FunnelCounters, JobAttemptStats, ShadowAttemptRow, ShadowFuture, ShadowJobRow, ShadowTables,
 };
 use betterlite_server_inference::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
+use betterlite_server_inference::shadow_evaluation::pipeline::{JobSpendFuture, JobSpendReader};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 
@@ -30,7 +31,7 @@ pub struct ShadowSpend {
 // B4085's SpendCounter over the write callable: one attempt's eval-leg cost goes to the job's counter key.
 #[derive(Clone)]
 pub struct ShadowSpendCounter {
-    pub(super) write: ShadowWrite,
+    pub write: ShadowWrite,
 }
 
 impl SpendCounter for ShadowSpendCounter {
@@ -44,6 +45,22 @@ impl SpendCounter for ShadowSpendCounter {
         let write = Arc::clone(&self.write);
         let key = counter_key.to_owned();
         Box::pin(async move { write(key, cost).await })
+    }
+}
+
+// B4085's JobSpendReader over the read callable: a job's budget gate reads the counter its attempts advance.
+pub struct ShadowSpendReader {
+    pub read: ShadowRead,
+}
+
+impl JobSpendReader for ShadowSpendReader {
+    fn read_spend<'reader>(
+        &'reader self,
+        counter_key: &'reader str,
+        fallback_spend: Decimal,
+        max_budget: Decimal,
+    ) -> JobSpendFuture<'reader> {
+        (self.read)(counter_key.to_owned(), fallback_spend, max_budget)
     }
 }
 

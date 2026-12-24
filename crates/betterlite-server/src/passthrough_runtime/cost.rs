@@ -24,7 +24,10 @@ use betterlite_core::openai_pricing::cost_error::CostError;
 use betterlite_core::openai_pricing::{
     CompletionCost as OpenAiCompletionCost, CompletionCostRequest as OpenAiCostRequest,
 };
+use betterlite_core::shadow_evidence::chat_text::field;
+use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
+use betterlite_models::decisions::Json;
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
@@ -129,6 +132,27 @@ impl OpenAiCompletionCost for B068Costs {
 impl VertexCompletionCost for B068Costs {
     fn completion_cost(&self, request: &VertexCostRequest<'_>) -> Option<Decimal> {
         self.price(request).ok()
+    }
+}
+// LiteLLM's _price_map_cost for a shadow leg: the reply's model and stamped provider on the pass-through pricing path, a failure unpriced.
+impl PriceMap for B068Costs {
+    fn completion_cost(&self, response: &Json) -> Option<Decimal> {
+        let Some(Json::Text(model)) = field(response, "model") else {
+            return None;
+        };
+        let hidden = field(response, "_hidden_params");
+        let provider = match hidden.and_then(|params| field(params, "custom_llm_provider")) {
+            Some(Json::Text(name)) => Some(name.as_str()),
+            None | Some(_) => None,
+        };
+        let request = ResponseCostRequest {
+            response,
+            model,
+            custom_llm_provider: provider,
+            custom_pricing: None,
+            router_model_id: None,
+        };
+        self.price(&request).ok()
     }
 }
 
