@@ -2,12 +2,14 @@ use std::future::ready;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_policy::service::CooldownPolicyService;
 use betterlite_router::deployment_affinity::DeploymentAffinity;
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
@@ -33,10 +35,12 @@ use betterlite_router_ports::router_caches::reads::CooldownReads;
 use rand::Rng;
 
 use self::rpm::RpmReads;
+use crate::credentials::registry::CredentialRegistry;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs, build};
 use crate::routing::request_scheduler;
+use crate::state::request_setup;
 
 pub mod rpm;
 pub mod startup;
@@ -59,6 +63,8 @@ pub struct RouterServices {
     deployment_affinity: Option<DeploymentAffinity>,
     cooldowns: Option<HandleCooldowns>,
     rpm: RpmReads,
+    // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
+    credentials: Option<Arc<CredentialRegistry>>,
 }
 
 impl RouterServices {
@@ -77,6 +83,7 @@ impl RouterServices {
             deployment_affinity: deployment_affinity::from_config(config),
             cooldowns: None,
             rpm: RpmReads::new(config.sections.router_core.routing_strategy),
+            credentials: None,
         })
     }
 
@@ -120,6 +127,13 @@ impl RouterServices {
         });
         self
     }
+
+    // the gateway's live credential list, which credential writes and the database reload keep current
+    #[must_use]
+    pub fn with_credentials(mut self, registry: Arc<CredentialRegistry>) -> Self {
+        self.credentials = Some(registry);
+        self
+    }
 }
 
 impl RouteServices for RouterServices {
@@ -158,6 +172,14 @@ impl RouteServices for RouterServices {
             return Vec::new();
         };
         cooldowns.reads.cooldown_list(&router)
+    }
+
+    fn credential_list(&self) -> CredentialSnapshot {
+        self.credentials
+            .as_ref()
+            .map_or_else(CredentialSnapshot::default, |registry| {
+                request_setup::snapshot(&registry.credential_list())
+            })
     }
 
     fn cooling_deployments<'read>(
@@ -212,6 +234,7 @@ pub struct RouteInputs<'route> {
     pub params: &'route (dyn ParamSupport + Sync),
     pub policy: RoutePolicy<'route>,
     pub clients: Option<ClientAccess<'route>>,
+    pub catalog: Option<&'route DeploymentCatalog>,
 }
 
 // Router.async_get_available_deployment over one server route: every stage reads the config's checks through the services.
@@ -232,7 +255,7 @@ where
         params: inputs.params,
         policy: inputs.policy,
         clients: inputs.clients,
-        catalog: None,
+        catalog: inputs.catalog,
     };
     let attempt = pipeline::route(&context, dispatch, resolved, random).await?;
     // async_pre_call_deployment_hook runs once the route selected, on the metadata the call carries

@@ -166,6 +166,23 @@ pub struct Selection<'request>(
     pub Option<&'request dyn CallCompaction>,
 );
 
+// A pick and the request keys the route assigned while it picked, which Python's filters make in place on request_kwargs.
+pub struct Picked {
+    pub deployment: Deployment,
+    pub edits: RequestMap,
+}
+
+impl Picked {
+    // Both callers lend the request's own messages list as the messages argument, so an edit there reaches both.
+    pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
+        if let Some(edited) = self.edits.get("messages") {
+            messages.clone_from(edited);
+        }
+        request.extend(self.edits);
+        self.deployment
+    }
+}
+
 // The two calls _prompt_management_factory ends in, over the RouterCompletion that runs the factory.
 pub struct PromptCalls<'router>(pub &'router RouterCompletion);
 

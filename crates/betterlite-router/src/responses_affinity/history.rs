@@ -6,6 +6,11 @@ use betterlite_prompts::message_content::Message;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::responses_affinity::error::error_type_name;
 
+const INPUT: &str = "input";
+const MESSAGES: &str = "messages";
+const METADATA: &str = "litellm_metadata";
+const PINNED: &str = "_encrypted_content_affinity_pinned";
+
 // request_kwargs["litellm_metadata"] the way Python sees it: absent, assignable, or a value it cannot assign into.
 pub enum MetadataSlot<'metadata> {
     Absent,
@@ -52,6 +57,7 @@ pub struct FilterRequest<'request> {
 }
 
 // The parts of one request the check rewrites, owned so a route can lend them to the filter behind a lock.
+#[derive(Clone)]
 pub struct AffinityRequest {
     // request_kwargs["input"], parsed once so the marker scan and the strip share one tree
     pub input: Option<Record>,
@@ -66,6 +72,51 @@ pub struct AffinityRequest {
 }
 
 impl AffinityRequest {
+    // request_kwargs as async_filter_deployments reads it, beside the messages argument the route was called with
+    pub fn from_request(
+        request: &JsonObject,
+        messages: Option<&Json>,
+    ) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            input: request.get(INPUT).cloned().map(Record::from_json),
+            messages: typed_messages(messages)?,
+            request_messages: typed_messages(request.get(MESSAGES))?,
+            metadata: request.get(METADATA).cloned(),
+            pinned: matches!(request.get(PINNED), Some(Json::Bool(true))),
+        })
+    }
+
+    // The request keys the filter rewrote since `before`; a stripped messages argument lands under messages, the list callers lend it from
+    pub fn edits(self, before: &Self) -> Result<JsonObject, serde_json::Error> {
+        let mut edits = JsonObject::new();
+        if self.input != before.input
+            && let Some(input) = self.input
+        {
+            edits.insert(INPUT.to_owned(), input.into_json());
+        }
+        let lists = [
+            (self.request_messages, &before.request_messages),
+            (self.messages, &before.messages),
+        ];
+        for (after, earlier) in lists {
+            if after != *earlier
+                && let Some(messages) = after
+            {
+                let wire = serde_json::to_value(messages)?;
+                edits.insert(MESSAGES.to_owned(), serde_json::from_value(wire)?);
+            }
+        }
+        if self.metadata != before.metadata
+            && let Some(metadata) = self.metadata
+        {
+            edits.insert(METADATA.to_owned(), metadata);
+        }
+        if self.pinned {
+            edits.insert(PINNED.to_owned(), Json::Bool(true));
+        }
+        Ok(edits)
+    }
+
     // The borrowed view the filter edits, so every edit lands in these owned parts.
     pub fn history(&mut self) -> History<'_> {
         let metadata = match self.metadata.as_mut() {
@@ -82,5 +133,13 @@ impl AffinityRequest {
             metadata,
             pinned: &mut self.pinned,
         }
+    }
+}
+
+// None and null are Python's falsy messages; anything else must be a message list
+fn typed_messages(value: Option<&Json>) -> Result<Option<Vec<Message>>, serde_json::Error> {
+    match value {
+        None | Some(Json::Null) => Ok(None),
+        Some(listed) => serde_json::from_value(serde_json::to_value(listed)?).map(Some),
     }
 }

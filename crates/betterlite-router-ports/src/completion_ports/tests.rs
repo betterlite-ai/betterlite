@@ -2,6 +2,7 @@
 
 mod cache;
 mod compaction_calls;
+mod encrypted_affinity;
 mod errors;
 mod flows;
 mod no_deployment_mapping;

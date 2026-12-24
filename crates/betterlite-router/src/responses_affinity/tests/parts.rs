@@ -105,3 +105,45 @@ fn request_parts_keep_a_metadata_value_python_cannot_assign_into() {
     let unchanged = Json::List(vec![reasoning_item("A")]);
     assert_eq!(parts.input.map(Record::into_json), Some(unchanged));
 }
+
+fn message_list(messages: &[Message]) -> Json {
+    serde_json::from_value(serde_json::to_value(messages).unwrap()).unwrap()
+}
+
+// Parts read from a request map write back only what the filter changed, the stripped messages argument under messages.
+#[test]
+fn request_parts_from_a_request_map_write_back_only_the_edits() {
+    let deployments = vec![spec("A", params(Some("u-a"), Some("k-a")))];
+    let credentials = CredentialSnapshot::default();
+    let check = check(settings(true, &[]), &credentials);
+    let sent = message_list(&[message(vec![
+        thinking_part(Some("A")),
+        thinking_part(Some("B")),
+        text_part("keep"),
+    ])]);
+    let request = object(&[
+        (
+            "input",
+            Json::List(vec![reasoning_item("A"), message_item()]),
+        ),
+        ("litellm_metadata", Json::Object(JsonObject::new())),
+    ]);
+    let before = AffinityRequest::from_request(&request, Some(&sent)).unwrap();
+    let mut parts = before.clone();
+    let returned = check
+        .filter(FilterRequest {
+            model: "gpt-group",
+            deployments: &deployments,
+            history: parts.history(),
+        })
+        .unwrap();
+    assert_eq!(ids(&returned), vec![Some("A".to_owned())]);
+    let stripped = message_list(&[message(vec![thinking_part(Some("A")), text_part("keep")])]);
+    let flagged = object(&[(ENABLED_FLAG, Json::Bool(true))]);
+    let expected = object(&[
+        ("messages", stripped),
+        ("litellm_metadata", Json::Object(flagged)),
+        ("_encrypted_content_affinity_pinned", Json::Bool(true)),
+    ]);
+    assert_eq!(parts.edits(&before).unwrap(), expected);
+}

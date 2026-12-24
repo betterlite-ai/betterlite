@@ -250,6 +250,7 @@ fn inputs<'route>(
         params,
         policy: RoutePolicy::default(),
         clients: None,
+        catalog: None,
     }
 }
 

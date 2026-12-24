@@ -10,7 +10,6 @@ use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::ContentPolicyResponse;
 use betterlite_router::fallback_categories::gates::raises_content_policy_error;
@@ -23,7 +22,7 @@ use betterlite_router::router_core::route::{
 };
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
-use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallChecks};
+use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router::strategy_dispatch::groups::RoutingScope;
@@ -32,17 +31,20 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
-use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 
+use super::affinity_parts::AffinityParts;
 use super::chains::{parse_chain, resolve};
-use super::error_classes::{pre_call_error, selection_error};
-use super::errors::{deployment_spec, sdk_deployment, text};
+use super::error_classes::selection_error;
+use super::errors::sdk_deployment;
 use super::fallback_support::NameTables;
 use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
+
+mod pre_call;
 
 // Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
 pub struct RoutingConfig {
@@ -95,7 +97,7 @@ impl RoutingAdapter {
             params,
             policy: self.policy(),
             clients: None,
-            catalog: None,
+            catalog: Some(snapshot),
         };
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let model_alias = BTreeMap::new();
@@ -126,6 +128,7 @@ impl RoutingAdapter {
     async fn route_with(
         &self,
         request: &RouteRequest<'_>,
+        snapshot: &DeploymentCatalog,
         mut dispatch: StrategyDispatch,
         resolved: Resolved,
     ) -> Result<AttemptResult, RouterError> {
@@ -138,7 +141,7 @@ impl RoutingAdapter {
             params,
             policy: self.policy(),
             clients: None,
-            catalog: None,
+            catalog: Some(snapshot),
         };
         let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
             RouterError::from(format!(
@@ -162,49 +165,20 @@ impl RoutingAdapter {
         }
         facts
     }
-
-    fn pre_call_parts(
-        &self,
-        deployment: &Deployment,
-    ) -> Result<(DeploymentSpec, Vec<&dyn DeploymentPreCallCheck>), RouterError> {
-        let checks: Vec<&dyn DeploymentPreCallCheck> =
-            self.config.checks.iter().map(Arc::as_ref).collect();
-        Ok((deployment_spec(deployment)?, checks))
-    }
-
-    async fn run_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
-        let router = self.source.current()?;
-        let (spec, checks) = self.pre_call_parts(deployment)?;
-        let snapshot = router.catalog_snapshot();
-        let pre_call = PreCallChecks {
-            deployment: &spec,
-            checks: &checks,
-        };
-        let model = text(&deployment.litellm_params, "model").unwrap_or_default();
-        let checked = pre_call.run_async(
-            self.config.cooldown.as_ref(),
-            &router.catalog_queries(&snapshot).lookup,
-            self.config.cooldown_time,
-        );
-        checked.await.map_err(|error| pre_call_error(&error, model))
-    }
-
-    fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
-        let _router = self.source.current()?;
-        let (spec, checks) = self.pre_call_parts(deployment)?;
-        let model = text(&deployment.litellm_params, "model").unwrap_or_default();
-        PreCallChecks {
-            deployment: &spec,
-            checks: &checks,
-        }
-        .run()
-        .map_err(|error| pre_call_error(&error, model))
-    }
 }
 
 #[async_trait]
 impl Routing for RoutingAdapter {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        Ok(self.select_editing(selection).await?.deployment)
+    }
+
+    async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        self.select(selection).await
+    }
+
+    // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
+    async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         let router = self.source.current()?;
         if let Some(handle) = selection.5 {
             handle
@@ -214,23 +188,25 @@ impl Routing for RoutingAdapter {
         let snapshot = router.catalog_snapshot();
         let facts = self.route_facts(&snapshot, selection).await;
         let skipped = routing_helpers::skipped_ids(selection.3);
+        let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1)?;
         let route_request = RouteRequest {
             model: selection.0,
             facts: &facts,
             authority: Authority::default(),
             environment: None,
             specific_deployment: selection.2.is_some(),
-            affinity: None,
+            affinity: parts.as_ref().map(|held| &held.lent),
             excluded_deployment_ids: &[],
             retry_skipped_deployment_ids: &skipped,
         };
         let (dispatch, resolved) = self.prepare_route(&router, &snapshot, &route_request)?;
-        let attempt = self.route_with(&route_request, dispatch, resolved).await?;
-        Ok(sdk_deployment(&attempt.deployment))
-    }
-
-    async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.select(selection).await
+        let attempt = self
+            .route_with(&route_request, &snapshot, dispatch, resolved)
+            .await?;
+        Ok(Picked {
+            deployment: sdk_deployment(&attempt.deployment),
+            edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,
+        })
     }
 
     fn model_names_contains(&self, model: &str) -> bool {

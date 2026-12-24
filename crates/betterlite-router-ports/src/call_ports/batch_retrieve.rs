@@ -30,6 +30,7 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_generic::ports::GenericProviders;
 
 use super::providers::GenericProvidersAdapter;
+use crate::completion_ports::affinity_parts::AffinityParts;
 use crate::completion_ports::error_classes::routing_error;
 use crate::completion_ports::errors::{integer, list, sdk_deployment, text};
 use crate::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
@@ -86,18 +87,22 @@ impl HealthyDeploymentList for HealthyListAdapter {
         request: &RequestMap,
     ) -> Result<HealthyAnswer, HealthyListError> {
         let router = self.source.current().map_err(RouterError::from)?;
+        let snapshot = router.catalog_snapshot();
         let facts = request_facts(messages, request);
+        // the trait lends the request immutably, and the retrieve call reads none of the parts the check rewrites
+        let listed = Json::List(messages.to_vec());
+        let parts = AffinityParts::lend(self.services.as_ref(), request, &listed)?;
         let route = RouteRequest {
             model: model.unwrap_or_default(),
             facts: &facts,
             authority: Authority::default(),
             environment: None,
             specific_deployment: specific_deployment.unwrap_or_default(),
-            affinity: None,
+            affinity: parts.as_ref().map(|held| &held.lent),
             excluded_deployment_ids: &[],
             retry_skipped_deployment_ids: &[],
         };
-        let matched = candidates(&router, &route, model)?;
+        let matched = candidates(&router, &snapshot, &route, model)?;
         let context = RouteContext {
             request: &route,
             services: self.services.as_ref(),
@@ -109,7 +114,7 @@ impl HealthyDeploymentList for HealthyListAdapter {
             },
             policy: RoutePolicy::default(),
             clients: None,
-            catalog: None,
+            catalog: Some(&snapshot),
         };
         let result = healthy_deployments(&context, matched)
             .await
@@ -140,13 +145,13 @@ fn request_facts(messages: &[Json], request: &RequestMap) -> RequestFacts {
 
 fn candidates(
     router: &ProxyRouter,
+    snapshot: &DeploymentCatalog,
     request: &RouteRequest<'_>,
     model: Option<&str>,
 ) -> Result<CatalogMatch, RouterError> {
-    let snapshot = router.catalog_snapshot();
     if model.is_none() {
         let rows = router
-            .catalog_queries(&snapshot)
+            .catalog_queries(snapshot)
             .lookup
             .get_model_list(None, None)
             .map_err(catalog_error)?;
@@ -157,13 +162,10 @@ fn candidates(
         });
     }
     let resolver = CatalogResolver {
-        catalog: &snapshot,
+        catalog: snapshot,
         model_group_alias: &router.model_group_aliases().into_iter().collect(),
         model_alias_map: &BTreeMap::new(),
-        view: &BatchCatalog {
-            router,
-            snapshot: &snapshot,
-        },
+        view: &BatchCatalog { router, snapshot },
     };
     resolve_catalog(&resolver, request).map_err(routing_error)
 }
