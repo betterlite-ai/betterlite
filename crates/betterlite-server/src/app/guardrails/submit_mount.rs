@@ -1,15 +1,99 @@
+mod rows;
+mod runner;
+mod tests;
+mod validation;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::middleware::map_response;
+use betterlite_config::sections::content_filter_catalog::roots::data_roots;
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
+use betterlite_server_guardrails::guardrail_ports::read_through::{
+    RuntimeGuardrailLookup, RuntimeGuardrailResync,
+};
+use betterlite_server_guardrails::guardrails::catalog_apply::ports::{
+    ApplyPorts, NoHooks, NoSpans,
+};
+use betterlite_server_guardrails::guardrails::catalog_apply::{self, CatalogApplyState};
+use betterlite_server_guardrails::guardrails::custom_code_test::route::{
+    SandboxedCode, routes as custom_code_routes,
+};
+use betterlite_server_guardrails::guardrails::custom_code_test::run::EXECUTION_TIMEOUT;
+use betterlite_server_guardrails::guardrails::submissions::route::routes as submission_routes;
+use betterlite_server_guardrails::guardrails::submissions::{SubmissionsState, SystemClock};
 
+use self::runner::HeldClasses;
+use self::validation::without_input;
 use super::routes::GuardrailRouteState;
+use super::routes::database::Database;
+use crate::shared_ports::agents::ProxyDbObjects;
 use crate::state::ServerState;
 
-pub const fn mount(
-    router: Router,
-    _state: &Arc<ServerState>,
-    _routes: &GuardrailRouteState,
-) -> Router {
-    // B8668 adds submissions, catalog and custom code here.
+type Catalog = CatalogApplyState<
+    RuntimeGuardrailLookup<DatabaseGuardrailRows>,
+    RuntimeGuardrailResync<DatabaseGuardrailRows, ProxyDbObjects>,
+>;
+
+struct States {
+    submissions: SubmissionsState<Database>,
+    catalog: Catalog,
+    sandbox: SandboxedCode,
+}
+
+fn states(state: &ServerState, routes: &GuardrailRouteState) -> States {
+    let shared = &state.shared;
+    let submissions = SubmissionsState {
+        database: routes
+            .mutation
+            .database
+            .as_ref()
+            .map(|database| Arc::clone(&database.review_rows)),
+        users: Arc::clone(&routes.teams),
+        clock: Arc::new(SystemClock),
+    };
+    let ports = ApplyPorts {
+        runner: Arc::new(HeldClasses(Arc::clone(&shared.guardrails.classes))),
+        hooks: Arc::new(NoHooks),
+        sink: Arc::new(NoSpans),
+    };
+    let catalog = CatalogApplyState {
+        ports: Arc::new(ports),
+        lookup: Arc::new(RuntimeGuardrailLookup {
+            runtime: Arc::clone(&routes.runtime),
+        }),
+        read_through: Arc::clone(&routes.read_through),
+        roots: content_roots(),
+        tasks: state.auth_key_lookup.tasks.clone(),
+    };
+    let sandbox = SandboxedCode {
+        host: Arc::clone(&shared.guardrails.classes.custom_code().sandbox),
+        timeout: EXECUTION_TIMEOUT,
+    };
+    States {
+        submissions,
+        catalog,
+        sandbox,
+    }
+}
+
+// LiteLLM's content_filter_data_roots; without the installed files every category answers its 404
+fn content_roots() -> Arc<[PathBuf]> {
+    match data_roots() {
+        Ok(found) => Arc::<[PathBuf]>::from(found),
+        Err(error) => {
+            tracing::error!(%error, "the guardrail category files are not installed");
+            Arc::<[PathBuf]>::from(Vec::new())
+        }
+    }
+}
+
+pub fn mount(router: Router, state: &Arc<ServerState>, routes: &GuardrailRouteState) -> Router {
+    let built = states(state, routes);
+    let submissions = submission_routes(built.submissions).route_layer(map_response(without_input));
     router
+        .merge(submissions)
+        .merge(catalog_apply::routes(built.catalog))
+        .merge(custom_code_routes(Arc::new(built.sandbox)))
 }
