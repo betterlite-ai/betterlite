@@ -40,4 +40,5 @@ compare:
   headers_present: []
   upstream_headers: [authorization, content-type, x-straiker-webhook-format]
   ignore:
+    - {pointer: /upstream/0/body/metadata/endpoint, why: The gateways listen on different local ports.}
     - {pointer: /error/message, why: the text after 'Straiker detection unavailable:' is the HTTP client's own message for the failed webhook call}
