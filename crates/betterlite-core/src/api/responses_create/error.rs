@@ -28,6 +28,8 @@ pub struct InterceptionError {
 #[error("{message}")]
 pub struct BridgeError {
     pub message: String,
+    // a LiteLLM exception the bridge raised, such as the session's BadRequestError; exception_type passes it unchanged
+    pub class: Option<ErrorClass>,
 }
 #[derive(Debug, Error)]
 pub enum CreateError {
@@ -97,6 +99,12 @@ impl CreateError {
     }
     #[must_use]
     pub fn error_class(&self, provider: &str, model: &str, redactor: &Redactor) -> ErrorClass {
+        if let Self::Bridge(BridgeError {
+            class: Some(class), ..
+        }) = self
+        {
+            return class.clone();
+        }
         if let Self::Compatibility(failure) = self {
             return compatibility_failure(*failure, model, Some(provider), redactor);
         }
