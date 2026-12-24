@@ -1,5 +1,6 @@
 pub mod call;
 pub mod error;
+pub mod hidden;
 pub mod http;
 mod provider;
 mod resolution;

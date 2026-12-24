@@ -26,22 +26,22 @@ steps:
       path: /openai/v1/batches/batch_a?custom_llm_provider=bedrock
       body: null
       headers: {authorization: Bearer oracle-master, custom-llm-provider: azure}
-    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
   - request:
       method: GET
       path: /v1/batches/batch_a?custom_llm_provider=azure
       body: null
       headers: {authorization: Bearer oracle-master, custom-llm-provider: openai}
-    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
   - request:
       method: GET
       path: /v1/batches/batch_a?custom_llm_provider=openai
       body: {custom_llm_provider: azure}
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
   - request:
       method: GET
       path: /v1/batches/batch_a
       body: null
       headers: {authorization: Bearer oracle-master}
-    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}

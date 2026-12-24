@@ -8,6 +8,7 @@ use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError
 use betterlite_core::api::batch_provider_create::timeout::{HttpTimeout, RequestTimeout};
 use betterlite_core::api::batch_provider_create::{BatchProvider, BatchProviderCreateInput};
 use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
+use betterlite_core::api::batch_provider_read::hidden::{BatchAnswer, HiddenParams};
 use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{
     BatchProviderReadInput, BatchReadProvider, BatchReadTimeoutValue,
@@ -22,8 +23,8 @@ use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 
 use super::{
-    BatchAnswer, CallMode, HiddenParams, ModuleSettings, SessionWire, create_input, create_payload,
-    parse, read_input, read_payload, section_settings,
+    CallMode, ModuleSettings, SessionWire, create_input, create_payload, parse, read_input,
+    read_payload, section_settings,
 };
 use crate::batch_calls::error::{BatchError, payload_for};
 use crate::batch_calls::payload::{ErrorPayload, class_for_status, create_error_payload};

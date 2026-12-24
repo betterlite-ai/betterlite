@@ -25,7 +25,7 @@ upstream:
     headers: {content-type: application/json}
     body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: in_progress, created_at: 1700000000}
 compare:
-  headers: [content-type, x-litellm-model-id]
+  headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base]
   headers_present: [x-litellm-call-id]
   upstream_headers: [authorization]
   ignore: []

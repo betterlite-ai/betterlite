@@ -10,6 +10,7 @@ use betterlite_core::api::batch_create_route::{DEFAULT_PROVIDER, text_of};
 use betterlite_core::api::batch_provider_create::BatchProviderCreate;
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
 use betterlite_core::api::batch_provider_create::http::BatchTransport;
+use betterlite_core::api::batch_provider_read::hidden::BatchAnswer;
 use betterlite_core::api::batch_route_support::provider::ProviderBatchCreate;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_error::error::ErrorClass;
@@ -25,6 +26,7 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use super::answer::{hidden_params, split_answer};
 use crate::state::ServerState;
 
 const MODEL: &str = "model";
@@ -159,7 +161,12 @@ where
                 )));
             }
         };
-        match transcode::<BatchObject, Json>(&batch) {
+        let model = text_of(args, MODEL);
+        let answer = BatchAnswer {
+            batch: &batch,
+            hidden_params: hidden_params(args, &provider, model.as_deref()),
+        };
+        match transcode::<BatchAnswer<'_>, Json>(&answer) {
             Ok(json) => Ok(GenericOutcome::Json(json)),
             Err(error) => Err(GenericError::from(provider_class(
                 &error, 500, args, &provider,
@@ -244,9 +251,10 @@ impl ProviderBatchCreate for RouterCreate<'_> {
             .await
             .map_err(|error| RouterCreateError::Router(Box::new(error)))?;
         match outcome {
-            GenericOutcome::Json(json) => {
-                transcode(&json).map_err(|error| RouterCreateError::Convert(Box::new(error)))
-            }
+            // create_batch's headers read no hidden params yet, so only the batch goes on
+            GenericOutcome::Json(json) => split_answer(&json)
+                .map(|(batch, _hidden)| batch)
+                .map_err(|error| RouterCreateError::Convert(Box::new(error))),
             GenericOutcome::Bytes(_) | GenericOutcome::Stream(_) | GenericOutcome::Http(_) => {
                 Err(RouterCreateError::Answer)
             }

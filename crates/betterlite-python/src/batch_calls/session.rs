@@ -10,6 +10,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_create::http::BatchTransport;
 use betterlite_core::api::batch_provider_create::transports::BatchCreateTransport;
 use betterlite_core::api::batch_provider_create::{BatchProviderCreate, BatchProviderCreateInput};
+use betterlite_core::api::batch_provider_read::hidden::{BatchAnswer, HiddenParams};
 use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{
     BatchProviderRead, BatchProviderReadInput, BatchReadDispatch,
@@ -29,8 +30,8 @@ use serde::de::DeserializeOwned;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::{
-    BatchAnswer, CallMode, HiddenParams, SessionWire, create_input, create_payload, parse,
-    read_input, read_payload, section_settings,
+    CallMode, SessionWire, create_input, create_payload, parse, read_input, read_payload,
+    section_settings,
 };
 use super::error::{BatchError, SessionError, batch_error};
 

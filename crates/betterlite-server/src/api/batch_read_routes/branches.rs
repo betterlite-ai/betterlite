@@ -17,6 +17,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
 
 use super::Call;
+use crate::api::batch_create_route::answer::{hidden_params, split_answer};
 use crate::api::batch_create_route::failure::{detail_error, raised};
 use crate::api::batch_create_route::provider::generic_status;
 use crate::api::fine_tuning_routes::ports::TuningError;
@@ -76,10 +77,9 @@ async fn by_model(
     let mut batch = read.map_err(|error| raised(&error, error.status()))?;
     encode_batch_response_ids(&mut batch, model);
     tracing::debug!("Retrieved batch using model: {model}, original_id: {original_batch_id}");
-    Ok(BatchRead {
-        batch,
-        hidden: JsonMap::new(),
-    })
+    let hidden = transcode(&hidden_params(data, &provider, Some(model)))
+        .map_err(|error| raised(&error, None))?;
+    Ok(BatchRead { batch, hidden })
 }
 
 // a unified id or the load-balancing flag: Router.aretrieve_batch(**data), the unified id's deployment in the headers
@@ -105,8 +105,7 @@ async fn routed(
     request.shift_remove("model");
     let answered = Box::pin(router.aretrieve_batch(model.as_deref(), request)).await;
     let answer = answered.map_err(|error| retrieve_error(&error))?;
-    let batch = transcode(&answer).map_err(|error| raised(&error, None))?;
-    let mut hidden = JsonMap::new();
+    let (batch, mut hidden) = split_answer(&answer).map_err(|error| raised(&error, None))?;
     if let Some(model_id) = ids.unified_model_id.as_ref().filter(|id| !id.is_empty()) {
         hidden.insert(
             String::from("model_id"),
@@ -128,10 +127,10 @@ async fn by_provider(
     route.access.unservable(data, requested, &call.not_found)?;
     let read = Box::pin(route.provider.read(data, provider)).await;
     let batch = read.map_err(|error| raised(&error, error.status()))?;
-    Ok(BatchRead {
-        batch,
-        hidden: JsonMap::new(),
-    })
+    let model = text_of(data, "model");
+    let hidden = transcode(&hidden_params(data, provider, model.as_deref()))
+        .map_err(|error| raised(&error, None))?;
+    Ok(BatchRead { batch, hidden })
 }
 
 // Router.aretrieve_batch raises the exception its deployment raised, with that exception's status

@@ -19,6 +19,7 @@ use betterlite_core::api::batch_provider_create::{
 use betterlite_core::api::batch_provider_read::call::{
     AnthropicBatchReadCall, BatchProviderReadCall,
 };
+use betterlite_core::api::batch_provider_read::hidden::HiddenParams;
 use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{BatchProviderReadInput, BatchReadDispatch};
 use betterlite_http::proxy::ProxiedClient;
@@ -34,7 +35,7 @@ use rstest::rstest;
 use secrecy::ExposeSecret;
 use serde::Deserialize;
 
-use super::convert::{CallMode, HiddenParams, parse};
+use super::convert::{CallMode, parse};
 use super::error::payload_for;
 use super::register;
 use super::session::BatchCore;

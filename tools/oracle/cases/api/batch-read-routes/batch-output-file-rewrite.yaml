@@ -9,6 +9,8 @@ config: |
         model: openai/gpt-4o
         api_base: "{{upstream}}"
         api_key: sk-batch-read
+      model_info:
+        id: deploy_b
 env: {}
 upstream:
   - status: 200
@@ -23,10 +25,10 @@ steps:
       path: /v1/batches/batch_bGl0ZWxsbTpiYXRjaF9hO21vZGVsLGJhdGNoLW1vZGVs
       body: null
       headers: {authorization: Bearer oracle-master}
-    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
   - request:
       method: GET
       path: /v1/batches/batch_bGl0ZWxsbTpiYXRjaF9hO21vZGVsLGJhdGNoLW1vZGVs
       body: null
       headers: {authorization: Bearer oracle-master}
-    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}

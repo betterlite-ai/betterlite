@@ -144,9 +144,13 @@ async fn executed_batch_unavailable() {
 async fn batch_provider_fallback(#[case] path: &str, #[case] header: Option<(&str, &str)>) {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, IN_PROGRESS).await;
     let server = state_for(&config(&openai_fallback(&api_base)));
-    let (status, _headers, answer) = fetch(server, path, Some(MASTER), header).await;
+    let (status, headers, answer) = fetch(server, path, Some(MASTER), header).await;
     assert_eq!(status, StatusCode::OK, "{path}: {answer}");
     assert_eq!(answer["status"].as_str(), Some("in_progress"));
+    // the fallback call names no model and no api_base, so get_api_base finds none and no model id is set
+    assert!(headers.get("x-litellm-model-id").is_none());
+    assert!(headers.get("x-litellm-model-api-base").is_none());
+    assert!(headers.get("x-litellm-cache-key").is_none());
     assert_eq!(
         seen_lines(&seen),
         vec![String::from("GET /v1/batches/batch_a Bearer sk-env")]
@@ -203,7 +207,7 @@ async fn batch_output_file_rewrite(
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, reply).await;
     let server = routed_state(&config(&deployment("batch-model", "deploy_b", &api_base)));
     let path = format!("/v1/batches/{MODEL_BATCH}");
-    let (status, _headers, answer) = fetch(server, &path, Some(MASTER), None).await;
+    let (status, headers, answer) = fetch(server, &path, Some(MASTER), None).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["id"].as_str(), Some(MODEL_BATCH));
     assert_eq!(
@@ -212,6 +216,8 @@ async fn batch_output_file_rewrite(
     );
     assert_eq!(answer["output_file_id"].as_str().map(str::to_owned), output);
     assert_eq!(answer["error_file_id"].as_str().map(str::to_owned), error);
+    assert_eq!(header_text(&headers, "x-litellm-model-id"), "deploy_b");
+    assert_eq!(header_text(&headers, "x-litellm-model-api-base"), api_base);
     assert_eq!(
         seen_lines(&seen),
         vec![String::from("GET /v1/batches/batch_a Bearer sk-batch-read")]
@@ -229,6 +235,7 @@ async fn managed_rows_do_not_shortcut_provider() {
     assert_eq!(answer["status"].as_str(), Some("in_progress"));
     assert_eq!(answer["input_file_id"].as_str(), Some("file-in"));
     assert_eq!(header_text(&headers, "x-litellm-model-id"), "deploy_a");
+    assert_eq!(header_text(&headers, "x-litellm-model-api-base"), api_base);
     assert!(!header_text(&headers, "x-litellm-call-id").is_empty());
     let expected = format!("GET /v1/batches/{batch_id} Bearer sk-batch-read");
     assert_eq!(seen_lines(&seen), vec![expected]);
