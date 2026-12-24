@@ -43,7 +43,7 @@ fn aliased(alias: &str) -> DefaultUserParams {
 }
 
 fn created_alias(harness: &Harness) -> Option<JsonData> {
-    let fields = harness.store.create_fields().ok()?;
+    let fields = harness.store.create_fields()?;
     harness.store.calls.lock().ok()?.clear();
     fields.get("user_alias").cloned()
 }

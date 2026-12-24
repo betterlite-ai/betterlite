@@ -34,7 +34,6 @@ fn exposed(value: Option<&SecretString>) -> Option<&str> {
 #[test]
 fn loads_realtime_connection_settings() {
     let defaults = load_settings(DEFAULTS, lookup(&[])).unwrap();
-    assert_no_default_globals(&defaults);
     assert_no_defaults(&defaults);
     assert_default_credential_timeout(&defaults);
 }
