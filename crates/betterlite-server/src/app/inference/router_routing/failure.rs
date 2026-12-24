@@ -34,20 +34,25 @@ fn wire_text(field: WireField) -> Option<String> {
     }
 }
 
-// The router's class carries no seconds field, so the cooldown_time comes back from the text no_deployment.rs writes
+// The cooldown_time comes back from the text no_deployment.rs writes; a generic call's no-deployment error is a plain class with the router's type
 fn router_cooldown(class: &ErrorClass) -> Option<f64> {
-    let ErrorClass::Api(details) = class else {
+    let context = if let ErrorClass::Api(details) = class
+        && details.status == RATE_LIMIT_STATUS
+    {
+        &details.context
+    } else if let ErrorClass::Unclassified(plain) = class {
+        plain.as_ref()
+    } else {
         return None;
     };
-    let named = details
-        .context
+    let named = context
         .body_type
         .as_deref()
         .is_some_and(|kind| ROUTER_RATE_LIMIT_TYPES.contains(&kind));
-    if details.status != RATE_LIMIT_STATUS || !named {
+    if !named {
         return None;
     }
-    let (_, rest) = details.context.message.split_once(COOLDOWN_PREFIX)?;
+    let (_, rest) = context.message.split_once(COOLDOWN_PREFIX)?;
     let (seconds, _) = rest.split_once(COOLDOWN_SUFFIX)?;
     seconds.parse::<f64>().ok()
 }

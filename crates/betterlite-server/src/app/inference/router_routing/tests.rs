@@ -169,6 +169,15 @@ fn api_class(status: u16, body_type: Option<&str>, message: &str) -> ErrorClass 
     }))
 }
 
+// selection_error's shape for a generic call: the router's text and type on a plain class
+fn router_plain(body_type: Option<&str>) -> ErrorClass {
+    let ErrorClass::Unclassified(mut context) = plain_error(COOLDOWN_MESSAGE) else {
+        panic!("a plain error is no unclassified class");
+    };
+    context.body_type = body_type.map(str::to_owned);
+    ErrorClass::Unclassified(context)
+}
+
 #[tokio::test]
 async fn agenerate_content_reaches_the_upstream_through_the_router() {
     let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
@@ -283,7 +292,16 @@ async fn a_router_rate_limit_answers_a_call_failure_with_its_cooldown() {
     let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     data.insert("messages".to_owned(), messages);
     let failure = call_failure(routing.route_call(data, false).await);
-    assert_eq!(failure.status, Some(429));
+    // RouterRateLimitError carries no status_code, so the proxy answers it as a 500 with the router's type
+    assert!(
+        failure
+            .message
+            .starts_with("No deployments available for selected model, Try again in 5"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(failure.status, Some(500));
+    assert_eq!(failure.error_type.as_deref(), Some("rate_limit_error"));
     assert_eq!(failure.cooldown.map(f64::to_bits), Some(5.0_f64.to_bits()));
 }
 
@@ -455,6 +473,10 @@ async fn has_default_or_pattern_follows_the_starred_names(
     None
 )]
 #[case::plain(plain_error("Try again in 3.0 seconds."), None)]
+#[case::generic_selection(router_plain(Some("rate_limit_error")), Some(12.5_f64))]
+#[case::generic_cooldown(router_plain(Some("all_deployments_in_cooldown")), Some(12.5_f64))]
+#[case::plain_other_type(router_plain(Some("invalid_request_error")), None)]
+#[case::plain_untyped(router_plain(None), None)]
 fn class_failure_reads_the_router_cooldown(
     #[case] class: ErrorClass,
     #[case] cooldown: Option<f64>,
