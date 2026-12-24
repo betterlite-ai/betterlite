@@ -288,6 +288,38 @@ async fn shared_classes_keep_outputs() {
 }
 
 #[tokio::test]
+async fn shared_tool_calls_keep_the_startup_store() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let store = Arc::clone(&outputs.tool_calls);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&store, &shared.tool_calls));
+}
+
+#[tokio::test]
+async fn shared_tool_calls_offline_ports_read_the_startup_store() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let chat = chat_executor(
+        &config_for("{}"),
+        &BTreeMap::new(),
+        StdRng::seed_from_u64(4),
+    )
+    .unwrap();
+    let ports = offline::ports(
+        chat.client,
+        &outputs.secrets,
+        &outputs.proxy_logging,
+        &outputs.tool_calls,
+    )
+    .unwrap();
+    let open = outputs
+        .tool_calls
+        .for_caller(&ToolCallCaller::Unauthenticated);
+    open.set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let seen = ports.tool_calls.for_key(None).get("probe");
+    assert!(matches!(seen, Some(CacheValue::Integer(1_i64))));
+}
+
+#[tokio::test]
 async fn shared_policies_live_updates() {
     let outputs = StartupOutputs::in_memory().unwrap();
     let started = Arc::clone(&outputs.policies);
@@ -318,7 +350,8 @@ async fn shared_classes_offline_ports() {
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;
-    let ports = offline::ports(chat.client, &outputs.secrets, logging).unwrap();
+    let ports =
+        offline::ports(chat.client, &outputs.secrets, logging, &outputs.tool_calls).unwrap();
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &logging.internal_usage_cache()

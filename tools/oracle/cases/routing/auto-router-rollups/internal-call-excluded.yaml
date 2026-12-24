@@ -1,0 +1,98 @@
+kind: probe
+name: auto-router-rollups-internal-call-excluded
+probes:
+- clock: {unix_millis: 1772323200000, monotonic_millis: 0}
+  samples: []
+  operation:
+    auto_router_rollups:
+      turns:
+        - request_id: turn-0
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            internal_call_origin: shadow_eval
+        - request_id: turn-1
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata: {}
+        - request_id: turn-2
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {}
+        - request_id: turn-3
+          status: failure
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+        - request_id: turn-4
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: ""
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+        - request_id: turn-5
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: null
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+        - request_id: turn-6
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: null
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {tier: low}
+        - request_id: turn-7
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: invalid
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+        - request_id: turn-8
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
