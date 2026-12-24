@@ -232,6 +232,7 @@ where
         params: inputs.params,
         policy: inputs.policy,
         clients: inputs.clients,
+        catalog: None,
     };
     let attempt = pipeline::route(&context, dispatch, resolved, random).await?;
     // async_pre_call_deployment_hook runs once the route selected, on the metadata the call carries

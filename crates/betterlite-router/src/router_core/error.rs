@@ -4,6 +4,7 @@ use crate::deployment_affinity::error::DeploymentAffinityError;
 use crate::deployment_catalog::error::CatalogLookupError;
 use crate::least_busy::error::LeastBusyError;
 use crate::prompt_affinity::service::PromptAffinityError;
+use crate::responses_affinity::error::AffinityError;
 use crate::router_core::no_deployment::NoDeployment;
 use crate::router_core::services::Cancelled;
 use crate::simple_shuffle::error::ShuffleError;
@@ -31,6 +32,9 @@ pub enum RoutingError {
     // the affinity check names a request field it cannot read, as async_callback_filter_deployments does
     #[error(transparent)]
     DeploymentAffinity(#[from] DeploymentAffinityError),
+    // the encrypted content affinity check cannot assign into the request's litellm_metadata or reads a stale catalog row
+    #[error(transparent)]
+    ResponsesAffinity(#[from] AffinityError),
     #[error("the deployments cannot be weighed for a simple-shuffle pick")]
     Shuffle {
         #[from]
@@ -59,6 +63,7 @@ impl RoutingError {
             | Self::Cancelled
             | Self::PromptAffinity(_)
             | Self::DeploymentAffinity(_)
+            | Self::ResponsesAffinity(_)
             | Self::Shuffle { .. }
             | Self::Metric { .. }
             | Self::LeastBusy(_)

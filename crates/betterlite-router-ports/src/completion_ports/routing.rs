@@ -95,6 +95,7 @@ impl RoutingAdapter {
             params,
             policy: self.policy(),
             clients: None,
+            catalog: None,
         };
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let model_alias = BTreeMap::new();
@@ -137,6 +138,7 @@ impl RoutingAdapter {
             params,
             policy: self.policy(),
             clients: None,
+            catalog: None,
         };
         let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
             RouterError::from(format!(
@@ -218,7 +220,7 @@ impl Routing for RoutingAdapter {
             authority: Authority::default(),
             environment: None,
             specific_deployment: selection.2.is_some(),
-            affinity_pinned: false,
+            affinity: None,
             excluded_deployment_ids: &[],
             retry_skipped_deployment_ids: &skipped,
         };

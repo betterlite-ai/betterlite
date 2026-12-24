@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use betterlite_models::decisions::Json;
@@ -18,6 +18,7 @@ use crate::deployment_catalog::types::{Authority, CandidateView};
 use crate::deployment_clients::clients::{CachedClients, ClientClock, ClientKind};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::least_busy::LeastBusy;
+use crate::responses_affinity::history::AffinityRequest;
 use crate::router_core::attempt::AttemptResult;
 use crate::router_core::error::RoutingError;
 use crate::router_core::headers::Response;
@@ -171,7 +172,7 @@ pub(crate) fn route_request<'request>(
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
     }
@@ -192,6 +193,7 @@ pub(crate) fn route_context<'route>(
         params,
         policy: RoutePolicy::default(),
         clients: None,
+        catalog: None,
     }
 }
 
@@ -374,7 +376,8 @@ pub(super) struct RequestSetup {
     pub(super) facts: RequestFacts,
     pub(super) environment: Option<String>,
     pub(super) specific_deployment: bool,
-    pub(super) pinned: bool,
+    // the request parts the encrypted content affinity check reads and rewrites
+    pub(super) affinity: Option<Mutex<AffinityRequest>>,
     pub(super) excluded: Vec<String>,
     pub(super) retry_skipped: Vec<String>,
     // the typed prompt and request arguments the prompt caching check reads
@@ -392,7 +395,7 @@ impl RequestSetup {
             facts: RequestFacts::default(),
             environment: None,
             specific_deployment: false,
-            pinned: false,
+            affinity: None,
             excluded: Vec::new(),
             retry_skipped: Vec::new(),
             messages: None,
@@ -409,7 +412,7 @@ impl RequestSetup {
             authority: Authority::default(),
             environment: self.environment.as_deref(),
             specific_deployment: self.specific_deployment,
-            affinity_pinned: self.pinned,
+            affinity: self.affinity.as_ref(),
             excluded_deployment_ids: &self.excluded,
             retry_skipped_deployment_ids: &self.retry_skipped,
         }
@@ -430,6 +433,17 @@ impl RequestSetup {
             stream: false,
         })
     }
+}
+
+// The request parts of a follow-up an earlier attempt already pinned to one deployment.
+pub(super) fn pinned_parts() -> Mutex<AffinityRequest> {
+    Mutex::new(AffinityRequest {
+        input: None,
+        messages: None,
+        request_messages: None,
+        metadata: None,
+        pinned: true,
+    })
 }
 
 pub(super) fn seeded() -> StdRng {
@@ -486,6 +500,7 @@ pub(super) async fn run_route(
     let mut context = route_context(&request, services, &limits, &params);
     context.policy.prompt = setup.prompt_inputs();
     context.clients = setup.client_access();
+    context.catalog = Some(&fixture.catalog);
     drive(fixture, &context, setup, strategy, random).await
 }
 

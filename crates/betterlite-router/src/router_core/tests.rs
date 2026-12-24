@@ -2,6 +2,7 @@
 
 mod behaviors;
 mod boundaries;
+mod encrypted_affinity;
 pub(crate) mod support;
 
 use std::future::{Future, Ready, ready};

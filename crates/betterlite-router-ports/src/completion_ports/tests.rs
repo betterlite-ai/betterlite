@@ -111,7 +111,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: skipped,
     };
@@ -126,6 +126,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             prompt: PromptInputs::default(),
         },
         clients: None,
+        catalog: None,
     };
     let (mut dispatch, resolved) = prepare_pick(router, &context);
     let mut random = StdRng::seed_from_u64(7);

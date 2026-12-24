@@ -93,7 +93,7 @@ impl HealthyDeploymentList for HealthyListAdapter {
             authority: Authority::default(),
             environment: None,
             specific_deployment: specific_deployment.unwrap_or_default(),
-            affinity_pinned: false,
+            affinity: None,
             excluded_deployment_ids: &[],
             retry_skipped_deployment_ids: &[],
         };
@@ -109,6 +109,7 @@ impl HealthyDeploymentList for HealthyListAdapter {
             },
             policy: RoutePolicy::default(),
             clients: None,
+            catalog: None,
         };
         let result = healthy_deployments(&context, matched)
             .await
