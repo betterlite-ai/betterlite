@@ -37,7 +37,6 @@ use betterlite_azure::oidc_exchange::transport::{Clock as OidcClock, Transport a
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::azure_client_secret::Settings as ClientSecretSettings;
 use betterlite_config::sections::azure_oidc_exchange::Settings as OidcSettings;
-use betterlite_config::sections::redis_credentials::Settings;
 use betterlite_config::sections::redis_credentials::aws::{
     AwsCredentialsResolver, ElastiCacheIamProvider, ElastiCacheSigningError,
 };
