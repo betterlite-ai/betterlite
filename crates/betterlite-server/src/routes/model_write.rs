@@ -29,12 +29,12 @@ use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 
 use self::runtime::Pod;
 use super::model_create::{DenyAllOrgRoles, caller_of, codec};
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::audit_identity;
 use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::error_body::unauthenticated;
 use crate::state::central_auth_checks::build::stores::invalidation_writer;
+use crate::state::shared::routed_stores;
 use crate::state::{ServerState, audit_sink, auth_key_lookup};
 
 mod runtime;
@@ -59,11 +59,13 @@ enum Command {
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let database = state.shared.db.clone().or_else(|| cli_writer_store(state));
+    let database = routed_stores(state);
     let users = state.auth_key_validation.user_lookup(state, None);
     let endpoint = Endpoint {
         server: Arc::clone(state),
-        teams: database.map(|writer| WriterTeamRows { writer }),
+        teams: database.map(|stores| WriterTeamRows {
+            writer: stores.writer,
+        }),
         access: users.map_or_else(
             || TeamAccess {
                 org_roles: Arc::new(DenyAllOrgRoles),
@@ -215,7 +217,7 @@ async fn update(
     let (request, raw) = input;
     let central = server.virtual_key_auth.central_ports.install(
         server,
-        || Some(Arc::clone(&teams.writer)),
+        || routed_stores(server),
         &server.auth_key_lookup.tasks,
     );
     let actor = context.principal.source_key.0.as_ref();
