@@ -260,7 +260,8 @@ fn kill_group(child: &mut Child) {
     let killed = Command::new("kill").args(["-KILL", "--", &group]).status();
     let reaped = child.wait();
     assert!(
-        thread::panicking() || (killed.is_ok_and(|status| status.success()) && reaped.is_ok()),
+        thread::panicking()
+            || (killed.as_ref().is_ok_and(|status| status.success()) && reaped.is_ok()),
         "kill {group} failed: {killed:?}, {reaped:?}"
     );
 }
