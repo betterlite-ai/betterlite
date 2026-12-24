@@ -3,13 +3,11 @@ use std::collections::BTreeMap;
 use betterlite_core::api::claude_skill_read::Pagination;
 use betterlite_core::api::claude_skill_write::Routing;
 use betterlite_core::skills::search::{DEFAULT_SKILL_SEARCH_TOP_K, MAX_SKILL_SEARCH_TOP_K};
-use betterlite_server_management::user_activity::query::{
-    INT_MESSAGE, QueryIssue, issue, parse_int_text,
-};
+use betterlite_server_management::user_activity::query::{INT_MESSAGE, QueryIssue, issue};
 use form_urlencoded::parse;
 
 use super::ReadError;
-use crate::spend::totals::query::parse_pydantic_integer;
+use crate::spend::totals::query::{ParsedInteger, parse_pydantic_integer};
 
 pub(super) struct Parameters {
     pub(super) routing: Routing,
@@ -66,18 +64,19 @@ fn top_k(text: Option<&str>, issues: &mut Vec<QueryIssue>) -> usize {
     let Some(value) = text else {
         return DEFAULT_SKILL_SEARCH_TOP_K;
     };
-    let problem = match parse_int_text(value) {
-        None => issue("int_parsing", "top_k", INT_MESSAGE),
-        Some(..=0) => issue(
+    let problem = match parse_pydantic_integer(value) {
+        ParsedInteger::Invalid => issue("int_parsing", "top_k", INT_MESSAGE),
+        ParsedInteger::BelowSignedRange | ParsedInteger::Value(..=0) => issue(
             "greater_than_equal",
             "top_k",
             "Input should be greater than or equal to 1",
         ),
-        Some(number) => {
-            if let Ok(count) = usize::try_from(number)
-                && count <= MAX_SKILL_SEARCH_TOP_K
-            {
-                return count;
+        positive @ (ParsedInteger::Value(_) | ParsedInteger::AboveSignedRange) => {
+            let count = positive
+                .value()
+                .and_then(|number| usize::try_from(number).ok());
+            if let Some(valid) = count.filter(|number| *number <= MAX_SKILL_SEARCH_TOP_K) {
+                return valid;
             }
             issue(
                 "less_than_equal",

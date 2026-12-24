@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::{Extension, Router};
 use betterlite_anthropic::skills::wire::{ListSkillsResponse, Skill};
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigLoader, EnvironmentLookup as _};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_http_fixture::reply::reply;
@@ -24,7 +24,10 @@ use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::{Field, SkillCalls, SkillSearch, decode_claude_skill_read, query::Parameters, resolve};
+use super::{
+    Field, ReadEnvironment, SkillCalls, SkillSearch, caller_metadata, decode_claude_skill_read,
+    mount as mount_reads, query::Parameters, resolve,
+};
 use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -67,7 +70,7 @@ fn server(settings: &str, database: Option<&PostgresFixture>) -> Arc<ServerState
 }
 
 fn mount(state: &Arc<ServerState>, limits: ApiLimits) -> Router {
-    super::mount(
+    mount_reads(
         state,
         limits,
         SkillCalls::new(state),
@@ -112,7 +115,9 @@ async fn page(app: &Router, path: &str, body: &str) -> ListSkillsResponse {
 #[tokio::test]
 async fn skill_list_grants() {
     let (fixture, app) = database("").await;
-    let caller = caller_through_key_stage(r#"{"user_id":"alice","org_id":"acme"}"#);
+    let caller = caller_through_key_stage(
+        r#"{"user_id":"alice","org_id":"acme","object_permission":{"object_permission_id":"plugins","skills":["foreign"]}}"#,
+    );
     let scoped = app.clone().layer(Extension(caller));
     let forged = r#"{"metadata":{"user_api_key_auth":{"user_id":"bob"}},"litellm_metadata":{"user_api_key_auth":{"user_role":"proxy_admin"}}}"#;
     let allowed = page(&scoped, LOCAL, forged).await;
@@ -145,6 +150,8 @@ async fn skill_team_visibility() {
     let skill: Skill = serde_json::from_str(&text).unwrap();
     assert_eq!(skill.id, "group");
     assert_eq!(skill.source, "custom");
+    assert_eq!(skill.created_at, "2025-01-06T00:00:00+00:00");
+    assert!(skill.updated_at.ends_with("+00:00"));
     assert!(!text.contains("shared"));
     drop((active, internal));
     fixture.close_async().await.unwrap();
@@ -194,6 +201,10 @@ async fn skill_pagination() {
     assert_eq!(overridden.data.len(), 2);
     assert_eq!(overridden.data.last().unwrap().id, "prefixed");
     assert!(overridden.has_more);
+    assert_eq!(
+        overridden.data.last().unwrap().created_at,
+        "2025-01-04T00:00:00+00:00"
+    );
     drop(user);
     fixture.close_async().await.unwrap();
 }
@@ -285,6 +296,9 @@ async fn route_aliases(
     assert!(headers.contains("anthropic-beta:"));
     if path == GET {
         assert!(headers.contains("x-extra: value"));
+        let skill: Skill = serde_json::from_str(&text).unwrap();
+        assert_eq!(skill.created_at, "then");
+        assert_eq!(skill.updated_at, "now");
     }
 }
 
@@ -355,6 +369,8 @@ async fn missing_principal() {
 #[rstest]
 #[case::all("limit=xx&query=&top_k=0",r#"{"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer"},{"type":"string_too_short","loc":["query","query"],"msg":"String should have at least 1 character"},{"type":"greater_than_equal","loc":["query","top_k"],"msg":"Input should be greater than or equal to 1"}]}"#)]
 #[case::upper("top_k=101",r#"{"detail":[{"type":"less_than_equal","loc":["query","top_k"],"msg":"Input should be less than or equal to 100"}]}"#)]
+#[case::overflow("top_k=99999999999999999999",r#"{"detail":[{"type":"less_than_equal","loc":["query","top_k"],"msg":"Input should be less than or equal to 100"}]}"#)]
+#[case::underflow("top_k=-99999999999999999999",r#"{"detail":[{"type":"greater_than_equal","loc":["query","top_k"],"msg":"Input should be greater than or equal to 1"}]}"#)]
 #[case::integer("top_k=1.5",r#"{"detail":[{"type":"int_parsing","loc":["query","top_k"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#)]
 #[tokio::test]
 async fn query_errors(#[case] params: &str, #[case] expected: &str) {
@@ -368,6 +384,7 @@ async fn query_errors(#[case] params: &str, #[case] expected: &str) {
 #[rstest]
 #[case::default("query=one+two", 5)]
 #[case::first("query=one+two&top_k=1", 1)]
+#[case::decimal("query=one+two&top_k=2.0", 2)]
 #[case::last("query=&query=one%20two&top_k=0&top_k=100", 100)]
 fn search_limits(#[case] params: &str, #[case] expected: usize) {
     let listing = Parameters::decode(params).listing().unwrap();
@@ -489,4 +506,62 @@ fn replays_corpus() {
         count.saturating_add(1)
     });
     assert!(replayed >= 5);
+}
+
+#[tokio::test]
+async fn read_environment() {
+    let state = server(
+        "environment_variables: {ANTHROPIC_API_BASE: https://example.test}",
+        None,
+    );
+    let lookup = ReadEnvironment(&state);
+    assert_eq!(
+        lookup.lookup("ANTHROPIC_API_BASE").as_deref(),
+        Some("https://example.test")
+    );
+    assert_eq!(lookup.lookup("ANTHROPIC_BASE_URL"), None);
+}
+
+#[test]
+fn metadata_scope() {
+    let auth = caller_through_key_stage(ALICE);
+    let limits = ApiLimits::default();
+    let prepare = |raw| caller_metadata(&auth.principal, raw, limits).unwrap();
+    assert_eq!(prepare(None), prepare(Some(Field::Null)));
+    let fields = serde_json::from_str(
+        r#"{"tag":"daily","user_api_key_user_id":"bob","user_api_key_auth":{}}"#,
+    )
+    .unwrap();
+    let Field::Object(metadata) = prepare(Some(fields)) else {
+        panic!("missing trusted metadata");
+    };
+    let expected: Field = serde_json::from_str(r#"{"tag":"daily"}"#).unwrap();
+    assert_eq!(metadata.get("requester_metadata"), Some(&expected));
+    let identity: Field =
+        serde_json::from_value(serde_json::to_value(&auth.principal).unwrap()).unwrap();
+    assert_eq!(metadata.get("user_api_key_auth"), Some(&identity));
+}
+
+#[rstest]
+#[case::model("model")]
+#[case::provider("custom_llm_provider")]
+#[case::limit("limit")]
+#[case::cursor("before_id")]
+#[tokio::test]
+async fn wrong_field_type(#[case] name: &str) {
+    let app = mount(&server("", None), ApiLimits::default()).layer(Extension(master_caller()));
+    let body = format!(r#"{{"{name}":["rejected-value"]}}"#);
+    let (status, text) = send(&app, LOCAL, &body, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains(name), "{text}");
+    assert!(!text.contains("rejected-value"));
+}
+
+#[test]
+fn trailing_json() {
+    let error = decode_claude_skill_read(b"{} {}", &ApiLimits::default()).unwrap_err();
+    assert_eq!(
+        error.into_response().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }

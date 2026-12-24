@@ -22,14 +22,17 @@ use betterlite_core::api::claude_skill_write::{ClaudeSkillWriteInput, Routing, s
 use betterlite_core::api::request_metadata_safety::metadata::{
     MetadataField, normalized_metadata_object,
 };
-use betterlite_core::api::skills::get_delete::call::DEFAULT_SKILLS_PROVIDER;
+use betterlite_core::api::skills::get_delete::call::{
+    DEFAULT_SKILLS_PROVIDER, LITELLM_PROXY_PROVIDER,
+};
 use betterlite_core::api::skills::get_delete::principal::USER_API_KEY_AUTH;
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as Field;
-use betterlite_server_base::json_body::decode_body;
+use betterlite_server_base::json_body::BodyError;
 use betterlite_server_management::user_activity::query::QueryIssue;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use serde_json::Deserializer;
 use thiserror::Error;
 
 use self::logging::CallLogging;
@@ -43,6 +46,10 @@ use crate::state::ServerState;
 
 #[derive(Debug, Error)]
 pub enum ReadError {
+    #[error("invalid skill read JSON")]
+    Invalid(#[from] serde_path_to_error::Error<serde_json::Error>),
+    #[error("trailing data after the skill request")]
+    Trailing(#[from] serde_json::Error),
     #[error("invalid skill list parameters")]
     Query(Vec<QueryIssue>),
     #[error(transparent)]
@@ -52,6 +59,14 @@ pub enum ReadError {
 impl IntoResponse for ReadError {
     fn into_response(self) -> Response {
         match self {
+            Self::Invalid(error) if error.inner().is_data() => {
+                let detail = format!("invalid skill request field {}", error.path());
+                (StatusCode::BAD_REQUEST, Json(DetailBody { detail })).into_response()
+            }
+            Self::Invalid(_) | Self::Trailing(_) => {
+                BodyError::value_error(&["body"], "invalid skill request JSON".to_owned())
+                    .into_response()
+            }
             Self::Query(detail) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(DetailBody { detail }),
@@ -97,9 +112,13 @@ pub(crate) fn mount(
     calls: SkillCalls,
     search: SkillSearch,
 ) -> Router {
-    let base = Settings::resolve_environment(&ReadEnvironment(state))
-        .map(|credentials| credentials.api_base)
-        .map_err(Arc::new);
+    let base = if state.config.environment_variables.is_empty() {
+        Ok(state.config.sections.anthropic_credentials.api_base.clone())
+    } else {
+        Settings::resolve_environment(&ReadEnvironment(state))
+            .map(|credentials| credentials.api_base)
+            .map_err(Arc::new)
+    };
     let reads = Reads {
         limits,
         logging: CallLogging {
@@ -119,15 +138,29 @@ pub(crate) fn mount(
 pub fn decode_claude_skill_read(
     bytes: &[u8],
     limits: &ApiLimits,
-) -> Result<ClaudeSkillReadInput, WriteError> {
+) -> Result<ClaudeSkillReadInput, ReadError> {
     let size = JsonBoundary {
         known_bytes: bytes.len(),
     };
-    limits.check(ApiBoundariesInput::Json(size))?;
-    match bytes {
-        [] => Ok(ClaudeSkillReadInput::default()),
-        _ => Ok(decode_body(bytes)?),
+    limits
+        .check(ApiBoundariesInput::Json(size))
+        .map_err(WriteError::from)?;
+    if bytes.is_empty() {
+        return Ok(ClaudeSkillReadInput::default());
     }
+    let mut decoder = Deserializer::from_slice(bytes);
+    let input: ClaudeSkillReadInput = serde_path_to_error::deserialize(&mut decoder)?;
+    decoder.end()?;
+    if input.api_key.is_some() {
+        return Err(ReadError::Skill(WriteError::Credential("api_key")));
+    }
+    if let Some(forbidden) = ["api_base", "user_id"]
+        .into_iter()
+        .find(|name| input.call.fields.contains_key(*name))
+    {
+        return Err(ReadError::Skill(WriteError::Credential(forbidden)));
+    }
+    Ok(input)
 }
 
 fn resolve(input: &mut ClaudeSkillReadInput, routing: Routing, headers: &HeaderMap) {
@@ -162,7 +195,7 @@ async fn read(
                 .search
                 .run(&caller, Some(provider), &query, listing.top_k)
                 .await?;
-            return Ok(Json(ClaudeSkillReadResult::List(page.0)));
+            return Ok(Json(ClaudeSkillReadResult::List(page.0).hosted()));
         }
         Action::List(listing.page)
     };
@@ -179,31 +212,39 @@ impl Reads {
         routing: Routing,
         action: Action,
         caller: &Principal,
-    ) -> Result<ClaudeSkillReadResult, WriteError> {
+    ) -> Result<ClaudeSkillReadResult, ReadError> {
         let (parts, body) = request.into_parts();
         let bytes = to_bytes(body, self.limits.max_json_bytes)
             .await
             .map_err(WriteError::Read)?;
         let mut input = decode_claude_skill_read(&bytes, &self.limits)?;
         resolve(&mut input, routing, &parts.headers);
-        match action {
+        Ok(self.dispatch(input, action, caller).await?)
+    }
+
+    async fn dispatch(
+        &self,
+        input: ClaudeSkillReadInput,
+        action: Action,
+        caller: &Principal,
+    ) -> Result<ClaudeSkillReadResult, WriteError> {
+        let hosted =
+            input.call.routing.custom_llm_provider.as_deref() == Some(LITELLM_PROXY_PROVIDER);
+        let answer = match action {
             Action::List(page) => {
                 let mut log = self.logging.begin("alist_skills", &input.call.routing)?;
                 let args = self.arguments(input.list(page), caller)?;
                 let result = self.calls.list(args, &mut log).await?;
-                Ok(ClaudeSkillReadResult::List(serde_json::from_value(
-                    serde_json::to_value(result)?,
-                )?))
+                ClaudeSkillReadResult::List(serde_json::from_value(serde_json::to_value(result)?)?)
             }
             Action::Get(id) => {
                 let mut log = self.logging.begin("aget_skill", &input.call.routing)?;
                 let args = self.arguments(input.get(id), caller)?;
                 let result = self.calls.get(args, &mut log).await?;
-                Ok(ClaudeSkillReadResult::Get(serde_json::from_value(
-                    serde_json::to_value(result)?,
-                )?))
+                ClaudeSkillReadResult::Get(serde_json::from_value(serde_json::to_value(result)?)?)
             }
-        }
+        };
+        Ok(if hosted { answer.hosted() } else { answer })
     }
 
     fn arguments(
@@ -215,12 +256,6 @@ impl Reads {
             routing,
             mut fields,
         } = input;
-        if let Some(forbidden) = ["api_key", "api_base", "user_id"]
-            .into_iter()
-            .find(|name| fields.contains_key(*name))
-        {
-            return Err(WriteError::Credential(forbidden));
-        }
         let base = self.base.as_ref().map_err(Arc::clone)?;
         fields.insert("api_base".to_owned(), Field::Text(base.clone()));
         if let Some(model) = routing.model {
@@ -229,17 +264,23 @@ impl Reads {
         if let Some(provider) = routing.custom_llm_provider {
             fields.insert("custom_llm_provider".to_owned(), Field::Text(provider));
         }
-        let identity = serde_json::from_value(serde_json::to_value(caller)?)?;
-        let mut trusted = SkillArgs::from([(USER_API_KEY_AUTH.to_owned(), identity)]);
-        if let Some(raw) = fields.shift_remove("metadata")
-            && !matches!(raw, Field::Null)
-        {
-            let mut requester =
-                normalized_metadata_object(MetadataField::Metadata, &raw, self.limits)?;
-            requester.retain(|key, _| !key.starts_with("user_api_key_"));
-            trusted.insert("requester_metadata".to_owned(), Field::Object(requester));
-        }
-        fields.insert("metadata".to_owned(), Field::Object(trusted));
+        let metadata = caller_metadata(caller, fields.shift_remove("metadata"), self.limits)?;
+        fields.insert("metadata".to_owned(), metadata);
         Ok(fields)
     }
+}
+
+fn caller_metadata(
+    caller: &Principal,
+    raw: Option<Field>,
+    limits: ApiLimits,
+) -> Result<Field, WriteError> {
+    let identity = serde_json::from_value(serde_json::to_value(caller)?)?;
+    let mut trusted = SkillArgs::from([(USER_API_KEY_AUTH.to_owned(), identity)]);
+    if let Some(value) = raw.filter(|entry| !matches!(entry, Field::Null)) {
+        let mut requester = normalized_metadata_object(MetadataField::Metadata, &value, limits)?;
+        requester.retain(|key, _| !key.starts_with("user_api_key_"));
+        trusted.insert("requester_metadata".to_owned(), Field::Object(requester));
+    }
+    Ok(Field::Object(trusted))
 }
