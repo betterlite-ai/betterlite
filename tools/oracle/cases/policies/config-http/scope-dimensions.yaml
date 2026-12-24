@@ -1,0 +1,94 @@
+name: policy-config-http-scope-dimensions
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+  policies:
+    scoped:
+      guardrails:
+        add: [privacy]
+      condition:
+        model: "(chat|voice)-[0-9]+"
+  policy_attachments:
+    - policy: scoped
+      teams: ["support-*"]
+      keys: ["internal-*"]
+      models: ["chat-*"]
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support-eu, key_alias: internal-a, model: chat-12}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: sales-eu, key_alias: internal-a, model: chat-12}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support-eu, key_alias: public-a, model: chat-12}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support-eu, key_alias: internal-a, model: voice-12}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: support-eu, key_alias: internal-a, model: chat-12-preview}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_alias: null, key_alias: internal-a, model: chat-12, tags: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/test
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
