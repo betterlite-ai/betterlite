@@ -3,6 +3,7 @@ pub mod error;
 mod model_budget;
 pub mod production;
 mod reservation;
+pub mod reservation_ports;
 mod shared_spend;
 pub(crate) mod tests;
 
@@ -43,6 +44,7 @@ use self::error::BudgetServicesError;
 use self::model_budget::ModelBudgetPorts;
 use self::model_budget::callback::CALLBACK_NAME;
 use self::reservation::{NoSettlement, SpendCounterEngine};
+use self::reservation_ports::ReservationBackend;
 use self::shared_spend::SpendCounterCache;
 use crate::shadow_eval_job_loading::attempt::SpendCounter;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
@@ -77,6 +79,7 @@ struct SettlementPorts {
     settlement: Arc<dyn ReservationSettlement>,
     releaser: Arc<BudgetReleaser>,
     spend: Option<SpendCounters>,
+    reservations: Option<Arc<dyn ReservationBackend>>,
 }
 
 // _PROXY_VirtualKeyModelMaxBudgetLimiter plus B3003's settlement, all built once over the one spend_counter_cache
@@ -89,6 +92,7 @@ pub struct BudgetServices {
     settlement: Arc<dyn ReservationSettlement>,
     releaser: Arc<BudgetReleaser>,
     spend: Option<SpendCounters>,
+    reservations: Option<Arc<dyn ReservationBackend>>,
     identity: CallbackIdentity,
 }
 
@@ -139,6 +143,7 @@ impl BudgetServices {
             settlement: settled.settlement,
             releaser: settled.releaser,
             spend: settled.spend,
+            reservations: settled.reservations,
             identity: CallbackIdentity {
                 class_name: CALLBACK_NAME.to_owned(),
                 attributes: IndexMap::new(),
@@ -194,6 +199,12 @@ impl BudgetServices {
         self.spend.clone()
     }
 
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10538 hands the reservation slot the counter engine
+    pub fn reservations(&self) -> Option<Arc<dyn ReservationBackend>> {
+        self.reservations.clone()
+    }
+
     // the callback list gets the limiter once; a second registration finds the same identity and keeps the list unchanged
     #[must_use]
     pub fn register(&self, registry: &mut CallbackRegistry) -> Registration {
@@ -230,6 +241,7 @@ where
                 }),
                 writer: Arc::<NoSettlement>::clone(&no_settlement),
             }),
+            reservations: None,
         };
     };
     let engine = Arc::new(SpendCounterEngine {
@@ -248,5 +260,6 @@ where
         settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
+        reservations: Some(engine),
     }
 }
