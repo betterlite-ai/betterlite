@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use betterlite_auth::auth_limit_inputs::account::account_limits;
@@ -8,6 +8,7 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_runtime};
 use betterlite_config::tls::{TlsPolicy, Verification};
@@ -17,6 +18,12 @@ use betterlite_core::api::responses_tool_results::caller_store::{
     ToolCallCaller, ToolCallIdentity, ToolCallStore,
 };
 use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_guardrails::custom_code::runtime::{
+    CallArguments, CallOutput, LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
+};
+use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
+use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
+use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
@@ -32,10 +39,12 @@ use secrecy::SecretString;
 use uuid::Uuid;
 
 use super::super::ports::{
-    CallerToolCalls, ClassPortInputs, ClassPorts, StreamParts, VertexCredentials, load_stream_parts,
+    CallerToolCalls, ClassPortInputs, ClassPorts, CustomCodeHosts, StreamParts, VertexCredentials,
+    load_stream_parts,
 };
 use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
+use crate::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 struct TestClock;
@@ -118,12 +127,20 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let secrets = Arc::new(AwsSecrets::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
-    (client, aws)
+    let tls = TlsPolicy {
+        verification: Verification::Enabled,
+        ca_file: None,
+        certificate: None,
+        http2: false,
+        ecdh_curve: None,
+        user_agent: "betterlite".to_owned(),
+    };
+    (client, aws, tls)
 }
 
 const fn fixed_id() -> Uuid {
@@ -144,18 +161,96 @@ fn tool_calls() -> Arc<dyn CallerToolCalls> {
     })
 }
 
+// every load records the source it was handed, and every call records its arguments and answers the scripted reply
+pub(in crate::guardrail_dispatch) struct RecordingModuleHost {
+    pub(in crate::guardrail_dispatch) reply: GuardrailValue,
+    pub(in crate::guardrail_dispatch) sources: Mutex<Vec<String>>,
+    pub(in crate::guardrail_dispatch) calls: Arc<Mutex<Vec<CallArguments>>>,
+}
+
+struct RecordedModule {
+    reply: GuardrailValue,
+    calls: Arc<Mutex<Vec<CallArguments>>>,
+}
+
+impl RecordingModuleHost {
+    fn record(&self, program: &CompiledProgram) -> RecordedModule {
+        self.sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(program.original.clone());
+        RecordedModule {
+            reply: self.reply.clone(),
+            calls: Arc::clone(&self.calls),
+        }
+    }
+}
+
+impl ModuleHost for RecordingModuleHost {
+    fn load(
+        &self,
+        program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Ok(Box::new(self.record(program)))
+    }
+}
+
+impl LoadedModule for RecordedModule {
+    fn call(&self, arguments: CallArguments) -> Result<CallOutput, SandboxError<RuntimeFailure>> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(arguments);
+        Ok(CallOutput::Value(self.reply.clone()))
+    }
+}
+
+struct RecordedSandboxModule(RecordedModule);
+
+// like the production host, the one fake serves the test route too, and its loads land in the same record
+impl SandboxHost for RecordingModuleHost {
+    fn load(
+        &self,
+        program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
+        Ok(Box::new(RecordedSandboxModule(self.record(program))))
+    }
+}
+
+impl SandboxModule for RecordedSandboxModule {
+    fn call(
+        &self,
+        _inputs: GuardrailValue,
+        _request_data: GuardrailValue,
+        _input_type: &str,
+    ) -> Result<CallOutput, SandboxError<RuntimeFailure>> {
+        Ok(CallOutput::Value(self.0.reply.clone()))
+    }
+}
+
+// the host comes back too, so a test can read what the held guardrail loaded and called
+pub(in crate::guardrail_dispatch) fn code_hosts(
+    reply: GuardrailValue,
+) -> (Arc<RecordingModuleHost>, CustomCodeHosts) {
+    let host = Arc::new(RecordingModuleHost {
+        reply,
+        sources: Mutex::new(Vec::new()),
+        calls: Arc::default(),
+    });
+    let hosts = CustomCodeHosts {
+        module: Arc::<RecordingModuleHost>::clone(&host),
+        sandbox: Arc::<RecordingModuleHost>::clone(&host),
+    };
+    (host, hosts)
+}
+
 pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
-    let (client, aws) = outbound();
+    let (client, aws, tls) = outbound();
     ClassPortInputs {
         client,
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: "betterlite".to_owned(),
-        },
+        tls,
         token: PreCallToken("test-token".to_owned()),
         secrets: Arc::new(TestSecrets {
             presidio: true,
@@ -184,6 +279,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         }),
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
+        custom_code: code_hosts(GuardrailValue::Null).1,
     }
 }
 

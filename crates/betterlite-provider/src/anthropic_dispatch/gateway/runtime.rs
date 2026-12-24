@@ -81,7 +81,7 @@ pub struct AnthropicRuntime {
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
-    pub beta: BetaConfigLoader,
+    pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
@@ -129,6 +129,7 @@ impl AnthropicRuntime {
         config: &Config,
         client: &ProxiedClient,
         catalog: Arc<ModelCatalog>,
+        beta: Arc<BetaConfigLoader>,
     ) -> Result<Self, RuntimeError> {
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
@@ -138,7 +139,7 @@ impl AnthropicRuntime {
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
-            beta: beta_config(config, client),
+            beta,
             catalog,
             map,
             patterns,
@@ -251,7 +252,7 @@ fn fetcher(
     client: &ProxiedClient,
 ) -> Result<Fetcher<SystemResolver>, RuntimeError> {
     let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    let fetcher = Fetcher::new(
+    Ok(Fetcher::new(
         client.clone(),
         user_urls(config),
         max_download_size_mb,
@@ -260,8 +261,7 @@ fn fetcher(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
         }),
-    )?;
-    Ok(fetcher)
+    )?)
 }
 
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {

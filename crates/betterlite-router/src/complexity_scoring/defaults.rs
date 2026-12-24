@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::complexity_scoring::config::{TierBoundaries, TokenThresholds};
@@ -17,6 +18,6 @@ pub struct Defaults {
     pub dimension_weights: BTreeMap<String, f64>,
     pub tier_boundaries: TierBoundaries,
     pub token_thresholds: TokenThresholds,
-    pub tier_models: BTreeMap<String, String>,
+    pub tier_models: IndexMap<String, String>,
     pub multi_step_patterns: Vec<String>,
 }

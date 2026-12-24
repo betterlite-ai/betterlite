@@ -16,6 +16,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use secrecy::SecretString;
 use thiserror::Error;
+use tokio::sync::OnceCell;
 
 use self::options::provider_request;
 use super::intake::routed_deployment;
@@ -193,6 +194,7 @@ fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
             .error_body_call_id
             .include_call_id_in_error_body,
         errors: Arc::new(ErrorLayer::new()?),
+        step: Arc::new(OnceCell::new()),
     })
 }
 
@@ -204,11 +206,12 @@ fn prepare(
     let bytes = serde_json::to_vec(data)?;
     let mut request = provider_request(original, data)?;
     let client_model = Some(request_model(original).to_owned());
-    let stream = stream_caller(caller, None, &bytes, client_model, &mut request);
+    let stream = stream_caller(caller, &bytes, client_model, &mut request);
     Ok(PreparedChat {
         request,
         has_content: first_message_has_content(&bytes),
         stream,
+        stepped: None,
     })
 }
 

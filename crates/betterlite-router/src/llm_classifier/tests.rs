@@ -304,7 +304,7 @@ fn build_tiers(fallback_tier: Option<&str>) -> TierSet {
     });
     TierSet {
         definitions,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: false,
         fallback: fallback_tier.map(str::to_owned),

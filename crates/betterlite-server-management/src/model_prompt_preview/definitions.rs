@@ -4,6 +4,7 @@ use betterlite_config::sections::tier_definitions as section;
 use betterlite_router::tier_definitions::checks::{ClassifierFallback, ClassifierKind, TierChecks};
 use betterlite_router::tier_definitions::error::TierDefinitionsError;
 use betterlite_router::tier_definitions::model::{TierDefinition, TierSet};
+use indexmap::IndexMap;
 
 const COMPANION_NAME: &str = "preview companion tier";
 const COMPANION_DESCRIPTION: &str =
@@ -69,8 +70,8 @@ fn companion_name(name: &str) -> String {
     companion
 }
 
-fn synthetic_pools(name: &str, companion: &str) -> BTreeMap<String, section::TierPool> {
-    let mut pools = BTreeMap::new();
+fn synthetic_pools(name: &str, companion: &str) -> IndexMap<String, section::TierPool> {
+    let mut pools = IndexMap::new();
     for tier in [name, companion] {
         pools.insert(
             tier.to_owned(),

@@ -24,6 +24,7 @@ use self::slots::{HookSlot, ListKey, LoadedCallback, LoadedHook};
 pub mod bucket_fetcher;
 pub mod callbacks;
 pub mod deadline;
+pub mod interpreter;
 pub mod load;
 pub mod secret_manager;
 pub mod slots;

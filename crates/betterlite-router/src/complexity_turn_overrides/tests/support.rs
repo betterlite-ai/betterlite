@@ -15,7 +15,7 @@ use crate::tier_definitions::checks::ClassifierKind;
 use crate::tier_definitions::model::{TierDefinition, TierModelEntry, TierPool, TierSet};
 
 pub(crate) fn catalog(pools: &[(&str, &[&str])]) -> TierSet {
-    let mut resolved = BTreeMap::new();
+    let mut resolved = IndexMap::new();
     for (name, models) in pools {
         resolved.insert((*name).to_owned(), pool(models));
     }
