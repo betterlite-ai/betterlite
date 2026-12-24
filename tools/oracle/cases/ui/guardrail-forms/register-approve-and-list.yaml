@@ -1,0 +1,105 @@
+# TeamGuardrailsTab registers a team guardrail without the create route's wrapper: team_id, guardrail_name,
+# litellm_params with the extra JSON spread first and guardrail, mode and api_base after it, and guardrail_info
+# when the field is filled. The member's key names the team in the body. After the submission the tab
+# refreshes GET /guardrails/submissions with no query, where the api_key is masked. Only an admin may approve:
+# the POST has no body, and the tab ignores its answer and refreshes with the Active filter. The member's
+# guardrail list then shows the approved team guardrail, still masked.
+name: ui-guardrail-forms-register-approve-and-list
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-register-approve-and-list}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: red-member, user_email: red@example.com}
+      - {user_id: blue-member, user_email: blue@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-red, user_id: red-member, role: internal_user}
+      - {token: sk-blue, user_id: blue-member, role: internal_user}
+    teams: [{team_id: team-red, team_alias: Red Team}, {team_id: team-blue, team_alias: Blue Team}]
+    scim:
+      users: [{user_id: red-member, teams: [team-red]}, {user_id: blue-member, teams: [team-blue]}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails/register
+      headers: &red {authorization: Bearer sk-red, content-type: application/json}
+      body:
+        team_id: team-red
+        guardrail_name: red-pii-check
+        litellm_params: {api_key: sk-team-secret-123, guardrail: generic_guardrail_api, mode: pre_call, api_base: "http://127.0.0.1:9/guard"}
+        guardrail_info: {description: Checks red team prompts for personal data}
+    captures: [{name: red, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: &id each database generates the guardrail id}
+        - {pointer: /submitted_at, why: &clock each database stamps the row with its own clock}
+  - request: {method: GET, path: /guardrails/submissions, headers: *red, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &row
+        - {pointer: /submissions/0/guardrail_id, why: *id}
+        - {pointer: /submissions/0/submitted_at, why: *clock}
+        - {pointer: /submissions/0/reviewed_at, why: *clock}
+        - {pointer: /submissions/0/created_at, why: *clock}
+        - {pointer: /submissions/0/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /submissions/0/litellm_params/api_key
+          reference: sk****23
+          rust: sk****23
+          why: the submissions list masks the stored api_key
+          link: &list https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L848-L966
+        - pointer: /summary/pending_review
+          reference: 1
+          rust: 1
+          why: a registered guardrail waits for review
+          link: *list
+  - request: {method: POST, path: &approve "/guardrails/submissions/{{capture:red:query}}/approve", headers: *red, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: &wording betterlite writes its own message}]
+  - request: {method: POST, path: *approve, headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: *wording}]
+  - request: {method: GET, path: /guardrails/submissions?status=active, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *row
+      expected_difference:
+        - pointer: /submissions/0/status
+          reference: active
+          rust: active
+          why: approval makes the submission active
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L1004-L1084
+  - request: {method: GET, path: /v2/guardrails/list, headers: *red, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *id}
+        - {pointer: /guardrails/0/created_at, why: *clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /guardrails/0/litellm_params/api_key
+          reference: sk****23
+          rust: sk****23
+          why: a team member sees the approved team guardrail with its key masked
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L231-L280

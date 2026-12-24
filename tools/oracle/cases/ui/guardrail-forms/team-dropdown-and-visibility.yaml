@@ -1,0 +1,118 @@
+# The register modal's TeamDropdown pages GET /v2/team/list with page=1 and page_size=20, adds team_alias for a
+# search and, for a non-admin, user_id; it reads teams[].team_id, team_alias, page and total_pages. An admin
+# creates a proxy-wide guardrail and approves a red team submission. The v2 guardrail list then shows the red
+# member both guardrails, while a blue member sees only the proxy-wide one and an empty submissions tab.
+name: ui-guardrail-forms-team-dropdown-and-visibility
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-team-dropdown-and-visibility}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: red-member, user_email: red@example.com}
+      - {user_id: blue-member, user_email: blue@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-red, user_id: red-member, role: internal_user}
+      - {token: sk-blue, user_id: blue-member, role: internal_user}
+    teams:
+      - {team_id: team-red, team_alias: Red Team}
+      - {team_id: team-blue, team_alias: Blue Team}
+      - {team_id: team-green, team_alias: Green Ops}
+    scim:
+      users: [{user_id: red-member, teams: [team-red]}, {user_id: blue-member, teams: [team-blue]}]
+      teams:
+        - {team_id: team-red, created_at: "2026-01-03T00:00:00"}
+        - {team_id: team-blue, created_at: "2026-01-02T00:00:00"}
+        - {team_id: team-green, created_at: "2026-01-01T00:00:00"}
+steps:
+  - request: {method: GET, path: /v2/team/list?page=1&page_size=20, headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: *clock}
+        - {pointer: /teams/1/created_at, why: *clock}
+        - {pointer: /teams/1/updated_at, why: *clock}
+        - {pointer: /teams/2/created_at, why: *clock}
+        - {pointer: /teams/2/updated_at, why: *clock}
+  - request: {method: GET, path: /v2/team/list?team_alias=red&page=1&page_size=20, headers: *admin, body: null}
+    compare: &one_team
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: *clock}
+        - {pointer: /teams/0/updated_at, why: *clock}
+  - request: {method: GET, path: /v2/team/list?user_id=red-member&page=1&page_size=20, headers: &red {authorization: Bearer sk-red, content-type: application/json}, body: null}
+    compare: *one_team
+  - request: {method: GET, path: /v2/team/list?team_alias=blue&user_id=red-member&page=1&page_size=20, headers: *red, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin
+      body: {guardrail: {guardrail_name: proxy-tools, litellm_params: {guardrail: tool_permission, mode: pre_call, default_on: false, rules: [], default_action: allow, on_disallowed_action: block}, guardrail_info: {}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: &id each database generates the guardrail id}]
+  - request:
+      method: POST
+      path: /guardrails/register
+      headers: *red
+      body: {team_id: team-red, guardrail_name: red-pii-check, litellm_params: {guardrail: generic_guardrail_api, mode: pre_call, api_base: "http://127.0.0.1:9/guard"}}
+    captures: [{name: red, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /submitted_at, why: *clock}]
+  - request: {method: POST, path: "/guardrails/submissions/{{capture:red:query}}/approve", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: betterlite writes its own message}]
+  - request: {method: GET, path: /v2/guardrails/list, headers: *red, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *id}
+        - {pointer: /guardrails/0/created_at, why: *clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+        - {pointer: /guardrails/1/guardrail_id, why: *id}
+        - {pointer: /guardrails/1/created_at, why: *clock}
+        - {pointer: /guardrails/1/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /guardrails/0/guardrail_name
+          reference: red-pii-check
+          rust: red-pii-check
+          why: a member sees the team guardrail of a team they belong to, newest first
+          link: &visible https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L231-L280
+  - request: {method: GET, path: /v2/guardrails/list, headers: &blue {authorization: Bearer sk-blue, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *id}
+        - {pointer: /guardrails/0/created_at, why: *clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /guardrails/0/guardrail_name
+          reference: proxy-tools
+          rust: proxy-tools
+          why: another team's member sees only the guardrails with no team
+          link: *visible
+  - request: {method: GET, path: /guardrails/submissions, headers: *blue, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
