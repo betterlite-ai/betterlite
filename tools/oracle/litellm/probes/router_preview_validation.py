@@ -13,6 +13,8 @@ from typing_extensions import override
 from probes.auto_router_access import ACTOR, TeamInput, cached_team
 from probes.protocol import Operation, ProbeError, Strict
 
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
+
 
 class Output(Strict):
     status: int = 200
