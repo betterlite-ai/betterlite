@@ -1,28 +1,35 @@
 use std::collections::BTreeMap;
+use std::mem;
 use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rstest::rstest;
+use secrecy::SecretString;
+use serde::Deserialize;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::super::vertex::{CredentialAdapter, RelayAdapter};
+use super::super::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
 use crate::pass_through_credentials::{
     PassThroughSecrets, PassthroughEndpointRouter, VertexPassThroughCredentials,
 };
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use crate::vertex_passthrough_routes::deps::{
-    RelayError, VertexCredentialLookup as _, VertexRelay as _, VertexRelayCall,
+    RelayError, VertexCredentialLookup as _, VertexKeyAuth as _, VertexRelay as _, VertexRelayCall,
 };
 
 fn credential_router() -> PassthroughEndpointRouter {
@@ -248,4 +255,73 @@ async fn vertex_relay_failure_is_the_proxy_exception_unchanged() {
     };
     assert_eq!(exception.message, failure.message);
     assert_eq!(exception.code, failure.code);
+}
+
+const VERTEX_BODY: &str = r#"{"contents":[]}"#;
+
+#[derive(Deserialize)]
+struct SeenKey {
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+fn master_state() -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-master\n")
+    .unwrap();
+    state_for(&config)
+}
+
+fn vertex_request(authorization: &str) -> Request {
+    Request::builder()
+        .method("POST")
+        .uri("/vertex_ai/v1/projects/p/locations/l/publishers/google/models/gemini:generateContent")
+        .header("authorization", authorization)
+        .header("content-type", "application/json")
+        .body(Body::from(VERTEX_BODY))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn vertex_key_auth_reads_the_explicit_key_and_keeps_the_request() {
+    let adapter = KeyAuthAdapter {
+        state: master_state(),
+    };
+    let mut request = vertex_request("Bearer google-access-token");
+
+    let token = adapter
+        .authenticate(&SecretString::from("Bearer sk-master"), &mut request)
+        .await
+        .unwrap();
+
+    let seen: SeenKey = serde_json::from_slice(&serde_json::to_vec(&token).unwrap()).unwrap();
+    assert_eq!(seen.api_key.as_deref(), Some("litellm_proxy_master_key"));
+    assert_eq!(
+        request.headers()["authorization"],
+        "Bearer google-access-token"
+    );
+    let body = to_bytes(mem::take(request.body_mut()), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body, VERTEX_BODY.as_bytes());
+}
+
+#[tokio::test]
+async fn vertex_key_auth_passes_the_key_failure_through() {
+    let adapter = KeyAuthAdapter {
+        state: master_state(),
+    };
+    let mut request = vertex_request("Bearer sk-master");
+
+    let failure = adapter
+        .authenticate(&SecretString::from("Bearer sk-wrong"), &mut request)
+        .await
+        .unwrap_err();
+
+    let AuthFailure::Proxy { exception, .. } = failure else {
+        panic!("an unknown key without a database is the validation's ProxyException");
+    };
+    assert_eq!(exception.message, "No connected db.");
 }

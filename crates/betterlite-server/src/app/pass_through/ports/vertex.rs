@@ -1,15 +1,93 @@
+use std::mem;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderValue, header};
 use axum::response::Response;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::auth::auth_errors::raised_exception;
+use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::failures::stage_failure_response;
 use crate::pass_through_credentials::{PassthroughEndpointRouter, VertexPassThroughCredentials};
 use crate::passthrough_route_factory::EndpointCall;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::forward::route_params;
+use crate::state::ServerState;
 use crate::vertex_passthrough_routes::deps::{
-    RelayError, VertexCredentialLookup, VertexRelay, VertexRelayCall,
+    RelayError, VertexCredentialLookup, VertexKeyAuth, VertexRelay, VertexRelayCall,
 };
+use crate::virtual_key_auth::{Denied, authorize};
+
+// user_api_key_auth(request=request, api_key=...): the key check reads a copy that carries the explicit key, so the route keeps its own headers
+pub struct KeyAuthAdapter {
+    pub state: Arc<ServerState>,
+}
+
+#[async_trait]
+impl VertexKeyAuth for KeyAuthAdapter {
+    async fn authenticate(
+        &self,
+        api_key: &SecretString,
+        request: &mut Request,
+    ) -> Result<UserAPIKeyAuth, AuthFailure> {
+        let credential = HeaderValue::from_str(api_key.expose_secret()).map_err(|_invalid| {
+            AuthFailure::Http {
+                detail: "the API key is not a valid header value".to_owned(),
+                param: None,
+                status_code: 401,
+                invalid_virtual_key: false,
+            }
+        })?;
+        let (parts, body) = mem::take(request).into_parts();
+        let mut keyed = Request::from_parts(parts.clone(), body);
+        keyed
+            .headers_mut()
+            .insert(header::AUTHORIZATION, credential);
+        keyed.extensions_mut().remove::<AuthContext>();
+        keyed.extensions_mut().insert(Arc::clone(&self.state));
+        let master = self.state.config.general_settings.master_key.clone();
+        let state = Arc::clone(&self.state);
+        let checked = Box::pin(authorize(state, master, keyed, stage_failure_response)).await;
+        let authenticated = match checked {
+            Ok(authenticated) => authenticated,
+            Err(denied) => {
+                *request = Request::from_parts(parts, Body::empty());
+                return Err(denial_failure(denied));
+            }
+        };
+        let token = authenticated.extensions().get::<UserAPIKeyAuth>().cloned();
+        *request = Request::from_parts(parts, authenticated.into_body());
+        token.ok_or_else(|| AuthFailure::Other {
+            message: "the key check returned no identity".to_owned(),
+            param: None,
+        })
+    }
+}
+
+// the key validation's own failure passes through unchanged, and every other stage answers the HTTPException it raised
+fn denial_failure(denied: Denied) -> AuthFailure {
+    let unraised = AuthFailure::Http {
+        detail: String::new(),
+        param: None,
+        status_code: denied.response.status().as_u16(),
+        invalid_virtual_key: false,
+    };
+    let Some(failure) = denied.failure else {
+        return unraised;
+    };
+    if let StageFailure::ResolvedKey(failed) = failure.as_ref() {
+        return failed.source.as_ref().clone();
+    }
+    raised_exception(&failure).map_or(unraised, |exception| AuthFailure::Proxy {
+        exception,
+        invalid_virtual_key: false,
+    })
+}
 
 // the server's one credential router, which the config load and the model writes update in place
 pub struct CredentialAdapter {
