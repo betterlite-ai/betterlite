@@ -21,8 +21,7 @@ use crate::redis_cache_wiring::build::RedisCacheWiring;
 // litellm.cache, the global /cache/settings replaces while requests read it
 #[derive(Default)]
 pub struct ResponseCacheSlot {
-    // crate-wide so a route test can hold a cache without the /cache/settings runtime
-    pub(crate) held: RwLock<Option<Arc<Cache>>>,
+    held: RwLock<Option<Arc<Cache>>>,
 }
 
 impl ResponseCacheSlot {

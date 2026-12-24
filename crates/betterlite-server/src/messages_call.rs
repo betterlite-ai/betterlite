@@ -14,6 +14,7 @@ pub mod outcome;
 pub mod plan;
 pub mod standalone;
 pub mod steps;
+mod stream_cache;
 
 mod tests;
 

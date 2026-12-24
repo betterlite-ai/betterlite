@@ -10,7 +10,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 use super::answer::{CalledRequest, RequestLog};
 use super::blocked::hook_answer;
-use super::cached::{self, Lookup};
+use super::cached::{self, Lookup, StreamCache};
 use super::dispatch::Dispatched;
 use super::handler::Planned;
 use crate::api::responses_read_routes::error::{failure_response, internal};
@@ -41,6 +41,7 @@ pub(super) async fn call(
         streaming,
     };
     let (looked, logging) = cached::look_up(lookup, deferring).await?;
+    let stream_cache = looked.stream_cache();
     let call_id = logging.litellm_call_id.clone();
     let dispatched = Dispatched::new(provider, logging);
     let stamped = async {
@@ -55,18 +56,19 @@ pub(super) async fn call(
         Err(CallFailure::Hook(error)) => return Err(Box::new(hook_answer(error, streaming))),
         Err(CallFailure::Call(error)) => return Err(Box::new(dispatch_failure(error, &call_id))),
     };
-    let called = served(log, hooks, prepared.data, answered_at)?;
+    let called = served(log, hooks, prepared.data, answered_at, stream_cache)?;
     Ok((created, called))
 }
 
-// a served call hands the answer its success log and the hooks over the request data
+// a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a replay's cache key
 fn served(
     kept_log: Option<RequestLog>,
     hooks: RouteHooks,
     data: Object,
     answered_at: DateTime<FixedOffset>,
+    stream_cache: StreamCache,
 ) -> Result<CalledRequest, Box<Response>> {
-    let Some(log) = kept_log else {
+    let Some(mut log) = kept_log else {
         let kept = internal("the Responses call kept its logging state");
         return Err(Box::new(kept));
     };
@@ -76,10 +78,12 @@ fn served(
         logging: Arc::clone(&log.state),
         answered_at,
     };
+    log.cache = stream_cache.write;
     Ok(CalledRequest {
         log,
         hooked,
         headers: HeaderMap::new(),
+        cache_key: stream_cache.key,
     })
 }
 

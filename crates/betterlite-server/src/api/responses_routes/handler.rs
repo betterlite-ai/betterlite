@@ -161,12 +161,13 @@ async fn answered(
     } else {
         Ok(())
     };
-    // get_custom_headers reads the key a cache hit stamped on the hidden params
+    // get_custom_headers reads the key a cache hit stamped on the hidden params, or the one a replayed stream carries
     headers.cache_key = headers
         .hidden_params
         .get("cache_key")
         .and_then(JsonValue::as_str)
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| called.cache_key.clone());
     match hidden {
         Ok(()) => answer(state, created, request, &headers.hidden_params, called).await,
         Err(error) => ProducedResponse::Plain(internal(&error.to_string())),

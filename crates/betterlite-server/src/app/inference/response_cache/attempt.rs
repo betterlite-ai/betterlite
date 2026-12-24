@@ -206,13 +206,17 @@ impl CacheAttempt {
 
     // a store that fails is logged; the answer still goes to the client
     pub(crate) fn store(&self, result: &CacheableResult) {
-        if let Err(error) = self.write(result) {
+        if let Err(error) = self.write(result, &self.handler.request_kwargs) {
             tracing::warn!(%error, "the answer was not stored in the response cache");
         }
     }
 
-    // async_set_cache under the kwargs the lookup read: the write runs on the tracker and the call returns at once
-    fn write(&self, result: &CacheableResult) -> Result<(), ResponseCacheError> {
+    // async_set_cache under the given kwargs, the lookup's own or a stream writer's copy: the write runs on the tracker and the call returns at once
+    pub(crate) fn write(
+        &self,
+        result: &CacheableResult,
+        kwargs: &KeyObject,
+    ) -> Result<(), ResponseCacheError> {
         let call = CallContext::start(CallInputs {
             now: SystemTime::now,
             id: Uuid::new_v4,
@@ -230,7 +234,7 @@ impl CacheAttempt {
         let request = StoreRequest {
             result,
             original_function: &self.handler.original_function,
-            kwargs: &self.handler.request_kwargs,
+            kwargs,
             args: &[],
         };
         store_response(&context, self.handler.dual_cache.as_ref(), &request)?;

@@ -7,7 +7,7 @@ config: |-
       type: local
   model_list:
     - model_name: cache-responses-alias
-      litellm_params: {model: openai/cache-up, api_base: "{{upstream}}/v1", api_key: oracle-key}
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}/v1", api_key: oracle-key}
 env: {}
 steps:
   - name: first-call-reaches-the-provider
@@ -19,12 +19,12 @@ steps:
     upstream:
       - status: 200
         headers: {content-type: application/json}
-        body: {id: resp_oracle_cache, object: response, created_at: 1700000000, status: completed, model: cache-up, output: [{type: message, id: msg_oracle_cache, status: completed, role: assistant, content: [{type: output_text, text: Cached hello., annotations: []}]}], parallel_tool_calls: true, tools: [], tool_choice: auto, usage: {input_tokens: 3, output_tokens: 2, total_tokens: 5}}
+        body: {id: resp_oracle_cache, object: response, created_at: 1700000000, status: completed, model: gpt-4o-mini, output: [{type: message, id: msg_oracle_cache, status: completed, role: assistant, content: [{type: output_text, text: Cached hello., annotations: []}]}], parallel_tool_calls: true, tools: [], tool_choice: auto, usage: {input_tokens: 3, output_tokens: 2, total_tokens: 5}}
     compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [authorization, content-type], ignore: [{pointer: /id, why: Response ID encryption uses a fresh random nonce.}]}
-  - name: root-alias-shares-the-entry
+  - name: openai-alias-shares-the-entry
     request:
       method: POST
-      path: /responses
+      path: /openai/v1/responses
       headers: {content-type: application/json, authorization: Bearer oracle-master}
       body: {model: cache-responses-alias, input: Say hello.}
     upstream: []

@@ -5,12 +5,12 @@ use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::MessagesCallError;
 use super::outcome::{MessagesDispatch, MessagesOutcome};
+use super::stream_cache::{replayed, written};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::AttemptInput;
@@ -23,7 +23,7 @@ pub(crate) struct MessagesCache {
     pub(crate) server: Arc<ServerState>,
 }
 
-// litellm.anthropic_messages under the client decorator: a stored message answers without the provider, and a miss is stored as the call returns
+// litellm.anthropic_messages under the client decorator: a stored message or stream answers without the provider, and a miss is stored as it returns or as its stream ends
 pub(super) async fn cached_dispatch(
     cache: Option<&MessagesCache>,
     dispatch: &dyn MessagesDispatch,
@@ -33,29 +33,29 @@ pub(super) async fn cached_dispatch(
     let Some(mut attempt) = begin(cache, &data, deployment).await else {
         return dispatch.dispatch(data).await;
     };
-    if let Found::Hit {
-        answer:
-            CachedAnswer {
-                shape: AnswerShape::Body(body),
-                hidden,
-            },
-        ..
-    } = attempt.found().await
-    {
-        match hit_outcome(&body, &hidden) {
-            Ok(outcome) => return Ok(outcome),
+    if let Found::Hit { answer, cache_key } = attempt.found().await {
+        match hit_outcome(answer, cache_key) {
+            Ok(Some(outcome)) => return Ok(outcome),
+            Ok(None) => {}
             Err(error) => tracing::warn!(%error, "the cached message could not be read"),
         }
     }
-    let outcome = dispatch.dispatch(data).await?;
     // the post-call hook and the usage strip run on the route afterwards, so the provider's own message is stored
-    if let MessagesOutcome::Message { body, .. } = &outcome {
-        match transcode::<_, Json>(body) {
-            Ok(stored) => attempt.store(&CacheableResult::Other(stored)),
-            Err(error) => tracing::warn!(%error, "the answer was not stored in the response cache"),
+    match dispatch.dispatch(data).await? {
+        MessagesOutcome::Message { body, hidden } => {
+            match transcode::<_, Json>(&body) {
+                Ok(stored) => attempt.store(&CacheableResult::Other(stored)),
+                Err(error) => {
+                    tracing::warn!(%error, "the answer was not stored in the response cache")
+                }
+            }
+            Ok(MessagesOutcome::Message { body, hidden })
         }
+        MessagesOutcome::Stream { source, hidden } => Ok(MessagesOutcome::Stream {
+            source: written(attempt, source),
+            hidden,
+        }),
     }
-    Ok(outcome)
 }
 
 // the route keeps no logging state at this step, so a hit is not recorded on one
@@ -65,26 +65,37 @@ async fn begin(
     deployment: &ChatDeployment,
 ) -> Option<Box<CacheAttempt>> {
     let held = cache?;
-    // the Messages stream writer and the cached stream replay are not wired yet, so a stream goes upstream uncached
-    if data.get("stream").and_then(JsonValue::as_bool) == Some(true) {
-        return None;
-    }
     let step = cache_step(&held.slot, &held.server).await?;
     step.begin(AttemptInput {
-        call_type: CachingSupportedCallType::AanthropicMessages,
+        call_type: CachingSupportedCallType::AnthropicMessages,
         deployment,
         data,
         logging: None,
     })
 }
 
-// the stored dict as it was sent; it has no _hidden_params, so LiteLLM stamps no cache key on it and the route sends no x-litellm-cache-key
+// a stored dict goes out as it was sent: it has no _hidden_params, so LiteLLM stamps no key on it; a replayed stream carries the key in its own
 fn hit_outcome(
-    body: &JsonObject,
-    hidden: &JsonObject,
-) -> Result<MessagesOutcome, ResponseRewriteError> {
-    Ok(MessagesOutcome::Message {
-        body: transcode(body)?,
-        hidden: transcode(hidden)?,
-    })
+    answer: CachedAnswer,
+    cache_key: Option<String>,
+) -> Result<Option<MessagesOutcome>, ResponseRewriteError> {
+    let CachedAnswer { shape, hidden } = answer;
+    let mut stamped: JsonMap = transcode(&hidden)?;
+    match shape {
+        AnswerShape::Body(body) => Ok(Some(MessagesOutcome::Message {
+            body: transcode(&body)?,
+            hidden: stamped,
+        })),
+        AnswerShape::Events(events) => {
+            if let Some(key) = cache_key {
+                stamped.insert("cache_key".to_owned(), JsonValue::String(key));
+            }
+            Ok(Some(MessagesOutcome::Stream {
+                source: replayed(events),
+                hidden: stamped,
+            }))
+        }
+        // chat chunks never come back for a Messages call, so the call goes upstream
+        AnswerShape::Chunks(_) => Ok(None),
+    }
 }
