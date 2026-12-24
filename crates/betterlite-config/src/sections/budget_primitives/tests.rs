@@ -16,8 +16,12 @@ fn lookup(variable: Option<(&str, &str)>) -> BTreeMap<String, String> {
 }
 
 fn parse_stored(raw: &str, variable: Option<(&str, &str)>) -> Result<Option<f64>, ConfigError> {
-    let value: JsonValue = serde_json::from_str(raw).unwrap();
-    parse_throttle_pct(&value, &lookup(variable))
+    parse_throttle_pct(&stored_row(raw), &lookup(variable))
+}
+
+// the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly
+fn stored_row(raw: &str) -> JsonValue {
+    serde_json::from_str(raw).unwrap()
 }
 
 fn load_file(raw: &str, variable: Option<(&str, &str)>) -> Option<f64> {

@@ -38,16 +38,13 @@ impl UserDefaultsSource for SwitchedDefaults {
     }
 }
 
-fn aliased(alias: &str) -> Option<DefaultUserParams> {
-    Some(defaults(&[(
-        "user_alias",
-        JsonData::String(alias.to_owned()),
-    )]))
+fn aliased(alias: &str) -> DefaultUserParams {
+    defaults(&[("user_alias", JsonData::String(alias.to_owned()))])
 }
 
 fn created_alias(harness: &Harness) -> Option<JsonData> {
-    let fields = harness.store.create_fields().unwrap();
-    harness.store.calls.lock().unwrap().clear();
+    let fields = harness.store.create_fields().ok()?;
+    harness.store.calls.lock().ok()?.clear();
     fields.get("user_alias").cloned()
 }
 
@@ -55,7 +52,7 @@ fn created_alias(harness: &Harness) -> Option<JsonData> {
 async fn defaults_source_is_read_at_each_create() {
     let harness = Harness::default();
     let source = Arc::new(SwitchedDefaults {
-        current: Mutex::new(aliased("configured")),
+        current: Mutex::new(Some(aliased("configured"))),
     });
     let shared: Arc<dyn UserDefaultsSource> = Arc::<SwitchedDefaults>::clone(&source);
     let mut lookup = harness.lookup();
@@ -69,7 +66,7 @@ async fn defaults_source_is_read_at_each_create() {
         created_alias(&harness),
         Some(JsonData::String("configured".to_owned()))
     );
-    source.switch(aliased("stored"));
+    source.switch(Some(aliased("stored")));
     lookup
         .get_user_object(upsert_request("u2", None))
         .await
@@ -86,7 +83,7 @@ async fn defaults_source_is_read_at_each_create() {
 async fn defaults_source_without_defaults_creates_the_bare_user() {
     let harness = Harness::default();
     let source = Arc::new(SwitchedDefaults {
-        current: Mutex::new(aliased("configured")),
+        current: Mutex::new(Some(aliased("configured"))),
     });
     let shared: Arc<dyn UserDefaultsSource> = Arc::<SwitchedDefaults>::clone(&source);
     let mut lookup = harness.lookup();

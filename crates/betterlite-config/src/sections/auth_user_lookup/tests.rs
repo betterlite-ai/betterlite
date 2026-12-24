@@ -407,8 +407,12 @@ fn parse_stored(
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    let value: JsonValue = serde_json::from_str(raw).unwrap();
-    parse_user_defaults(&value, &lookup)
+    parse_user_defaults(&stored_row(raw), &lookup)
+}
+
+// the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly
+fn stored_row(raw: &str) -> JsonValue {
+    serde_json::from_str(raw).unwrap()
 }
 
 // a stored litellm_settings row reads like the config file: max_budget becomes a float and os.environ/ references resolve

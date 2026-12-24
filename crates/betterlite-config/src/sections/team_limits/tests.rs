@@ -305,8 +305,12 @@ fn parse_stored(
     raw: &str,
     lookup: &BTreeMap<String, String>,
 ) -> Result<DefaultTeamParams, ConfigError> {
-    let value: JsonValue = serde_json::from_str(raw).unwrap();
-    parse_team_params(&value, lookup)
+    parse_team_params(&stored_row(raw), lookup)
+}
+
+// the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly
+fn stored_row(raw: &str) -> JsonValue {
+    serde_json::from_str(raw).unwrap()
 }
 
 // a stored litellm_settings row reads like the config file: amounts become decimals and os.environ/ references resolve

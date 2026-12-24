@@ -97,16 +97,16 @@ impl BaseRealtimeHttpConfig for RealtimeHttpConfig {
 
 // The base, key and version the call brings: the resolved model's own first, then the caller's.
 struct RawCredentials<'call> {
-    api_base: Option<&'call str>,
-    api_key: Option<&'call SecretString>,
-    api_version: Option<&'call str>,
+    base: Option<&'call str>,
+    key: Option<&'call SecretString>,
+    version: Option<&'call str>,
 }
 
 // What the environment names a call's chains end at answered; a name the call never reached stays None
 struct EnvironmentAnswers {
-    api_base: Option<SecretString>,
-    api_key: Option<SecretString>,
-    api_version: Option<SecretString>,
+    base: Option<SecretString>,
+    key: Option<SecretString>,
+    version: Option<SecretString>,
 }
 
 // get_secret_str(name) at the point the chain reaches it; a value set earlier in the chain leaves the name unread
@@ -132,27 +132,27 @@ async fn environment_answers(
     raw: &RawCredentials<'_>,
     secrets: &LiveSecrets,
 ) -> Result<EnvironmentAnswers, LiveReadError> {
-    let base_unset = raw.api_base.is_none_or(str::is_empty) && settings.api_base.is_none();
+    let base_unset = raw.base.is_none_or(str::is_empty) && settings.api_base.is_none();
     let key_unset =
-        raw.api_key.is_none_or(|key| key.expose_secret().is_empty()) && settings.api_key.is_none();
+        raw.key.is_none_or(|key| key.expose_secret().is_empty()) && settings.api_key.is_none();
     let openai_key_unset = key_unset && settings.openai_key.is_none();
-    let version_unset = raw.api_version.is_none_or(str::is_empty);
+    let version_unset = raw.version.is_none_or(str::is_empty);
     Ok(match tag {
         Some(RealtimeHttpConfigTag::OpenAI) => EnvironmentAnswers {
-            api_base: read_if_unset(secrets, "OPENAI_API_BASE", base_unset).await?,
-            api_key: read_if_unset(secrets, "OPENAI_API_KEY", openai_key_unset).await?,
-            api_version: None,
+            base: read_if_unset(secrets, "OPENAI_API_BASE", base_unset).await?,
+            key: read_if_unset(secrets, "OPENAI_API_KEY", openai_key_unset).await?,
+            version: None,
         },
         Some(RealtimeHttpConfigTag::Azure) => EnvironmentAnswers {
-            api_base: read_if_unset(secrets, "AZURE_API_BASE", base_unset).await?,
-            api_key: read_if_unset(secrets, "AZURE_API_KEY", key_unset).await?,
-            api_version: read_if_unset(secrets, "AZURE_API_VERSION", version_unset).await?,
+            base: read_if_unset(secrets, "AZURE_API_BASE", base_unset).await?,
+            key: read_if_unset(secrets, "AZURE_API_KEY", key_unset).await?,
+            version: read_if_unset(secrets, "AZURE_API_VERSION", version_unset).await?,
         },
         // without a config the base never reads the environment, and the key ends at OPENAI_API_KEY
         None => EnvironmentAnswers {
-            api_base: None,
-            api_key: read_if_unset(secrets, "OPENAI_API_KEY", openai_key_unset).await?,
-            api_version: None,
+            base: None,
+            key: read_if_unset(secrets, "OPENAI_API_KEY", openai_key_unset).await?,
+            version: None,
         },
     })
 }
@@ -168,17 +168,15 @@ fn provider_config(
             litellm_api_base: settings.api_base.clone(),
             litellm_api_key: settings.api_key.clone(),
             litellm_openai_key: settings.openai_key.clone(),
-            openai_api_base: answers.api_base.map(|text| text.expose_secret().to_owned()),
-            openai_api_key: answers.api_key,
+            openai_api_base: answers.base.map(|text| text.expose_secret().to_owned()),
+            openai_api_key: answers.key,
         }),
         RealtimeHttpConfigTag::Azure => RealtimeHttpConfig::Azure(AzureRealtimeSettings {
             litellm_api_base: settings.api_base.clone(),
             litellm_api_key: settings.api_key.clone(),
-            azure_api_base: answers.api_base.map(|text| text.expose_secret().to_owned()),
-            azure_api_key: answers.api_key,
-            azure_api_version: answers
-                .api_version
-                .map(|text| text.expose_secret().to_owned()),
+            azure_api_base: answers.base.map(|text| text.expose_secret().to_owned()),
+            azure_api_key: answers.key,
+            azure_api_version: answers.version.map(|text| text.expose_secret().to_owned()),
         }),
     }
 }
@@ -198,9 +196,9 @@ pub async fn credentials(
     secrets: &LiveSecrets,
 ) -> Result<RealtimeHttpCredentials, LiveReadError> {
     let raw = RawCredentials {
-        api_base: resolved.api_base.as_deref().or(common.api_base),
-        api_key: resolved.api_key.as_ref().or(common.api_key),
-        api_version: common.api_version,
+        base: resolved.api_base.as_deref().or(common.api_base),
+        key: resolved.api_key.as_ref().or(common.api_key),
+        version: common.api_version,
     };
     let tag = match &resolved.provider {
         ProviderIdentity::Known(provider) => select_realtime_http_config("", *provider),
@@ -208,12 +206,12 @@ pub async fn credentials(
     };
     let answers = environment_answers(tag, settings, &raw, secrets).await?;
     let Some(selected) = tag else {
-        return Ok(unconfigured(settings, &raw, answers.api_key.as_ref()));
+        return Ok(unconfigured(settings, &raw, answers.key.as_ref()));
     };
     let config = provider_config(selected, settings, answers);
-    let api_base = config.get_api_base(raw.api_base).unwrap_or_default();
+    let api_base = config.get_api_base(raw.base).unwrap_or_default();
     let api_key = config
-        .get_api_key(raw.api_key.map(SecretString::expose_secret))
+        .get_api_key(raw.key.map(SecretString::expose_secret))
         .unwrap_or_default();
     Ok(RealtimeHttpCredentials {
         config: Some(config),
@@ -229,11 +227,11 @@ fn unconfigured(
     environment_key: Option<&SecretString>,
 ) -> RealtimeHttpCredentials {
     let api_base = raw
-        .api_base
+        .base
         .or(settings.api_base.as_deref())
         .unwrap_or(DEFAULT_API_BASE);
     let api_key = raw
-        .api_key
+        .key
         .or(settings.api_key.as_ref())
         .or(settings.openai_key.as_ref())
         .or(environment_key)
