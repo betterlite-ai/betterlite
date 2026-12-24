@@ -103,6 +103,7 @@ impl StartupOutputs {
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
+            routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
             auth_cache: values.auth_cache,

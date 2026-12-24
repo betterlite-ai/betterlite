@@ -61,6 +61,31 @@ async fn handoff_outputs_share_the_database_and_redis_handles() {
 }
 
 #[tokio::test]
+async fn handoff_outputs_carry_the_routed_stores() {
+    let setup = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(setup).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let database = started.database.as_ref().unwrap();
+    let routed = outputs.routed_db.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&routed.writer, &database.store));
+    assert!(Arc::ptr_eq(&routed.reader, &database.reader));
+    assert!(Arc::ptr_eq(&routed.availability, &database.availability));
+    assert!(Arc::ptr_eq(&database.reader, &database.store));
+    let filled = started.reader_slot.get().unwrap();
+    assert!(Arc::ptr_eq(filled, &database.reader));
+    drop(outputs);
+    handoff.stop().await;
+    let plain = start_handoff(PLAIN).await;
+    assert!(plain.started().outputs().routed_db.is_none());
+    assert!(plain.started().reader_slot.get().is_none());
+    plain.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_caches() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();

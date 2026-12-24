@@ -215,6 +215,7 @@ pub(super) fn offline() -> GuardrailClasses<DatabaseGuardrailRows> {
     let rows = DatabaseGuardrailRows::new(
         Arc::default(),
         Arc::default(),
+        Arc::default(),
         Arc::new(|_name| panic!("preview wrote to the registry")),
     );
     let runtime = GuardrailRuntime::new(handler, GuardrailRegistry::new(rows));

@@ -172,6 +172,7 @@ pub(super) fn empty_resources() -> StartupResources {
 pub(super) fn empty_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }

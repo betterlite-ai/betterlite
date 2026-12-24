@@ -8,6 +8,8 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -338,4 +340,21 @@ async fn inputs_model_sync_in_memory_group_is_offline() {
     assert!(group.model_read_through.is_none());
     assert!(group.lock_events.get().is_none());
     group.deployment_sync.add_deployment().await;
+}
+
+#[tokio::test]
+async fn inputs_routed_db_reaches_shared() {
+    let mut outputs = StartupOutputs::in_memory().unwrap();
+    assert!(outputs.routed_db.is_none());
+    let stores = RoutedStores {
+        writer: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::new(Availability::default()),
+    };
+    outputs.routed_db = Some(stores.clone());
+    let shared = shared_over(outputs).await;
+    let routed = shared.routed_db.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&routed.availability, &stores.availability));
+    assert!(Arc::ptr_eq(&routed.writer, &stores.writer));
+    assert!(Arc::ptr_eq(&routed.reader, &stores.reader));
 }

@@ -85,6 +85,7 @@ impl Harness {
         .unwrap();
         let handle = DatabaseHandle {
             store: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         };

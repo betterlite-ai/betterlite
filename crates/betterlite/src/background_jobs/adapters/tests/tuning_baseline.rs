@@ -247,6 +247,7 @@ fn gate_with_sync(
     }
     let handle = DatabaseHandle {
         store: Arc::clone(&database.store),
+        reader: Arc::clone(&database.store),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -766,6 +767,7 @@ async fn a_closed_worker_pool_surfaces_a_typed_tuning_error() {
     let tuning = TuningBaseline::new(TuningBaselineParts {
         database: DatabaseHandle {
             store: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         },

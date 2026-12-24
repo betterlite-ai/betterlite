@@ -47,6 +47,7 @@ pub struct GuardrailBootInputs<'inputs> {
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub router_present: bool,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    pub reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
 }
@@ -99,7 +100,12 @@ pub fn boot_guardrails(
     let handler =
         InMemoryGuardrailHandler::new(factories, Box::new(inputs.environment.clone()), settings);
     let publish = rows::publish_change(inputs.usage);
-    let rows = DatabaseGuardrailRows::new(inputs.store_slot, inputs.availability, publish);
+    let rows = DatabaseGuardrailRows::new(
+        inputs.store_slot,
+        inputs.reader_slot,
+        inputs.availability,
+        publish,
+    );
     let registry = GuardrailRegistry::new(rows);
     let runtime = Arc::new(GuardrailRuntime::new(handler, registry));
     Ok(GuardrailBoot { store, runtime })

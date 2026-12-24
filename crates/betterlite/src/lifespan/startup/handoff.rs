@@ -99,6 +99,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
     Started {
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
+        reader_slot: Arc::clone(&first.reader_slot),
         availability: Arc::clone(&first.availability),
         failure_alerts: Arc::clone(&first.failure_alerts),
         proxy_state: Arc::clone(&first.proxy_state),

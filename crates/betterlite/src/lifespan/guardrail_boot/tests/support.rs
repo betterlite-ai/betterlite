@@ -199,6 +199,7 @@ pub(crate) fn boot_guardrail_config(
         jwt_signer: Arc::default(),
         router_present: true,
         store_slot: Arc::new(OnceLock::new()),
+        reader_slot: Arc::new(OnceLock::new()),
         availability: Arc::new(Availability::default()),
         usage: Arc::new(Mutex::new(None)),
     };

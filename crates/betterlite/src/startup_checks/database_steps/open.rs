@@ -10,6 +10,7 @@ use betterlite_db::auth_reconnect::clock::ReconnectClock;
 use betterlite_db::auth_reconnect::serving::{ReaderRecreate, ServingEngine, ServingReconnect};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_ops::database_startup::native::PoolInputs;
 use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
 use betterlite_server_ops::database_startup::reader::NativePools;
@@ -29,6 +30,17 @@ pub(super) fn pool_inputs(
         credentials,
         reader_url: settings::environment_url(environment, "DATABASE_URL_READ_REPLICA"),
         availability: Arc::clone(availability),
+    }
+}
+
+// B10358's reader pool when DATABASE_URL_READ_REPLICA opened one, else the writer's own Arc so every read side is the writer
+pub(super) fn reader_store(
+    serving: &NativePools,
+    writer: &Arc<PostgresStore>,
+) -> Arc<PostgresStore> {
+    match &serving.reader {
+        Some(replica) => Arc::new(replica.pool.store()),
+        None => Arc::clone(writer),
     }
 }
 

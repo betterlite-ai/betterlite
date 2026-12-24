@@ -10,6 +10,7 @@ use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::credential::CredentialError;
 use betterlite_db::resource_rows::model::ProxyModelTable;
@@ -139,6 +140,8 @@ pub struct DeploymentSyncPorts {
 #[derive(Clone)]
 pub struct DatabaseHandle {
     pub store: Arc<PostgresStore>,
+    // the read replica's store, or the writer's own Arc when the deployment has none
+    pub reader: Arc<PostgresStore>,
     pub availability: Arc<Availability>,
     // the one reconnect the database opened with; a handle over no serving pool has none
     pub reconnect: Option<Arc<ServingReconnect>>,
@@ -149,8 +152,19 @@ impl DatabaseHandle {
     pub fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
+            reader: self.reader.as_ref(),
             availability: self.availability.as_ref(),
+        }
+    }
+}
+
+// the server reads the startup database through these same three Arcs, so it shares the reader degrade
+impl From<&DatabaseHandle> for RoutedStores {
+    fn from(handle: &DatabaseHandle) -> Self {
+        Self {
+            writer: Arc::clone(&handle.store),
+            reader: Arc::clone(&handle.reader),
+            availability: Arc::clone(&handle.availability),
         }
     }
 }

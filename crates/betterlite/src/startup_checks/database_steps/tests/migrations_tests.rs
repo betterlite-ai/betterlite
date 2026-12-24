@@ -30,6 +30,7 @@ fn migration_config(tolerated: bool) -> Config {
 fn no_pool_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }

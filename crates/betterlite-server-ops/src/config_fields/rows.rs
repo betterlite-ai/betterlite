@@ -8,10 +8,10 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::{SystemWriteClock, WriteClock};
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
 use betterlite_db::table_ops::{
@@ -43,7 +43,8 @@ pub struct TableRowPorts<'ports> {
 
 // ConfigRepository.table.find_first: the LiteLLM_Config row behind every config route and the overlay reload
 pub struct TableConfigFieldRows {
-    pub store: Arc<PostgresStore>,
+    // prisma_client.db: the row reads the replica while it is up
+    pub stores: RoutedStores,
 }
 
 impl TableConfigFieldRows {
@@ -53,15 +54,13 @@ impl TableConfigFieldRows {
         name: &str,
         ports: &TableRowPorts<'_>,
     ) -> Result<Option<JsonValue>, TableOpsError<Infallible>> {
-        let client = StoreTableClient {
-            store: self.store.as_ref(),
-            attributes: &[CONFIG_ATTRIBUTE],
-        };
+        let routing = self.stores.routing(&[CONFIG_ATTRIBUTE]);
         let database = self
-            .store
+            .stores
+            .writer
             .pool
             .as_ref()
-            .map(|_| WriterPinnedClient::Writer(&client));
+            .map(|_| WriterPinnedClient::Routed(&routing));
         let operations = TableOps {
             database,
             ports: TablePorts {

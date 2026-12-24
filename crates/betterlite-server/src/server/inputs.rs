@@ -19,6 +19,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
@@ -65,6 +66,8 @@ impl Clone for SharedRedis {
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
+    // the startup database as prisma_client.db routes it; None when the proxy started without one
+    pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,

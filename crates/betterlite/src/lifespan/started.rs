@@ -69,6 +69,8 @@ pub mod config_sync;
 pub struct Started {
     pub tasks: TaskTracker,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    // the read replica's store, filled right after the store slot; the guardrail rows read it
+    pub reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub proxy_state: Arc<ProxyState>,

@@ -35,6 +35,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
@@ -67,6 +68,7 @@ use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::mcp::state::McpState;
+use crate::app::spend::cli_writer_store;
 use crate::budget_services::BudgetServices;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
@@ -119,6 +121,8 @@ pub struct Shared {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub db: Option<Arc<PostgresStore>>,
+    // the startup database's writer, reader and shared flags; routed_stores reads it
+    pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -186,4 +190,12 @@ where
         default_major_version: 7,
     };
     wiring.build(request, environment).await.map(Arc::new)
+}
+
+// prisma_client.db for every server read: the startup database, or the CLI writer alone when the proxy started without one
+pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {
+    match &state.shared.routed_db {
+        Some(stores) => Some(stores.clone()),
+        None => cli_writer_store(state).map(RoutedStores::writer_only),
+    }
 }

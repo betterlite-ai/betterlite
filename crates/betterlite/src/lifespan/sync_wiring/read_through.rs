@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::agents::ProxyDbObjects;
 use betterlite_server_base::registry_read_through::RegistryReadThrough;
@@ -26,8 +27,7 @@ pub struct ReadThroughInputs<'inputs> {
 pub fn build_read_through(inputs: &ReadThroughInputs<'_>) -> Option<Arc<dyn ModelReadThrough>> {
     let database = inputs.database?;
     let sync = DeploymentModelSync {
-        store: Arc::clone(&database.store),
-        availability: Arc::clone(&database.availability),
+        stores: RoutedStores::from(database),
         router: Arc::clone(inputs.router),
         sync: Arc::clone(inputs.deployment_sync),
         lock: inputs.reconcile_lock.clone(),
