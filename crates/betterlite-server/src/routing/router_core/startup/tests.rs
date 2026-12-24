@@ -607,13 +607,11 @@ async fn the_route_services_read_the_group_window_from_the_router_cache() {
     let next = now
         .checked_add_signed(chrono::TimeDelta::minutes(1))
         .unwrap();
-    for minute in [now, next] {
-        let (_tokens, key) = window_keys("g", minute);
-        state
-            .shared
-            .cache
-            .set_cache(&key, &window, CacheOptions::default());
-    }
+    let (_tokens, this_minute) = window_keys("g", now);
+    let (_next_tokens, next_minute) = window_keys("g", next);
+    let cache = &state.shared.cache;
+    cache.set_cache(&this_minute, &window, CacheOptions::default());
+    cache.set_cache(&next_minute, &window, CacheOptions::default());
     let services = startup_services(&state).unwrap();
     assert_eq!(
         services.rpm_counts("dep-a", "g"),

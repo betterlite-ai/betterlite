@@ -6,8 +6,8 @@ use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use betterlite_router::usage_routing::window::{UsageWindows, window_keys};
 use chrono::{DateTime, Utc};
 
-pub mod windows;
 mod tests;
+pub mod windows;
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
