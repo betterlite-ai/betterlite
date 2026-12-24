@@ -1,7 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+
 use crate::callback_logger::CallbackLogger;
+use crate::callback_logger::payload_reader::RequestPayloadReader;
 use crate::datadog_logging::clock::{Clock as _, SystemClock};
 use crate::datadog_logging::logger::uuid_id;
 use crate::datadog_logging::settings::{DatadogInit, DatadogInitParams};
@@ -89,4 +92,30 @@ fn uuid_id_returns_a_fresh_id_each_time() {
 #[test]
 fn the_system_clock_reports_the_time_since_the_epoch() {
     assert!(SystemClock.now_unix() > Duration::from_secs(1_700_000_000));
+}
+
+#[tokio::test]
+async fn payload_reader_answers_nothing() {
+    let (logger, _transport) = support::build(
+        &support::agent_init(),
+        &support::Environment::new(),
+        Vec::new(),
+    );
+    let callback: &dyn CallbackLogger = logger.as_ref();
+    let reader: &dyn RequestPayloadReader = callback
+        .payload_reader()
+        .expect("the Datadog logger is a payload reader");
+    let start = DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+        .expect("the start time is valid")
+        .with_timezone(&Utc);
+    let found = reader
+        .request_response_payload("request-id", Some(start), None)
+        .await
+        .expect("the Datadog reader never fails");
+    assert_eq!(found, None);
+    let stored = callback
+        .cold_storage_request("2026-01-02/request-id.json")
+        .await
+        .expect("the Datadog logger keeps no cold storage");
+    assert_eq!(stored, None);
 }

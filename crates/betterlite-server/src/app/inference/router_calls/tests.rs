@@ -671,6 +671,7 @@ fn call_failure(status: Option<u16>, error_type: Option<&str>) -> MessagesCallEr
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
 

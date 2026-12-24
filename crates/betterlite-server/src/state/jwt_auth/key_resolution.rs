@@ -12,11 +12,9 @@ use betterlite_auth::jwt_key_resolution::ports::{
     KeyCreator, MappingCache, MappingWrite, MappingWriteError, NewKey, NewMapping,
 };
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{DbError, ErrorType};
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{
     FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
@@ -47,6 +45,7 @@ use crate::state::auth_key_lookup::Slot as KeySlot;
 use crate::state::central_auth_checks::build::{GatewayCache, tracker};
 use crate::state::end_user_identity::production_cache;
 use crate::state::jwt_key_resolution::{Services, generate_input};
+use crate::state::shared::routed_stores;
 
 // The composition B766's slot waits for: mapping needs a real source, cache and identity, and auto-registration the key and row writes.
 pub(super) async fn install(state: &Arc<ServerState>) -> Result<(), Box<AuthFailure>> {
@@ -78,9 +77,8 @@ pub(super) async fn install(state: &Arc<ServerState>) -> Result<(), Box<AuthFail
 }
 
 fn source(state: &Arc<ServerState>) -> Option<Arc<dyn JwtMappingSource>> {
-    let store = cli_writer_store(state)?;
     Some(Arc::new(DatabaseJwtMappings {
-        reader: store.as_ref().clone(),
+        stores: routed_stores(state)?,
         default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
         tracker: Arc::new(tracker()),
         tasks: state.auth_key_lookup.tasks.clone(),
@@ -132,22 +130,16 @@ struct PersistenceKeys {
 #[async_trait]
 impl KeyCreator for PersistenceKeys {
     async fn create(&self, request: NewKey<'_>) -> Result<SecretString, AuthFailure> {
-        let store = cli_writer_store(&self.state)
+        let stores = routed_stores(&self.state)
             .ok_or_else(|| failure("JWT auto-registration needs a database"))?;
-        let availability = Availability::default();
-        let prisma = PrismaClient {
-            writer: store.as_ref(),
-            reader: store.as_ref(),
-            availability: &availability,
-        };
         let membership = PostgresKeyMembership {
-            client: Some(prisma),
+            client: Some(stores.client()),
         };
         let settings = KeyPersistenceSettings::from_config(&self.state.config);
         let timezone = TimeZoneDatabase::from_env();
         let jitter = SystemJitter::try_new().map_err(failure)?;
         let persistence = KeyPersistenceState {
-            database: Some(store.as_ref()),
+            database: Some(stores.writer.as_ref()),
             models: None,
             configured: None,
             membership: &membership,

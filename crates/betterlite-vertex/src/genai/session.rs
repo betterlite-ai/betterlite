@@ -25,6 +25,10 @@ use betterlite_core::api::genai::generate_content::unary::generate_content;
 use betterlite_core::api::genai::generate_content::{
     GenerateContentAnswer, GenerateContentDeps, GenerateContentRequest,
 };
+use betterlite_core::api::genai_chat_input::input::GenerateContentRequest as TranslationRequest;
+use betterlite_core::api::genai_chat_input::{
+    GenAiInputError, TranslationContext, translate_generate_content,
+};
 use betterlite_core::api::genai_http::stream::StreamSettings;
 use betterlite_core::genai_setup::config::GenerateContentProviderConfigs;
 use betterlite_core::schema::SchemaLimits;
@@ -36,7 +40,9 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::Json;
 use betterlite_redact::secret::Redactor;
 use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,6 +124,30 @@ impl GenaiSession {
             redactor: parts.redactor,
             aws: parts.aws,
         }
+    }
+
+    pub fn translate_contents(
+        &self,
+        model: &str,
+        contents: &Json,
+    ) -> Result<Vec<ChatMessage>, GenAiInputError> {
+        let request = TranslationRequest {
+            model: model.to_owned(),
+            contents: serde_json::from_value(serde_json::to_value(contents)?)?,
+            system_instruction: None,
+            system_instruction_snake: None,
+            tools: None,
+            tool_config: None,
+            tool_config_snake: None,
+            generation_config: None,
+        };
+        let context = TranslationContext {
+            resolution: &self.resolution(),
+            model_capabilities: &self.capabilities,
+            limits: SchemaLimits::default(),
+        };
+        let (completion, _) = translate_generate_content(&request, None, &context)?;
+        Ok(completion.messages)
     }
 
     // one call: the request B3489 reads, the provider slots it dispatches between, and the logging state it records into
