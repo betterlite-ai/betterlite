@@ -93,7 +93,7 @@ impl Booting<'_, '_> {
         assembled: Assembled,
         built: ModelSyncParts,
     ) -> Result<Startup, LifespanError> {
-        let (redis, ending, model_sync) = self.serving(&assembled, built).await?;
+        let (redis, ending, model_sync) = self.serving(first, &assembled, built).await?;
         let Assembled {
             prometheus_directory,
             shared,
@@ -138,6 +138,7 @@ impl Booting<'_, '_> {
     // proxy_startup_event's Redis selection, its transaction buffer check and then the mock testing warning
     async fn redis_selection(
         &self,
+        first: &First,
         assembled: &Assembled,
     ) -> Result<RedisSelection, LifespanError> {
         let config = &self.runner.inputs.config;
@@ -147,6 +148,8 @@ impl Booting<'_, '_> {
             database: self.opened.as_ref().map(|open| &open.handle),
             shared: &assembled.shared,
             cache: &assembled.loaded.cache,
+            first,
+            chat: &assembled.chat,
         };
         let redis = select_redis(self.runner, selecting).await?;
         transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
@@ -157,6 +160,7 @@ impl Booting<'_, '_> {
 
     async fn serving(
         &self,
+        first: &First,
         assembled: &Assembled,
         built: ModelSyncParts,
     ) -> Result<(RedisSelection, Ending, ModelSync), LifespanError> {
@@ -164,7 +168,7 @@ impl Booting<'_, '_> {
         let startup = self.runner.inputs.startup.as_ref();
         let config = &self.runner.inputs.config;
         let database = self.opened.as_ref().map(|open| &open.handle);
-        let redis = self.redis_selection(assembled).await?;
+        let redis = self.redis_selection(first, assembled).await?;
         self.runner.semantic_filter().await?;
         let jwt_handler = startup
             .jwt_auth(&shared.auth_cache, config, Arc::clone(&assembled.agents))

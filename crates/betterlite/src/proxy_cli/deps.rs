@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_http::health_probe::HealthTransport;
 use betterlite_server::server::filter::ComponentRoutes;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::collector::server::SpendEventHandler;
 use rand::rngs::StdRng;
 use tokio::runtime::Builder;
@@ -16,6 +17,8 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{fmt, reload};
 
 use super::run_cli;
+use crate::background_jobs::adapters::spend_flush::{RuntimeSpendPass, SpendBuffer};
+use crate::background_jobs::adapters::spend_logs::RuntimeSpendLogs;
 use crate::collector::{PendingHandler, environment_log_level};
 use crate::diagnostic_commands::ProcessLauncher;
 use crate::lifespan::ports::{ComponentServe, ProxyServe, ShutdownSteps, StartupSteps};
@@ -160,6 +163,7 @@ pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts {
     {
         tracing::warn!(%error, "a tracing subscriber was already installed");
     }
+    let spend_runtime = SpendRuntimeSlot::default();
     CliParts {
         health: None,
         processes: None,
@@ -172,11 +176,30 @@ pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts {
         metrics: None,
         backends: None,
         lifespan: None,
-        startup: Some(Arc::new(ProductionStartup::new(reload))),
-        shutdown: Some(Arc::new(ProductionShutdown::default())),
+        startup: Some(Arc::new(
+            ProductionStartup::new(reload).with_spend_runtime(Arc::clone(&spend_runtime)),
+        )),
+        shutdown: Some(Arc::new(spend_shutdown(&spend_runtime))),
         serve: Some(serve),
         collector_handler: Some(Arc::new(PendingHandler)),
     }
+}
+
+// stop's spend ports read the slot ProductionStartup hands to start, so stop drains the runtime start installs
+fn spend_shutdown(slot: &SpendRuntimeSlot) -> ProductionShutdown {
+    ProductionShutdown::new(
+        Arc::new(RuntimeSpendPass {
+            runtime: Arc::clone(slot),
+            buffer: SpendBuffer::Redis,
+        }),
+        Arc::new(RuntimeSpendPass {
+            runtime: Arc::clone(slot),
+            buffer: SpendBuffer::Memory,
+        }),
+        Arc::new(RuntimeSpendLogs {
+            runtime: Arc::clone(slot),
+        }),
+    )
 }
 
 // a gateway or backend main: its --config, --host and --port through the proxy CLI and the same lifespan

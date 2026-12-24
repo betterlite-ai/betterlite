@@ -56,6 +56,7 @@ impl Started {
             gateway_requests: Arc::clone(&self.gateway_requests),
             vantage_loggers: Arc::clone(&self.vantage_loggers),
             spend_producer: Arc::clone(&self.spend_producer),
+            spend_runtime: Arc::clone(&self.spend_runtime),
             failure_alerts: Arc::clone(&self.failure_alerts),
             spend_counter_cache: Arc::clone(&self.spend_counter_cache),
             proxy_config: Arc::clone(&self.proxy_config),

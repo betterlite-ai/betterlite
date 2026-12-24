@@ -339,3 +339,12 @@ async fn inputs_model_sync_in_memory_group_is_offline() {
     assert!(group.lock_events.get().is_none());
     group.deployment_sync.add_deployment().await;
 }
+
+#[tokio::test]
+async fn inputs_spend_runtime_shares_the_lifespan_slot() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let slot = Arc::clone(&outputs.spend_runtime);
+    assert!(slot.get().is_none());
+    let shared = shared_over(outputs).await;
+    assert!(Arc::ptr_eq(&shared.spend_runtime, &slot));
+}

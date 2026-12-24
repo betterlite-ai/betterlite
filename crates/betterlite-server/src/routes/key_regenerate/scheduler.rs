@@ -42,7 +42,7 @@ pub(super) fn install(collabs: &Collaborators) {
     let Some(store) = collabs.database.as_ref().map(Arc::clone) else {
         return;
     };
-    let installed = wiring::spend_runtime(collabs.server.as_ref());
+    let installed = collabs.server.spend_runtime.runtime.get().map(Arc::clone);
     let (tasks, shutdown) = installed.as_ref().map_or_else(
         || (TaskTracker::new(), CancellationToken::new()),
         |running| (running.tasks.clone(), running.shutdown_signal.clone()),
@@ -70,7 +70,7 @@ pub(super) async fn rotation_once(
     let reset = server.config.sections.budget_reset.clone();
     let database = TimeZoneDatabase::from_env();
     let due = PostgresRotationStore { store: &store };
-    let installed = wiring::spend_runtime(&server);
+    let installed = server.spend_runtime.runtime.get().map(Arc::clone);
     let lock: Option<&dyn RotationLock> = installed
         .as_ref()
         .map(|running| -> &dyn RotationLock { running.leases.as_ref() });

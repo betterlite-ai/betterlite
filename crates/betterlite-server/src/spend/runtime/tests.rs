@@ -70,14 +70,12 @@ use super::parts::{SpendFlushParts, SpendRuntimeParts};
 use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
-use crate::server::shared_state::shared;
 use crate::spend::callbacks::ports::{CallbackSpend, CallbackSpendWrite as _};
 use crate::spend::callbacks::response::classify;
 use crate::spend::callbacks::settle::invoked_realtime_names;
 use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
 use crate::spend::payload::SpendPayloadSettings;
 use crate::state::cost_service::{CostInputs, build_cost_service};
-use crate::state::spend_runtime::Slot;
 
 pub(crate) mod support;
 
@@ -342,8 +340,8 @@ async fn keeps_a_claimed_log_row_until_the_shutdown_parks_it() {
     assert_eq!(logging.runs.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
-async fn installs_the_runtime_once_and_maps_the_spend_policy() {
+#[test]
+fn runtime_settings_map_the_spend_policy() {
     let environment =
         BTreeMap::from([("LITELLM_ASYNCIO_QUEUE_MAXSIZE".to_owned(), "7".to_owned())]);
     let policy = load_spend_storage_policy(POLICY, &environment).expect("the spend policy");
@@ -356,27 +354,6 @@ async fn installs_the_runtime_once_and_maps_the_spend_policy() {
     assert_eq!(settings.queue.queue_capacity, 7);
     assert_eq!(settings.queue.aggregation_threshold, 5);
     assert_eq!(settings.accounting_capacity, 7);
-
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(CONFIG)
-    .expect("the config");
-    let proxy_policy =
-        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
-    let shared = shared(
-        BundledCatalog::default().get(),
-        ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client"),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    let slot = Slot::new(&config, &shared);
-    let pricing = support::pricing();
-    slot.install(settings.clone(), support::parts_with(Arc::clone(&pricing)))
-        .expect("the first install");
-    let second = slot.install(settings, support::parts_with(pricing));
-    assert!(matches!(second, Err(SpendRuntimeError::AlreadyInstalled)));
-    assert!(slot.runtime.lock().unwrap().is_some());
 }
 
 #[tokio::test]
@@ -911,17 +888,22 @@ fn runtime_settings_read_the_statement_limits(
 }
 
 #[rstest]
-#[case::unset(None)]
-#[case::set(Some("http://spend-logs.internal"))]
-fn runtime_settings_read_the_spend_logs_url(#[case] url: Option<&str>) {
+#[case::unset(None, None)]
+#[case::empty(Some(""), None)]
+#[case::set(Some("http://spend-logs.internal"), Some("http://spend-logs.internal"))]
+fn runtime_settings_read_the_spend_logs_url(
+    #[case] url: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
     let environment: BTreeMap<String, String> = url
         .map(|value| ("SPEND_LOGS_URL".to_owned(), value.to_owned()))
         .into_iter()
         .collect();
-    let policy = load_spend_storage_policy(POLICY, &environment).expect("the spend policy");
+    // the policy loads before environment_variables apply, so only the resolved environment carries the url
+    let policy = load_spend_storage_policy(POLICY, &BTreeMap::new()).expect("the spend policy");
     let settings =
         SpendRuntimeSettings::from_policy(&policy, &environment).expect("the runtime settings");
-    assert_eq!(settings.spend_logs_url.as_deref(), url);
+    assert_eq!(settings.spend_logs_url.as_deref(), expected);
 }
 
 #[tokio::test]

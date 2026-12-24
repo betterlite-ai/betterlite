@@ -14,7 +14,7 @@ use betterlite_config::spend::statement_limits as load_statement_limits;
 use betterlite_config::spend_queue::{
     SpendQueueError as QueueSettingsError, SpendQueueSettings, load_spend_queue_settings,
 };
-use betterlite_config::spend_storage::{Settings as SpendStorageSettings, SpendUpdates};
+use betterlite_config::spend_storage::{Settings as SpendStorageSettings, SpendUpdates, logs_url};
 use betterlite_db::baseline::flush::queue::QueueError as BaselineQueueError;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
@@ -116,7 +116,8 @@ impl SpendRuntimeSettings {
             dequeue_count: policy.max_redis_buffer_dequeue_count,
             statement_limits: load_statement_limits(environment)
                 .map_err(SpendRuntimeError::StatementLimits)?,
-            spend_logs_url: policy.spend_logs_url.clone(),
+            // the spend log flush reads SPEND_LOGS_URL after environment_variables apply, so the resolved environment decides
+            spend_logs_url: logs_url(environment),
         })
     }
 }

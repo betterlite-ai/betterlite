@@ -103,7 +103,7 @@ pub(crate) fn pricing() -> Arc<dyn SpendPricingSource> {
     })
 }
 
-pub(super) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimeParts {
+pub(crate) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimeParts {
     SpendRuntimeParts {
         spend_logs: None,
         redis: None,

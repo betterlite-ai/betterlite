@@ -4,6 +4,7 @@ use std::time::Instant;
 use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::clock::SystemClock as EventSystemClock;
 use betterlite_logging::logging_service_events::sink::TracingSink;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
@@ -11,8 +12,10 @@ use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use uuid::Uuid;
 
 use super::Runner;
+use super::first::First;
 use super::model_sync::leases::{SpendLeases, spend_leases};
 use super::shared::Shared;
+use super::spend::{SpendInstall, install_spend_runtime};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::UsageRedisInputs;
@@ -52,6 +55,8 @@ pub(super) struct Selecting<'run> {
     pub(super) database: Option<&'run DatabaseHandle>,
     pub(super) shared: &'run Shared,
     pub(super) cache: &'run CacheBoot,
+    pub(super) first: &'run First,
+    pub(super) chat: &'run ChatExecutor,
 }
 
 // proxy_startup_event L1400-L1420: the coordination Redis, the buffer fallback, then startup logging over the buffer client
@@ -88,12 +93,19 @@ pub(super) async fn select_redis(
     // update_values hands the startup Redis to the writer's one lock manager, so the jobs lock over the same client
     let made = spend_leases(buffer.as_ref().map(Arc::clone), env)
         .map_err(|source| StepError::new("spend_leases", source))?;
-    let leases = Arc::new(made);
-    Ok(RedisSelection {
+    let selection = RedisSelection {
         usage,
         buffer,
-        leases,
+        leases: Arc::new(made),
+    };
+    // DBSpendUpdateWriter takes the same Redis and lock manager, before runtime() registers the spend jobs
+    install_spend_runtime(&SpendInstall {
+        runner,
+        selecting: &selecting,
+        redis: &selection,
     })
+    .map_err(|source| StepError::new("spend_runtime", source))?;
+    Ok(selection)
 }
 
 // use_redis_transaction_buffer falls back to a standalone Redis only when the usage cache is not Redis
