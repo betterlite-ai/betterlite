@@ -9,6 +9,7 @@ use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_clients::guard::MaxParallelRequestsExceeded;
 use betterlite_router::request_scheduler::error::SchedulerError;
 use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::router_core::no_deployment::NoDeployment;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::optional::PreCallError;
 use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
@@ -101,22 +102,26 @@ fn context_window_error(exceeded: &ContextWindowExceeded, requested: Option<&str
 }
 
 // RouterRateLimitError is a plain exception without a status_code: the route's ProxyException rule on the message answers 429, and the facts give it the error type and retry-after
+fn selection_no_deployment(exhausted: &NoDeployment) -> RouterError {
+    let mut mapped = RouterError::from(exhausted.to_string());
+    if let ErrorClass::Unclassified(context) = &mut mapped.class {
+        context.body_type = Some(exhausted.error_type.wire_name().to_owned());
+    }
+    mapped.no_deployment = Some(Box::new(NoDeploymentFacts {
+        error_type: exhausted.error_type.wire_name().to_owned(),
+        cooldown_time: exhausted.cooldown_time,
+    }));
+    mapped
+}
+
 pub(crate) fn selection_error(error: RoutingError, model: Option<&str>) -> RouterError {
-    if let RoutingError::NoDeployment(exhausted) = &error {
-        let mut mapped = RouterError::from(exhausted.to_string());
-        if let ErrorClass::Unclassified(context) = &mut mapped.class {
-            context.body_type = Some(exhausted.error_type.wire_name().to_owned());
+    match error {
+        RoutingError::NoDeployment(exhausted) => selection_no_deployment(&exhausted),
+        RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) => {
+            context_window_error(&exceeded, model)
         }
-        mapped.no_deployment = Some(Box::new(NoDeploymentFacts {
-            error_type: exhausted.error_type.wire_name().to_owned(),
-            cooldown_time: exhausted.cooldown_time,
-        }));
-        return mapped;
+        other => routing_error(other),
     }
-    if let RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) = &error {
-        return context_window_error(exceeded, model);
-    }
-    routing_error(error)
 }
 
 // the pre-call RateLimitError a deployment over its limit raises: the deployment's model, llm_provider ""

@@ -180,29 +180,12 @@ fn messages_of(request: &RequestMap) -> Json {
     request.get("messages").cloned().unwrap()
 }
 
-// a deployment whose window 400 and output 100 leave a 200-token budget at the trigger ratio
-fn small_window() -> Deployment {
+// window 400, output 100; a marker deployment the cost map misses reads them from model_info
+fn window_deployment(model: &str) -> Deployment {
     let number = |value: i64| Json::Number(Number::from(value));
     Deployment {
         model_name: String::from("auto"),
-        litellm_params: JsonObject::from([(String::from("model"), text("openai/gpt-4o"))]),
-        model_info: JsonObject::from([
-            (String::from("id"), text("dep-auto")),
-            (String::from("max_input_tokens"), number(400)),
-            (String::from("max_output_tokens"), number(100)),
-        ]),
-    }
-}
-
-// a strategy marker deployment the cost map cannot resolve, whose window comes from its own model_info
-fn marker_window() -> Deployment {
-    let number = |value: i64| Json::Number(Number::from(value));
-    Deployment {
-        model_name: String::from("auto"),
-        litellm_params: JsonObject::from([(
-            String::from("model"),
-            text("auto_router/complexity_router"),
-        )]),
+        litellm_params: JsonObject::from([(String::from("model"), text(model))]),
         model_info: JsonObject::from([
             (String::from("id"), text("dep-auto")),
             (String::from("max_input_tokens"), number(400)),
@@ -244,11 +227,11 @@ async fn one_handle_summarizes_once_for_every_attempt() {
     let harness = harness();
     let handle = armed(&harness.adapter, "auto").await;
     let first = handle
-        .compact(&small_window(), long_request())
+        .compact(&window_deployment("openai/gpt-4o"), long_request())
         .await
         .unwrap();
     let second = handle
-        .compact(&small_window(), long_request())
+        .compact(&window_deployment("openai/gpt-4o"), long_request())
         .await
         .unwrap();
     assert_eq!(first, second);
@@ -272,7 +255,10 @@ async fn a_marker_deployment_takes_its_limits_from_model_info() {
     let handle = armed(&harness.adapter, "auto").await;
     let mut request = long_request();
     request.insert(String::from("model"), text("auto_router/complexity_router"));
-    let compacted = handle.compact(&marker_window(), request).await.unwrap();
+    let compacted = handle
+        .compact(&window_deployment("auto_router/complexity_router"), request)
+        .await
+        .unwrap();
     let kept = contents(&compacted);
     assert_eq!(kept.len(), 3);
     assert_eq!(
@@ -289,7 +275,7 @@ async fn an_unarmed_group_is_not_pending_and_passes_unchanged() {
     assert!(!handle.pending(&long_request()));
     let request = long_request();
     let passed = handle
-        .compact(&small_window(), request.clone())
+        .compact(&window_deployment("openai/gpt-4o"), request.clone())
         .await
         .unwrap();
     assert_eq!(passed, request);
@@ -306,7 +292,7 @@ async fn a_short_request_passes_an_armed_handle_unchanged() {
         chat_request("openai/gpt-4o")["messages"].clone(),
     );
     let passed = handle
-        .compact(&small_window(), request.clone())
+        .compact(&window_deployment("openai/gpt-4o"), request.clone())
         .await
         .unwrap();
     assert_eq!(passed, request);
@@ -384,7 +370,7 @@ async fn compact_for(harness: &Harness, request: &RequestMap, team: &str) {
         .await
         .unwrap();
     handle
-        .compact(&small_window(), request.clone())
+        .compact(&window_deployment("openai/gpt-4o"), request.clone())
         .await
         .unwrap();
 }
@@ -403,20 +389,11 @@ fn routing_for(
     }
 }
 
-fn armings() -> Armings {
+fn armings_for(rows: &str) -> Armings {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(CONFIG)
-    .unwrap();
-    Armings::from_config(&config).unwrap()
-}
-
-fn escalating_armings() -> Armings {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(ESCALATING_CONFIG)
+    .load(rows)
     .unwrap();
     Armings::from_config(&config).unwrap()
 }
@@ -434,7 +411,7 @@ async fn a_pending_marker_only_group_selects_its_marker() {
     let adapter = compaction_adapter(
         Arc::new(Arc::clone(&router)),
         Arc::<Chars>::clone(&counter),
-        armings(),
+        armings_for(CONFIG),
         Arc::new(Summarizer::default()),
     );
     let routing = routing_for(&router, Arc::new(Window), Arc::clone(&counter));
@@ -472,7 +449,7 @@ async fn an_unarmed_strategy_marker_group_is_refused() {
     let adapter = compaction_adapter(
         Arc::new(Arc::clone(&router)),
         Arc::new(Chars::default()),
-        armings(),
+        armings_for(CONFIG),
         Arc::new(Summarizer::default()),
     );
     let routing = routing_for(&router, Arc::new(Unlimited), Arc::new(Uncounted));
@@ -512,7 +489,7 @@ async fn a_mixed_group_drops_its_strategy_marker() {
     let adapter = compaction_adapter(
         Arc::new(Arc::clone(&router)),
         Arc::new(Chars::default()),
-        armings(),
+        armings_for(CONFIG),
         Arc::new(Summarizer::default()),
     );
     let routing = routing_for(&router, Arc::new(Unlimited), Arc::new(Uncounted));
@@ -550,7 +527,7 @@ async fn a_pending_mixed_group_drops_its_strategy_marker() {
     let adapter = compaction_adapter(
         Arc::new(Arc::clone(&router)),
         Arc::<Chars>::clone(&counter),
-        armings(),
+        armings_for(CONFIG),
         Arc::new(Summarizer::default()),
     );
     let routing = routing_for(&router, Arc::new(Window), counter);
@@ -640,7 +617,7 @@ async fn a_native_child_whose_group_is_a_strategy_marker_is_refused() {
 
 #[tokio::test]
 async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor() {
-    let table = escalating_armings();
+    let table = armings_for(ESCALATING_CONFIG);
     assert!(
         table
             .rows
