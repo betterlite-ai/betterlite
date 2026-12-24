@@ -30,7 +30,7 @@ use super::build::{
     hf_client, inferred_names, log_initialized_models, model_cost_lookup, routing_group_index,
     seeded_registry,
 };
-use super::construction::build_catalog;
+use super::construction::{build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::model_info::live_snapshot::LiveCostSnapshot;
 use super::model_info::{RouterMetadata, RouterModelInfo, SelfHostedLookups};
@@ -54,7 +54,8 @@ pub struct ProxyRouter {
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
     pub registry: Mutex<ModelRegistry>,
-    pub cost_map: ModelCostMap,
+    // the registry's model_cost with every registration, swapped after a runtime upsert changes it
+    pub cost_map: RwLock<Arc<ModelCostMap>>,
     pub fast_mode: RawCatalog,
     pub inferred: InferredProvider,
     pub lookup: Arc<ModelCostLookup>,
@@ -110,7 +111,7 @@ impl ProxyRouter {
             access_groups: AccessGroups::default(),
             discovery: indexes.discovery,
             registry: Mutex::new(bundled.registry),
-            cost_map,
+            cost_map: RwLock::new(cost_map),
             fast_mode: serde_json::from_slice(&bundled.bytes)?,
             inferred: inferred_names(Arc::clone(&bundled.lookup)),
             lookup: bundled.lookup,
@@ -191,6 +192,25 @@ impl ProxyRouter {
                     .map(|model| (alias.clone(), model.to_owned()))
             })
             .collect()
+    }
+
+    // The cost map of one consistent moment; refresh_cost_map swaps in the next one and keeps this one readable.
+    #[must_use]
+    pub fn cost_map_snapshot(&self) -> Arc<ModelCostMap> {
+        let held = self.cost_map.read().unwrap_or_else(PoisonError::into_inner);
+        let snapshot = Arc::clone(&held);
+        drop(held);
+        snapshot
+    }
+
+    // Swaps in the map rebuilt from the registry; the caller swaps the live snapshot after it, so its caches never hold a record of the old map.
+    pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
+        let rebuilt = registered_cost_map(registry)?;
+        *self
+            .cost_map
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = rebuilt;
+        Ok(())
     }
 
     // The live cost entries and read caches of one consistent moment; store_live_cost swaps in the next snapshot.

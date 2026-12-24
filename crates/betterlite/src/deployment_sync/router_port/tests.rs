@@ -281,7 +281,7 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
         deployment_info: info,
         providers: &providers,
         parameters: &parameters,
-        cost_map: &router.cost_map,
+        cost_map: &router.cost_map_snapshot(),
         fast_mode_catalog: &router.fast_mode,
     };
     let mut keys = ModelCostKeys::default();
@@ -825,16 +825,17 @@ fn settings_update_clears_the_router_read_caches() {
     assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
 }
 
-fn ollama_deployment(id: &str) -> JsonObject {
-    let mut entry = deployment("runtime", id);
+fn backend_deployment(model_name: &str, id: &str, model: &str) -> JsonObject {
+    let mut entry = deployment(model_name, id);
     let Some(Json::Object(params)) = entry.get_mut("litellm_params") else {
         panic!("missing deployment parameters");
     };
-    params.insert(
-        "model".to_owned(),
-        Json::Text("ollama/test-runtime".to_owned()),
-    );
+    params.insert("model".to_owned(), Json::Text(model.to_owned()));
     entry
+}
+
+fn ollama_deployment(id: &str) -> JsonObject {
+    backend_deployment("runtime", id, "ollama/test-runtime")
 }
 
 fn assert_ollama_metadata(info: &JsonObject, context: i64) {
@@ -908,4 +909,36 @@ async fn live_read_avoids_stale_cache() {
     );
     assert_eq!(fresh.get("supports_vision"), Some(&Json::Null));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+fn acme_deployment() -> JsonObject {
+    let mut entry = backend_deployment("acme", "acme-id", "openai/acme-finetune");
+    set_info(
+        &mut entry,
+        "max_input_tokens",
+        Json::Number(serde_json::Number::from(4096_i64)),
+    );
+    entry
+}
+
+#[test]
+fn cost_map_follows_an_upserted_deployment() {
+    let (handle, port) = router();
+    port.build(build(Vec::new()));
+    let installed = handle.get().expect("the router is installed");
+    let built = installed.cost_map_snapshot();
+    assert!(!built.entries.contains_key("openai/acme-finetune"));
+    assert!(port.upsert_deployment(acme_deployment()));
+    let refreshed = installed.cost_map_snapshot();
+    assert!(refreshed.entries.contains_key("openai/acme-finetune"));
+    assert!(!built.entries.contains_key("openai/acme-finetune"));
+    let info = installed
+        .model_info("openai/acme-finetune", None)
+        .expect("the registered model info");
+    assert_eq!(
+        info.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(4096_i64)))
+    );
+    assert!(!port.upsert_deployment(acme_deployment()));
+    assert!(Arc::ptr_eq(&refreshed, &installed.cost_map_snapshot()));
 }

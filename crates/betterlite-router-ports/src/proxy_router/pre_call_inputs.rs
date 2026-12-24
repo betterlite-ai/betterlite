@@ -66,7 +66,7 @@ impl ParamSupport for RouterParams {
         let resolution = router.lookup.resolution();
         let parameters = OpenAiParameters {
             resolution: &resolution,
-            cost_map: &router.cost_map,
+            cost_map: &router.cost_map_snapshot(),
         };
         parameters.supported(model, Some(custom_llm_provider), base_model)
     }

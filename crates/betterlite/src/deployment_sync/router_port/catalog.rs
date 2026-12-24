@@ -31,6 +31,9 @@ use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
 use super::{HandleRouter, invalidate_router_caches, split_deployment};
+use cost_map::refresh_live_cost;
+
+mod cost_map;
 
 struct NoFetch;
 
@@ -170,7 +173,7 @@ impl LiveContext<'_> {
                 CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
             }
         };
-        self.router.store_live_cost(&registry.model_cost);
+        refresh_live_cost(self.router, registry, &outcome);
         outcome
     }
 }

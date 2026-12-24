@@ -96,8 +96,8 @@ fn live_router(config: &Config) -> ProxyRouter {
 }
 
 fn registered_entry(router: &ProxyRouter, key: &str) -> JsonObject {
-    let raw = router
-        .cost_map
+    let registered = router.cost_map_snapshot();
+    let raw = registered
         .entries
         .get(key)
         .expect("the registered cost entry");
@@ -259,7 +259,7 @@ fn clear_as_registration(router: &ProxyRouter) {
     let resolution = router.lookup.resolution();
     let snapshot = router.live_snapshot();
     let lookup = RouterModelInfo {
-        cost_map: &router.cost_map,
+        cost_map: &router.cost_map_snapshot(),
         resolution: &resolution,
         hf: &router.hf,
         snapshot: &snapshot,
@@ -375,7 +375,12 @@ async fn live_registration_knows_an_earlier_registered_key() {
     let fields = registered_entry(&router, "test-runtime");
     assert_eq!(fields.get("key"), Some(&text("test-runtime")));
     assert_eq!(fields.get("max_input_tokens"), Some(&number(8192)));
-    assert!(!router.cost_map.entries.contains_key("ollama/test-runtime"));
+    assert!(
+        !router
+            .cost_map_snapshot()
+            .entries
+            .contains_key("ollama/test-runtime")
+    );
     let info = router
         .model_info("ollama/test-runtime", None)
         .expect("registered model info");

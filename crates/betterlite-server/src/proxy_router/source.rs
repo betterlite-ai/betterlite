@@ -76,15 +76,16 @@ where
     Source: ModelMetadataSource,
 {
     let providers = ContextProviderResolver { resolution };
+    let cost_map = router.cost_map_snapshot();
     let parameters = OpenAiParameters {
         resolution,
-        cost_map: &router.cost_map,
+        cost_map: &cost_map,
     };
     let sources = GroupSources {
         deployment_info: metadata,
         providers: &providers,
         parameters: &parameters,
-        cost_map: &router.cost_map,
+        cost_map: &cost_map,
         fast_mode_catalog: &router.fast_mode,
     };
     let mut keys = ModelCostKeys::default();
