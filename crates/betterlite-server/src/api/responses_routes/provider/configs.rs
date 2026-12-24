@@ -103,9 +103,9 @@ impl ConfigLookup for RouteConfigs<'_> {
 macro_rules! forward {
     ($provider:expr, $config:ident => $call:expr) => {
         match $provider {
-            RouteProvider::Core($config) => $call,
-            RouteProvider::Databricks($config) => $call,
-            RouteProvider::Volcengine($config) => $call,
+            Self::Core($config) => $call,
+            Self::Databricks($config) => $call,
+            Self::Volcengine($config) => $call,
         }
     };
 }
