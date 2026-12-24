@@ -37,7 +37,7 @@ pub(super) async fn pick(
     let request = chat_request(model);
     let messages = request.get("messages").cloned().unwrap();
     routing
-        .select(&Selection(model, &messages, None, &request, None))
+        .select(&Selection(model, &messages, None, &request, None, None))
         .await
 }
 

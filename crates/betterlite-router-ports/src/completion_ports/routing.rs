@@ -154,7 +154,7 @@ impl RoutingAdapter {
         selection: &Selection<'_>,
     ) -> RequestFacts {
         let mut facts = routing_helpers::facts_for(selection, selection.3);
-        if self.config.enable_pre_call_checks {
+        if self.config.enable_pre_call_checks && !facts.compaction_pending {
             facts.input_token_count =
                 routing_helpers::pre_call_tokens(&self.config, snapshot, selection, &facts).await;
         }
@@ -204,6 +204,11 @@ impl RoutingAdapter {
 impl Routing for RoutingAdapter {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
+        if let Some(handle) = selection.5 {
+            handle
+                .arm(selection.0, selection.3, selection.1, selection.4)
+                .await?;
+        }
         let snapshot = router.catalog_snapshot();
         let facts = self.route_facts(&snapshot, selection).await;
         let skipped = routing_helpers::skipped_ids(selection.3);

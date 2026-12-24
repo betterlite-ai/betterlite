@@ -20,6 +20,8 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
+use betterlite_router::router_compaction::armings::Armings;
+use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
@@ -49,6 +51,8 @@ use tokio::runtime::Handle;
 use crate::completion_ports::api_base::RuntimeApiBase;
 use crate::completion_ports::clients::{ClientsAdapter, ClientsConfig};
 use crate::completion_ports::compaction::CompactionAdapter;
+use crate::completion_ports::compaction::error::CompactionPortError;
+use crate::completion_ports::compaction::summary::RouterSummary;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::metrics::MetricsAdapter;
 use crate::completion_ports::prompts::{PromptCompiler, PromptsAdapter};
@@ -262,6 +266,23 @@ pub(crate) fn routing_config(
         fallback_groups: Vec::new(),
         tool_calls: Arc::new(OneCache(cache())),
         tokens: Arc::new(Uncounted),
+    }
+}
+
+pub(crate) fn compaction_adapter(
+    source: Arc<dyn RouterSource>,
+    tokens: Arc<dyn TokenCounter + Send + Sync>,
+    armings: Armings,
+    summary: Arc<dyn SummaryDispatch<Error = CompactionPortError>>,
+) -> CompactionAdapter {
+    CompactionAdapter {
+        source,
+        tool_calls: Arc::new(OneCache(cache())),
+        tokens,
+        armings: Arc::new(armings),
+        turn_off_message_logging: false,
+        enable_pre_call_checks: false,
+        summary,
     }
 }
 
@@ -486,11 +507,12 @@ fn completion_parts(
             source: Arc::clone(source),
             params: Arc::new(Unknown),
         }),
-        compaction: Arc::new(CompactionAdapter {
-            source: Arc::clone(source),
-            tool_calls: Arc::new(OneCache(cache())),
-            tokens: Arc::new(Uncounted),
-        }),
+        compaction: Arc::new(compaction_adapter(
+            Arc::clone(source),
+            Arc::new(Uncounted),
+            Armings::default(),
+            Arc::new(RouterSummary::default()),
+        )),
         scheduler: Arc::new(scheduler),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(source),

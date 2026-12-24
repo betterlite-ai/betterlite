@@ -83,7 +83,7 @@ async fn counts_the_callers_tool_call() {
     }"#,
     )
     .unwrap();
-    let selection = Selection("chat", &Json::Null, None, &request, Some(&caller));
+    let selection = Selection("chat", &Json::Null, None, &request, Some(&caller), None);
     routing.select(&selection).await.unwrap();
     assert_eq!(*lock(&views.teams), vec![Some(String::from("owner"))]);
     let history = lock(&counter.0);

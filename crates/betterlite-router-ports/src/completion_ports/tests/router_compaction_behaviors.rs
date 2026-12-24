@@ -10,6 +10,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::compaction_executor::{CompactionExecutorError, native_compaction_call};
 use betterlite_router::compaction_history::contracts::ModelLimits;
 use betterlite_router::compaction_history::error::{CompactionError, ErrorKind};
+use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_compaction::error::{RouterCompactionError, SummaryError};
 use betterlite_router::router_compaction::port::CompactionPort as _;
 use betterlite_router::static_eligibility::tokens::{
@@ -22,11 +23,11 @@ use betterlite_tokenizer::count::request::Message;
 use rstest::rstest;
 use serde_json::Number;
 
-use crate::completion_ports::compaction::{
-    CompactionAdapter, RouterFlags, RouterPort, router_error,
-};
+use crate::completion_ports::compaction::error::{CompactionPortError, router_error};
+use crate::completion_ports::compaction::summary::RouterSummary;
+use crate::completion_ports::compaction::{CompactionAdapter, RouterFlags, RouterPort};
 use crate::completion_ports::tests::support::{
-    Absent, OneCache, cache, chat_request, entry, parts, text, two_deployments,
+    Absent, cache, chat_request, compaction_adapter, entry, parts, text, two_deployments,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -49,11 +50,13 @@ impl TokenCounter for Counted {
 }
 
 fn adapter(source: Arc<dyn RouterSource>, tokens: Option<usize>) -> CompactionAdapter {
-    CompactionAdapter {
+    let summary = Arc::new(RouterSummary::default());
+    compaction_adapter(
         source,
-        tool_calls: Arc::new(OneCache(cache())),
-        tokens: Arc::new(Counted(tokens)),
-    }
+        Arc::new(Counted(tokens)),
+        Armings::default(),
+        summary,
+    )
 }
 
 fn number(value: i64) -> Json {
@@ -78,7 +81,12 @@ async fn child(
     target: &Deployment,
     request: RequestMap,
 ) -> Result<RequestMap, RouterError> {
-    native_compaction_call(None, None, compaction.compact(target, request, "chat")).await
+    native_compaction_call(
+        None,
+        None,
+        compaction.begin("chat").compact(target, request),
+    )
+    .await
 }
 
 fn response(error: &RouterError) -> &ResponseDetails<400> {
@@ -108,12 +116,17 @@ async fn compaction_keeps_request() {
     let target = deployment(CLAUDE, 10, 10);
     let compaction = adapter(Arc::new(router), Some(1_000_000));
     let compacted = compaction
-        .compact(&target, request.clone(), "chat")
+        .begin("chat")
+        .compact(&target, request.clone())
         .await
         .unwrap();
     assert_eq!(compacted, request);
     let absent = adapter(Arc::new(Absent), None);
-    let error = absent.compact(&target, request, "chat").await.unwrap_err();
+    let error = absent
+        .begin("chat")
+        .compact(&target, request)
+        .await
+        .unwrap_err();
     assert_eq!(error.to_string(), "No models configured on proxy");
 }
 
@@ -209,7 +222,10 @@ async fn port_counts_like_the_pre_call_check(
     let counted = port.count(&payload(fields)).await;
     match expected {
         Some(tokens) => assert_eq!(counted.unwrap(), tokens),
-        None => assert!(matches!(counted, Err(TokenCountError::NoInput))),
+        None => assert!(matches!(
+            counted,
+            Err(CompactionPortError::Count(TokenCountError::NoInput))
+        )),
     }
 }
 
@@ -362,13 +378,13 @@ fn raised(error: &RouterError) -> (Raised, String, Option<String>, Option<String
     Some("request")
 )]
 #[case::count(
-    RouterCompactionError::Count(TokenCountError::NoInput),
+    RouterCompactionError::Count(CompactionPortError::Count(TokenCountError::NoInput)),
     Raised::Plain,
     "the compaction token count failed: Either messages or input must be provided to count tokens",
     None
 )]
 fn service_failures_keep_their_litellm_class(
-    #[case] error: RouterCompactionError<TokenCountError>,
+    #[case] error: RouterCompactionError<CompactionPortError>,
     #[case] class: Raised,
     #[case] message: &str,
     #[case] model: Option<&str>,

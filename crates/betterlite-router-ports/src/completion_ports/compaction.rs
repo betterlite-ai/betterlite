@@ -1,36 +1,33 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use betterlite_anthropic::native_compaction::anthropic::ModelInfoLookup;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ResponseDetails;
-use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::compaction_history::contracts::{ModelLimits, Surface};
-use betterlite_router::compaction_history::error::ErrorKind;
+use betterlite_router::compaction_state::initialize_compaction_state;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::router_info::{
     SuppliedDeployment, get_router_model_info,
 };
-use betterlite_router::router_compaction::RouterCompaction;
-use betterlite_router::router_compaction::error::{RouterCompactionError, SummaryError};
+use betterlite_router::router_compaction::arming::surface_for_call;
+use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_compaction::port::{
-    CompactionCall, CompactionPort, CompactorDeployment, Target,
+    CompactionPort, CompactorDeployment, SummaryDispatch,
 };
 use betterlite_router::static_eligibility::tokens::{
-    TokenCountError, TokenCounter, TokenPayload, count_request_tokens,
+    TokenCounter, TokenPayload, count_request_tokens,
 };
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::Compaction;
-use betterlite_sdk::router_completion::types::{Deployment, RouterError};
+use betterlite_sdk::router_completion::ports::{CallCompaction, Compaction};
 use futures_util::FutureExt as _;
 
-use super::error_classes::context;
+use self::error::CompactionPortError;
+use self::handle::CallHandle;
 use super::errors::{list, text};
 use super::routing::ToolCallViews;
 use super::routing_helpers::group_deployments;
@@ -38,11 +35,20 @@ use crate::proxy_router::model_info::{InstalledRouter, RouterModelInfoLookup as 
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-// B336's compact_to_fit for RouterCompletion's chat attempt, which carries no compaction state, executor or caller.
+pub mod error;
+mod handle;
+pub mod summary;
+
+// B336's compact_to_fit for RouterCompletion's attempts: begin hands each routed call its own compaction state.
+#[derive(Clone)]
 pub struct CompactionAdapter {
     pub source: Arc<dyn RouterSource>,
     pub tool_calls: Arc<dyn ToolCallViews>,
     pub tokens: Arc<dyn TokenCounter + Send + Sync>,
+    pub armings: Arc<Armings>,
+    pub turn_off_message_logging: bool,
+    pub enable_pre_call_checks: bool,
+    pub summary: Arc<dyn SummaryDispatch<Error = CompactionPortError>>,
 }
 
 // litellm.supports_anthropic_compaction: get_model_info over the router's cost map, where only an explicit true counts
@@ -115,7 +121,7 @@ pub(super) fn deployment_limits(
 
 #[async_trait]
 impl<'router> CompactionPort for RouterPort<'router> {
-    type Error = TokenCountError;
+    type Error = CompactionPortError;
     type Lookup = RouterFlags<'router>;
 
     fn lookup(&self) -> &RouterFlags<'router> {
@@ -138,7 +144,7 @@ impl<'router> CompactionPort for RouterPort<'router> {
             .collect()
     }
 
-    async fn count(&self, payload: &RequestMap) -> Result<i64, TokenCountError> {
+    async fn count(&self, payload: &RequestMap) -> Result<i64, CompactionPortError> {
         let messages = payload.get("messages").and_then(|value| {
             if let Json::List(items) = value {
                 Some(items.as_slice())
@@ -157,92 +163,28 @@ impl<'router> CompactionPort for RouterPort<'router> {
             tools: &tools,
             tool_calls: &self.tool_calls,
         };
-        let counted = count_request_tokens(&request, self.tokens).await?;
+        let counted = count_request_tokens(&request, self.tokens)
+            .await
+            .map_err(CompactionPortError::Count)?;
         Ok(i64::try_from(counted).unwrap_or(i64::MAX))
     }
 }
 
-type Status400 = fn(Box<ResponseDetails<400>>) -> ErrorClass;
+const CHAT_SURFACE: &str = "chat";
 
-#[must_use]
-pub(super) fn router_error(
-    error: &RouterCompactionError<TokenCountError>,
-    model: &str,
-) -> RouterError {
-    let compaction = match error {
-        RouterCompactionError::Compaction(compaction) => Some(compaction),
-        RouterCompactionError::Summary(summary) => match summary.as_ref() {
-            SummaryError::Incomplete(compaction) => Some(compaction),
-            SummaryError::Executor(_)
-            | SummaryError::Dispatch(_)
-            | SummaryError::Timeout(_)
-            | SummaryError::Response(_) => None,
-        },
-        RouterCompactionError::Admission(_)
-        | RouterCompactionError::Count(_)
-        | RouterCompactionError::Privacy(_) => None,
-    };
-    let (class, message, origin): (Status400, String, &str) =
-        if let RouterCompactionError::Admission(exceeded) = error {
-            let message = format!("litellm._pre_call_checks: {exceeded}");
-            (ErrorClass::ContextWindowExceeded, message, model)
-        } else if let RouterCompactionError::Summary(summary) = error
-            && let SummaryError::Executor(failed) = summary.as_ref()
-        {
-            (ErrorClass::BadRequest, failed.to_string(), model)
-        } else if let Some(found) = compaction {
-            // a Conversion failure is the transform's own plain exception
-            let class: Status400 = match found.kind {
-                ErrorKind::Rejected => ErrorClass::BadRequest,
-                ErrorKind::Unavailable => ErrorClass::ContextWindowExceeded,
-                ErrorKind::Conversion => return RouterError::from(found.reason.clone()),
-            };
-            (class, found.to_string(), found.model.as_str())
-        } else {
-            return RouterError::from(error.to_string());
-        };
-    let details = ResponseDetails::<400>::from(context(message, Some(origin), Some("")));
-    RouterError::from(class(Box::new(details)))
-}
-
-#[async_trait]
 impl Compaction for CompactionAdapter {
-    async fn compact(
-        &self,
-        deployment: &Deployment,
-        request: RequestMap,
-        _surface: &str,
-    ) -> Result<RequestMap, RouterError> {
-        let router = self.source.current()?;
-        let port = RouterPort {
-            router: &router,
-            flags: RouterFlags { router: &router },
-            tokens: self.tokens.as_ref(),
-            tool_calls: self.tool_calls.view(None),
+    // LiteLLM's initialize_compaction_state: a call whose surface has no compaction keeps no state
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+        let known = if surface == CHAT_SURFACE {
+            Some(Surface::Chat)
+        } else {
+            surface_for_call(surface)
         };
-        let model = text(&request, "model").unwrap_or_default().to_owned();
-        let limits = deployment_limits(
-            &router,
-            &deployment.model_info,
-            &deployment.litellm_params,
-            &model,
-        );
-        // without a compaction state nothing is armed, so the admission check and the summary privacy never run
-        let call = CompactionCall {
-            port: &port,
-            target: Target {
-                limits,
-                pre_call_checks: false,
-            },
-            privacy: PrivacyContext::default(),
-            summarizing: None,
-        };
-        let service = RouterCompaction {
-            turn_off_message_logging: false,
-        };
-        service
-            .compact_to_fit(&call, request, Some(Surface::Chat))
-            .await
-            .map_err(|error| router_error(&error, &model))
+        Arc::new(CallHandle {
+            adapter: self.clone(),
+            surface: known,
+            state: known.map(|found| initialize_compaction_state(None, found)),
+            view: OnceLock::new(),
+        })
     }
 }
