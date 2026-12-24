@@ -4,6 +4,7 @@ use betterlite_a2a::watsonx_credentials::bearer::TokenClock;
 use tokio::time::Instant;
 
 // LiteLLM's watsonx token cache reads time.monotonic() for expiry and time.time() for a CP4D expiration
+#[derive(Clone, Copy)]
 pub struct A2aClock {
     pub started: Instant,
 }
