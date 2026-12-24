@@ -6,6 +6,7 @@ mod create_route_aliases;
 mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
+mod session_history;
 mod subscription;
 mod success_log;
 mod tool_call_scopes;
@@ -22,6 +23,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::responses_tool_namespaces::records::{
@@ -29,6 +31,7 @@ use betterlite_core::api::responses_tool_namespaces::records::{
 };
 use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_core::cost::prepare::BillingTokenCounter as _;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -555,6 +558,19 @@ fn master_view(state: &ServerState) -> Arc<DualLocalCache> {
         &state.shared.tool_calls,
         state.config.general_settings.master_key.is_some(),
         Some(auth),
+    )
+}
+
+fn other_key_view(state: &ServerState, api_key: &str) -> Arc<DualLocalCache> {
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        String::from("api_key"),
+        JsonData::String(api_key.to_owned()),
+    )])))
+    .expect("the key auth builds");
+    caller_tool_calls(
+        &state.shared.tool_calls,
+        state.config.general_settings.master_key.is_some(),
+        Some(&auth),
     )
 }
 
