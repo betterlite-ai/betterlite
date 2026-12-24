@@ -15,7 +15,7 @@ use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
-use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::end_user_registry::errors::RegistryError;
 use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::model_grant_intersection::sources::{
@@ -27,6 +27,7 @@ use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 
+use crate::app::agents::services::callers::{team_by_id, user_by_id};
 use crate::router_views::RouterViews;
 
 // B885's six reads over the shared team, user and org lookups, the membership load and the group registry
@@ -44,30 +45,14 @@ impl GrantSources for GrantReads {
         &self,
         team_id: &str,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
-        get_team_object(
-            &self.team_lookup,
-            TeamRequest {
-                team_id,
-                source: TeamSource::CacheThenDatabase,
-                team_id_upsert: false,
-            },
-        )
-        .await
+        team_by_id(&self.team_lookup, team_id).await
     }
 
     async fn user_object(
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
-        self.users
-            .get_user_object(UserLookupRequest {
-                user_id: Some(user_id),
-                sso_user_id: None,
-                user_email: None,
-                user_id_upsert: false,
-                check_db_only: None,
-            })
-            .await
+        user_by_id(&self.users, user_id).await
     }
 
     async fn project_object(

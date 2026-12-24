@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -8,30 +10,24 @@ use betterlite_auth::agent_access::reads::TargetAgents as _;
 use betterlite_auth::agent_access_groups::reads::AccessGroupReads as _;
 use betterlite_auth::agent_caller::reads::CallerReads as _;
 use betterlite_auth::agent_policy::AgentResponse;
-use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::agent_store::AgentIdentityStore;
-use betterlite_auth::auth_org_lookup::error::OrgLookupError;
 use betterlite_auth::auth_prefetch::permission::lookup::{
     ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
 };
 use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
-use betterlite_auth::auth_prefetch::rows::CachedProject;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::ports::{StoreAnswer, TeamCache, TeamCacheError, TeamStore};
+use betterlite_auth::auth_user_lookup::cache::UserCache;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
-use betterlite_auth::end_user_registry::errors::RegistryError;
 use betterlite_auth::identity::FailureCode;
-use betterlite_auth::membership_load::error::MembershipLoadError;
-use betterlite_auth::model_grant_intersection::sources::GrantSources;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
-use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
-use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::a2a_chat::registry::A2aAgentLookup as _;
 
@@ -39,9 +35,13 @@ use super::a2a_lookup::RegistryA2aLookup;
 use super::access_groups::ServerAccessGroupReads;
 use super::callers::ServerCallerReads;
 use super::targets::{StoreTargets, identity_store};
+use crate::registry_read_through::resyncs::AgentResync;
+use crate::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
+use crate::shared_ports::agents::{ProxyDbObjects, RegistryAgentSync};
 use crate::state::ServerState;
+use crate::state::end_user_identity::user_lookup;
 use crate::state::shared::Shared;
 
 const SUPPORT_AGENT: &str = r#"{"agent_id": "agent-1", "agent_name": "support",
@@ -51,13 +51,20 @@ const SUPPORT_AGENT: &str = r#"{"agent_id": "agent-1", "agent_name": "support",
 
 const PLAIN_AGENT: &str = r#"{"agent_id": "agent-2", "agent_name": "plain", "agent_card_params": {"url": "http://plain.example"}}"#;
 
+fn agent(wire: &str) -> AgentResponse {
+    serde_json::from_str(wire).unwrap()
+}
+
 fn registered(state: &ServerState, wire: &str) {
-    let agent: AgentResponse = serde_json::from_str(wire).unwrap();
-    state.shared.agents.registry.register_agent(agent);
+    state.shared.agents.registry.register_agent(agent(wire));
 }
 
 fn object(wire: &str) -> Object {
     serde_json::from_str(wire).unwrap()
+}
+
+fn support_groups() -> Vec<String> {
+    vec![String::from("group-1"), String::from("group-2")]
 }
 
 // a copy of the test server's shared parts with a database handle that never connects
@@ -76,11 +83,20 @@ fn shared_with_database(state: &ServerState) -> Shared {
 struct Groups {
     // the (access_group_id, use_writer) pairs the store was asked for
     store_reads: Mutex<Vec<(String, bool)>>,
+    // the (team_id, use_writer) pairs the team store was asked for
+    team_reads: Mutex<Vec<(String, bool)>>,
 }
 
 impl Groups {
     fn reads(&self) -> Vec<(String, bool)> {
         self.store_reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn team_reads(&self) -> Vec<(String, bool)> {
+        self.team_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -91,9 +107,14 @@ impl Groups {
 impl TeamCache for Groups {
     async fn read_team(
         &self,
-        _key: &str,
+        key: &str,
     ) -> Result<Option<LiteLLMTeamTableCachedObj>, TeamCacheError> {
-        Ok(None)
+        if key != "team_id:team-1" {
+            return Ok(None);
+        }
+        Ok(Some(
+            serde_json::from_str(r#"{"team_id": "team-1"}"#).unwrap(),
+        ))
     }
     async fn write_team(
         &self,
@@ -132,7 +153,11 @@ impl TeamCache for Groups {
 
 #[async_trait]
 impl TeamStore for Groups {
-    async fn find_team(&self, _team_id: &str, _writer: bool) -> StoreAnswer<Option<JsonData>> {
+    async fn find_team(&self, team_id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
+        self.team_reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((team_id.to_owned(), writer));
         Ok(None)
     }
     async fn find_by_alias(&self, _alias: &str) -> StoreAnswer<Vec<JsonData>> {
@@ -196,11 +221,65 @@ fn team_lookup(groups: &Arc<Groups>) -> Arc<TeamLookup> {
     })
 }
 
-fn access_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerAccessGroupReads {
+// the read-through's resync: it registers the agent it holds, answers true and counts its calls
+struct LoadingResync {
+    registry: Arc<AgentRegistry>,
+    agent: Option<AgentResponse>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Resync for LoadingResync {
+    fn resync(&self, _key: &str) -> impl Future<Output = Result<bool, ResyncError>> + Send {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(loaded) = self.agent.clone() {
+            self.registry.register_agent(loaded);
+        }
+        ready(Ok(true))
+    }
+}
+
+type SharedReads = ServerAccessGroupReads<AgentResync<RegistryAgentSync, ProxyDbObjects>>;
+
+// the shared registry and read-through, with no database behind the read-through
+fn access_reads(state: &ServerState, groups: &Arc<Groups>) -> SharedReads {
     ServerAccessGroupReads {
-        agents: Arc::clone(&state.shared.agents),
+        registry: Arc::clone(&state.shared.agents.registry),
+        read_through: Arc::clone(&state.shared.agents.read_through),
         has_database: state.shared.db.is_some(),
         teams: team_lookup(groups),
+    }
+}
+
+fn loading_reads(
+    state: &ServerState,
+    loaded: Option<AgentResponse>,
+    calls: &Arc<AtomicUsize>,
+) -> ServerAccessGroupReads<LoadingResync> {
+    let registry = Arc::clone(&state.shared.agents.registry);
+    let resync = LoadingResync {
+        registry: Arc::clone(&registry),
+        agent: loaded,
+        calls: Arc::clone(calls),
+    };
+    ServerAccessGroupReads {
+        registry,
+        read_through: Arc::new(RegistryReadThrough::new(resync)),
+        has_database: true,
+        teams: team_lookup(&Arc::new(Groups::default())),
+    }
+}
+
+fn caller_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerCallerReads {
+    let users = user_lookup(
+        None,
+        &state.shared.auth_cache,
+        &state.end_user_identity.validation.settings,
+        &state.shared.http.tracker,
+    )
+    .unwrap();
+    ServerCallerReads {
+        teams: team_lookup(groups),
+        users,
     }
 }
 
@@ -210,9 +289,14 @@ async fn access_group_ids_find_the_agent_by_id_then_by_name() {
     registered(&state, SUPPORT_AGENT);
     registered(&state, PLAIN_AGENT);
     let reads = access_reads(&state, &Arc::new(Groups::default()));
-    let expected = vec![String::from("group-1"), String::from("group-2")];
-    assert_eq!(reads.agent_access_group_ids("agent-1").await, expected);
-    assert_eq!(reads.agent_access_group_ids("support").await, expected);
+    assert_eq!(
+        reads.agent_access_group_ids("agent-1").await,
+        support_groups()
+    );
+    assert_eq!(
+        reads.agent_access_group_ids("support").await,
+        support_groups()
+    );
     assert!(reads.agent_access_group_ids("plain").await.is_empty());
 }
 
@@ -223,6 +307,34 @@ async fn access_group_ids_of_an_unknown_agent_are_empty() {
     let reads = access_reads(&state, &Arc::new(Groups::default()));
     // the read-through answers false without a database, so the agent stays unknown
     assert!(reads.agent_access_group_ids("ghost-agent").await.is_empty());
+}
+
+#[tokio::test]
+async fn access_group_ids_look_again_after_the_read_through_loads_the_agent() {
+    let state = state_for(&empty_config());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = loading_reads(&state, Some(agent(SUPPORT_AGENT)), &calls);
+    assert_eq!(
+        reads.agent_access_group_ids("support").await,
+        support_groups()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // the agent is registered now, so the next lookup finds it without a resync
+    assert_eq!(
+        reads.agent_access_group_ids("agent-1").await,
+        support_groups()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn access_group_ids_stay_empty_when_the_read_through_finds_nothing_new() {
+    let state = state_for(&empty_config());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = loading_reads(&state, None, &calls);
+    // a true answer only means look again; the agent is still not in the registry
+    assert!(reads.agent_access_group_ids("ghost-agent").await.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -246,103 +358,43 @@ async fn access_group_reads_answer_has_database_from_the_shared_database() {
     assert!(!access_reads(&state, &groups).has_database());
     let with_database = shared_with_database(&state);
     let reads = ServerAccessGroupReads {
-        agents: Arc::clone(&with_database.agents),
+        registry: Arc::clone(&with_database.agents.registry),
+        read_through: Arc::clone(&with_database.agents.read_through),
         has_database: with_database.db.is_some(),
         teams: team_lookup(&groups),
     };
     assert!(reads.has_database());
 }
 
-#[derive(Default)]
-struct Callers {
-    // every team and user id asked for, in order
-    asked: Mutex<Vec<String>>,
-}
-
-impl Callers {
-    fn remember(&self, id: &str) {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(id.to_owned());
-    }
-}
-
-#[async_trait]
-impl GrantSources for Callers {
-    async fn team_object(
-        &self,
-        team_id: &str,
-    ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
-        self.remember(team_id);
-        if team_id != "team-1" {
-            return Err(TeamLookupError::TeamNotFound {
-                team_id: team_id.to_owned(),
-            });
-        }
-        Ok(serde_json::from_str(r#"{"team_id": "team-1"}"#).unwrap())
-    }
-    async fn user_object(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
-        self.remember(user_id);
-        if user_id != "user-1" {
-            return Err(UserLookupError::NoDatabase);
-        }
-        Ok(Some(
-            serde_json::from_str(r#"{"user_id": "user-1"}"#).unwrap(),
-        ))
-    }
-    async fn project_object(
-        &self,
-        _project_id: &str,
-        _now: f64,
-    ) -> Result<Option<CachedProject>, OrgLookupError> {
-        Ok(None)
-    }
-    async fn organization(
-        &self,
-        _org_id: &str,
-    ) -> Result<Option<OrganizationTable>, OrgLookupError> {
-        Ok(None)
-    }
-    async fn membership(
-        &self,
-        _user_id: &str,
-        _team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, MembershipLoadError> {
-        Ok(None)
-    }
-    async fn budget_groups(&self) -> Result<Option<BTreeSet<String>>, RegistryError> {
-        Ok(None)
-    }
-}
-
 #[tokio::test]
-async fn callers_forward_the_team_and_user_reads() {
-    let fake = Arc::new(Callers::default());
-    let reads = ServerCallerReads {
-        reads: Arc::<Callers>::clone(&fake),
-    };
+async fn callers_read_the_team_from_the_cache_then_the_reader_without_an_upsert() {
+    let state = state_for(&empty_config());
+    let groups = Arc::new(Groups::default());
+    let reads = caller_reads(&state, &groups);
     let team = reads.team("team-1").await.unwrap();
     assert_eq!(team.team.fields.base.team_id, "team-1");
+    assert!(groups.team_reads().is_empty());
     assert!(matches!(
         reads.team("team-2").await,
         Err(TeamLookupError::TeamNotFound { team_id }) if team_id == "team-2"
     ));
-    let user = reads.user("user-1").await.unwrap().unwrap();
-    assert_eq!(user.user_id, "user-1");
+    assert_eq!(groups.team_reads(), vec![(String::from("team-2"), false)]);
+}
+
+#[tokio::test]
+async fn callers_read_the_user_from_the_auth_cache_before_the_database() {
+    let state = state_for(&empty_config());
+    let reads = caller_reads(&state, &Arc::new(Groups::default()));
+    let user: LiteLLMUserTable = serde_json::from_str(r#"{"user_id": "user-1"}"#).unwrap();
+    UserCache::write(state.shared.auth_cache.as_ref(), "user-1", &user, 60.0)
+        .await
+        .unwrap();
+    let found = reads.user("user-1").await.unwrap().unwrap();
+    assert_eq!(found.user_id, "user-1");
     assert!(matches!(
         reads.user("user-2").await,
         Err(UserLookupError::NoDatabase)
     ));
-    let asked = fake
-        .asked
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    assert_eq!(asked, ["team-1", "team-2", "user-1", "user-2"]);
 }
 
 #[tokio::test]
