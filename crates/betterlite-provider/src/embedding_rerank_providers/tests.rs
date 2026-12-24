@@ -288,6 +288,7 @@ struct RerankOptions {
     instruction: Option<String>,
     cohere: cohere_rerank_settings::Settings,
     host: jina_infinity_rerank::Settings,
+    environment_key: Option<SecretString>,
 }
 
 impl Default for RerankOptions {
@@ -303,6 +304,7 @@ impl Default for RerankOptions {
             instruction: None,
             cohere: cohere_rerank_settings::Settings::default(),
             host: jina_infinity_rerank::Settings::default(),
+            environment_key: None,
         }
     }
 }
@@ -352,7 +354,7 @@ impl RerankFixture {
             config,
             cohere: &self.options.cohere,
             host: &self.options.host,
-            environment: &self.setup.environment,
+            environment_key: self.options.environment_key.clone(),
         })
     }
 

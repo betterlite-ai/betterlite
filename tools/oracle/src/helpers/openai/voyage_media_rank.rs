@@ -167,8 +167,14 @@ fn multimodal_call(call: &MultimodalCall) -> HelperResult {
 
 fn rerank_call(call: &RerankCall) -> HelperResult {
     let uuid = Uuid::parse_str(&call.uuid).or_value_error()?;
+    // get_secret_str("VOYAGE_API_KEY") or get_secret_str("VOYAGE_AI_API_KEY"): the second answer as given
+    let environment_key = call
+        .env
+        .get("VOYAGE_API_KEY")
+        .filter(|value| !value.is_empty())
+        .or_else(|| call.env.get("VOYAGE_AI_API_KEY"));
     let headers =
-        voyage_rerank::api_key(call.api_key.as_deref(), |name| call.env.get(name).cloned())
+        voyage_rerank::api_key(call.api_key.as_deref(), environment_key.map(String::as_str))
             .map(|key| voyage_rerank::headers(call.headers.clone(), &key));
     let controls = VoyageRerankControls {
         top_n: call.top_n,

@@ -1743,6 +1743,7 @@ dependencies = [
  "betterlite-pyhost",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-semantic",
  "betterlite-sigv4",

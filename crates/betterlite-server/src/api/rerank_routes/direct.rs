@@ -3,7 +3,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
+use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::api::rerank_call::{AsyncRerankArgs, AsyncRerankPlan, PlanEntry, arerank};
 use betterlite_core::api::rerank_provider_plan::plan::{
@@ -58,7 +58,6 @@ impl DirectRerank {
                 headers: (!provider.headers.is_empty()).then(|| provider.headers.clone()),
                 togetherai_api_key: None,
                 drop_params: config.sections.drop_params.policy.global_drop_params,
-                environment: Environment::default().resolve(&environment),
             },
             cohere: config.sections.cohere_rerank_settings.clone(),
             host: config.sections.jina_infinity_rerank.clone(),
@@ -110,6 +109,7 @@ impl RerankRouter for DirectRerank {
             identity: &identity,
             operations: &operations,
             settings: &self.settings,
+            secrets: &self.server.shared.live_secrets,
             environment: &self.environment,
             redactor,
         };

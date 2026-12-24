@@ -11,6 +11,7 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use stages::{credentials, log, map_options, prepare};
 mod stages;
@@ -36,6 +37,8 @@ pub struct RerankPlan<'plan, Identity, Operations> {
     pub identity: &'plan Identity,
     pub operations: &'plan Operations,
     pub settings: &'plan RerankSettings,
+    // every get_secret and get_secret_str the dispatcher makes reads through this at the call
+    pub secrets: &'plan LiveSecrets,
     pub environment: &'plan dyn EnvironmentLookup,
     pub redactor: &'plan Redactor,
 }
@@ -57,8 +60,15 @@ where
         &call,
     )?;
     log(plan.redactor, logging, &prepared, &mapped)?;
-    let auth = credentials(plan.settings, plan.environment, &prepared, &mut mapped)
-        .map_err(|failure| raise(plan.redactor, *failure))?;
+    let auth = credentials(
+        plan.settings,
+        plan.secrets,
+        plan.environment,
+        &prepared,
+        &mut mapped,
+    )
+    .await
+    .map_err(|failure| raise(plan.redactor, *failure))?;
     let request = SendRequest {
         config: mapped.config,
         provider: &prepared.provider,

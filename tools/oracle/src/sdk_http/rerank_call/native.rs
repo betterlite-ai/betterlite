@@ -33,10 +33,15 @@ use betterlite_provider::api::rerank_contracts::{
 };
 use betterlite_provider::api::rerank_http::RerankCall as HttpCall;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
+use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
 
 // 2026-01-01T00:00:05+00:00, the fixed instant every logging record in a case is stamped with
 const FIXTURE_NOW_NANOS: i64 = 1_767_225_605_000_000_000;
@@ -68,6 +73,7 @@ pub(super) async fn execute(
         identity: &identity,
         operations: &operations,
         settings: &settings,
+        secrets: &operations.secrets,
         environment: &environment,
         redactor: &operations.redactor,
     };
@@ -112,16 +118,17 @@ fn substituted_environment(
 }
 
 // The fixture's empty config, read through the case environment the way a loaded proxy config would be
-fn build_operations(
-    environment: &BTreeMap<String, String>,
-) -> Result<Operations<'_>, SdkHttpError> {
+fn build_operations(environment: &BTreeMap<String, String>) -> Result<Operations, SdkHttpError> {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
     .load("{}")
     .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))?;
     Ok(Operations {
-        environment,
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        },
         config,
         source: direct(environment)?,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?,
@@ -129,15 +136,15 @@ fn build_operations(
     })
 }
 
-struct Operations<'call> {
-    environment: &'call BTreeMap<String, String>,
+struct Operations {
+    secrets: LiveSecrets,
     config: Config,
     source: Direct,
     redactor: Redactor,
     now: DateTime<FixedOffset>,
 }
 
-impl RerankOperations for Operations<'_> {
+impl RerankOperations for Operations {
     fn map_options(&self, request: OptionsRequest<'_>) -> Result<Params, Box<RawException>> {
         let (params, config, model, provider) = optional_params(request);
         match family_choice(config) {
@@ -146,7 +153,7 @@ impl RerankOperations for Operations<'_> {
                     config: kind,
                     cohere: &self.config.sections.cohere_rerank_settings,
                     host: &self.config.sections.jina_infinity_rerank,
-                    environment: self.environment,
+                    environment_key: None,
                 },
                 params,
                 model,
@@ -165,7 +172,7 @@ impl RerankOperations for Operations<'_> {
     }
 }
 
-impl Operations<'_> {
+impl Operations {
     async fn send_config(
         &self,
         request: SendRequest<'_>,
@@ -182,7 +189,7 @@ impl Operations<'_> {
                     config: kind,
                     cohere: &self.config.sections.cohere_rerank_settings,
                     host: &self.config.sections.jina_infinity_rerank,
-                    environment: self.environment,
+                    environment_key: send_key(kind, &request, &self.secrets).await?,
                 };
                 let mut http_logging = RerankLogging::default();
                 let call = HttpCall {
