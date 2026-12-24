@@ -639,6 +639,8 @@ impl Area {
 #[case::credential_methods(Area::Management, "GET", "/credentials")]
 #[case::scim_routes(Area::Management, "GET", "/scim/v2/Users")]
 #[case::scim_placeholder_routes(Area::Management, "GET", "/scim/v2/placeholders")]
+#[case::memory_list(Area::Management, "GET", "/v1/memory")]
+#[case::memory_nested_key(Area::Management, "PUT", "/v1/memory/team/notes/today")]
 #[case::model_block_routes(Area::Models, "POST", "/model/block")]
 #[case::model_deprecation_routes(Area::Models, "GET", "/model/deprecations")]
 #[case::make_public_path(Area::Models, "POST", "/model_group/make_public")]
