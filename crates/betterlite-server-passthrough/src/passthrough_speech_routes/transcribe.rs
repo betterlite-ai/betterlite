@@ -8,7 +8,7 @@ use secrecy::ExposeSecret as _;
 
 use crate::pass_through_credentials::PassThroughSecrets;
 use crate::pass_through_credentials::error::PassThroughSecretError;
-use crate::passthrough_common_routes::helpers::detail_response;
+use crate::passthrough_common_routes::helpers::{RouteResult, detail_response};
 
 use super::ports::SpeechBodyError;
 use super::{SpeechCaller, SpeechRouteDeps, secret_failure};
@@ -59,7 +59,7 @@ pub async fn transcribe_route(
     };
     let body = match checked_body(&mut request, deps).await {
         Ok(body) => body,
-        Err(failure) => return failure,
+        Err(failure) => return *failure,
     };
     let call = TranscribeCall {
         operation,
@@ -69,7 +69,7 @@ pub async fn transcribe_route(
     };
     let signed_body = match policy::policy_body(call, deps).await {
         Ok(policy_body) => policy_body,
-        Err(failure) => return failure,
+        Err(failure) => return *failure,
     };
     signing::signed_relay(call, signed_body, request, response, deps).await
 }
@@ -110,18 +110,19 @@ pub async fn transcribe_sdk_route(
 }
 
 // the JSON read whatever the content type is, its object shape, then the stream key
-async fn checked_body(
-    request: &mut Request,
-    deps: &SpeechRouteDeps,
-) -> Result<JsonObject, Response> {
-    let body = deps
-        .bodies
-        .json_body(request)
-        .await
-        .map_err(|error| detail_response(StatusCode::BAD_REQUEST, &body_detail(&error)))?;
+async fn checked_body(request: &mut Request, deps: &SpeechRouteDeps) -> RouteResult<JsonObject> {
+    let body = deps.bodies.json_body(request).await.map_err(|error| {
+        Box::new(detail_response(
+            StatusCode::BAD_REQUEST,
+            &body_detail(&error),
+        ))
+    })?;
     // only the key's presence counts, so a false or null stream member is refused just the same
     if body.contains_key("stream") {
-        return Err(detail_response(StatusCode::BAD_REQUEST, STREAM_MEMBER));
+        return Err(Box::new(detail_response(
+            StatusCode::BAD_REQUEST,
+            STREAM_MEMBER,
+        )));
     }
     Ok(body)
 }

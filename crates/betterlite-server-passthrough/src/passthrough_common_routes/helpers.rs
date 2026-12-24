@@ -29,7 +29,7 @@ pub(super) const INVALID_CREDENTIAL_HEADER: &str =
     "the pass-through credential is not a valid header value";
 
 // a failure is an already-built response, boxed so it stays out of every Result's Err slot
-pub(super) type RouteResult<T> = Result<T, Box<Response>>;
+pub(crate) type RouteResult<T> = Result<T, Box<Response>>;
 
 // Python's `os.getenv(name) or fallback`: an empty variable counts as unset
 pub(super) fn environment_base(

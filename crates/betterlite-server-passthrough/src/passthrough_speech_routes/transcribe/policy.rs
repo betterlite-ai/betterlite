@@ -1,5 +1,4 @@
 use axum::http::StatusCode;
-use axum::response::Response;
 use betterlite_core::api::request_body::JsonObject;
 use betterlite_transcribe::policy::admin_gate::transcribe_admin_only_refusal;
 use betterlite_transcribe::policy::eligibility::unpriceable_request_reason;
@@ -11,7 +10,7 @@ use betterlite_transcribe::policy::storage::{
 };
 use serde::Serialize;
 
-use crate::passthrough_common_routes::helpers::detail_response;
+use crate::passthrough_common_routes::helpers::{RouteResult, detail_response};
 use crate::passthrough_openai_routes::helpers::internal_error;
 use crate::passthrough_speech_routes::SpeechRouteDeps;
 
@@ -32,15 +31,15 @@ pub(super) struct PolicyBody {
 pub(super) async fn policy_body(
     call: TranscribeCall<'_>,
     deps: &SpeechRouteDeps,
-) -> Result<PolicyBody, Response> {
+) -> RouteResult<PolicyBody> {
     let data_text = serialized(call.body)?;
     let rate = deps.rates.cost_per_second();
     if let Some(reason) = unpriceable_request_reason(call.operation, &data_text, rate) {
-        return Err(detail_response(StatusCode::BAD_REQUEST, &reason));
+        return Err(Box::new(detail_response(StatusCode::BAD_REQUEST, &reason)));
     }
     let principal = Some(call.caller.principal);
     if let Some(refusal) = transcribe_admin_only_refusal(call.operation, principal) {
-        return Err(refusal_response(&refusal));
+        return Err(Box::new(refusal_response(&refusal)));
     }
     if call.operation == PRICED_OPERATION {
         return owned_start(&data_text, call, deps);
@@ -59,45 +58,48 @@ fn owned_start(
     data_text: &str,
     call: TranscribeCall<'_>,
     deps: &SpeechRouteDeps,
-) -> Result<PolicyBody, Response> {
+) -> RouteResult<PolicyBody> {
     let principal = Some(call.caller.principal);
     let buckets = transcribe_media_buckets(&serialized(&deps.general_settings)?);
     if let Some(refusal) = transcribe_storage_refusal(data_text, buckets.as_ref(), principal) {
-        return Err(refusal_response(&refusal));
+        return Err(Box::new(refusal_response(&refusal)));
     }
     let owned = transcribe_owned_start_request(data_text, principal)
-        .map_err(|refusal| refusal_response(&refusal))?;
+        .map_err(|refusal| Box::new(refusal_response(&refusal)))?;
     let text = serialized(&owned)?;
     let custom = serde_json::from_str::<JsonObject>(&text).map_err(|error| {
         tracing::error!(error = %error, "the owner-tagged Transcribe body is not a JSON object");
-        internal_error(SERIALIZE_FAILED)
+        Box::new(internal_error(SERIALIZE_FAILED))
     })?;
     Ok(PolicyBody { text, custom })
 }
 
 // LiteLLM passes data.get("TranscriptionJobName"), so a missing member is the JSON null
-async fn job_access(call: TranscribeCall<'_>, deps: &SpeechRouteDeps) -> Result<(), Response> {
+async fn job_access(call: TranscribeCall<'_>, deps: &SpeechRouteDeps) -> RouteResult<()> {
     let job_name = call
         .body
         .get("TranscriptionJobName")
         .map_or_else(|| Ok("null".to_owned()), serde_json::to_string)
         .map_err(|error| {
             tracing::error!(error = %error, "the Transcribe job name could not be serialized");
-            internal_error(SERIALIZE_FAILED)
+            Box::new(internal_error(SERIALIZE_FAILED))
         })?;
     let lookup = deps.lookups.job_lookup(call.region);
     let principal = Some(call.caller.principal);
     if let Some(refusal) =
         transcribe_job_access_refusal(&job_name, principal, lookup.as_ref()).await
     {
-        return Err(refusal_response(&refusal));
+        return Err(Box::new(refusal_response(&refusal)));
     }
     Ok(())
 }
 
-fn serialized<T: Serialize + ?Sized>(value: &T) -> Result<String, Response> {
+fn serialized<T>(value: &T) -> RouteResult<String>
+where
+    T: Serialize + ?Sized,
+{
     serde_json::to_string(value).map_err(|error| {
         tracing::error!(error = %error, "a Transcribe policy input could not be serialized");
-        internal_error(SERIALIZE_FAILED)
+        Box::new(internal_error(SERIALIZE_FAILED))
     })
 }
