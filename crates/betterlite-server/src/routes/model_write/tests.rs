@@ -7,21 +7,17 @@ use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::{Action, DenyAllOrgRoles, Endpoint, Pod, codec, handle, routes};
+use super::{Pod, codec, routes};
 use crate::proxy_router::tests::router_from_config;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::state::audit_sink;
-use axum::body::Bytes;
-use axum::extract::{Extension, State};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::model_team_assignment::types::StoredDeployment;
 use betterlite_server_management::model_write::{Audit, Runtime as _};
-use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use std::str;
 use std::sync::Arc;
 
@@ -62,27 +58,17 @@ async fn delete_requires_auth() {
 
 #[tokio::test]
 async fn update_reaches_the_writer() {
-    let state = state_for(&empty_config());
-    let endpoint = Arc::new(Endpoint {
-        server: state,
-        teams: Some(WriterTeamRows {
-            writer: Arc::new(PostgresStore { pool: None }),
-        }),
-        access: TeamAccess {
-            org_roles: Arc::new(DenyAllOrgRoles),
-        },
-        availability: Availability::default(),
-    });
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let state = state_over(&empty_config(), Some(stores));
     let key = SecretString::from("route-test");
     let context = master_key_context(Some(&key), &key).unwrap().unwrap();
-    let body = Bytes::from_static(br#"{"model_info":{"id":"missing"},"litellm_params":{}}"#);
-    let response = Box::pin(handle(
-        State(endpoint),
-        Extension(Action::Update),
-        Some(Extension(context)),
-        body,
-    ))
-    .await;
+    let request = Request::post("/model/update")
+        .extension(context)
+        .body(Body::from(
+            r#"{"model_info":{"id":"missing"},"litellm_params":{}}"#,
+        ))
+        .unwrap();
+    let response = routes(&state).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     assert!(
