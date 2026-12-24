@@ -1,0 +1,15 @@
+task: B995
+deviations:
+  - what: Skill reads reject body overrides of api_base, api_key and user_id with HTTP 400.
+    why: Only configured destinations may receive proxy credentials, and only the authenticated caller may establish ownership.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/skills_endpoints.py#L282-L288
+  - what: Malformed GET bodies return HTTP 422 when the operation reads the body.
+    why: Both handlers decode outside their exception handlers, so a client JSON error can become a server failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/skills_endpoints.py#L262
+kept_bugs:
+  - what: A denied hosted get returns the same provider error as a missing skill, including HTTP 500.
+    why: Existing clients see the same handled error for both outcomes, so the response does not disclose skill existence.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/litellm_proxy/skills/handler.py#L175-L178
+  - what: The hosted service starts at offset zero even when clients supply cursor or page fields.
+    why: The proxy accepts those fields but the hosted list operation forwards only the limit and a fixed offset.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/skills/main.py#L370-L371

@@ -1,0 +1,22 @@
+name: claude-skill-read-skill-pagination
+config: "general_settings: {master_key: oracle-master}"
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+    discovery_skills: catalog
+steps:
+  - request:
+      method: GET
+      path: /v1/skills?custom_llm_provider=litellm_proxy&limit=1&after_id=third
+      headers: {authorization: Bearer sk-alice-token, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v1/skills?custom_llm_provider=litellm_proxy&limit=1&before_id=title
+      headers: {authorization: Bearer sk-alice-token, content-type: application/json}
+      body: {limit: 2, before_id: first, after_id: third}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
