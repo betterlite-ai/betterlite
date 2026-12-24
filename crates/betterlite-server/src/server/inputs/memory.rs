@@ -82,6 +82,7 @@ struct MemoryValues {
     secrets: Arc<SecretLookup>,
     jwt_signer: Arc<JwtSignerSlot>,
     guards: SharedGuardrails,
+    policies: Arc<PolicyRuntime>,
     proxy_logging: Arc<ProxyLogging>,
     prometheus_registry: Arc<CollectorRegistry>,
     in_flight: Arc<InFlightRequests>,
@@ -94,7 +95,6 @@ impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
         let values = memory_values()?;
-        let policies = Arc::new(PolicyRuntime::new(Arc::clone(&values.guards.runtime), None));
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
@@ -111,9 +111,9 @@ impl StartupOutputs {
             guardrail_runtime: values.guards.runtime,
             guardrail_classes: values.guards.classes,
             router_guardrails: values.guards.router_list,
-            policy_registry: Arc::clone(&policies.policies),
-            attachment_registry: Arc::clone(&policies.attachments),
-            policies,
+            policy_registry: Arc::clone(&values.policies.policies),
+            attachment_registry: Arc::clone(&values.policies.attachments),
+            policies: values.policies,
             proxy_logging: values.proxy_logging,
             router: values.router,
             credentials: Arc::default(),
@@ -155,6 +155,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let jwt_signer = Arc::new(JwtSignerSlot::new());
     let (tool_calls, guards) =
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
+    let policies = Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None));
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
@@ -167,6 +168,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
         router,
         cache,
         guards,
+        policies,
         jwt_signer,
         secrets,
         proxy_logging,
