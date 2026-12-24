@@ -75,6 +75,64 @@ fn stored_value(value: CachedValue) -> CacheValue {
     }
 }
 
+fn redis_read(
+    result: CacheResult<Option<CachedValue>>,
+    operation: &'static str,
+) -> CacheResult<Option<CacheValue>> {
+    result
+        .map(|found| found.map(stored_value))
+        .map_err(|source| adapter(operation, source))
+}
+
+fn disk_result<T>(result: CacheResult<T>, operation: &'static str) -> CacheResult<T> {
+    result.map_err(|source| adapter(operation, source))
+}
+
+macro_rules! slot_backend {
+    ($self:ident, get, $key:ident) => {{
+        match &$self.cache.backend {
+            Backend::Memory(memory) => memory.get_cache($key),
+            Backend::Redis(redis) => redis_read(redis.values.get_cache($key), "get_cache"),
+            Backend::Disk(disk) => disk_result(disk.get_cache($key), "get_cache"),
+            Backend::Injected(injected) => injected.get_cache($key),
+        }
+    }};
+    ($self:ident, set, $key:ident, $value:ident, $ttl:ident) => {{
+        match &$self.cache.backend {
+            Backend::Memory(memory) => memory.set_cache($key, $value, $ttl),
+            Backend::Redis(redis) => {
+                redis.values.set_cache($key, &$value, $ttl);
+                Ok(())
+            }
+            Backend::Disk(disk) => disk_result(disk.set_cache($key, &$value, $ttl), "set_cache"),
+            Backend::Injected(injected) => injected.set_cache($key, $value, $ttl),
+        }
+    }};
+    ($self:ident, async_get, $key:ident) => {{
+        match &$self.cache.backend {
+            Backend::Memory(memory) => memory.async_get_cache($key).await,
+            Backend::Redis(redis) => {
+                redis_read(redis.async_get_cache($key).await, "async_get_cache")
+            }
+            Backend::Disk(disk) => disk_result(disk.async_get_cache($key).await, "async_get_cache"),
+            Backend::Injected(injected) => injected.async_get_cache($key).await,
+        }
+    }};
+    ($self:ident, batch, $key:ident, $value:ident, $ttl:ident) => {{
+        match &$self.cache.backend {
+            Backend::Redis(redis) => redis
+                .values
+                .batch_cache_write($key, &$value)
+                .await
+                .map_err(|source| adapter("batch_cache_write", source)),
+            Backend::Injected(injected) => injected.batch_cache_write($key, $value, $ttl).await,
+            Backend::Memory(_) | Backend::Disk(_) => {
+                $self.async_set_cache($key, $value, $ttl).await
+            }
+        }
+    }};
+}
+
 #[async_trait]
 impl CacheBackend for SlotBackend {
     fn default_ttl(&self) -> i64 {
@@ -88,48 +146,15 @@ impl CacheBackend for SlotBackend {
     }
 
     fn get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
-        match &self.cache.backend {
-            Backend::Memory(memory) => memory.get_cache(key),
-            Backend::Redis(redis) => redis
-                .values
-                .get_cache(key)
-                .map(|found| found.map(stored_value))
-                .map_err(|source| adapter("get_cache", source)),
-            Backend::Disk(disk) => disk
-                .get_cache(key)
-                .map_err(|source| adapter("get_cache", source)),
-            Backend::Injected(injected) => injected.get_cache(key),
-        }
+        slot_backend!(self, get, key)
     }
 
     fn set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        match &self.cache.backend {
-            Backend::Memory(memory) => memory.set_cache(key, value, ttl),
-            Backend::Redis(redis) => {
-                redis.values.set_cache(key, &value, ttl);
-                Ok(())
-            }
-            Backend::Disk(disk) => disk
-                .set_cache(key, &value, ttl)
-                .map_err(|source| adapter("set_cache", source)),
-            Backend::Injected(injected) => injected.set_cache(key, value, ttl),
-        }
+        slot_backend!(self, set, key, value, ttl)
     }
 
     async fn async_get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
-        match &self.cache.backend {
-            Backend::Memory(memory) => memory.async_get_cache(key).await,
-            Backend::Redis(redis) => redis
-                .async_get_cache(key)
-                .await
-                .map(|found| found.map(stored_value))
-                .map_err(|source| adapter("async_get_cache", source)),
-            Backend::Disk(disk) => disk
-                .async_get_cache(key)
-                .await
-                .map_err(|source| adapter("async_get_cache", source)),
-            Backend::Injected(injected) => injected.async_get_cache(key).await,
-        }
+        slot_backend!(self, async_get, key)
     }
 
     async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
@@ -165,14 +190,6 @@ impl CacheBackend for SlotBackend {
     }
 
     async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        match &self.cache.backend {
-            Backend::Redis(redis) => redis
-                .values
-                .batch_cache_write(key, &value)
-                .await
-                .map_err(|source| adapter("batch_cache_write", source)),
-            Backend::Injected(injected) => injected.batch_cache_write(key, value, ttl).await,
-            Backend::Memory(_) | Backend::Disk(_) => self.async_set_cache(key, value, ttl).await,
-        }
+        slot_backend!(self, batch, key, value, ttl)
     }
 }

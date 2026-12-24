@@ -106,23 +106,27 @@ impl CapabilityCompletion for RouterClassifier {
         &self,
         call: &CapabilityCall,
     ) -> Result<ClassifierReply, ClassifierCallError> {
-        // the body the capability prompt builds for the mode, never the mode enum's own serialization
-        let format: Json = serde_json::to_value(response_format(call.response_format))
-            .and_then(serde_json::from_value)
-            .map_err(ClassifierPortError::from)?;
-        let view = CallView {
-            model: &call.model,
-            messages: &call.messages,
-            response_format: format,
-            reasoning_effort: call.reasoning_effort.as_deref(),
-            native: call.native.as_ref(),
-            output_limit: Some(call.max_output_tokens),
-            timeout: call.timeout,
-            metadata: &call.metadata,
-            proxy_server_request: &call.proxy_server_request,
-            turn_off_message_logging: call.turn_off_message_logging,
-            session: &call.session,
-        };
+        let view = capability_view(call)?;
         call_classifier_model(self.router.as_ref(), &view).await
     }
+}
+
+fn capability_view(call: &CapabilityCall) -> Result<CallView<'_>, ClassifierPortError> {
+    // the body the capability prompt builds for the mode, never the mode enum's own serialization
+    let format: Json = serde_json::to_value(response_format(call.response_format))
+        .and_then(serde_json::from_value)
+        .map_err(ClassifierPortError::from)?;
+    Ok(CallView {
+        model: &call.model,
+        messages: &call.messages,
+        response_format: format,
+        reasoning_effort: call.reasoning_effort.as_deref(),
+        native: call.native.as_ref(),
+        output_limit: Some(call.max_output_tokens),
+        timeout: call.timeout,
+        metadata: &call.metadata,
+        proxy_server_request: &call.proxy_server_request,
+        turn_off_message_logging: call.turn_off_message_logging,
+        session: &call.session,
+    })
 }

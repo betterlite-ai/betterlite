@@ -191,13 +191,18 @@ fn chat_store_leaves_the_hidden_params_out() {
     assert!(kept.contains_key("id"));
 }
 
-fn chunk_content(chunk: &JsonObject) -> Option<&Json> {
+fn first_choice(chunk: &JsonObject) -> Option<&JsonObject> {
     let Some(Json::List(choices)) = chunk.get("choices") else {
         return None;
     };
     let Some(Json::Object(choice)) = choices.first() else {
         return None;
     };
+    Some(choice)
+}
+
+fn chunk_content(chunk: &JsonObject) -> Option<&Json> {
+    let choice = first_choice(chunk)?;
     let Some(Json::Object(delta)) = choice.get("delta") else {
         return None;
     };
@@ -205,13 +210,7 @@ fn chunk_content(chunk: &JsonObject) -> Option<&Json> {
 }
 
 fn chunk_finish(chunk: &JsonObject) -> Option<Json> {
-    let Some(Json::List(choices)) = chunk.get("choices") else {
-        return None;
-    };
-    let Some(Json::Object(choice)) = choices.first() else {
-        return None;
-    };
-    choice.get("finish_reason").cloned()
+    first_choice(chunk)?.get("finish_reason").cloned()
 }
 
 fn stream_chunks(content: &str) -> Vec<JsonObject> {
