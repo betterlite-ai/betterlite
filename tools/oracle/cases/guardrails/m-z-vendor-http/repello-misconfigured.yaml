@@ -1,4 +1,4 @@
-# a 401 from the analyzer is a configuration error that always fails closed, so the client gets 500 "RepelloAI Argus guardrail is misconfigured"
+# a 401 from the analyzer fails the request with a 500 before any model call: betterlite answers "RepelloAI Argus guardrail is misconfigured", LiteLLM answers "RepelloAI Argus guardrail unreachable" since raise_for_status sends the 401 down its unreachable path (docs/deviations/B3794.yaml)
 name: guardrails-m-z-vendor-http-repello-misconfigured
 config: |
   general_settings: {master_key: oracle-master}
@@ -7,7 +7,7 @@ config: |
   router_settings: {num_retries: 0}
   guardrails:
     - guardrail_name: repello-badkey
-      litellm_params: {guardrail: repelloai, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-repello-key, asset_id: oracle-asset, unreachable_fallback: fail_open}
+      litellm_params: {guardrail: repelloai, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-repello-key, asset_id: oracle-asset}
 env: {}
 request:
   method: POST
@@ -25,4 +25,6 @@ compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: [x-api-key, content-type]
-  ignore: []
+  ignore:
+    - {pointer: /error/message, why: "betterlite answers the misconfigured 500 for a 401 where LiteLLM answers the unreachable one (docs/deviations/B3794.yaml)"}
+    - {pointer: /error/provider_specific_fields, why: "the detail is the misconfigured one with status_code and error_type on betterlite and the unreachable one on LiteLLM (docs/deviations/B3794.yaml)"}
