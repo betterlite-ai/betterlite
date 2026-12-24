@@ -2,6 +2,7 @@ pub mod ports;
 pub mod types;
 
 mod acompletion;
+mod answer_metadata;
 mod batch;
 mod completion;
 mod mirror;
@@ -20,6 +21,7 @@ use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::metadata::ResponseMetadataUpdater;
 use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::target::CallTarget;
 use crate::silent_experiment::SilentExperiments;
@@ -65,6 +67,7 @@ pub struct RouterCompletionParts {
     pub prompts: Arc<dyn PromptManagement>,
     pub silent: SilentExperiments,
     pub clock: Arc<dyn WrapperClock>,
+    pub metadata: Arc<dyn ResponseMetadataUpdater>,
     pub bridge: Arc<dyn SyncBridge>,
     pub async_target: Arc<dyn CallTarget>,
     pub sync_target: Arc<dyn CallTarget>,

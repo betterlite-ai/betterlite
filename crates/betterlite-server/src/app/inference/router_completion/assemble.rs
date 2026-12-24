@@ -14,6 +14,7 @@ use betterlite_router_ports::completion_ports::stamps::StampsAdapter;
 use betterlite_router_ports::completion_ports::streams::{StreamHelpersAdapter, StreamsAdapter};
 use betterlite_router_ports::completion_ports::sync_bridge::ThreadBridge;
 use betterlite_router_ports::router_source::RouterSource;
+use betterlite_sdk::call_wrapper::metadata::ResponseMetadataUpdater;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletionParts;
 use betterlite_sdk::router_completion::ports::{
@@ -26,7 +27,9 @@ use tokio::runtime::Handle;
 
 use super::RouterPortError;
 use super::inputs::Inputs;
+use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
 struct Base {
@@ -45,6 +48,7 @@ struct SourcePorts {
     reasoning: Arc<dyn ReasoningSteps>,
     compaction: Arc<dyn Compaction>,
     metrics: Arc<dyn RouterMetrics>,
+    metadata: Arc<dyn ResponseMetadataUpdater>,
 }
 
 fn base_adapters(
@@ -87,12 +91,20 @@ fn base_adapters(
 }
 
 fn source_ports(
+    state: &ServerState,
     base: &Base,
     inputs: &Inputs,
     runtime: &RoutingRuntime,
     summary: &Arc<RouterSummary>,
 ) -> SourcePorts {
     let router_counters = Arc::clone(&runtime.counters);
+    let metadata = AttemptMetadata {
+        service: state.cost_service.service.as_ref().ok().map(Arc::clone),
+        counter: Arc::new(TokenizerCounter {
+            counter: Arc::clone(&inputs.counter),
+        }),
+        detailed_timing: state.config.sections.detailed_timing.enabled,
+    };
     SourcePorts {
         stamps: Arc::new(StampsAdapter {
             source: Arc::clone(&base.source),
@@ -113,6 +125,7 @@ fn source_ports(
             source: Arc::clone(&base.source),
             counters: router_counters,
         }),
+        metadata: Arc::new(metadata),
     }
 }
 
@@ -142,6 +155,7 @@ fn parts_from(
         clock: Arc::new(SdkRuntime {
             start: Instant::now(),
         }),
+        metadata: ports.metadata,
         bridge: Arc::new(ThreadBridge { runtime }),
         async_target,
         sync_target,
@@ -157,6 +171,6 @@ pub(super) fn parts(
 ) -> Result<RouterCompletionParts, RouterPortError> {
     let inputs = Inputs::load(state)?;
     let base = base_adapters(state, runtime, &inputs)?;
-    let ports = source_ports(&base, &inputs, runtime, summary);
+    let ports = source_ports(state, &base, &inputs, runtime, summary);
     Ok(parts_from(base, ports, async_target, sync_target))
 }

@@ -22,6 +22,7 @@ use betterlite_router_ports::proxy_router::pre_call_inputs::{
     RouterParams, RouterTokenCounter, RouterTokenLimits,
 };
 use betterlite_router_ports::router_source::RouterSource;
+use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use super::RouterPortError;
@@ -42,6 +43,8 @@ pub(super) struct Inputs {
     pub(super) limits: Arc<dyn TokenLimits + Send + Sync>,
     pub(super) params: Arc<dyn ParamSupport + Send + Sync>,
     pub(super) tokens: Arc<dyn TokenCounter + Send + Sync>,
+    // the tokenizer the router counts with, which the attempt's cost step prices with too
+    pub(super) counter: Arc<Counter>,
     pub(super) tool_calls: Arc<dyn ToolCallViews>,
     pub(super) timeouts: RouterTimeouts,
     pub(super) armings: Arc<Armings>,
@@ -73,7 +76,6 @@ impl Inputs {
         let params: Arc<dyn ParamSupport + Send + Sync> = Arc::new(RouterParams {
             source: Arc::clone(&router_source),
         });
-        let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::new(RouterTokenCounter { counter });
         let tool_calls: Arc<dyn ToolCallViews> = Arc::new(CallerToolCalls {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
@@ -90,7 +92,10 @@ impl Inputs {
             scheduler,
             limits,
             params,
-            tokens,
+            tokens: Arc::new(RouterTokenCounter {
+                counter: Arc::clone(&counter),
+            }),
+            counter,
             tool_calls,
             timeouts,
         })

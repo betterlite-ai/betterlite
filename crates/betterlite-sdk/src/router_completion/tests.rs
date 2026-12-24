@@ -10,15 +10,18 @@ mod batch_helpers;
 mod completion_sync;
 mod defaults_handling;
 mod hidden_params;
+mod metadata;
 mod prompt_calls;
 mod stream_fallback_sync;
 
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use self::support::{Harness, bad_gateway, chat_request, deployment, lock, settings};
 use super::ports::ApiBaseLookup;
 use crate::call_wrapper::error::CallError;
+use crate::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use crate::call_wrapper::response_headers::ResponseHeaders;
 
 pub(crate) struct TestLookup;
@@ -30,6 +33,14 @@ impl ApiBaseLookup for TestLookup {
             _ => None,
         }
     }
+}
+
+// update_response_metadata for the tests that read none of its keys
+pub(crate) struct NoMetadata;
+
+#[async_trait]
+impl ResponseMetadataUpdater for NoMetadata {
+    async fn update(&self, _hidden: Option<&mut JsonObject>, _update: MetadataUpdate<'_>) {}
 }
 
 #[tokio::test]

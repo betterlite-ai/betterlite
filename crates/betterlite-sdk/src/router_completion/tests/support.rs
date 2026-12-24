@@ -1,4 +1,4 @@
-use crate::router_completion::tests::TestLookup;
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, pending};
 use std::pin::Pin;
@@ -188,6 +188,37 @@ pub(super) fn hidden_param(body: &Json, name: &str) -> Option<Json> {
         return None;
     };
     hidden.get(name).cloned()
+}
+
+// one chat call over the sync or async target, answering the body's or the stream's hidden params
+pub(super) async fn answer_hidden(
+    harness: &Harness,
+    outcome: CallOutcome,
+    blocking: bool,
+) -> JsonObject {
+    let streaming = matches!(outcome, CallOutcome::ChatStream(_));
+    let mut call = chat_request("group");
+    call.insert(String::from("stream"), Json::Bool(streaming));
+    let body = if blocking {
+        lock(&harness.sync_target.queue).push_back(Ok(outcome));
+        match harness.router.completion(call).await.unwrap() {
+            SyncAnswer::Response(body) => body,
+            SyncAnswer::Stream(stream) => return stream.hidden_params(),
+        }
+    } else {
+        lock(&harness.async_target.queue).push_back(Ok(outcome));
+        match harness.router.acompletion(call).await.unwrap() {
+            AsyncAnswer::Response(body) => body,
+            AsyncAnswer::Stream(stream) => return stream.hidden_params(),
+        }
+    };
+    let Json::Object(fields) = body.as_ref() else {
+        panic!("the answer is not an object")
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("the answer carries no hidden params")
+    };
+    hidden.clone()
 }
 
 pub(super) async fn settle() {
@@ -792,6 +823,7 @@ impl Fakes {
                 runtime: Handle::current(),
             },
             clock: Arc::new(FixedClock),
+            metadata: Arc::new(NoMetadata),
             bridge: Arc::new(InstantBridge),
             async_target: first_caller,
             sync_target: second_caller,

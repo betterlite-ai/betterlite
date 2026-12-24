@@ -33,6 +33,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
@@ -190,6 +191,14 @@ impl ParamSupport for Unknown {
     ) -> Option<Vec<String>> {
         None
     }
+}
+
+// update_response_metadata, whose keys no completion_ports test reads
+pub(crate) struct Unstamped;
+
+#[async_trait]
+impl ResponseMetadataUpdater for Unstamped {
+    async fn update(&self, _hidden: Option<&mut JsonObject>, _update: MetadataUpdate<'_>) {}
 }
 
 pub(crate) struct Uncounted;
@@ -467,13 +476,19 @@ pub(crate) fn completion(
         config: Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default()))),
     });
     let clients: Arc<dyn DeploymentClients> = Arc::new(clients_over(Arc::clone(&source), None));
+    let compaction = compaction_adapter(
+        Arc::clone(&source),
+        Arc::new(Uncounted),
+        Armings::default(),
+        Arc::new(RouterSummary::default()),
+    );
     let prompts = PromptsAdapter {
         source,
         routing,
         clients,
         compiler,
     };
-    let parts = completion_parts(prompts, target, fallbacks, scheduler);
+    let parts = completion_parts(prompts, target, fallbacks, scheduler, compaction);
     RouterCompletion {
         parts: Arc::new(parts),
         settings: Arc::new(RouterSettings::default()),
@@ -486,6 +501,7 @@ fn completion_parts(
     caller: Arc<dyn CallTarget>,
     fallbacks: Arc<dyn FallbackRuns>,
     scheduler: SchedulerAdapter,
+    compaction: CompactionAdapter,
 ) -> RouterCompletionParts {
     let (source, runtime) = (&prompts.source, Handle::current());
     RouterCompletionParts {
@@ -506,12 +522,7 @@ fn completion_parts(
             source: Arc::clone(source),
             params: Arc::new(Unknown),
         }),
-        compaction: Arc::new(compaction_adapter(
-            Arc::clone(source),
-            Arc::new(Uncounted),
-            Armings::default(),
-            Arc::new(RouterSummary::default()),
-        )),
+        compaction: Arc::new(compaction),
         scheduler: Arc::new(scheduler),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(source),
@@ -523,6 +534,7 @@ fn completion_parts(
             runtime: runtime.clone(),
         },
         clock: Arc::new(Clock),
+        metadata: Arc::new(Unstamped),
         bridge: Arc::new(ThreadBridge { runtime }),
         async_target: Arc::clone(&caller),
         sync_target: caller,
