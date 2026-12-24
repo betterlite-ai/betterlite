@@ -28,7 +28,7 @@ use url::Url;
 use crate::app::mcp::core::credential_table::CredentialTable;
 use crate::app::mcp::oauth_flows::upstream::UpstreamOauthClient;
 use crate::state::ServerState;
-use crate::state::auth_key_lookup::Slot as KeySlot;
+use crate::state::auth_key_lookup::{Composed, Slot as KeySlot};
 
 // _fetch_issuer_jwks and _discover_jwks_url: an Oauth2Check GET, raise_for_status, then response.json()
 impl JsonGet for UpstreamOauthClient {
@@ -91,12 +91,19 @@ pub struct ServerSubjects {
     pub clock: Arc<dyn WallClock>,
 }
 
+// the server and its key lookup composition, installed on first use; None once the server is gone or nothing installed
+pub(crate) async fn installed_keys(
+    server: &Weak<ServerState>,
+) -> Option<(Arc<ServerState>, Arc<Composed>)> {
+    let state = server.upgrade()?;
+    KeySlot::install(&state).await?;
+    let composed = KeySlot::composed(&state.auth_key_lookup)?;
+    Some((state, composed))
+}
+
 impl ServerSubjects {
-    // None once the server is gone or its database key lookup did not install
     async fn live(&self) -> Option<LiveSubjectStore> {
-        let state = self.state.upgrade()?;
-        KeySlot::install(&state).await?;
-        let composed = KeySlot::composed(&state.auth_key_lookup)?;
+        let (state, composed) = installed_keys(&self.state).await?;
         let tasks = &state.auth_key_lookup.tasks;
         Some(LiveSubjectStore {
             key_lookups: Arc::clone(&composed.lookups),
