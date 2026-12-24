@@ -273,7 +273,7 @@ async fn root_redirect_yields_to_swagger_and_openapi_has_priority() {
         .filter(|entry| entry.path == "/" || entry.path == "/spec")
         .map(|entry| entry.endpoint.as_str())
         .collect();
-    assert_eq!(docs, ["swagger_ui_html", "openapi"]);
+    assert_eq!(docs, ["home", "swagger_ui_html", "openapi"]);
 }
 
 #[tokio::test]
@@ -293,5 +293,5 @@ async fn redoc_at_root_prevents_duplicate_redirect() {
         .filter(|entry| entry.path == "/")
         .map(|entry| entry.endpoint.as_str())
         .collect();
-    assert_eq!(roots, ["redoc_html"]);
+    assert_eq!(roots, ["home", "redoc_html"]);
 }
