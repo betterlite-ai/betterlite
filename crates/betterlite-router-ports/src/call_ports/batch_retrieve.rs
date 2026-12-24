@@ -41,11 +41,11 @@ pub struct ModelListAdapter {
 }
 
 impl GenericProviders for ModelListAdapter {
-    fn provider(&self, params: &RequestMap) -> Option<String> {
+    fn provider(&self, litellm_params: &RequestMap) -> Option<String> {
         GenericProvidersAdapter {
             source: Arc::clone(&self.source),
         }
-        .provider(params)
+        .provider(litellm_params)
     }
 }
 
@@ -192,10 +192,10 @@ impl CandidateView for BatchCatalog<'_> {
     fn filter_access_groups(
         &self,
         _: &str,
-        members: Vec<DeploymentSpec>,
+        deployments: Vec<DeploymentSpec>,
         _: Option<&str>,
     ) -> Vec<DeploymentSpec> {
-        members
+        deployments
     }
 
     fn inferred_provider(&self, model: &str) -> Option<String> {
@@ -204,9 +204,9 @@ impl CandidateView for BatchCatalog<'_> {
 
     fn filter_reserved(
         &self,
-        members: Vec<DeploymentSpec>,
+        deployments: Vec<DeploymentSpec>,
         _: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(members)
+        Ok(deployments)
     }
 }

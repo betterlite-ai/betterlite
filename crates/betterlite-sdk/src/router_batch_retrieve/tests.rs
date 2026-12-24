@@ -48,9 +48,9 @@ struct Lists {
 }
 
 impl GenericProviders for Lists {
-    fn provider(&self, params: &RequestMap) -> Option<String> {
-        assert_eq!(params.len(), 1);
-        let Json::Text(name) = &params["model"] else {
+    fn provider(&self, litellm_params: &RequestMap) -> Option<String> {
+        assert_eq!(litellm_params.len(), 1);
+        let Json::Text(name) = &litellm_params["model"] else {
             panic!("lookup requires a model");
         };
         assert_ne!(name, "declared");
@@ -59,8 +59,12 @@ impl GenericProviders for Lists {
 }
 
 impl ModelDeploymentList for Lists {
-    fn model_list(&self, model: Option<&str>) -> Result<Vec<Deployment>, ModelListError> {
-        assert_eq!(model, None);
+    fn model_list(&self, model_name: Option<&str>) -> Result<Vec<Deployment>, ModelListError> {
+        if model_name.is_some() {
+            return Err(ModelListError::from(RouterError::from(
+                "expected the full catalog",
+            )));
+        }
         self.rows
             .clone()
             .ok_or_else(|| ModelListError::from(RouterError::from("catalog unavailable")))
@@ -112,16 +116,21 @@ impl HealthyDeploymentList for Lists {
 struct Update;
 
 impl DeploymentClients for Update {
-    fn update(&self, row: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
-        assert_eq!(
-            request["original_function"],
-            Json::Text(String::from("aretrieve_batch"))
-        );
-        assert!(!request.contains_key("updated"));
-        if row.model_name == "group-rejected" {
+    fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
+        if !matches!(request.get("original_function"), Some(Json::Text(name)) if name == "aretrieve_batch")
+        {
+            return Err(RouterError::from("expected a batch retrieval update"));
+        }
+        if request.contains_key("updated") {
+            return Err(RouterError::from("request already updated"));
+        }
+        if deployment.model_name == "group-rejected" {
             return Err(RouterError::from("update failed"));
         }
-        request.insert(String::from("updated"), Json::Text(row.model_name.clone()));
+        request.insert(
+            String::from("updated"),
+            Json::Text(deployment.model_name.clone()),
+        );
         Ok(())
     }
 
@@ -138,7 +147,7 @@ impl DeploymentClients for Update {
         _: &Deployment,
         _: &RequestMap,
     ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
-        panic!("no slot")
+        Err(RouterError::from("unexpected slot acquisition"))
     }
 }
 

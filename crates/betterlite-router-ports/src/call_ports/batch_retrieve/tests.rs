@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_router::cooldown_decisions::failure::{ErrorStatus, FailureClass, FailureFacts};
+use betterlite_router::cooldown_policy::direct::SetCooldownFuture;
 use betterlite_router::cooldown_policy::service::{CooldownAttempt, CooldownSource};
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::types::CandidateView as _;
@@ -102,14 +103,11 @@ async fn named_deployment_and_pool() {
     assert_eq!(class_status(&error.0.class), Some(400));
 }
 
-async fn cooled_services(router: &Arc<ProxyRouter>) -> CacheServices {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("model_list: []\nrouter_settings:\n  cooldown_time: 30\n")
-    .unwrap();
-    let clock: Clock = Arc::new(|| 0.0_f64);
-    let caches = RouterCaches::new(&config, None, Arc::clone(&clock)).unwrap();
+// Keep the cooldown service's nested futures out of the test coroutine's layout.
+fn cool_first<'cache>(
+    caches: &'cache RouterCaches,
+    router: &ProxyRouter,
+) -> SetCooldownFuture<'cache> {
     let failure = FailureFacts {
         class: FailureClass::RateLimit,
         status: ErrorStatus::Code(429),
@@ -126,11 +124,21 @@ async fn cooled_services(router: &Arc<ProxyRouter>) -> CacheServices {
         requested_model_group: None,
     };
     let snapshot = router.catalog_snapshot();
-    let future = caches.cooldowns.cool_deployment(
+    Box::pin(caches.cooldowns.cool_deployment(
         &router.catalog_queries(&snapshot).lookup,
         CooldownSource::Callback(&attempt),
-    );
-    assert!(future.await.unwrap());
+    ))
+}
+
+async fn cooled_services(router: &Arc<ProxyRouter>) -> CacheServices {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list: []\nrouter_settings:\n  cooldown_time: 30\n")
+    .unwrap();
+    let clock: Clock = Arc::new(|| 0.0_f64);
+    let caches = RouterCaches::new(&config, None, Arc::clone(&clock)).unwrap();
+    assert!(cool_first(&caches, router).await.unwrap());
     CacheServices {
         cooldowns: CooldownReads {
             service: caches.cooldowns,
