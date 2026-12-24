@@ -18,6 +18,9 @@ deviations:
   - what: The failure headers' model id reads the logging state's litellm_params (model_info, then metadata.model_info) and then the data's litellm_metadata, but not the logging object's kwargs, which LiteLLM tries between them.
     why: betterlite's LoggingState keeps no kwargs after it is built, so there is nothing to read there.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4295-L4308
+  - what: When a router-selected deployment fails, the failure headers carry no x-litellm-model-id, where LiteLLM's router has written the deployment's model_info into the logging object and maybe_get_model_id finds it there.
+    why: B10196's router routing runs the call on its own copy of the data and a per-call logging state, and its error carries no deployment id, so neither the pre-call logging state nor the request data the handler reads holds it. A success still gets the id from the hidden params.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4274-L4315
   - what: The pipeline does not defer the logging object's success logging while post-call guardrails are active, does not record the served output texts after the success hook, and does not rebuild the stream headers for a fallback deployment.
     why: Those steps belong to the post-call guardrail logging and stream fallback paths, which no Google route part on main exposes yet.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2595-L2598

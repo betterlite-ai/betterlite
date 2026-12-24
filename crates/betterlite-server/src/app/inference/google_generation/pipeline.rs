@@ -10,6 +10,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
 
+use super::answers::{json_answer, stream_answer};
 use super::direct::DirectCall;
 use super::{GoogleGeneration, RouteKind};
 use crate::api::genai_routes::ports::{GenerateContentCall, GenerationAnswer};
@@ -91,18 +92,18 @@ impl GoogleGeneration {
         }
         let call_id = logging.litellm_call_id.clone();
         let lent = Arc::new(Mutex::new(Some(logging)));
-        held.data = data.clone();
+        held.data = data;
         held.call_id = Some(call_id.clone());
         held.logging = Some(Arc::clone(&lent));
-        let outcome = Box::pin(self.call_steps(call.key, kind, data, lent)).await?;
+        let outcome = Box::pin(self.call_steps(call.key, kind, held, lent)).await?;
         let proxy_logging = &self.state.shared.proxy_logging;
         update_request_status(proxy_logging, &call_id, RequestStatus::Success).await;
         match outcome {
             MessagesOutcome::Stream { source, hidden } => {
-                Box::pin(self.stream_answer(call, held, source, hidden)).await
+                Box::pin(stream_answer(self, call, held, source, hidden)).await
             }
             MessagesOutcome::Message { body, hidden } => {
-                Box::pin(self.json_answer(call, held, body, hidden)).await
+                Box::pin(json_answer(self, call, held, body, hidden)).await
             }
         }
     }
@@ -138,12 +139,12 @@ impl GoogleGeneration {
         })
     }
 
-    // gather(during_call_hook, route_request): the first failure ends both
+    // gather(during_call_hook, route_request) over self.data: the first failure ends both, and what the hook writes stays on the data
     async fn call_steps(
         &self,
         key: &UserAPIKeyAuth,
         kind: RouteKind,
-        data: JsonMap,
+        held: &mut Held,
         logging: Arc<Mutex<Option<LoggingState>>>,
     ) -> Result<MessagesOutcome, LlmApiFailure> {
         let route_type = <&'static str>::from(kind.route);
@@ -170,13 +171,12 @@ impl GoogleGeneration {
                 user_model: None,
             },
         );
-        let mut during_data = data.clone();
-        let call_type = HookCallType::Known(kind.call_type);
-        let during = during_call_hook(&shared.proxy_logging, &mut during_data, key, call_type)
-            .map_err(LlmApiFailure::from);
         let routed = steps
-            .call(data, auth_is_proxy_admin(key))
+            .call(held.data.clone(), auth_is_proxy_admin(key))
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
+        let call_type = HookCallType::Known(kind.call_type);
+        let during = during_call_hook(&shared.proxy_logging, &mut held.data, key, call_type)
+            .map_err(LlmApiFailure::from);
         let ((), outcome) = try_join(Box::pin(during), Box::pin(routed)).await?;
         Ok(outcome)
     }

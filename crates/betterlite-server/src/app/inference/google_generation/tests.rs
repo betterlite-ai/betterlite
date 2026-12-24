@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::TcpListener;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -32,6 +33,7 @@ use futures_util::future::BoxFuture;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::GoogleGeneration;
@@ -82,12 +84,16 @@ const CONTENTS: &str = r#"[{"role":"user","parts":[{"text":"hi"}]}]"#;
 const LOGGING: &str = r#"{"model":"gemini-2.0-flash","call_type":"agenerate_content","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":""}"#;
 const LOGGED_MODEL: &str = r#"{"model":"gemini-2.0-flash","call_type":"agenerate_content","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"","litellm_params":{"model_info":{"id":"logged-model"}}}"#;
 const REDACTOR_KEY_LENGTH: usize = 20;
+const GUARDRAIL_RECORD: &[u8] = br#"{"standard_logging_guardrail_information":[{"guardrail_name":"moderation","guardrail_status":"success"}]}"#;
+
+// the route type, model and version one pre-call step was handed
+type Seen = (RouteType, Option<String>, Option<String>);
 
 // a pre-call step that hands the data back with a fresh logging object, or refuses it with a ProxyException
 struct FakePreCall {
     init: &'static str,
     refusal: Option<ProxyException>,
-    seen: Mutex<Vec<(RouteType, Option<String>, Option<String>)>>,
+    seen: Mutex<Vec<Seen>>,
 }
 
 impl FakePreCall {
@@ -99,7 +105,7 @@ impl FakePreCall {
         }
     }
 
-    fn seen(&self) -> Vec<(RouteType, Option<String>, Option<String>)> {
+    fn seen(&self) -> Vec<Seen> {
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -139,11 +145,14 @@ impl PreCall<UserAPIKeyAuth> for FakePreCall {
     }
 }
 
-// the recording hooks, with the data each during-call hook was handed
+// the recording hooks, with the data each during-call and failure hook was handed; the during hook can write metadata and wait before it answers
 #[derive(Default)]
 struct WatchedHooks {
     inner: RecordingProxyHooks,
     during_data: Mutex<Vec<JsonMap>>,
+    during_metadata: Mutex<Option<JsonValue>>,
+    during_delay: Mutex<Option<Duration>>,
+    failure_data: Mutex<Vec<JsonMap>>,
 }
 
 impl ProxyHooks for WatchedHooks {
@@ -162,7 +171,25 @@ impl ProxyHooks for WatchedHooks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call.data.clone());
-        self.inner.during_call_hook(call)
+        let written = self
+            .during_metadata
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(metadata) = written {
+            call.data.insert("metadata".to_owned(), metadata);
+        }
+        let delay = *self
+            .during_delay
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let answer = self.inner.during_call_hook(call);
+        Box::pin(async move {
+            if let Some(pause) = delay {
+                sleep(pause).await;
+            }
+            answer.await
+        })
     }
 
     fn post_call_success_hook<'call>(
@@ -176,6 +203,10 @@ impl ProxyHooks for WatchedHooks {
         &'call self,
         input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
+        self.failure_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(input.request_data.clone());
         self.inner.post_call_failure_hook(input)
     }
 
@@ -285,12 +316,16 @@ fn installed(gemini: &Serving) -> Arc<ServerState> {
 }
 
 fn generation(state: &Arc<ServerState>, pre_call: &Arc<FakePreCall>) -> GoogleGeneration {
-    let sdk_call = Arc::new(GoogleSdkCall::new(state, &BTreeMap::new()).unwrap());
     let calls = router_calls(state).unwrap();
-    GoogleGeneration::new(state, Arc::<FakePreCall>::clone(pre_call), sdk_call, &calls)
+    GoogleGeneration {
+        state: Arc::clone(state),
+        pre_call: Arc::<FakePreCall>::clone(pre_call),
+        sdk_call: Arc::new(GoogleSdkCall::new(state, &BTreeMap::new()).unwrap()),
+        generic: Arc::clone(&calls.generic),
+    }
 }
 
-fn harness(state: &Arc<ServerState>, pre_call: FakePreCall) -> Harness {
+fn harness(state: &Arc<ServerState>, step: FakePreCall) -> Harness {
     let hooks = Arc::new(WatchedHooks::default());
     install_hooks_service(
         &state.shared.proxy_logging,
@@ -301,7 +336,7 @@ fn harness(state: &Arc<ServerState>, pre_call: FakePreCall) -> Harness {
         &state.shared.proxy_logging,
         Arc::<RecordingStatusWriter>::clone(&statuses),
     );
-    let pre_call = Arc::new(pre_call);
+    let pre_call = Arc::new(step);
     let router = routes::<UserAPIKeyAuth>(GenaiRoutesState {
         generation: Arc::new(generation(state, &pre_call)),
         translator: Arc::new(NoTranslation),
@@ -320,11 +355,11 @@ fn caller() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
 }
 
-async fn post(router: Router, path: &str, body: &str) -> Answered {
+async fn post(router: Router, path: &str, text: &str) -> Answered {
     let request = Request::post(path)
         .header("content-type", "application/json")
         .extension(caller())
-        .body(Body::from(body.to_owned()))
+        .body(Body::from(text.to_owned()))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
     let status = response.status();
@@ -338,7 +373,16 @@ async fn post(router: Router, path: &str, body: &str) -> Answered {
 }
 
 fn header<'map>(headers: &'map HeaderMap, name: &str) -> Option<&'map str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
+    let value = headers.get(name)?;
+    value.to_str().ok()
+}
+
+fn during_writes(harness: &Harness, metadata: JsonValue) {
+    *harness
+        .hooks
+        .during_metadata
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(metadata);
 }
 
 fn json(bytes: &[u8]) -> JsonValue {
@@ -388,12 +432,19 @@ async fn generate_content_reaches_the_deployment_through_the_router() {
     let sent = gemini.finish().unwrap();
     assert!(
         sent.line
-            .contains("/models/gemini-2.0-flash:generateContent"),
-        "{}",
-        sent.line
+            .contains("/models/gemini-2.0-flash:generateContent")
     );
     assert!(sent.body.contains("hi"), "{}", sent.body);
     assert!(sent.body.contains("temperature"), "{}", sent.body);
+}
+
+#[tokio::test]
+async fn the_router_call_runs_the_pre_call_step_and_each_hook_once() {
+    let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = installed(&gemini);
+    let harness = harness(&state, FakePreCall::passing(LOGGING));
+    let answered = post(harness.router, GENERATE, &plain_body("")).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
     let expected_seen = vec![(
         RouteType::GenerateContent,
         Some("gemini-2.0-flash".to_owned()),
@@ -401,7 +452,10 @@ async fn generate_content_reaches_the_deployment_through_the_router() {
     )];
     assert_eq!(harness.pre_call.seen(), expected_seen);
     let calls = harness.hooks.inner.calls();
-    assert!(calls.during == vec![HookCallType::Known(CallType::AgenerateContent)]);
+    assert!(matches!(
+        calls.during.as_slice(),
+        [HookCallType::Known(CallType::AgenerateContent)]
+    ));
     assert_eq!(calls.successes, 1);
     assert_eq!(calls.headers, 1);
     assert_eq!(calls.failures, 0);
@@ -479,7 +533,10 @@ async fn stream_generate_content_answers_the_frames_byte_for_byte() {
         Some(RouteType::GenerateContentStream)
     );
     let calls = harness.hooks.inner.calls();
-    assert!(calls.during == vec![HookCallType::Known(CallType::AgenerateContentStream)]);
+    assert!(matches!(
+        calls.during.as_slice(),
+        [HookCallType::Known(CallType::AgenerateContentStream)]
+    ));
     assert_eq!(calls.headers, 1);
     assert_eq!(calls.successes, 0);
 }
@@ -578,7 +635,9 @@ async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = installed(&gemini);
     let harness = harness(&state, FakePreCall::passing(LOGGING));
-    let rewritten = json(br#"{"candidates":[],"_hidden_params":{"secret":true}}"#);
+    let rewritten = json(
+        br#"{"candidates":[],"_hidden_params":{"additional_headers":{"x-ratelimit-remaining":"9"}}}"#,
+    );
     harness.hooks.inner.set_success(Ok(rewritten));
     let callback = BTreeMap::from([
         ("x-callback".to_owned(), "1".to_owned()),
@@ -589,6 +648,10 @@ async fn a_success_hook_rewrite_and_callback_headers_reach_the_answer() {
     assert_eq!(answered.status, StatusCode::OK);
     assert_eq!(json(&answered.body), json(br#"{"candidates":[]}"#));
     assert_eq!(header(&answered.headers, "x-callback"), Some("1"));
+    assert_eq!(
+        header(&answered.headers, "x-ratelimit-remaining"),
+        Some("9")
+    );
     assert!(answered.headers.get("bad header").is_none());
 }
 
@@ -661,6 +724,73 @@ async fn a_failing_during_call_hook_stops_the_call() {
     assert_eq!(error_message(&answered), "blocked by moderation");
     assert!(harness.statuses.statuses().is_empty());
     assert!(matches!(gemini.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn a_during_hook_guardrail_record_reaches_the_answer() {
+    let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = installed(&gemini);
+    let harness = harness(&state, FakePreCall::passing(LOGGING));
+    during_writes(&harness, json(GUARDRAIL_RECORD));
+    let body = plain_body(r#","litellm_metadata":{"include_guardrail_response":true}"#);
+    let answered = post(harness.router, GENERATE, &body).await;
+    assert_eq!(answered.status, StatusCode::OK, "{:?}", answered.body);
+    let expected = json(br#"[{"guardrail_name":"moderation","guardrail_status":"success"}]"#);
+    assert_eq!(
+        json(&answered.body).get("guardrail_information"),
+        Some(&expected)
+    );
+}
+
+#[tokio::test]
+async fn a_during_hook_guardrail_record_reaches_the_failure_hook() {
+    let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = installed(&gemini);
+    let harness = harness(&state, FakePreCall::passing(LOGGING));
+    during_writes(&harness, json(GUARDRAIL_RECORD));
+    harness.hooks.inner.set_during(Err(ProxyHookError::Http {
+        status: 400,
+        detail: "blocked by moderation".to_owned(),
+    }));
+    let answered = post(harness.router, GENERATE, &plain_body("")).await;
+    assert_eq!(answered.status, StatusCode::BAD_REQUEST);
+    let failed = harness
+        .hooks
+        .failure_data
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let data = failed.first().unwrap();
+    assert_eq!(data.get("metadata"), Some(&json(GUARDRAIL_RECORD)));
+}
+
+#[tokio::test]
+async fn a_during_hook_failing_while_the_direct_call_waits_keeps_the_logged_model_id() {
+    // a listener that never accepts, so the SDK call is still waiting when the hook fails
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap();
+    let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = configured(&gemini, "");
+    let harness = harness(&state, FakePreCall::passing(LOGGED_MODEL));
+    *harness
+        .hooks
+        .during_delay
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Duration::from_millis(200));
+    harness.hooks.inner.set_during(Err(ProxyHookError::Http {
+        status: 400,
+        detail: "blocked by moderation".to_owned(),
+    }));
+    let body = format!(
+        r#"{{"contents":{CONTENTS},"api_key":"studio-key","api_base":"http://{address}"}}"#
+    );
+    let answered = post(harness.router, DIRECT, &body).await;
+    assert_eq!(answered.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        header(&answered.headers, "x-litellm-model-id"),
+        Some("logged-model")
+    );
+    drop(silent);
 }
 
 #[tokio::test]

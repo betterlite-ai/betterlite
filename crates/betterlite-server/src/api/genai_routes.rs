@@ -100,7 +100,10 @@ async fn dispatch<K>(
     state: &GenaiRoutesState<K>,
     call: GenerateContentCall<'_, K>,
     pipeline: Pipeline,
-) -> Response {
+) -> Response
+where
+    K: Sync,
+{
     let outcome = match pipeline {
         Pipeline::Generate => state.generation.generate(call).await,
         Pipeline::Stream => state.generation.stream(call).await,

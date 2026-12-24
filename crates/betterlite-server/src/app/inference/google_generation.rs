@@ -16,7 +16,6 @@ use crate::api::genai_routes::ports::{
 };
 use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
-use crate::app::inference::router_calls::RouterCalls;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCall;
 use crate::state::ServerState;
@@ -41,29 +40,12 @@ const STREAM: RouteKind = RouteKind {
     entry: Entry::AwaitStream,
 };
 
-// ProxyBaseLLMRequestProcessing.base_process_llm_request for the Google generation routes, built once per server
+// ProxyBaseLLMRequestProcessing.base_process_llm_request for the Google generation routes, built once per server; generic is RouterCalls' generic call
 pub struct GoogleGeneration {
-    state: Arc<ServerState>,
-    pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    sdk_call: Arc<GoogleSdkCall>,
-    generic: Arc<RouterGeneric>,
-}
-
-impl GoogleGeneration {
-    #[must_use]
-    pub fn new(
-        state: &Arc<ServerState>,
-        pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-        sdk_call: Arc<GoogleSdkCall>,
-        calls: &RouterCalls,
-    ) -> Self {
-        Self {
-            state: Arc::clone(state),
-            pre_call,
-            sdk_call,
-            generic: Arc::clone(&calls.generic),
-        }
-    }
+    pub(crate) state: Arc<ServerState>,
+    pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) sdk_call: Arc<GoogleSdkCall>,
+    pub(crate) generic: Arc<RouterGeneric>,
 }
 
 #[async_trait]

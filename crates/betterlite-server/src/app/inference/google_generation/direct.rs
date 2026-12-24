@@ -20,22 +20,38 @@ pub(super) struct DirectCall {
     pub(super) logging: Arc<Mutex<Option<LoggingState>>>,
 }
 
+// The lent state goes back into its slot when the call ends or its future is dropped, as when a failing during-call hook ends the gather
+struct Lent<'slot> {
+    slot: &'slot Mutex<Option<LoggingState>>,
+    state: Option<LoggingState>,
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
+        }
+    }
+}
+
 #[async_trait]
 impl MessagesDispatch for DirectCall {
     async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
-        let lent = self
+        let taken = self
             .logging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let Some(mut state) = lent else {
+        let mut lent = Lent {
+            slot: &self.logging,
+            state: taken,
+        };
+        let Some(state) = lent.state.as_mut() else {
             return Err(MessagesCallError::Context(Context {
                 status: LENT,
                 message: "the call's logging state is already lent to the SDK call".to_owned(),
             }));
         };
-        let answered = Box::pin(self.sdk_call.call(data, &mut state, self.entry)).await;
-        *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
-        answered
+        Box::pin(self.sdk_call.call(data, state, self.entry)).await
     }
 }
