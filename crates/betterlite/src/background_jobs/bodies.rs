@@ -35,7 +35,7 @@ pub fn job_handles(inputs: inputs::JobBodyInputs) -> BackgroundJobHandles {
         ),
         update_spend,
         update_daily_tag_spend,
-        spend_logs_monitor,
+        spend_logs_monitor: Some(spend_logs_monitor),
         periodic_reload: periodic_reload_job(
             inputs.periodic_reloads,
             inputs.reload_sources,

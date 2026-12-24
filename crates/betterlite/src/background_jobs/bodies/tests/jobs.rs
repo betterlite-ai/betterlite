@@ -20,7 +20,7 @@ use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_models::decisions::Json;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server_management::model_alerts::ModelAlertSender as _;
 use betterlite_server_management::model_alerts::fallback_stats::FallbackMetricSource as _;
 use betterlite_server_ops::periodic_reloads::config_rows::ReloadConfigRows as _;
@@ -94,6 +94,19 @@ impl Fakes {
         &self,
         handle: DatabaseHandle,
         spend_runtime: Option<Arc<SpendRuntime>>,
+    ) -> JobBodyInputs {
+        let slot = SpendRuntimeSlot::default();
+        if let Some(installed) = spend_runtime {
+            slot.set(installed)
+                .unwrap_or_else(|_| panic!("the runtime slot was already set"));
+        }
+        self.slot_inputs(handle, slot)
+    }
+
+    fn slot_inputs(
+        &self,
+        handle: DatabaseHandle,
+        spend_runtime: SpendRuntimeSlot,
     ) -> JobBodyInputs {
         let cleanup = cleanup_job(self.cleanup_inputs(&handle));
         JobBodyInputs {
@@ -213,6 +226,40 @@ async fn handles_update_spend_failure_stops_before_logs() {
 }
 
 #[tokio::test]
+async fn update_spend_reads_the_runtime_on_each_tick() {
+    let fakes = Fakes::new(None);
+    let slot = SpendRuntimeSlot::default();
+    let handles = job_handles(fakes.slot_inputs(handle_without_database(), Arc::clone(&slot)));
+    (handles.update_spend)().await;
+    assert_eq!(fakes.memory_pass.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.redis_pass.calls.load(Ordering::SeqCst), 0);
+    let spend_runtime = runtime(true, Some(false));
+    slot.set(Arc::clone(&spend_runtime))
+        .unwrap_or_else(|_| panic!("the runtime slot was already set"));
+    (handles.update_spend)().await;
+    assert_eq!(fakes.memory_pass.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.redis_pass.calls.load(Ordering::SeqCst), 1);
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
+async fn daily_tag_spend_reads_the_runtime_on_each_tick() {
+    let fakes = Fakes::new(None);
+    let slot = SpendRuntimeSlot::default();
+    let handles = job_handles(fakes.slot_inputs(handle_without_database(), Arc::clone(&slot)));
+    (handles.update_daily_tag_spend)().await;
+    assert_eq!(fakes.memory_tags.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.redis_tags.calls.load(Ordering::SeqCst), 0);
+    let spend_runtime = runtime(true, Some(false));
+    slot.set(Arc::clone(&spend_runtime))
+        .unwrap_or_else(|_| panic!("the runtime slot was already set"));
+    (handles.update_daily_tag_spend)().await;
+    assert_eq!(fakes.memory_tags.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.redis_tags.calls.load(Ordering::SeqCst), 1);
+    spend_runtime.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
 async fn handles_daily_tag_memory_branch_commits_with_retries() {
     let fakes = Fakes::new(None);
     let handles = job_handles(fakes.inputs(handle_without_database(), None));
@@ -258,20 +305,38 @@ async fn handles_daily_tag_cancellation_completes_without_panicking() {
 }
 
 #[tokio::test]
-async fn handles_monitor_absent_without_runtime_and_when_disabled() {
+async fn handles_monitor_stays_off_when_disabled() {
     let fakes = Fakes::new(None);
-    let absent = job_handles(fakes.inputs(handle_without_database(), None));
-    assert!(absent.spend_logs_monitor.is_none());
     let spend_runtime = runtime(false, Some(true));
     let disabled =
         job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
-    assert!(disabled.spend_logs_monitor.is_none());
+    let disabled_start = disabled.spend_logs_monitor.unwrap();
+    disabled_start();
+    assert!(!spend_runtime.monitor.is_running());
     spend_runtime.shutdown(&QuietService).await.unwrap();
     let null_switch = runtime(false, None);
     let null_handles =
         job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&null_switch))));
-    assert!(null_handles.spend_logs_monitor.is_none());
+    let null_start = null_handles.spend_logs_monitor.unwrap();
+    null_start();
+    assert!(!null_switch.monitor.is_running());
     null_switch.shutdown(&QuietService).await.unwrap();
+}
+
+#[tokio::test]
+async fn handles_monitor_reads_the_runtime_when_it_starts() {
+    let fakes = Fakes::new(None);
+    let slot = SpendRuntimeSlot::default();
+    let handles = job_handles(fakes.slot_inputs(handle_without_database(), Arc::clone(&slot)));
+    let start = handles.spend_logs_monitor.unwrap();
+    start();
+    let spend_runtime = runtime(false, Some(false));
+    slot.set(Arc::clone(&spend_runtime))
+        .unwrap_or_else(|_| panic!("the runtime slot was already set"));
+    assert!(!spend_runtime.monitor.is_running());
+    start();
+    assert!(spend_runtime.monitor.is_running());
+    spend_runtime.shutdown(&QuietService).await.unwrap();
 }
 
 #[tokio::test]
