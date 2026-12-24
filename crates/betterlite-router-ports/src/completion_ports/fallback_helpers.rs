@@ -16,7 +16,7 @@ use betterlite_router::routing_retries::attempt::{
     AttemptDispatch, AttemptFailure, AttemptRequest,
 };
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, NoDeploymentFacts, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::Rng;
 
@@ -40,6 +40,8 @@ pub(super) struct Source {
     pub(super) kind: AttemptKind,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
+    // the walk keeps only an attempt's class and stamps its retry counts, so the no-deployment facts wait here by message for the error the walk returns
+    pub(super) no_deployments: Mutex<Vec<(String, Box<NoDeploymentFacts>)>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
@@ -49,6 +51,32 @@ pub(super) struct Source {
 pub(super) struct Dispatch<'hop> {
     source: &'hop Source,
     hop: &'hop HopRequest,
+}
+
+impl Source {
+    fn remember_no_deployment(&self, error: &RouterError) {
+        if let Some(facts) = &error.no_deployment {
+            self.no_deployments
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((error.to_string(), facts.clone()));
+        }
+    }
+
+    pub(super) fn with_no_deployment(&self, mut error: RouterError) -> RouterError {
+        let held = self
+            .no_deployments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let message = error.to_string();
+        if let Some((_, facts)) = held
+            .iter()
+            .find(|(held_message, _)| *held_message == message)
+        {
+            error.no_deployment = Some(facts.clone());
+        }
+        error
+    }
 }
 
 impl HopSource for Source {
@@ -119,7 +147,10 @@ impl AttemptDispatch for Dispatch<'_> {
             AttemptKind::Async(attempt) => attempt.call(attempts).await.map(Answer::Async),
             AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
         }
-        .map_err(|error| AttemptFailure::Provider(Box::new(provider_failure(error))))?;
+        .map_err(|error| {
+            self.source.remember_no_deployment(&error);
+            AttemptFailure::Provider(Box::new(provider_failure(error)))
+        })?;
         Ok(self.finish(answer))
     }
 

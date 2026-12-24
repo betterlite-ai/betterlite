@@ -18,7 +18,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let submissions = submit_mount::mount(admin, state, &route_state);
     let policies = policy_mount::mount(submissions, state, &route_state);
     let tools = policy_tools::mount(policies, state, &route_state);
-    usage::mount(tools, state, &route_state)
+    let usage = usage::mount(tools, state, &route_state);
+    policy_api::mount(usage, state, &route_state)
 }
 
 #[cfg_attr(test, mutants::skip)]

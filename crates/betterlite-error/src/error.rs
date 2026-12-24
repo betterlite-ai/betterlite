@@ -144,7 +144,7 @@ impl ErrorClass {
                 ctx.metadata(500, Null, Null, Absent)
             }
             Self::UnsupportedParams(ctx) => ctx.metadata(400, MISSING, Null, Absent),
-            Self::Unclassified(ctx) => ctx.metadata(500, MISSING, MISSING, Absent),
+            Self::Unclassified(ctx) => ctx.metadata(500, MISSING, MISSING, Full),
             Self::Timeout(timeout) => {
                 timeout
                     .context

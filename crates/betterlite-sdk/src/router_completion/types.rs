@@ -24,8 +24,15 @@ pub struct Deployment {
     pub model_info: JsonObject,
 }
 
+// RouterRateLimitError's type and cooldown_time, which the route reads back for the error type and the retry-after header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoDeploymentFacts {
+    pub error_type: String,
+    pub cooldown_time: f64,
+}
+
 // num_retries is never replaced once B017's stamp set it; original is a MidStreamFallback envelope's original_exception.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 #[error("{}", class_message(.class))]
 pub struct RouterError {
     pub class: ErrorClass,
@@ -35,6 +42,8 @@ pub struct RouterError {
     pub timeout: Option<Box<Json>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
+    // boxed like timeout, for result_large_err's 128-byte limit
+    pub no_deployment: Option<Box<NoDeploymentFacts>>,
 }
 
 impl RouterError {
@@ -47,6 +56,7 @@ impl RouterError {
             timeout: None,
             failed_deployment_id: None,
             original: None,
+            no_deployment: None,
         }
     }
 }
@@ -60,6 +70,7 @@ impl From<CallError> for RouterError {
             timeout: error.timeout.map(Box::new),
             failed_deployment_id: None,
             original: None,
+            no_deployment: None,
         }
     }
 }

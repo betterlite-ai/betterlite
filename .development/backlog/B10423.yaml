@@ -2,7 +2,7 @@ id: B10423
 milestone: M8 platform
 title: The router's deployment selection runs the pre-routing hook before it resolves the model group and the strategy
 status: todo
-depends_on: [B021, B362, B366, B10548, B10403, B10405, B10417]
+depends_on: [B021, B362, B366, B10548, B10403, B10405, B10417, B10553]
 file: tasks/B10423-pre-routing-hook-in-selection.yaml
 covers: []
 parent: null

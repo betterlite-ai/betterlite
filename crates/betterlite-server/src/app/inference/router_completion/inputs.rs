@@ -27,6 +27,7 @@ use super::tool_calls::CallerToolCalls;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
+use crate::routing::router_core::RouterServices;
 use crate::routing::router_core::startup::startup_services;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
@@ -51,8 +52,7 @@ impl Inputs {
             runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
                 .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
         );
-        let services = startup_services(state)
-            .map_err(|source| RouterPortError::Services(Box::new(source)))?;
+        let services = started_services(state)?;
         let scheduler = services.scheduler();
         let route_services: Arc<dyn RouteServices> = Arc::new(services);
         let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
@@ -151,6 +151,19 @@ impl Inputs {
             timeouts: self.timeouts,
         }
     }
+}
+
+// Router.__init__ hands the cooldown service to the route's cooldown stage, and with no routing Runtime nothing cools
+fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortError> {
+    let started =
+        startup_services(state).map_err(|source| RouterPortError::Services(Box::new(source)))?;
+    let Some(runtime) = &state.token_limits else {
+        return Ok(started);
+    };
+    Ok(started.with_cooldowns(
+        Arc::clone(&runtime.cooldowns),
+        Arc::clone(&state.shared.router),
+    ))
 }
 
 fn fallback_groups(entries: &[FallbackChainEntry]) -> Vec<String> {

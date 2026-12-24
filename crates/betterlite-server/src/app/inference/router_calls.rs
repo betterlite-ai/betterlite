@@ -1,2 +1,56 @@
 pub mod batch_create;
 pub mod batch_retrieve;
+pub mod embedder;
+pub mod error;
+mod executors;
+mod ports;
+pub(crate) mod stream_facts;
+mod tests;
+
+use std::sync::Arc;
+
+use betterlite_sdk::router_call_contract::GenericCallExecutor;
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_single_calls::RouterSingleCalls;
+
+use self::error::RouterCallsError;
+use self::executors::passthrough;
+use self::ports::call_ports;
+// The batch builders also need the settings and counters kept alongside the shared parts.
+use crate::app::inference::router_completion::router_completion as completion_parts;
+use crate::state::ServerState;
+
+// The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
+type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
+
+// The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, and the single calls beside chat.
+pub struct RouterCalls {
+    pub completion: Arc<RouterCompletion>,
+    pub generic: Arc<RouterGeneric>,
+    pub single: Arc<RouterSingleCalls>,
+}
+
+pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
+    let executors = passthrough(state)?;
+    let completion = completion_parts(state)?;
+    assemble(state, completion, executors)
+}
+
+fn assemble(
+    state: &Arc<ServerState>,
+    completion: RouterCompletion,
+    executors: CallExecutors,
+) -> Result<RouterCalls, RouterCallsError> {
+    let ports = call_ports(state, &completion)?;
+    let generic = RouterGeneric::new(ports.generic, executors.clone())
+        .map_err(RouterCallsError::Executors)?;
+    let single =
+        RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, executors)
+            .map_err(RouterCallsError::Executors)?;
+    Ok(RouterCalls {
+        completion: Arc::new(completion),
+        generic: Arc::new(generic),
+        single: Arc::new(single),
+    })
+}

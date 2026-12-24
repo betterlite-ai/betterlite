@@ -17,7 +17,7 @@ use rstest::rstest;
 
 use super::NO_ROUTER;
 use super::support::{
-    Absent, Cooldowns, Cooling, chat_request, clients_over, entry, parts, routing_config, text,
+    Absent, Cooldowns, chat_request, clients_over, entry, parts, routing_config, text,
     two_deployments, with_backup,
 };
 use crate::completion_ports::errors::{RETRY_SKIPPED, sdk_deployment};
@@ -25,7 +25,7 @@ use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
 use crate::completion_ports::routing_helpers::{RoutingView, routing_scope, skipped_ids};
 use crate::proxy_router::router::ProxyRouter;
 
-async fn pick(
+pub(super) async fn pick(
     router: Arc<ProxyRouter>,
     config: RoutingConfig,
     model: &str,
@@ -41,7 +41,7 @@ async fn pick(
         .await
 }
 
-fn plain_config() -> RoutingConfig {
+pub(super) fn plain_config() -> RoutingConfig {
     routing_config(Vec::new(), Arc::new(Cooldowns::default()))
 }
 
@@ -84,34 +84,6 @@ async fn unknown_model_is_a_bad_request() {
     let metadata = error.class.metadata();
     assert_eq!(metadata.status_code, 400);
     assert_eq!(metadata.model.as_deref(), Some("missing"));
-    assert_eq!(metadata.provider.as_deref(), Some(""));
-}
-
-// RouterRateLimitError: the proxy answers 429 and reads the router error type back as the error type
-#[rstest]
-#[case::all_cooling(&["dep-a", "dep-b"], "all_deployments_in_cooldown")]
-#[case::rate_limited(&[], "rate_limit_error")]
-#[tokio::test]
-async fn exhausted_group_answers_429(
-    #[case] cooling: &[&str],
-    #[case] error_type: &str,
-    #[values(true, false)] checks: bool,
-) {
-    let mut config = plain_config();
-    config.enable_pre_call_checks = checks;
-    let ids = cooling.iter().map(|id| (*id).to_owned()).collect();
-    config.services = Arc::new(Cooling(ids));
-    let error = pick(two_deployments(), config, "chat").await.unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains(&format!("pre-call-checks={checks},"))
-    );
-    let metadata = error.class.metadata();
-    assert_eq!(metadata.status_code, 429);
-    assert_eq!(metadata.code, "429");
-    assert_eq!(metadata.error_type, WireField::Text(error_type.to_owned()));
-    assert_eq!(metadata.model.as_deref(), Some("chat"));
     assert_eq!(metadata.provider.as_deref(), Some(""));
 }
 

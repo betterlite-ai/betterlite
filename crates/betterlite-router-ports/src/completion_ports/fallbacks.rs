@@ -113,6 +113,7 @@ impl FallbacksAdapter {
             kind,
             snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
+            no_deployments: Mutex::new(Vec::new()),
             router: Arc::clone(&router),
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),
@@ -122,8 +123,9 @@ impl FallbacksAdapter {
             router,
             snapshot,
         };
-        let response =
-            walk_hops(&mut source, &mut successors, &mut run.request, &engine_run).await?;
+        let response = walk_hops(&mut source, &mut successors, &mut run.request, &engine_run)
+            .await
+            .map_err(|error| source.with_no_deployment(error))?;
         answer_from_response(response, &source.kind, &source.stash)
     }
 }

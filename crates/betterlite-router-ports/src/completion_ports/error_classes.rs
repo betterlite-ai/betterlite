@@ -10,7 +10,7 @@ use betterlite_router::deployment_clients::guard::MaxParallelRequestsExceeded;
 use betterlite_router::request_scheduler::error::SchedulerError;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::static_eligibility::optional::PreCallError;
-use betterlite_sdk::router_completion::types::RouterError;
+use betterlite_sdk::router_completion::types::{NoDeploymentFacts, RouterError};
 
 const QUEUE_TIMEOUT: &str = "Request timed out while polling queue";
 
@@ -79,6 +79,22 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
         | RoutingError::LeastBusy(_)
         | RoutingError::TagRouting(_) => RouterError::from(message),
     }
+}
+
+// RouterRateLimitError is a plain exception without a status_code: the route's ProxyException rule on the message answers 429, and the facts give it the error type and retry-after
+pub(crate) fn selection_error(error: RoutingError) -> RouterError {
+    if let RoutingError::NoDeployment(exhausted) = &error {
+        let mut mapped = RouterError::from(exhausted.to_string());
+        if let ErrorClass::Unclassified(context) = &mut mapped.class {
+            context.body_type = Some(exhausted.error_type.wire_name().to_owned());
+        }
+        mapped.no_deployment = Some(Box::new(NoDeploymentFacts {
+            error_type: exhausted.error_type.wire_name().to_owned(),
+            cooldown_time: exhausted.cooldown_time,
+        }));
+        return mapped;
+    }
+    routing_error(error)
 }
 
 // the pre-call RateLimitError a deployment over its limit raises: the deployment's model, llm_provider ""

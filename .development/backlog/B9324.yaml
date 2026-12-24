@@ -2,7 +2,7 @@ id: B9324
 milestone: M6 guardrails
 title: Mounted policy inspection and enrichment HTTP matrix
 status: todo
-depends_on: [B9321]
+depends_on: [B9321, B9946]
 file: tasks/B9324-policy-api-http.yaml
 covers: []
 parent: B079
