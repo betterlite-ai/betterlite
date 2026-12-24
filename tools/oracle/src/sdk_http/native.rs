@@ -138,7 +138,7 @@ pub(crate) fn executor(
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
-        bundled_catalog: Arc::default(),
+        model_cost: Arc::default(),
     })
 }
 
