@@ -7,13 +7,10 @@ mod watsonx;
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
 
-use std::collections::BTreeMap;
-
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
-use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionDispatch,
@@ -48,13 +45,10 @@ pub(super) async fn transcription(
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
-    let providers = SpeechProviderSettings::load(&routing.environment);
     let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
-        providers: &providers,
         mappers: &mappers,
-        environment: &routing.environment,
         model: &deployment.litellm_model,
     };
     let request = request(&call, deployment)?;
@@ -138,9 +132,7 @@ fn request(
 
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
-    providers: &'deps SpeechProviderSettings,
     mappers: &'deps SpeechProviderMappers,
-    environment: &'deps BTreeMap<String, String>,
     model: &'deps str,
 }
 

@@ -3,6 +3,9 @@ use betterlite_core::api::soniox::pipeline::job::PipelineInput;
 use betterlite_core::api::soniox::pipeline::{PipelineCall, SonioxPipeline};
 use betterlite_core::api::soniox::records::response::SonioxTranscriptionResponse;
 use betterlite_core::api::soniox::remote::transport::TokioSleeper;
+use betterlite_core::api::speech_providers::live_reads::{
+    AudioProvider, CallValues, provider_answers,
+};
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -18,7 +21,7 @@ use uuid::Uuid;
 
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
-use super::error::{DispatchFailure, dispatch_encode, soniox_failure};
+use super::error::{DispatchFailure, dispatch_encode, lookup_failure, soniox_failure};
 use crate::api::audio_routes::upload::NoFiles;
 
 pub(super) async fn soniox(
@@ -30,13 +33,22 @@ pub(super) async fn soniox(
         serde_json::to_value(&input.optional_params).map_err(|source| dispatch_encode(&source))?;
     let optional: Object =
         serde_json::from_value(encoded).map_err(|source| dispatch_encode(&source))?;
+    // the handler reads the key before it resolves the base, each past an unset or empty call value
+    let reached = CallValues::new(input.api_key, input.api_base);
+    let answers = provider_answers(
+        AudioProvider::Soniox,
+        &reached,
+        &server.state.shared.live_secrets,
+    )
+    .await
+    .map_err(|source| lookup_failure(&source))?;
     let call = PipelineCall {
         model: input.model,
         optional_params: &optional,
         headers: operation.headers.cloned().unwrap_or_default(),
         api_key: input.api_key.map(ExposeSecret::expose_secret),
         api_base: input.api_base,
-        environment: server.environment,
+        environment: &answers,
         timeout: input.timeout,
         atranscription: input.atranscription,
     };

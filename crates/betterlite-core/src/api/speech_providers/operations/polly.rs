@@ -1,24 +1,25 @@
-use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderValue;
 use secrecy::ExposeSecret;
 
+use super::super::live_reads::{AudioProvider, CallValues, provider_answers};
 use super::transport;
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::polly::speech::error::SpeechError;
-use crate::api::polly::speech::region::RegionEnvironment;
+use crate::api::polly::speech::region::{REGION_NAME_VARIABLE, REGION_VARIABLE, RegionEnvironment};
 use crate::api::polly::speech::request::{self, Dispatch, Dispatched, SignedRequest};
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
 
 pub(super) async fn request(
     operation: &SpeechOperation<'_>,
-    environment: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
     credentials: Option<&dyn CredentialResolver>,
 ) -> Result<OutboundRequest, SpeechCallError> {
-    let dispatched = dispatch(operation, environment)?;
+    let dispatched = dispatch(operation, secrets).await?;
     let resolver = credentials.ok_or_else(|| SpeechCallError::Sdk {
         class: "Exception",
         message: String::from("the AWS Polly credentials could not be resolved"),
@@ -52,10 +53,22 @@ pub(super) async fn request(
     )
 }
 
-fn dispatch(
+// the region names are read at the call, and only when neither kwargs nor optional_params name a region
+async fn dispatch(
     operation: &SpeechOperation<'_>,
-    environment: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
 ) -> Result<Dispatched, SpeechCallError> {
+    let explicit_region = request::region_given(&operation.kwargs, &operation.optional_params)
+        .map_err(|source| failure(&source))?;
+    let call = CallValues {
+        explicit_region,
+        ..CallValues::new(None, None)
+    };
+    let answers = provider_answers(AudioProvider::AwsPolly, &call, secrets)
+        .await
+        .map_err(|source| SpeechCallError::Internal {
+            message: source.to_string(),
+        })?;
     request::dispatch(Dispatch {
         voice: operation.voice.as_ref(),
         optional_params: operation.optional_params.clone(),
@@ -64,8 +77,8 @@ fn dispatch(
         api_base: operation.api_base.as_deref(),
         api_key: operation.api_key.as_ref().map(ExposeSecret::expose_secret),
         environment: RegionEnvironment {
-            region_name: environment.get("AWS_REGION_NAME").map(String::as_str),
-            region: environment.get("AWS_REGION").map(String::as_str),
+            region_name: answers.get(REGION_NAME_VARIABLE).map(String::as_str),
+            region: answers.get(REGION_VARIABLE).map(String::as_str),
         },
     })
     .map_err(|source| failure(&source))

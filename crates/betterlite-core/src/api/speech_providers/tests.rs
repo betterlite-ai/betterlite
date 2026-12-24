@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
@@ -18,15 +18,17 @@ use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde_json::Number;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::config_source::SpeechProviderConfigs;
 use super::elevenlabs::ElevenLabsSpeechConfig;
 use super::mappers::SpeechProviderMappers;
 use super::operations::ProviderSpeechOperations;
-use super::settings::SpeechProviderSettings;
 use super::soniox::{DEFAULT_CONFIG, HandlerCall, plan};
 use crate::api::speech_call::operations::SpeechMappingOptions;
 use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechConfigSource as _};
@@ -34,6 +36,8 @@ use crate::api::speech_call::operations::{
     SpeechOperation, SpeechOperationKind, SpeechOperations as _,
 };
 use crate::api::transcription_call::call::SuppliedClientKind;
+
+mod live_reads;
 
 fn headers(pairs: &[(&str, &str)]) -> Headers {
     pairs
@@ -114,12 +118,14 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
         request: Mutex::new(None),
     };
     let settings = Settings::default();
-    let providers = SpeechProviderSettings::load(&BTreeMap::new());
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    };
     let operations = ProviderSpeechOperations {
         transport: &transport,
         settings: &settings,
-        providers: &providers,
-        environment: &BTreeMap::new(),
+        secrets: &secrets,
         credentials: None,
     };
     let config = ElevenLabsSpeechConfig;

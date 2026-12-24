@@ -20,10 +20,9 @@ use betterlite_openai::watsonx_auth::types::WatsonxParams;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::watsonx_transcription::error::WatsonxTranscriptionError;
 use betterlite_provider::watsonx_transcription::{WatsonxTranscription, WatsonxTranscriptionCall};
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
 use super::ServerTranscription;
-use super::error::DispatchFailure;
+use super::error::{DispatchFailure, lookup_failure};
 use super::http;
 use crate::api::audio_routes::production::support::pre_post_env;
 
@@ -110,14 +109,14 @@ async fn watsonx_auth(
     };
     auth_names(call, secrets, &mut answers)
         .await
-        .map_err(lookup_failure)?;
+        .map_err(|source| lookup_failure(&source))?;
     credential_names(
         CredentialReads::base_only(input.api_base),
         secrets,
         &mut answers,
     )
     .await
-    .map_err(lookup_failure)?;
+    .map_err(|source| lookup_failure(&source))?;
     let environment = WatsonxEnvironment::from_lookup(&answers);
     WatsonxAuth::new(
         environment,
@@ -128,14 +127,6 @@ async fn watsonx_auth(
         status: None,
         message: error.to_string(),
     })
-}
-
-// the lookup error names the variable and never its value
-fn lookup_failure(error: SecretLookupError) -> DispatchFailure {
-    DispatchFailure::Provider {
-        status: None,
-        message: error.to_string(),
-    }
 }
 
 fn watsonx_failure(error: WatsonxTranscriptionError) -> DispatchFailure {

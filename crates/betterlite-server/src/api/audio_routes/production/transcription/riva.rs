@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::types::Config;
 use betterlite_core::api::riva::call::{RivaCall, transcribe as riva_transcribe};
 use betterlite_core::api::transcription_call::dispatch::{
@@ -17,8 +19,10 @@ pub(super) async fn riva(
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
+    // get_llm_provider filled the call's key and base, so the gRPC handler reads no NVIDIA name of its own
+    let unread = BTreeMap::<String, String>::new();
     let (api_base, api_key) =
-        Config::riva_dispatch_settings(server.environment, input.api_base, input.api_key);
+        Config::riva_dispatch_settings(&unread, input.api_base, input.api_key);
     let host = PythonHost::start(&HostConfig::default()).map_err(|source| host_failure(&source))?;
     let tracker = WorkTracker::default();
     let call = RivaCall {
