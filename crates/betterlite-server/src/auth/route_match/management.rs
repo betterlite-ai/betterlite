@@ -8,7 +8,7 @@ use betterlite_auth::route_match::templates::{
 use crate::app::admin::prompts;
 use crate::app::guardrails::routes::ADMIN_PATHS;
 use crate::app::guardrails::usage;
-use crate::app::guardrails::{policy_api, policy_mount};
+use crate::app::guardrails::{policy_api, policy_mount, submit_mount};
 use crate::app::management::KEYED_PATHS;
 use crate::routes::prompt_tools::CONVERT;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
@@ -78,6 +78,7 @@ pub(super) fn admits(route: &str) -> bool {
         || check_route_access(route, &ADMIN_PATHS)
         || check_route_access(route, &usage::PATHS)
         || check_route_access(route, &policy_api::PATHS)
+        || check_route_access(route, &submit_mount::PATHS)
         || (route.starts_with("/policies") && check_route_access(route, &policy_mount::PATHS))
         || KEYED_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
