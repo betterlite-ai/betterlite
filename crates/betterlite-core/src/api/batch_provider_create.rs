@@ -20,6 +20,7 @@ use crate::api::batch_provider_create::transports::BatchCreateTransport;
 
 mod body;
 pub mod error;
+pub mod http;
 mod provider;
 mod tests;
 pub mod timeout;

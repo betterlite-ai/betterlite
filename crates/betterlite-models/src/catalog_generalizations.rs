@@ -1,4 +1,4 @@
-pub(crate) mod python_text;
+pub mod python_text;
 mod rule;
 
 use std::collections::{BTreeMap, BTreeSet};

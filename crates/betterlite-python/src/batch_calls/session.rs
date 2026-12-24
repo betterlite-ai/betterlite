@@ -7,6 +7,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::{batch_provider_create, batch_provider_read, xai_identity};
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::batch_provider_create::http::BatchTransport;
 use betterlite_core::api::batch_provider_create::transports::BatchCreateTransport;
 use betterlite_core::api::batch_provider_create::{BatchProviderCreate, BatchProviderCreateInput};
 use betterlite_core::api::batch_provider_read::{
@@ -31,7 +32,7 @@ use super::convert::{
     read_input, read_payload, section_settings,
 };
 use super::error::{BatchError, DispatchFailure, SessionError, batch_error};
-use super::transport::{BatchDispatch, BatchTransport};
+use super::transport::BatchDispatch;
 
 // One Python batch session owns its environment snapshot, the section settings resolved once, and the pooled client.
 pub(crate) struct BatchCore {

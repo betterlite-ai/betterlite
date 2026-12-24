@@ -10,7 +10,9 @@ pub(crate) fn python_text(value: Option<&RawValue>) -> String {
     }
 }
 
-pub(crate) fn python_repr(text: &str) -> String {
+// repr(text): single quotes unless the text holds one and no double quote
+#[must_use]
+pub fn python_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

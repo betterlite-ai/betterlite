@@ -8,6 +8,9 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::xai_identity;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
+use betterlite_core::api::batch_provider_create::http::{
+    BatchTransport, create_status, sdk_status, xai_status,
+};
 use betterlite_core::api::batch_provider_create::transports::BatchCreateTransport;
 use betterlite_core::api::batch_provider_create::{
     BatchProvider, BatchProviderCreateCall, BatchProviderCreateInput, ProviderBatchCall,
@@ -34,7 +37,7 @@ use super::convert::{CallMode, HiddenParams, parse};
 use super::error::{DispatchFailure, payload_for};
 use super::register;
 use super::session::BatchCore;
-use super::transport::{BatchDispatch, BatchTransport, create_status, sdk_status, xai_status};
+use super::transport::BatchDispatch;
 
 const BATCH: &str = r#"{"id":"batch-1","completion_window":"24h","created_at":0,"endpoint":"/v1/chat/completions","input_file_id":"file-1","object":"batch","status":"validating"}"#;
 const CREATE: &str = r#"{"completion_window":"24h","endpoint":"/v1/chat/completions","input_file_id":"file-1","custom_llm_provider":"openai","model":"gpt-4o"}"#;
