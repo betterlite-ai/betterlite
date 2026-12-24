@@ -15,7 +15,7 @@ use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use crate::completion_ports::error_classes::context;
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{
-    Target, completion, entry, fallbacks_adapter, parts, server_error, text,
+    Target, completion, cooled_walk, entry, fallbacks_adapter, parts, server_error, text,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -37,6 +37,7 @@ use betterlite_router::responses_stream_fallback::ports::FallbackLauncher as _;
 use betterlite_router::responses_stream_fallback::ports::{
     FallbackResponse, FallbackStream, PrimaryStream,
 };
+use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -60,6 +61,8 @@ use betterlite_transcribe::vector_store_contracts::router::VectorStoreRouter as 
 use bytes::Bytes;
 use opentelemetry::Context;
 use rstest::rstest;
+use std::future::ready;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct Fake;
@@ -891,4 +894,69 @@ async fn search_category_fallbacks(
         };
         assert!(error.to_string().contains("blocked"));
     }
+}
+
+#[derive(Default)]
+struct RetryChecks(Mutex<Vec<Vec<String>>>);
+
+impl RouteServices for RetryChecks {
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        self.0.lock().unwrap().push(model_ids.to_vec());
+        Box::pin(ready(Vec::new()))
+    }
+}
+
+#[derive(Default)]
+struct RetryBackup(AtomicBool);
+
+#[async_trait]
+impl GenericAttempt for RetryBackup {
+    async fn call(&self, request: RequestMap) -> Answer {
+        assert_eq!(request["model"], text("backup"));
+        if !self.0.swap(true, Ordering::Relaxed) {
+            return Err(GenericError::from(server_error()));
+        }
+        Backup.call(request).await
+    }
+}
+
+#[tokio::test]
+async fn responses_resume_retries_only_the_target() {
+    let inputs = parts(vec![
+        entry("chat", "primary-id", "openai/gpt-4o"),
+        entry("backup", "backup-id", "openai/gpt-4o-mini"),
+    ]);
+    let router = Arc::new(ProxyRouter::build(inputs).unwrap());
+    let checks = Arc::new(RetryChecks::default());
+    let services = Arc::clone(&checks);
+    let walk = cooled_walk(router, services);
+    let mut adapter = response_adapter();
+    adapter.source = Arc::clone(&walk.source);
+    adapter.fallbacks = Arc::new(GenericFallbacksAdapter {
+        source: walk.source,
+        config: walk.config,
+    });
+    let mut launcher = Launcher {
+        plain: Arc::new(RetryBackup::default()),
+        adapter,
+    };
+    let failure = mid_stream_failure(server_error(), String::from("partial"), false, "chat", None);
+    let launch = Launch {
+        failure: failure.class,
+        kwargs: RequestMap::from([("model".to_owned(), text("chat"))]),
+        model_group: String::from("chat"),
+        fallbacks: serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        include_fallback_errors: false,
+        disable_fallbacks: false,
+    };
+    let FallbackResponse::Stream(mut backup) = launcher.launch(launch).await.unwrap() else {
+        panic!("missing backup")
+    };
+    assert!(backup.next_item().await.unwrap().is_some());
+    assert_eq!(*checks.0.lock().unwrap(), [vec![String::from("backup-id")]]);
 }
