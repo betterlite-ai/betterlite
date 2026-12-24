@@ -29,9 +29,12 @@ use crate::compatible_embedding_call::CometapiEmbedding;
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::convert;
-use crate::prepared::deployment::{DEFAULT_OPENAI_BASE, Deployment};
+use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use std::io::Error as IoError;
+
+// a deployment with no configured base holds this one, and the compatible hosts treat it as unset
+pub(super) const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 
 // the four hosts whose provider variables the credential stage reads, each with the public base an empty one takes
 const DISPATCHERS: [(ProviderId, Option<&str>); 4] = [

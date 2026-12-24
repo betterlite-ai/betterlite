@@ -6,8 +6,9 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::execution::DEFAULT_OPENAI_BASE;
 use crate::operation::{OperationError, OperationRequest, RequestKind};
-use crate::prepared::deployment::{DEFAULT_OPENAI_BASE, Deployment};
+use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Purpose, Resolved, read_failure};
 
 // one link of a main.py `or` chain: a value the call already holds, or a variable read only once every link before it is unset
