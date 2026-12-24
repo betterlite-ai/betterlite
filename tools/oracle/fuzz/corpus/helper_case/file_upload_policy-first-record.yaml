@@ -1,0 +1,6 @@
+kind: helper
+name: file-upload-policy-first-record-seed
+call:
+  file_upload_policy: {function: first_record, content: Cg0KIAkLDAp7ImJvZHkiOnsibW9kZWwiOiJtIn0sImN1c3RvbV9pZCI6ImEifQp7IngiOjF9Cg==, stream: true}
+env: {}
+compare: {ignore: []}

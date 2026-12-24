@@ -1,0 +1,19 @@
+name: policies-inspect-resolve-no-database-500
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policies/resolve
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    team_alias: healthcare-team
+    key_alias: billing-key
+    model: gpt-4o
+    tags: [healthcare]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

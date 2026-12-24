@@ -115,6 +115,7 @@ impl StartupOutputs {
 fn memory_outputs(values: MemoryValues) -> StartupOutputs {
     StartupOutputs {
         db: None,
+        routed_db: None,
         redis: values.redis,
         model_sync: values.services.model_sync,
         config_sync: SharedConfigSync::offline(),
@@ -129,8 +130,6 @@ fn memory_outputs(values: MemoryValues) -> StartupOutputs {
         guardrail_runtime: values.services.guards.runtime,
         guardrail_classes: values.services.guards.classes,
         router_guardrails: values.services.guards.router_list,
-        policy_registry: Arc::clone(&values.services.policies.policies),
-        attachment_registry: Arc::clone(&values.services.policies.attachments),
         policies: values.services.policies,
         proxy_logging: values.services.proxy_logging,
         router: values.router,
@@ -145,6 +144,7 @@ fn memory_outputs(values: MemoryValues) -> StartupOutputs {
         proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
         prompts: Arc::default(),
         agents: Arc::default(),
+        vector_stores: Arc::default(),
         python_hooks: Arc::new(PythonHooks::new(None)),
         prometheus_registry: values.prometheus_registry,
         in_flight: values.in_flight,

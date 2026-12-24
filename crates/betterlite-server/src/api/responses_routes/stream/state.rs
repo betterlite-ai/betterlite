@@ -15,9 +15,10 @@ use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 use chrono::Utc;
 use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
+use tokio_util::task::TaskTracker;
 
-// The create stream's own accumulation state: it feeds the terminal estimate and nothing else.
-pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
+// The create stream's own accumulation state: it feeds the terminal estimate and the terminal success log.
+pub(super) fn stream_state(setup: &StreamSetup, tracker: TaskTracker) -> ResponsesStreamBaseState {
     let base = StreamBase::default();
     let resolution = ResolutionContext {
         catalog: &base.catalog,
@@ -36,7 +37,7 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
         },
     };
     let now = Utc::now().fixed_offset();
-    base_stream_state(&BaseStreamStateInput {
+    let mut state = base_stream_state(&BaseStreamStateInput {
         model: &setup.model,
         custom_llm_provider: Some(setup.custom_llm_provider.as_str()),
         litellm_metadata: setup.litellm_metadata.as_ref(),
@@ -53,7 +54,10 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
             created_timestamp: now.timestamp().to_f64().unwrap_or_default(),
         },
         max_streaming_duration_seconds: None,
-    })
+    });
+    // the server's tracker, so shutdown drains the logging tasks the stream spawns
+    state.pending_tasks = tracker;
+    state
 }
 
 // The empty alias, provider and credential maps the create stream resolves its api base against.

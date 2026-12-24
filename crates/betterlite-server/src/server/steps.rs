@@ -14,7 +14,7 @@ use tokio_util::task::TaskTracker;
 
 use super::ServerError;
 use super::chat_setup::vertex_embedding::{vertex_chat_runtime, vertex_embedding_calls};
-use super::logging_start::start_logging;
+use super::logging_start::{register_budget_logger, start_logging};
 use crate::api::request_intake::IntakeServiceEventRecorder;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::proxy_logging::adapters::builtin::{BuiltinHookInputs, builtin_hooks};
@@ -62,6 +62,7 @@ pub(super) fn build_logging(
     let registration = shared.budget.register(&mut registry);
     tracing::debug!(?registration, "model max budget limiter registration");
     register_callback_loggers(&mut registry, settings)?;
+    register_budget_logger(state, &mut registry);
     // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
     logging.register_limiter_loggers(&mut registry);
     logging.register_builtin_loggers(&mut registry);

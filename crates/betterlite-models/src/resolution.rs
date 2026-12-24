@@ -17,7 +17,7 @@ use crate::source::{CatalogSnapshot, CatalogStore};
 
 mod defaults;
 mod endpoint;
-mod inference;
+pub mod inference;
 pub mod inferred;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

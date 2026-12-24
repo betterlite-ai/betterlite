@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
+use betterlite_logging::cold_storage_locator::CatalogColdStorage;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
 use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::logging_service_events::clock::SystemClock;
@@ -13,15 +14,24 @@ use betterlite_logging::logging_service_events::wiring::{
 };
 use betterlite_logging::logging_success::ports::{StreamAssembler, SuccessClock};
 use betterlite_logging::payload::builder::PayloadBuilderConfig;
-use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources, TagConfig};
+use betterlite_logging::payload::deps::{
+    AbsentAutorouterAudit, AbsentModelCostInformation, AbsentRequestAccessGroups,
+    AbsentSavedCacheCost, PayloadSettings, PayloadSources, SystemPayloadClock, TagConfig,
+    unconverted_responses_usage,
+};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::routing::routing_budgets::logger::{BudgetLogger, CALLBACK_NAME};
 use crate::state::ServerState;
 
 mod tests;
@@ -66,7 +76,7 @@ fn success_inputs(state: &ServerState) -> Result<SuccessInputs, SuccessInputsErr
     let config = &state.config;
     Ok(SuccessInputs {
         payload: PayloadBuilderConfig {
-            sources: Arc::new(PayloadSources::default()),
+            sources: Arc::new(payload_sources(state)),
             settings: PayloadSettings {
                 tag_config: TagConfig::default(),
                 request_correlation_in_logs: false,
@@ -116,4 +126,42 @@ impl PrivacySource for LivePrivacy {
             redact_user_api_key_info: self.startup.redact_user_api_key_info,
         }
     }
+}
+
+// the locator reads the slot catalog per payload, so it sees the loggers register_callback_loggers builds into it later
+fn payload_sources(state: &ServerState) -> PayloadSources {
+    PayloadSources {
+        model_cost: Arc::new(AbsentModelCostInformation),
+        saved_cache_cost: Arc::new(AbsentSavedCacheCost),
+        access_groups: Arc::new(AbsentRequestAccessGroups),
+        autorouter: Arc::new(AbsentAutorouterAudit),
+        cold_storage: Some(Arc::new(CatalogColdStorage::new(
+            state
+                .config
+                .sections
+                .spend_storage
+                .cold_storage_custom_logger
+                .clone(),
+            Arc::clone(&state.callback_loggers.catalog),
+        ))),
+        clock: Arc::new(SystemPayloadClock),
+        responses_converter: Arc::new(unconverted_responses_usage),
+    }
+}
+
+// Router.__init__ builds RouterBudgetLimiting after load_config's callbacks and before the proxy hooks, and it adds itself to litellm.callbacks
+pub(super) fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
+    let Some(installed) = state.routing_budgets.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let identity = CallbackIdentity {
+        class_name: CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = BudgetLogger {
+        runtime: Arc::clone(&installed.runtime),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    tracing::debug!(?registration, "router budget limiter registration");
 }

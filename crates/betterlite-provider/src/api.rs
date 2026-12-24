@@ -1,4 +1,5 @@
 pub mod batch_records;
+pub mod chat_params;
 pub mod file_contracts;
 pub mod file_provider_selection;
 pub mod fine_tuning_dispatch;

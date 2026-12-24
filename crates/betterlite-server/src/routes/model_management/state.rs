@@ -2,18 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
-use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::routes::model_info_shared::{build_router, prepare_management};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use crate::utility_routes::listing::ListingFilters;
 
 // Everything the two model routes read, resolved once when the router is built.
@@ -28,8 +27,7 @@ pub(crate) struct RouteState {
     pub(crate) infer_model_from_keys: bool,
     pub(crate) filters: ListingFilters,
     pub(crate) internal_to_public: BTreeMap<String, String>,
-    pub(crate) store: Option<Arc<PostgresStore>>,
-    pub(crate) availability: Availability,
+    pub(crate) stores: Option<RoutedStores>,
     pub(crate) credentials: CredentialSnapshot,
 }
 
@@ -54,8 +52,7 @@ impl RouteState {
             infer_model_from_keys: settings.infer_model_from_keys,
             filters,
             internal_to_public,
-            store: cli_writer_store(state),
-            availability: Availability::default(),
+            stores: routed_stores(state),
             credentials: CredentialSnapshot::new(Vec::new()),
         }
     }
