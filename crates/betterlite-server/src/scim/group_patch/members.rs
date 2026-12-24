@@ -3,7 +3,7 @@ use crate::routes::user_management::Effects;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::budget_reset::ResetClocks;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::scim_access_reconciliation::membership::{
     RosterWrite,
     error::RosterWriteError,
@@ -20,13 +20,13 @@ use chrono::Utc;
 impl Services {
     pub(super) async fn admit_members(
         &self,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         members: &[Member],
     ) -> Result<Vec<String>, ProvisionError> {
         let server = &self.users.server;
         let effects = Effects {
             engine: &self.users,
-            store,
+            stores,
             tasks: &server.auth_key_lookup.tasks,
         };
         let config = &server.config.sections;
@@ -48,7 +48,7 @@ impl Services {
             zones: &self.zones,
         };
         let provisioner = Provisioner {
-            store,
+            store: stores.writer.as_ref(),
             settings,
             effects: &effects,
             org_adder: &effects,
