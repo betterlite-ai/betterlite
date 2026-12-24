@@ -13,6 +13,7 @@ use betterlite_auth::auth_user_lookup::store::UserStoreError;
 use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::database_failures::deadline::{DbLookupDeadlineExceeded, DbLookupError};
 use betterlite_db::database_faults::ErrorType;
+use betterlite_server_mcp::mcp::live_admission::live_store::outage_message;
 use betterlite_server_mcp::mcp::live_admission::testing::fault;
 use rstest::rstest;
 use tokio::time::timeout;
@@ -125,4 +126,19 @@ async fn an_elapsed_lookup_is_a_503_on_both_reads() {
     );
     let error = UserLookupError::Unavailable(Box::new(DbLookupError::Elapsed(user)));
     assert_eq!(user_fault(&error), transient());
+}
+
+// a Prisma fault is permanent, so both reads keep its own 503 text instead of the transient fallback
+#[test]
+fn a_permanent_fault_keeps_its_text_on_both_reads() {
+    let message = outage_message(&fault(ErrorType::Prisma, None)).unwrap();
+    assert_ne!(message, TRANSIENT_MESSAGE);
+    let expected = ReadFault::DatabaseUnavailable { message };
+    let user = UserLookupError::Unavailable(Box::new(UserStoreError::Read(AuthReadError::Lookup(
+        DbLookupError::Database(fault(ErrorType::Prisma, None)),
+    ))));
+    assert_eq!(user_fault(&user), expected);
+    let permission =
+        PermissionError::Lookup(DbLookupError::Database(fault(ErrorType::Prisma, None)));
+    assert_eq!(permission_fault(&permission), expected);
 }
