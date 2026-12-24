@@ -6,7 +6,6 @@ use std::sync::{Arc, RwLock};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
-use betterlite_semantic::Embedder as _;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupStore as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::AgentListSettings as _;
