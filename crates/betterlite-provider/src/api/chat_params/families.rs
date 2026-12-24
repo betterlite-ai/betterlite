@@ -76,7 +76,7 @@ macro_rules! families {
     };
 }
 
-// B10551 fills the unported configs; vllm waits there, since VLLMConfig takes hosted_vllm's list and the self-hosted dispatch sends vllm the plain OpenAI one
+// B10551 fills the unported configs
 families! {
     hosted: [
         FireworksAi => FireworksAi, TogetherAiChat => TogetherAi, GroqChat => Groq,
@@ -91,7 +91,7 @@ families! {
     self_hosted: [
         HostedVllmChat => HostedVllm, Oobabooga => Oobabooga, LmStudioChat => LmStudio,
         LlamafileChat => Llamafile, DockerModelRunnerChat => DockerModelRunner, Ollama => Ollama,
-        OllamaChat => OllamaChat, Triton => Triton, Petals => Petals,
+        OllamaChat => OllamaChat, Triton => Triton, Petals => Petals, Vllm => Vllm,
     ],
     unported: [
         A2a, AiohttpOpenAiChat, AmazonNovaChat, AnthropicText, AzureAiStudio, AzureAnthropic,
@@ -105,6 +105,6 @@ families! {
         MoonshotChat, MorphChat, Nadir, Nebius, Novita, Nscale, OciChat, OpenAiLikeChat,
         OpenAiTextCompletion, Openrouter, OvhCloudChat, Predibase, RagFlow, Replicate, Sagemaker,
         SagemakerChat, SagemakerNova, SailChat, Sambanova, Snowflake, V0Chat, VercelAiGateway,
-        Vllm, Wandb, XaiChat, ZaiChat,
+        Wandb, XaiChat, ZaiChat,
     ],
 }

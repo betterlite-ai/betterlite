@@ -41,6 +41,7 @@ use super::supported;
 #[case::minimax("MiniMax-M2", "minimax", "reasoning_split", "reasoning_effort")]
 #[case::nlp_cloud("dolphin", "nlp_cloud", "presence_penalty", "seed")]
 #[case::hosted_vllm("meta-llama/Llama-3.1-8B-Instruct", "hosted_vllm", "thinking", "user")]
+#[case::vllm("facebook/opt-125m", "vllm", "thinking", "user")]
 #[case::oobabooga("local-model", "oobabooga", "max_retries", "reasoning_effort")]
 #[case::lm_studio("qwen2.5-7b-instruct", "lm_studio", "max_retries", "reasoning_effort")]
 #[case::llamafile("LLaMA_CPP", "llamafile", "max_retries", "reasoning_effort")]
@@ -127,10 +128,4 @@ fn a_fixed_list_comes_back_whole(
 ) {
     let names = supported(model, Some(provider), None).expect("a dispatch family has a list");
     assert_eq!(names, expected);
-}
-
-// VLLMConfig takes hosted_vllm's list while the self-hosted dispatch sends vllm the plain one, so vllm waits for B10551
-#[test]
-fn vllm_has_no_list_yet() {
-    assert_eq!(supported("facebook/opt-125m", Some("vllm"), None), None);
 }
