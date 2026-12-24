@@ -18,6 +18,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use tokio::sync::OnceCell;
@@ -28,6 +29,7 @@ use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_management_read::error::ManagementReadError;
 use crate::app::inference::chat_stream::guardrail_headers;
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
@@ -75,6 +77,22 @@ pub(crate) struct Hooked {
     pub(crate) hooks: RouteHooks,
     pub(crate) data: JsonMap,
     pub(crate) logging: Arc<Mutex<LoggingState>>,
+    // the instant the model call resolved, stamped before a pending during-call hook is awaited
+    pub(crate) answered_at: DateTime<FixedOffset>,
+}
+
+impl Hooked {
+    // the post-call hook, then what it recorded in the request's metadata copied onto the logging state the deferred log reads
+    pub(crate) async fn post_call(
+        &mut self,
+        body: JsonValue,
+        headers: &mut HeaderMap,
+    ) -> Result<JsonValue, ProxyHookError> {
+        let before = metadata_snapshot(&self.data);
+        let answered = self.hooks.answer(&mut self.data, body, headers).await;
+        write_back_edits(&self.logging, &before, &self.data);
+        answered
+    }
 }
 
 pub(crate) async fn dispatch_call(
@@ -91,7 +109,19 @@ pub(crate) async fn dispatch_call(
     });
     let call = dispatch.execute(operation, &context);
     match hooked {
-        Some(step) => step.hooks.during(&mut step.data, call_id, call).await,
+        Some(Hooked {
+            hooks,
+            data,
+            answered_at,
+            ..
+        }) => {
+            let stamped = async {
+                let answer = call.await;
+                *answered_at = Utc::now().fixed_offset();
+                answer
+            };
+            hooks.during(data, call_id, stamped).await
+        }
         None => call.await.map_err(CallFailure::Call),
     }
 }
@@ -125,19 +155,29 @@ impl RouteHooks {
                 default_management_auth(None).map_err(|source| HookSetupError::Key { source })?
             }
         };
+        Ok(Self::for_key(server, key, &caller.headers, call_type))
+    }
+
+    // a route that resolved its caller's key already hands it in beside the request's headers
+    pub(crate) fn for_key(
+        server: &ServerState,
+        key: UserAPIKeyAuth,
+        headers: &HeaderMap,
+        call_type: CallType,
+    ) -> Self {
         let mut request_headers = BTreeMap::new();
-        for (name, value) in &caller.headers {
+        for (name, value) in headers {
             if let Ok(text) = value.to_str() {
                 request_headers.insert(name.as_str().to_owned(), text.to_owned());
             }
         }
-        Ok(Self {
+        Self {
             logging: Arc::clone(&server.shared.proxy_logging),
             key,
             call_type,
             tasks: server.shared.http.tracker.clone(),
             request_headers,
-        })
+        }
     }
 
     pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {
@@ -151,6 +191,7 @@ impl RouteHooks {
             hooks: self,
             data: output.data,
             logging: Arc::new(Mutex::new(output.logging)),
+            answered_at: Utc::now().fixed_offset(),
         };
         (id, step)
     }

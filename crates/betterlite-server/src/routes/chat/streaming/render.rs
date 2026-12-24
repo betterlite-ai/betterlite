@@ -106,14 +106,18 @@ async fn stepped_caller(
     headers: &mut HeaderMap,
 ) -> Result<StreamCaller, ChatStreamError> {
     let Stepped {
-        hooked: Hooked {
-            hooks,
-            mut data,
-            logging,
-        },
+        hooked:
+            Hooked {
+                hooks,
+                mut data,
+                logging,
+                ..
+            },
         server,
         parts,
         client_model,
+        cache,
+        ..
     } = step;
     hooks.stream_headers(&data, headers).await;
     // _process_llm_request hands the stream generators the model the client asked for
@@ -128,5 +132,6 @@ async fn stepped_caller(
         data: converted,
         parts,
         logging: Some(logging),
+        cache,
     })
 }

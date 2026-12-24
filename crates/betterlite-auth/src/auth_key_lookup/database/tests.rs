@@ -1,9 +1,12 @@
 #![cfg(test)]
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::combined_key_read::ports::{FailureHook, HookFuture, KeyFailureHook};
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -95,14 +98,25 @@ fn cache() -> Arc<Mutex<DeprecatedKeyCache>> {
     Arc::new(Mutex::new(DeprecatedKeyCache::default()))
 }
 
+fn store_of(database: &Database) -> Arc<PostgresStore> {
+    Arc::new(PostgresStore {
+        pool: Some(database.pool.clone()),
+    })
+}
+
 fn key_source(
     database: &Database,
     deprecated: Arc<Mutex<DeprecatedKeyCache>>,
 ) -> DatabaseKeySource {
+    source_over(RoutedStores::writer_only(store_of(database)), deprecated)
+}
+
+fn source_over(
+    stores: RoutedStores,
+    deprecated: Arc<Mutex<DeprecatedKeyCache>>,
+) -> DatabaseKeySource {
     DatabaseKeySource {
-        store: PostgresStore {
-            pool: Some(database.pool.clone()),
-        },
+        stores,
         hook: Arc::new(NoHook),
         jitter: SystemJitter::try_new().expect("a seeded jitter"),
         tasks: TaskTracker::new(),
@@ -188,4 +202,38 @@ async fn grace_hits_survive_the_deprecated_row() {
     let fresh = key_source(&database, cache());
     let missing = fresh.read_key(&old, false, None).await.expect("a key read");
     assert!(missing.is_none());
+}
+
+#[tokio::test]
+async fn key_source_reads_the_replica_and_check_db_only_reads_the_writer() {
+    let writer = database().await;
+    let reader = database().await;
+    let stored = hash_token(LIVE_KEY);
+    writer.execute(INSERT_KEY, &[&stored, &"writer-user"]).await;
+    reader.execute(INSERT_KEY, &[&stored, &"reader-user"]).await;
+    let stores = RoutedStores {
+        writer: store_of(&writer),
+        reader: store_of(&reader),
+        availability: Arc::new(Availability::default()),
+    };
+    let source = source_over(stores.clone(), cache());
+    let routed = source.read_key(&stored, false, None).await.unwrap();
+    assert_eq!(
+        routed.unwrap().token.user_id.as_deref(),
+        Some("reader-user")
+    );
+    let pinned = source.read_key(&stored, true, None).await.unwrap();
+    assert_eq!(
+        pinned.unwrap().token.user_id.as_deref(),
+        Some("writer-user")
+    );
+    stores
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let degraded = source.read_key(&stored, false, None).await.unwrap();
+    assert_eq!(
+        degraded.unwrap().token.user_id.as_deref(),
+        Some("writer-user")
+    );
 }

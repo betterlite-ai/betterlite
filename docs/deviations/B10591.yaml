@@ -1,0 +1,9 @@
+task: B10591
+deviations:
+  - what: A gcs_bucket object that holds a JSON value other than an object is skipped with a warning, so the detail route asks the next payload logger and then the row. LiteLLM's GCSBucketLogger returns whatever json.loads gives and the route answers it as the body.
+    why: The GCS bucket logger only ever writes objects there, so no working setup reads a list or a scalar back, and the route's payload type is an object.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/gcs_bucket/gcs_bucket.py#L305-L340
+kept_bugs:
+  - what: While a gcs_bucket logger is active, a detail request without start_date answers a bare 500 Internal Server Error once the caller is authorized, not a 4xx, and the row is never read.
+    why: GCSBucketLogger raises ValueError for a missing start time and the detail route does not catch it; the task keeps that server-error boundary, the same one B1729 keeps for a bad date.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/gcs_bucket/gcs_bucket.py#L305-L340
