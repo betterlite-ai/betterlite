@@ -42,6 +42,7 @@ pub(super) fn build_router(
         routing_groups: None,
         search_tools: router_entries(merge_search_tools(&tools, &[])),
         cache_responses: false,
+        environment: environment.clone(),
         construction,
         timezones: TimeZoneDatabase::from_env(),
     };

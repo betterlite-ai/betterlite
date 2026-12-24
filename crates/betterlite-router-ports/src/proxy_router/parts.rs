@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use betterlite_config::sections::deployment_catalog::GroupAlias;
@@ -21,6 +22,8 @@ pub struct RouterParts {
     pub routing_groups: Option<Box<RoutingGroupsSettings>>,
     pub search_tools: Vec<SearchToolEntry>,
     pub cache_responses: bool,
+    // the environment the builder read, so the router's lookup resolves provider bases and keys as get_secret does
+    pub environment: BTreeMap<String, String>,
     pub construction: RouterConstruction,
     pub timezones: TimeZoneDatabase,
 }
@@ -40,6 +43,7 @@ impl RouterParts {
             routing_groups: config.sections.routing_groups.clone(),
             search_tools: Vec::new(),
             cache_responses: cache_enabled,
+            environment: construction.variables.clone(),
             construction,
             timezones: TimeZoneDatabase::from_env(),
         }

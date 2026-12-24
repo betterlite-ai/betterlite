@@ -101,6 +101,23 @@ async fn handoff_outputs_share_the_request_services() {
 }
 
 #[tokio::test]
+async fn handoff_live_secrets_share_the_lookup() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let live = &outputs.live_secrets;
+    assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
+    assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(&live.environment, &started.environment));
+    let router = started.config_sync.pass_through.credentials.read().unwrap();
+    assert!(Arc::ptr_eq(&router.secrets.lookup, &live.lookup));
+    assert!(Arc::ptr_eq(&router.secrets.environment, &live.environment));
+    drop(router);
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_process_runtime() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
@@ -190,6 +207,18 @@ async fn handoff_outputs_model_sync_catalog_is_the_deployment_sync() {
     let catalog = Arc::as_ptr(&outputs.model_sync.auto_router_catalog);
     let sync = Arc::as_ptr(&started.model_sync.deployment_sync);
     assert!(ptr::addr_eq(catalog, sync));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_model_sync_eviction_is_the_deployment_sync() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let eviction = Arc::as_ptr(&outputs.model_sync.eviction);
+    let sync = Arc::as_ptr(&started.model_sync.deployment_sync);
+    assert!(ptr::addr_eq(eviction, sync));
     drop(outputs);
     handoff.stop().await;
 }

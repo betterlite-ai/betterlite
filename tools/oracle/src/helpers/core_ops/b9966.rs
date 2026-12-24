@@ -4,7 +4,6 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings, N
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
@@ -72,7 +71,6 @@ fn lookup_settings() -> LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment: BTreeMap::new(),
-        registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),

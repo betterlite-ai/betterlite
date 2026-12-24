@@ -60,7 +60,6 @@ pub struct LookupSettings {
     pub known_model_names: BTreeSet<String>,
     pub custom_providers: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
-    pub registry: JSONProviderRegistry,
     pub policies: ProviderPolicies,
     pub globals: GlobalCredentials,
     pub normalizers: NameNormalizers,
@@ -75,6 +74,8 @@ pub struct CatalogLookup<Client = NoHfConfig> {
     map: ModelCostMap,
     catalog: Arc<ModelCatalog>,
     settings: LookupSettings,
+    // loaded once per lookup, so no caller resolves over an empty registry
+    registry: JSONProviderRegistry,
     pub(super) hf: HfConfigClient<Client>,
     pub cache: ModelInfoCache,
     pub(super) full_cache: ModelInfoCache,
@@ -92,6 +93,7 @@ impl CatalogLookup<NoHfConfig> {
             map: ModelCostMap::parse(model_cost)?,
             catalog,
             settings,
+            registry: JSONProviderRegistry::load(),
             hf: HfConfigClient {
                 client: NoHfConfig,
                 base_url: HF_CONFIG_BASE_URL.to_owned(),
@@ -124,6 +126,7 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             map: ModelCostMap::parse(model_cost)?,
             catalog: Arc::new(ModelCatalog::parse(model_cost, UnknownFields::Warn)?),
             settings,
+            registry: JSONProviderRegistry::load(),
             hf,
             cache,
             full_cache,
@@ -137,7 +140,7 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             known_model_names: &self.settings.known_model_names,
             custom_providers: &self.settings.custom_providers,
             environment: &self.settings.environment,
-            registry: self.settings.registry.clone(),
+            registry: self.registry.clone(),
             policies: self.settings.policies.clone(),
             globals: self.settings.globals.clone(),
         }

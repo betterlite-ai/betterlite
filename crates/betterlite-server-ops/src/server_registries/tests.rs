@@ -19,10 +19,9 @@ use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::PassThroughState;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
-use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver,
-};
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassthroughParams, RouteSpec, add_exact_path_route,
 };
@@ -69,9 +68,9 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn empty_state() -> PassThroughState {
-    let secrets = PassThroughSecrets {
-        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);

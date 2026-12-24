@@ -51,10 +51,12 @@ use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
@@ -91,6 +93,7 @@ pub struct SharedRedis {
 pub struct SharedModelSync {
     pub deployment_sync: Arc<dyn DeploymentSyncPort>,
     pub auto_router_catalog: Arc<dyn AutoRouterCatalog>,
+    pub eviction: Arc<dyn ModelEviction>,
     pub model_read_through: Option<Arc<dyn ModelReadThrough>>,
     pub cost_map: Arc<CatalogService>,
     pub beta_headers: Arc<BetaConfigLoader>,
@@ -127,6 +130,7 @@ pub struct Shared {
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
+    pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
