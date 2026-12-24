@@ -121,6 +121,9 @@ jobs:
           elif [[ $EVENT == merge_group && -n $task ]]; then
             # the queue runs only the task's own checks, the tests its file names for the change; main's scheduled runs test the rest (Max, 12-22: every test of betterlite-server took 4 builds and up to 2 h a run)
             parts='["lint","task"]'
+          elif [[ $EVENT == merge_group && $branch == lane/* ]]; then
+            # a lane PR bundles several tasks of one area and the queue only builds and lints it; main's scheduled runs test it (Max, 12-24: finish the port by morning, tests in small bits)
+            parts='["lint"]'
           elif [[ $EVENT == merge_group && $branch == plan/* ]]; then
             # a plan PR's skeleton modules edit betterlite-server, and its 8,264 test-seconds in one tests part outlast the queue's 60 minute check limit (#4071, 12-15)
             parts=$(jq -cn --argjson shards "$EDITED_SHARDS" '["lint"] + [range(1; $shards + 1) | "edited-\(.)"]')
