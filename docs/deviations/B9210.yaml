@@ -1,0 +1,18 @@
+task: B9210
+deviations:
+  - what: >-
+      A together_ai or fireworks_ai text completion never takes litellm.openai_key, OPENAI_API_KEY, OPENAI_ORGANIZATION,
+      OPENAI_BASE_URL or OPENAI_API_BASE; LiteLLM's _complete_text_completion_openai falls back to them and sends the
+      OpenAI key to Together or Fireworks when their own key is unset.
+    why: >-
+      Security fix: an OpenAI credential must not leave for a host that is not OpenAI, as
+      .development/decisions/2026-11-28-openai-fill.md and B10240's row for chat and embeddings say.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1792-L1803
+  - what: >-
+      A transcription on the OpenAI transport for any slug but openai and litellm_proxy (groq and the other
+      openai_compatible_providers) stops its key chain after litellm.api_key and sends no organization; transcription()'s
+      OpenAI branch goes on to litellm.openai_key, OPENAI_API_KEY and OPENAI_ORGANIZATION for all of them.
+    why: >-
+      The same security fix on the transcription branch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8060-L8074
+kept_bugs: []
