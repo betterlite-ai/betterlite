@@ -13,7 +13,7 @@ use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
 
 use self::support::{
-    Fixture, RequestSetup, deployment, picked, run_route, seeded, text, with_info,
+    Fixture, NoServices, RequestSetup, deployment, picked, run_route, seeded, text, with_info,
 };
 use crate::affinity_claims::identity::AffinityFlag;
 use crate::context::RouteStage;
@@ -28,6 +28,7 @@ use crate::prompt_affinity::tests::support::{
     service as prompt_service,
 };
 use crate::router_core::services::RouteServices;
+use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // A synchronous case, as the completed future the case table awaits.
@@ -216,6 +217,7 @@ fn caller_arguments() -> Object {
 #[case::override_pre_call_absent(behaviors::override_pre_call_absent())]
 #[case::least_busy_picks_lowest_count(behaviors::least_busy_picks_lowest_count())]
 #[case::each_strategy_counts_its_attempt(behaviors::each_strategy_counts_its_attempt())]
+#[case::rpm_default_answers_no_usage(settled(route_services_default_answers_no_usage))]
 #[tokio::test]
 async fn router_core_behaviors<Fut>(#[case] case: Fut)
 where
@@ -296,4 +298,12 @@ where
     Fut: Future<Output = ()>,
 {
     case.await;
+}
+
+// RouteServices::rpm_counts' default answers no usage for a router that overrides nothing
+fn route_services_default_answers_no_usage() {
+    assert_eq!(
+        NoServices.rpm_counts("dep-1", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
 }
