@@ -169,8 +169,11 @@ pub struct Shared {
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<RouterCompletion>,
     // the router's strategy registries, which server start fills and the deployment sync shares
-    pub strategies: Arc<OnceLock<Arc<LiveStrategies>>>,
+    pub strategies: StrategiesSlot,
 }
+
+// the strategy registration slot, empty until server start registers the loaded config
+pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
 

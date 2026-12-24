@@ -39,14 +39,7 @@ impl RouteEmbedder for RouterRouteEmbedder {
         model: &str,
         texts: Vec<String>,
     ) -> impl Future<Output = Result<Vec<Vec<f64>>, Self::Error>> + Send {
-        let calls = self.calls();
-        let model = model.to_owned();
-        async move {
-            match calls {
-                Ok(built) => route_documents(&built.single, &model, texts).await,
-                Err(error) => Err(error),
-            }
-        }
+        async move { route_embed(&self.calls()?.single, model, Embed::Documents(texts)).await }
     }
 
     fn embed_query(
@@ -56,46 +49,50 @@ impl RouteEmbedder for RouterRouteEmbedder {
         raw_text: &str,
         caller: &CallerContext,
     ) -> impl Future<Output = Result<Vec<Vec<f64>>, Self::Error>> + Send {
-        let calls = self.calls();
-        let request = query_request(model, raw_text, caller);
-        let model = model.to_owned();
-        async move {
-            match calls {
-                Ok(built) => route_query(&built.single, &model, text, request).await,
-                Err(error) => Err(error),
-            }
-        }
+        let call = Embed::Query {
+            text,
+            request: Box::new(query_request(model, raw_text, caller)),
+        };
+        async move { route_embed(&self.calls()?.single, model, call).await }
     }
 }
 
-// SemanticRouter builds its route index through the encoder's blocking __call__, so Router.embedding runs
-pub async fn route_documents(
-    single: &RouterSingleCalls,
-    model: &str,
-    texts: Vec<String>,
-) -> Result<Vec<Vector>, EmbedError> {
-    let input = Json::List(texts.into_iter().map(Json::Text).collect());
-    let answer = single
-        .blocking_call(model, BlockingCall::Embedding(input), RequestMap::new())
-        .await;
-    answer_vectors(answer.map(|answered| match answered {
-        SyncAnswer::Response(body) => Some(body),
-        SyncAnswer::Stream(_) => None,
-    }))
+// the encoder's two router calls; the query's kwargs are boxed so both variants stay one size
+pub enum Embed {
+    // SemanticRouter builds its route index through the encoder's blocking __call__, so Router.embedding runs
+    Documents(Vec<String>),
+    // AutoRouter's aencode_queries: Router.aembedding over the one query text, with the caller's fields beside it
+    Query {
+        text: String,
+        request: Box<RequestMap>,
+    },
 }
 
-// AutoRouter's aencode_queries: Router.aembedding over the one query text, with the caller's fields beside it
-pub async fn route_query(
+pub async fn route_embed(
     single: &RouterSingleCalls,
     model: &str,
-    text: String,
-    request: RequestMap,
+    call: Embed,
 ) -> Result<Vec<Vector>, EmbedError> {
-    let input = Json::List(vec![Json::Text(text)]);
-    let answer = single
-        .async_call(model, AsyncCall::Embedding(input), request)
-        .await;
-    answer_vectors(answer.map(async_body))
+    let answer = match call {
+        Embed::Documents(texts) => {
+            let input = Json::List(texts.into_iter().map(Json::Text).collect());
+            let answered = single
+                .blocking_call(model, BlockingCall::Embedding(input), RequestMap::new())
+                .await;
+            answered.map(|sync| match sync {
+                SyncAnswer::Response(body) => Some(body),
+                SyncAnswer::Stream(_) => None,
+            })
+        }
+        Embed::Query { text, request } => {
+            let input = Json::List(vec![Json::Text(text)]);
+            let answered = single
+                .async_call(model, AsyncCall::Embedding(input), *request)
+                .await;
+            answered.map(async_body)
+        }
+    };
+    answer_vectors(answer)
 }
 
 // the keyword arguments _matched_route_name passes: the forwarded metadata, the whole text's body, the flag and the session ids
