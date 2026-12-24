@@ -45,7 +45,7 @@ fn replays_the_config_yaml_corpus(
 ) {
     let source = fs::read_to_string(&path).expect("every corpus seed is readable");
     let settings = load(&source).expect("every corpus seed loads");
-    let name = path.to_string_lossy();
+    let name = path.to_str().expect("every corpus path is UTF-8");
     let expected = if name.contains("-true") {
         Some(true)
     } else if name.contains("-false") {
