@@ -1,11 +1,14 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_vertex::genai::session::Entry;
 
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
+use crate::app::inference::router_routing::failure::class_failure;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{Context, MessagesCallError};
 
@@ -52,6 +55,17 @@ impl MessagesDispatch for DirectCall {
                 message: "the call's logging state is already lent to the SDK call".to_owned(),
             }));
         };
-        Box::pin(self.sdk_call.call(data, state, self.entry)).await
+        Box::pin(self.sdk_call.answer(data, state, self.entry))
+            .await
+            .map_err(|class| sdk_failure(&class))
     }
+}
+
+// class_failure with the status a plain Exception lacks left out, so the handler's 500 fallback reports it
+pub(super) fn sdk_failure(class: &ErrorClass) -> MessagesCallError {
+    let mut error = class_failure(class);
+    if let MessagesCallError::Call(failure) = &mut error {
+        failure.status = class_status(class);
+    }
+    error
 }

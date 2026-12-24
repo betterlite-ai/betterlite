@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::net::TcpListener;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,13 +29,16 @@ use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::Json;
 use betterlite_redact::secret::Redactor;
+use betterlite_reporting::bug_report::notice::NOTICE_PREFIX;
 use betterlite_vertex::genai::session::Entry;
 use futures_util::future::BoxFuture;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tempfile::NamedTempFile;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
+use tracing::subscriber::set_default;
 
 use super::GoogleGeneration;
 use super::direct::DirectCall;
@@ -372,6 +376,25 @@ async fn post(router: Router, path: &str, text: &str) -> Answered {
     }
 }
 
+// what the request answered and the log lines it wrote, through a file the subscriber shares
+async fn logged<F>(request: F) -> (Answered, String)
+where
+    F: Future<Output = Answered> + Send,
+{
+    let sink = NamedTempFile::new().unwrap();
+    let writer = Arc::new(sink.reopen().unwrap());
+    let guard = set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(writer)
+            .finish(),
+    );
+    let answered = request.await;
+    drop(guard);
+    (answered, fs::read_to_string(sink.path()).unwrap())
+}
+
 fn header<'map>(headers: &'map HeaderMap, name: &str) -> Option<&'map str> {
     let value = headers.get(name)?;
     value.to_str().ok()
@@ -690,6 +713,25 @@ async fn a_router_deployment_failure_carries_no_model_id_header() {
         header(&answered.headers, "x-litellm-call-id"),
         Some("call-1")
     );
+}
+
+// a negative timeout is no duration, so the SDK call raises a plain Exception before any request
+#[rstest]
+#[case::plain_sdk_error(r#","timeout":-1.0"#, StatusCode::INTERNAL_SERVER_ERROR, true)]
+#[case::provider_status("", StatusCode::UNAUTHORIZED, false)]
+#[tokio::test]
+async fn only_a_plain_sdk_error_logs_the_bug_report_notice(
+    #[case] extra: &str,
+    #[case] expected: StatusCode,
+    #[case] notice: bool,
+) {
+    let gemini = upstream("401 Unauthorized", &JSON_HEADERS, GEMINI_DENIED);
+    let state = configured(&gemini, "");
+    let harness = harness(&state, FakePreCall::passing(LOGGING));
+    let body = direct_body(&gemini, extra);
+    let (answered, logs) = logged(post(harness.router, DIRECT, &body)).await;
+    assert_eq!(answered.status, expected, "{:?}", answered.body);
+    assert_eq!(logs.contains(NOTICE_PREFIX), notice, "{logs}");
 }
 
 #[tokio::test]
