@@ -38,7 +38,8 @@ description: >-
   that cannot build rejects the deployment as _add_deployment's raise does (CatalogEffects documents admit as the
   provider check and strategy initialisation); participates_in_adaptive is B8350's joins_adaptive_routing over the
   spec's litellm_params; finalize_adaptive runs the registration's finalize_adaptive over item 1's declarations of the
-  catalog about to be published. A restore after a failed upsert goes through add_into again, so the old strategy comes
+  catalog about to be published. After a write that registered an adaptive entry, spawn B10634's `load_persisted` on the
+  runtime, as LiteLLM's flusher lazily loads a router registered after boot (proxy_server.py L4488-L4495). A restore after a failed upsert goes through add_into again, so the old strategy comes
   back through admit. RouterEffects in crates/betterlite-router-ports/src/proxy_router/construction.rs stays as it is,
   since no router is built after the first install.
 

@@ -59,6 +59,23 @@ description: >-
   Result, and app.rs adds `?` to that one call.
 
 
+  4. Persistence. LiteLLM attaches it at proxy start, not at registration: init_adaptive_router_deployment (router.py
+  L9383-L9455) only builds and registers the AdaptiveRouter, then proxy_startup_event runs load_state_from_db on every
+  entry of llm_router.adaptive_routers, complexity ones included, and starts one flusher that drains each router's
+  queue every _ADAPTIVE_ROUTER_FLUSH_INTERVAL_SECONDS and lazily loads routers registered later (proxy_server.py
+  L1526-L1536, L4472-L4502). So LiveStrategies keeps a `Weak<ServerState>` and the StrategyKeys it has loaded (LiteLLM's
+  per-router _state_loaded flag), and `pub async fn load_persisted(&self)`, which start runs after register_configured,
+  walks the published adaptive registry and, for each entry not loaded yet, calls B341's `state.adaptive_persistence` Slot (crates/betterlite-server/src/state/adaptive_persistence.rs). Slot::service loads the persisted deltas over the cold priors and starts the 10-second flush, and today only
+  its tests call it. Slot::service takes the entry's AdaptivePersistenceParts (router_name, config, preferences,
+  costs, a seeded sampler) in place of re-reading config.sections.adaptive_classification: a Standalone entry gives
+  them from its AdaptiveSelection, a Complexity entry from its placement, and Slot::parts with its second preference
+  resolution goes away. LiteLLM loads into the router's own cells, so after the load the entry adopts
+  `cells_snapshot(&service)` (one method on AdaptiveSelection, one on AdaptivePlacement), and selection and snapshots
+  read the persisted posterior. Without a database (cli_writer_store None) the entries stay cold, as prisma_client
+  None does. B10635 runs load_persisted after the database sync registers an entry, and an
+  entry already loaded never adopts again, so its learned cells stay.
+
+
   Tests. In betterlite-router, a new strategy_registration/tests/adaptive_snapshots.rs (`mod adaptive_snapshots;` in
   tests.rs, so the names read strategy_registration::tests::adaptive_snapshots::): one adaptive deployment gives
   one list with one snapshot named after its model_name; a complexity router with adaptive on gives its placement as a
@@ -69,12 +86,19 @@ description: >-
   pair it has, so a doubled adaptive pair proves nothing). app::inference::router_calls::route_embedder::tests,
   named `route_embedder_`, run both call bodies on calls assembled with fake "embedding" and "aembedding"
   executors (production registers them in B10419 and B10621) and check the call type, the request fields and the decoded vectors, and that a stream answer is an error.
+  A `live_` test against the nextest Postgres seeds a LiteLLM_AdaptiveRouterState row for the router the way
+  routing/adaptive_persistence/tests.rs does, runs start, and reads the persisted alpha and beta in the snapshot
+  cell; a second for a complexity router with adaptive on does the same through its placement. A
+  second load_persisted call after a recorded outcome leaves the entry's cells as they were.
 scope:
   paths:
     - crates/betterlite-router/src/strategy_registration/registry.rs
     - crates/betterlite-router/src/strategy_registration/tests.rs
     - crates/betterlite-router/src/strategy_registration/tests/adaptive_snapshots.rs
     - crates/betterlite-router/src/adaptive_selection.rs
+    - crates/betterlite-router/src/complexity_adaptive_placement.rs
+    - crates/betterlite-server/src/state/adaptive_persistence.rs
+    - crates/betterlite-server/src/state/adaptive_persistence/**
     - crates/betterlite-server/src/routing/strategy_registration.rs
     - crates/betterlite-server/src/routing/strategy_registration/**
     - crates/betterlite-server/src/app/inference.rs
@@ -98,6 +122,10 @@ references:
     why: The complexity router's adaptive router, named after its model_name.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/adaptive_router.py#L241-L278
     why: get_state_snapshot, the one snapshot shape for both kinds.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1526-L1536
+    why: Proxy start loads every registered adaptive router's state and starts the flusher.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4472-L4502
+    why: The flusher drains each router's queue and lazily loads routers registered later.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/auto_router/litellm_encoder.py#L97-L153
     why: The encoder's blocking and async calls through the router.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/auto_router/auto_router.py#L121-L243
@@ -107,6 +135,10 @@ dod:
     proof: [live-strategies-tests]
   - text: Registries answers the adaptive snapshots of both adaptive kinds in LiteLLM's dict order with one cell order.
     proof: [snapshot-tests, registration-regressions]
+  - text: load_persisted loads each adaptive entry once, so a second call keeps the learned cells of an entry already loaded.
+    proof: [live-strategies-tests]
+  - text: Start loads every registered adaptive entry's persisted state into the posterior it selects and snapshots from, through the one adaptive persistence Slot, and starts its flush.
+    proof: [live-strategies-tests, registration-regressions]
   - text: The route embedder sends LiteLLMRouterEncoder's two calls through the router and shares B8631's decode.
     proof: [route-embedder-tests, registration-regressions]
 checks:
@@ -122,8 +154,8 @@ checks:
       why: the route embedder calls the wrong call type, drops a caller field, or decodes differently from B8631's embedder
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::route_embedder::tests::route_embedder_/)'
     - id: registration-regressions
-      why: the IndexMap switch, the shared cell sort or the decode move broke the registry, selection, pre-routing or embedder tests
-      run: grep -q 'pub fn adaptive_snapshots' crates/betterlite-router/src/strategy_registration/registry.rs && cargo nextest run --locked -p betterlite-router -p betterlite-server --no-tests=fail -E 'test(/^strategy_registration::/) | test(/^adaptive_selection::/) | test(/^pre_routing_registry::/) | test(/^routing::strategy_registration::/) | test(/^app::inference::router_calls::/)'
+      why: the IndexMap switch, the shared cell sort, the Slot parts change or the decode move broke the registry, selection, pre-routing or embedder tests
+      run: grep -q 'pub fn adaptive_snapshots' crates/betterlite-router/src/strategy_registration/registry.rs && cargo nextest run --locked -p betterlite-router -p betterlite-server --no-tests=fail -E 'test(/^strategy_registration::/) | test(/^adaptive_selection::/) | test(/^complexity_adaptive_placement::/) | test(/^state::adaptive_persistence::/) | test(/^routing::adaptive_persistence::/) | test(/^pre_routing_registry::/) | test(/^routing::strategy_registration::/) | test(/^app::inference::router_calls::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
@@ -134,6 +166,7 @@ pitfalls:
   - A BTreeMap keeps names sorted, so two adaptive routers answer in name order; LiteLLM's dict answers in registration order, and a popped name that comes back goes last.
   - The route embedder's documents call is the blocking one; sending both through async_call changes the logged call type for every route build.
   - Building RouterCalls at start and keeping them in the registration ties Shared to values built from the whole ServerState; the embedder holds only a Weak and builds the calls per call.
+  - Loading the persisted deltas only into AdaptivePersistence's own cells leaves selection and the snapshot route on cold priors; LiteLLM loads into the router's own cells.
 review_level: standard
 budget:
   max_changed_lines: 1500

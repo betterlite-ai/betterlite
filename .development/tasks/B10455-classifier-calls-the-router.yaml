@@ -89,6 +89,11 @@ description: >-
   classifier model's mock upstream once; one with classifier_type llm_v2 is still skipped with the warning. No HTTP
   oracle case: no route reaches the complexity classifier until B021 wires the automatic router, and B021's cases
   cover it.
+
+
+  B10634 owns the live strategy registration and builds its Ports once at server start
+  (crates/betterlite-server/src/routing/strategy_registration.rs start, with classifier and capability None); fill both
+  completions there, never in a registration of your own.
 scope:
   paths:
   - crates/betterlite-router-ports/src/classifier_ports.rs
