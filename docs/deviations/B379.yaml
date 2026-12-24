@@ -1,0 +1,12 @@
+task: B379
+deviations:
+  - what: Preview request bodies above 1048576 bytes fail before JSON decoding.
+    why: The gateway bounds outside input. The reference has no corresponding byte limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L361-L387
+  - what: Capability and tuning allowances are available without a limit or remaining count.
+    why: The proxy has no paid tier. The checks on the caller, team, saved router and model dependencies still apply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_availability.py#L100-L147
+  - what: Saved-router tuning usage reads the persisted startup baseline on demand. A failed read leaves the tuning slot available and unclaimed.
+    why: The startup adapter stores the snapshot in LiteLLM_Config but does not publish it in the server catalog. A later successful read can recover without a restart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_availability.py#L136-L138
+kept_bugs: []
