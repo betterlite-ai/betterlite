@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -100,11 +101,21 @@ fn state(settings: &str) -> Arc<ServerState> {
     state_for(&config)
 }
 
+// one default-on pre_call generic_guardrail_api guardrail that scans at the address
+pub(crate) fn guardrail_settings(address: SocketAddr) -> String {
+    format!(
+        "guardrails:\n  - guardrail_name: safety\n    litellm_params:\n      guardrail: generic_guardrail_api\n      mode: pre_call\n      default_on: true\n      api_base: http://{address}\n"
+    )
+}
+
 async fn guarded(mock: &Serving) -> Router {
-    let server = state(&format!(
-        "guardrails:\n  - guardrail_name: safety\n    litellm_params:\n      guardrail: generic_guardrail_api\n      mode: pre_call\n      default_on: true\n      api_base: http://{}\n",
-        mock.address
-    ));
+    let server = state(&guardrail_settings(mock.address));
+    install_guardrail(&server).await;
+    with_key_auth(inference::mount(Router::new(), &server), &server)
+}
+
+// initializes the first configured guardrail and installs a pre-call hook that runs it, in the logging slot the production step reads
+pub(crate) async fn install_guardrail(server: &ServerState) {
     let configured = &server.config.sections.guardrail_params.guardrails;
     let runtime = &server.shared.guardrails.runtime;
     runtime
@@ -134,7 +145,6 @@ async fn guarded(mock: &Serving) -> Router {
         Arc::new(CallbackCache::default()),
     );
     *server.shared.proxy_logging.pre_call.write().unwrap() = Some(Arc::new(hook));
-    with_key_auth(inference::mount(Router::new(), &server), &server)
 }
 
 // The in-memory server has no hook runner. Use the registry's live callback for the actual decision.
@@ -199,13 +209,13 @@ impl InvocationClock for EvalHooks {
     }
 }
 
-async fn capture(mock: Serving) -> Result<Captured, FixtureError> {
+pub(crate) async fn capture(mock: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || mock.finish());
     tasks.join_next().await.unwrap().unwrap()
 }
 
-fn blocking_guardrail() -> Serving {
+pub(crate) fn blocking_guardrail() -> Serving {
     let response = reply(
         "200 OK",
         &[("content-type", "application/json")],
