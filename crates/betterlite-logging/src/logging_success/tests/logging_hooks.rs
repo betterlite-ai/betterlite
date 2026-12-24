@@ -55,11 +55,7 @@ impl HookLogger {
     }
 
     fn hook(&self, call: LoggingHookCall<'_>) -> Result<(), LoggerError> {
-        let LoggingHookCall {
-            kwargs,
-            result,
-            call_type: _,
-        } = call;
+        let LoggingHookCall { kwargs, result, .. } = call;
         self.trail
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
