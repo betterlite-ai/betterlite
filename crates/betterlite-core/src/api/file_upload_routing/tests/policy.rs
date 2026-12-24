@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::error::Error;
 use std::sync::Mutex;
 
 use rstest::rstest;
@@ -24,8 +25,8 @@ fn refusal<Source, Grant>(
     error: UploadPolicyError<Source, Grant>,
 ) -> (String, Option<String>, String)
 where
-    Source: std::error::Error + 'static,
-    Grant: std::error::Error + 'static,
+    Source: Error + 'static,
+    Grant: Error + 'static,
 {
     let UploadPolicyError::Proxy(exception) = error else {
         panic!("the policy refuses with a ProxyException");
@@ -147,13 +148,11 @@ fn a_vertex_name_with_vertex_deployments_passes(#[case] rows: Vec<&str>) {
         .lists
         .insert("m".to_owned(), rows.into_iter().map(object).collect());
     let names = vec!["m".to_owned()];
-    assert!(
-        validate_passthrough_upload(
-            &passthrough("batch", &names, Some("m"), Some("default")),
-            Some(&router)
-        )
-        .is_ok()
-    );
+    validate_passthrough_upload(
+        &passthrough("batch", &names, Some("m"), Some("default")),
+        Some(&router),
+    )
+    .unwrap();
 }
 
 #[test]

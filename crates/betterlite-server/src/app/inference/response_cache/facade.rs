@@ -110,7 +110,7 @@ impl SlotBackend {
     fn store(&self) -> Store<'_> {
         match &self.cache.backend {
             Backend::Memory(memory) => Store::Contract(&**memory),
-            Backend::Injected(injected) => Store::Contract(injected),
+            Backend::Injected(injected) => Store::Contract(&**injected),
             Backend::Redis(redis) => Store::Redis(RedisSlot { redis }),
             Backend::Disk(disk) => Store::Disk(DiskSlot { disk }),
         }
