@@ -3,7 +3,7 @@ config: |
   general_settings:
     master_key: oracle-master
     store_model_in_db: true
-env: {LITELLM_ENVIRONMENT: production}
+env: {STORE_MODEL_IN_DB: "true", LITELLM_ENVIRONMENT: production}
 upstream: []
 database:
   seed:
