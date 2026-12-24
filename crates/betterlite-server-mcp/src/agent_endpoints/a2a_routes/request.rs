@@ -19,7 +19,7 @@ const KEPT_IN_PARAMS: [&str; 2] = ["id", "metadata"];
 
 // The JSON-RPC call once the version check passed and the litellm params left params
 pub struct RpcCall {
-    // the method as the body named it, which decides the served version
+    // the method as the body named it; it decides the served version
     pub original_method: Option<String>,
     pub method: String,
     pub params: AgentJson,

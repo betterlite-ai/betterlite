@@ -92,7 +92,7 @@ pub fn sent_id(body_id: &AgentJson) -> AgentJson {
     }
 }
 
-// data.get("metadata", {}), which both the send and the stream entry points take
+// data.get("metadata", {}): both the send and the stream entry points take it
 #[must_use]
 pub fn request_metadata(data: &JsonMap) -> AgentJson {
     data.get("metadata")
@@ -114,7 +114,7 @@ fn request_hooks<P: A2aServices>(
     })
 }
 
-// the relay's own headers are the keepalive pair, which only goes out with pings
+// the relay's own headers are the keepalive pair, and it only goes out with pings
 fn sse_response(relayed: SseResponse) -> Response {
     let mut response = (
         [(CONTENT_TYPE, MEDIA_TYPE)],

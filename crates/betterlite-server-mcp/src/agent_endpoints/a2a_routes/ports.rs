@@ -19,7 +19,7 @@ pub enum PortFailure {
     // an HTTPException: it passes through as {"detail": ...} and skips the failure hook
     #[error("{detail}")]
     Http { status: u16, detail: AgentJson },
-    // litellm.BadRequestError, which answers -32602 with 400
+    // litellm.BadRequestError: it answers -32602 with 400
     #[error("{message}")]
     BadRequest { message: String },
     #[error("{message}")]

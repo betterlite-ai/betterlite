@@ -79,7 +79,7 @@ pub struct A2aRouteState<P: A2aServices> {
     pub generator: Arc<SharedStreamGenerator<UserAPIKeyAuth, P::Hooks>>,
     pub push_urls: UrlValidator<SystemResolver>,
     pub version: String,
-    // litellm.sse_keepalive_ping_interval_seconds, which both stream relays read
+    // litellm.sse_keepalive_ping_interval_seconds; both stream relays read it
     pub keepalive_seconds: Option<f64>,
 }
 

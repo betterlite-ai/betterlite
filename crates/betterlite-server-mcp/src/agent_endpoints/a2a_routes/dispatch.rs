@@ -11,7 +11,7 @@ use super::error::Halt;
 use super::forward::{EXTENDED_CARD, PUSH_CONFIG_SET, dumped, forward_task, hook_success};
 use super::ports::SendRequest;
 use super::prepare::{Prepared, prepare};
-use super::request::{RpcCall, read_call};
+use super::request::read_call;
 use super::streams::{message_stream, request_metadata, resubscribe, sent_id};
 use super::{A2aRouteState, A2aServices, AuthFailure, Invocation};
 
@@ -34,7 +34,7 @@ pub async fn invoke<P: A2aServices>(
     call: &mut Invocation,
     bytes: &[u8],
 ) -> Result<Response, Halt<AuthFailure<P>>> {
-    let rpc = read_call(call, bytes)?;
+    let rpc = read_call::<AuthFailure<P>>(call, bytes)?;
     let prepared = Box::pin(prepare(state, call, &rpc)).await?;
     match rpc.method.as_str() {
         SEND => Box::pin(send_message(state, call, rpc.params, prepared)).await,

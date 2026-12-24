@@ -38,7 +38,7 @@ where
     Body(serde_json::Error),
     #[error("the A2A request body is not a JSON object")]
     NotObject,
-    // a list or object method cannot key the PascalCase table, which LiteLLM fails on as an unexpected error
+    // a list or object method cannot key the PascalCase table, and LiteLLM fails there with an unexpected error
     #[error("the A2A method is a JSON {kind}, not a method name")]
     MethodShape { kind: &'static str },
     #[error("the A2A request metadata is not a JSON object")]
@@ -92,7 +92,7 @@ impl<Auth> InvokeError<Auth>
 where
     Auth: Error + 'static,
 {
-    // the HTTPExceptions, which LiteLLM re-raises past the failure hook as {"detail": ...}; the 429 keeps its headers
+    // the HTTPExceptions LiteLLM re-raises past the failure hook as {"detail": ...}; the 429 keeps its headers
     pub fn into_http(self) -> Result<Response, Self> {
         let (status, detail) = match self {
             Self::Http { status, detail } => (status, AgentJson::String(detail)),

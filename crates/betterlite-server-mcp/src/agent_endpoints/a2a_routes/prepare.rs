@@ -144,7 +144,7 @@ where
     keyed_params(params.unwrap_or_default(), key)
 }
 
-// user_api_key_dict.invoked_agent_id = agent.agent_id; the only writer also sets three fields, which keep their values
+// user_api_key_dict.invoked_agent_id = agent.agent_id; the only writer also sets three fields, and they keep their values
 fn mark_invoked(key: &mut UserAPIKeyAuth, agent_id: &str) {
     let view = key.request_quota_view();
     let fields = ServerOnlyFields {
