@@ -31,7 +31,7 @@ use super::LimiterInputs;
 use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
+    FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
 use crate::proxy_logging::adapters::limiter::convert::{
@@ -56,7 +56,7 @@ pub struct DynamicHookV3 {
     // the handler's own v3_limiter, whose counters and settlement the post-call side reads
     pub limiter: OwnedLimiter,
     // LiteLLM keeps the request stash in a context variable; here it waits under the call id until the request settles
-    pub stashes: RequestStashes,
+    pub stashes: Arc<RequestStashes>,
     pub token_type: TokenRateLimitType,
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn build(inputs: &LimiterInputs, llm_router: Arc<LiveRouterPorts>) ->
     DynamicHookV3 {
         admission,
         limiter,
-        stashes: RequestStashes::default(),
+        stashes: Arc::clone(&inputs.stashes),
         token_type: inputs.token_type,
     }
 }
@@ -105,6 +105,7 @@ impl ProxyCallback for DynamicHookV3 {
         let mut hooks = HookOverrides::default();
         hooks.request.pre_call = true;
         hooks.post_call.success = true;
+        hooks.post_call.failure = true;
         hooks
     }
 
@@ -134,6 +135,10 @@ impl ProxyCallback for DynamicHookV3 {
         data: &mut JsonMap,
         call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
+        // LiteLLM returns before claim_request_stash_for_data when the body names no model
+        if !data.contains_key("model") {
+            return Ok(PreCallReturn::Unchanged);
+        }
         let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
         let request = object_from_map(data).map_err(|source| {
             proxy_error(500, ConvertError::Read(source).to_string(), BTreeMap::new())
@@ -169,6 +174,21 @@ impl ProxyCallback for DynamicHookV3 {
             .await;
         self.stashes.finish_success(call_id.as_deref(), true);
         Ok(Some(updated))
+    }
+
+    // LiteLLM overrides no failure hook, but here the stash would outlive a request that fails after admission
+    async fn post_call_failure(
+        &self,
+        request_data: &mut JsonMap,
+        _original_exception: &ProxyHookError,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        _traceback: Option<&str>,
+    ) -> Result<FailureReply, ProxyHookError> {
+        let call_id = request_data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str);
+        let _released = self.stashes.remove(call_id);
+        Ok(FailureReply::Original)
     }
 }
 
@@ -240,8 +260,13 @@ impl CallbackLogger for DynamicHookV3 {
         };
         let adjustments = self.limiter.assembly.adjustments.as_ref();
         dynamic_callbacks::log_success_event(adjustments, &handler.policy, &success).await;
-        self.stashes
-            .finish_success(payload.litellm_call_id.as_deref(), false);
+        let call_id = payload.litellm_call_id.as_deref();
+        // a stream answers without post_call_success, so its logger event is the stash's last reader
+        if event.stream {
+            let _released = self.stashes.remove(call_id);
+        } else {
+            self.stashes.finish_success(call_id, false);
+        }
         Ok(())
     }
 

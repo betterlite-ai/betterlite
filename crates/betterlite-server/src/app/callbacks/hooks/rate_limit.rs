@@ -15,6 +15,7 @@ use tokio_util::task::TaskTracker;
 use self::legacy::LegacyDynamicHook;
 use self::v3::DynamicHookV3;
 use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
@@ -28,6 +29,8 @@ pub struct LimiterInputs {
     pub settings: Settings,
     pub token_type: TokenRateLimitType,
     pub tasks: TaskTracker,
+    // ProxyLogging owns the v3 stashes, so the stream disconnect release reaches them
+    pub stashes: Arc<RequestStashes>,
 }
 
 // _in_memory_loggers for the two limiter names: each builds once per process, and the hook and the logger share it
@@ -52,6 +55,7 @@ impl LimiterHandlers {
             settings: sections.rate_limiter_settings,
             token_type: sections.rate_limit_usage.token_rate_limit_type,
             tasks: shared.http.tracker.clone(),
+            stashes: Arc::clone(&shared.proxy_logging.dynamic_stashes),
         };
         Self {
             inputs,

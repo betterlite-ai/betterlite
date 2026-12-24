@@ -11,26 +11,33 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::callback_logger::CallbackLogger as _;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::sqs_logging::health::HEALTH_CHECK_PAYLOAD;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::dynamic_limits::ports::{DynamicLimitRouter, RouterReadError};
 use betterlite_rate_limit::provider_attribution::ModelGroupLimits;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::names::HookName;
 use super::rate_limit::legacy;
 use super::{NamedHook, configured, hook_for};
 use crate::app::callbacks::start;
+use crate::app::inference::chat_stream::ProxySlotRelease;
 use crate::app::tests::started_state;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::ProxyCallback as _;
+use crate::guardrails::callback_caps::traits::{FailureReply, PreCallReturn, ProxyCallback as _};
 use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
 use crate::proxy_logging::testing::stub_callback;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::sdk_callbacks::tests::entry;
 use crate::state::{ServerState, logging_wiring};
+use crate::stream_cleanup::ports::SlotRelease as _;
 
 fn state_with(source: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
@@ -362,12 +369,10 @@ async fn the_pre_call_hook_refuses_a_request_the_handler_has_no_capacity_for() {
         &state.callback_loggers.limiters.inputs,
         Arc::new(SpentRouter),
     );
-    let fields: BTreeMap<String, JsonData> =
-        serde_json::from_str(r#"{"api_key": "sk-project"}"#).unwrap();
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
     let mut data: JsonMap = serde_json::from_str(r#"{"model": "gpt-4"}"#).unwrap();
     let call_type = HookCallType::Known(CallType::Acompletion);
-    let Err(ProxyHookError::Proxy(refused)) = hook.pre_call(&auth, &mut data, call_type).await
+    let Err(ProxyHookError::Proxy(refused)) =
+        hook.pre_call(&project_key(), &mut data, call_type).await
     else {
         panic!("a spent share is a 429");
     };
@@ -377,4 +382,74 @@ async fn the_pre_call_hook_refuses_a_request_the_handler_has_no_capacity_for() {
         "{}",
         refused.message
     );
+}
+
+fn project_key() -> UserAPIKeyAuth {
+    let fields: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"api_key": "sk-project"}"#).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+const V3_LIMITER: &str = "litellm_settings:\n  callbacks: [dynamic_rate_limiter_v3]\n";
+
+#[tokio::test]
+async fn the_v3_pre_call_claims_no_stash_for_a_body_without_a_model() {
+    let state = state_with(V3_LIMITER);
+    let hook = state.callback_loggers.limiters.v3();
+    let mut data: JsonMap = serde_json::from_str(r#"{"litellm_call_id": "call-1"}"#).unwrap();
+    let call_type = HookCallType::Known(CallType::Acompletion);
+    let answer = hook.pre_call(&project_key(), &mut data, call_type).await;
+    assert_eq!(answer.unwrap(), PreCallReturn::Unchanged);
+    assert!(hook.stashes.is_empty());
+}
+
+#[tokio::test]
+async fn the_v3_failure_hook_drops_the_stash_of_its_call() {
+    let state = state_with(V3_LIMITER);
+    let hook = state.callback_loggers.limiters.v3();
+    let _claimed = hook.stashes.claim(Some("call-1"));
+    let mut data: JsonMap =
+        serde_json::from_str(r#"{"model": "gpt-4", "litellm_call_id": "call-1"}"#).unwrap();
+    let error = ProxyHookError::Http {
+        status: 500,
+        detail: "the provider failed".to_owned(),
+    };
+    let reply = hook.post_call_failure(&mut data, &error, &project_key(), None);
+    assert_eq!(reply.await.unwrap(), FailureReply::Original);
+    assert!(hook.stashes.is_empty());
+}
+
+// a stream never reaches post_call_success, while a full reply's stash waits for it
+#[rstest]
+#[case::stream(true)]
+#[case::full_reply(false)]
+#[tokio::test]
+async fn the_v3_success_event_drops_only_a_streamed_call_stash(#[case] stream: bool) {
+    let state = state_with(V3_LIMITER);
+    let hook = state.callback_loggers.limiters.v3();
+    let _claimed = hook.stashes.claim(Some("call-1"));
+    let mut payload: StandardLoggingPayload = serde_json::from_str(HEALTH_CHECK_PAYLOAD).unwrap();
+    payload.litellm_call_id = Some("call-1".to_owned());
+    let event = LoggerEvent {
+        payload: Arc::new(payload),
+        dynamic_params: Arc::new(Json::Object(IndexMap::new())),
+        litellm_metadata: Arc::new(IndexMap::new()),
+        stream,
+        guardrail_snapshot: None,
+    };
+    hook.async_log_success_event(Arc::new(event)).await.unwrap();
+    assert_eq!(hook.stashes.is_empty(), stream);
+}
+
+#[tokio::test]
+async fn a_stream_disconnect_drops_the_v3_stash_of_its_call() {
+    let state = state_with(V3_LIMITER);
+    let hook = state.callback_loggers.limiters.v3();
+    let _claimed = hook.stashes.claim(Some("call-1"));
+    let release = ProxySlotRelease {
+        logging: Arc::clone(&state.shared.proxy_logging),
+        call_id: "call-1".to_owned(),
+    };
+    release.release_on_disconnect(&project_key()).await.unwrap();
+    assert!(hook.stashes.is_empty());
 }
