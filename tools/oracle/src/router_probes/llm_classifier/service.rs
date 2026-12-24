@@ -92,10 +92,10 @@ const fn classifier_type(kind: Kind) -> section::ClassifierType {
 }
 
 // the probed tier names are the built-in ladder, whose labels no custom definition replaces
-const fn empty_tiers() -> TierSet {
+fn empty_tiers() -> TierSet {
     TierSet {
         definitions: None,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: false,
         fallback: None,

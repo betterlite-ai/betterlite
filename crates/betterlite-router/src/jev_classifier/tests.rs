@@ -110,7 +110,7 @@ pub(super) fn tiers(names: &[&str]) -> TierSet {
     }
 }
 
-pub(super) fn pools(names: &[&str]) -> BTreeMap<String, TierPool> {
+pub(super) fn pools(names: &[&str]) -> IndexMap<String, TierPool> {
     names
         .iter()
         .map(|name| ((*name).to_owned(), pool()))

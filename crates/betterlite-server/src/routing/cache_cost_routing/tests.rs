@@ -27,6 +27,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_value_store::StoreSettings;
 use betterlite_router::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
+use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::{CacheCostRoutingService, PlacedTierParams};
@@ -44,7 +45,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let mut pools = BTreeMap::new();
+        let mut pools = IndexMap::new();
         pools.insert("MEDIUM".to_owned(), TierPool::Single(entry("medium", 4096)));
         let local = LocalPins::new(
             StoreSettings {

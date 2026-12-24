@@ -32,6 +32,8 @@ description: >-
   and walks SIMPLE, MEDIUM, COMPLEX, REASONING.
 scope:
   paths:
+  - "crates/betterlite-router/src/complexity_sessions/tests/complexity_sessions_boundaries.rs"
+  - "crates/betterlite-router/src/capability_classifier/tests/boundaries.rs"
   - crates/betterlite-config/src/sections/tier_definitions.rs
   - crates/betterlite-config/src/sections/tier_definitions/**
   - crates/betterlite-router/src/tier_definitions.rs
@@ -65,6 +67,17 @@ scope:
   - crates/betterlite-server/src/routing/cache_alternatives/tests/eligibility.rs
   - crates/betterlite-server/src/routing/cache_alternatives/tests/support.rs
   - crates/betterlite-server/src/routing/cache_cost_routing/tests.rs
+  - tools/oracle/src/helpers/server/b3124.rs
+  - tools/oracle/src/helpers/server/Cargo.toml
+  - tools/oracle/src/router_probes/classifier_verdict.rs
+  - tools/oracle/src/router_probes/classifier_verdict/wire.rs
+  - tools/oracle/src/router_probes/complexity_config.rs
+  - tools/oracle/src/router_probes/llm_classifier/service.rs
+  - tools/oracle/src/router_probes/two_solver_classifier/classify.rs
+  - tools/oracle/src/router_probes/jev_classifier.rs
+  - tools/oracle/src/router_probes/jev_classifier/service.rs
+  - tools/oracle/src/router_probes/complexity_turn_overrides.rs
+  - tools/oracle/src/router_probes/complexity_turn_overrides/setup.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/config.py#L1506-L1567

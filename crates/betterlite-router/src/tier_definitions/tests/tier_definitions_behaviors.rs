@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::tier_definitions as section;
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
@@ -296,12 +297,34 @@ fn an_absent_pool_map_uses_the_pinned_default_models() {
     );
     let empty = checked(
         &section::Config {
-            tier_models: Some(BTreeMap::new()),
+            tier_models: Some(IndexMap::new()),
             ..blank()
         },
         &TierChecks::default(),
     );
     assert!(empty.pools.is_empty());
+}
+
+#[test]
+fn pools_keep_yaml_order() {
+    let config = section::Config {
+        tier_models: Some(pools(&[
+            ("REASONING", single("opus")),
+            ("SIMPLE", single("small")),
+            ("MEDIUM", single("middle")),
+        ])),
+        ..blank()
+    };
+    let set = checked(&config, &TierChecks::default());
+    let order: Vec<&str> = set.pools.keys().map(String::as_str).collect();
+    assert_eq!(order, ["REASONING", "SIMPLE", "MEDIUM"]);
+}
+
+#[test]
+fn pinned_pools_keep_litellm_yaml_order() {
+    let set = checked(&blank(), &TierChecks::default());
+    let order: Vec<&str> = set.pools.keys().map(String::as_str).collect();
+    assert_eq!(order, ["SIMPLE", "MEDIUM", "COMPLEX", "REASONING"]);
 }
 
 #[rstest]

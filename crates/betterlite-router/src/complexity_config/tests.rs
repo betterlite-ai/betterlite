@@ -6,6 +6,7 @@ use betterlite_config::sections::complexity_config as section;
 use betterlite_config::sections::custom_dimensions as dimensions_section;
 use betterlite_config::sections::tier_definitions as tier_section;
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 
 use crate::complexity_config::checks::{Checks, Declared};
 use crate::complexity_config::error::ComplexityConfigError;
@@ -49,7 +50,7 @@ pub(crate) fn entry(model: &str, params: &[(&str, Json)]) -> tier_section::TierE
 
 pub(crate) fn tier_pools(
     pairs: &[(&str, tier_section::TierPool)],
-) -> BTreeMap<String, tier_section::TierPool> {
+) -> IndexMap<String, tier_section::TierPool> {
     pairs
         .iter()
         .map(|(tier, pool)| ((*tier).to_owned(), pool.clone()))

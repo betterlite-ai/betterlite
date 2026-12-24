@@ -45,7 +45,7 @@ struct RawRouterConfig {
     #[serde(default)]
     tier_labels: Option<BTreeMap<String, Option<String>>>,
     #[serde(default, alias = "tiers")]
-    tier_models: Option<BTreeMap<String, Option<TierPool>>>,
+    tier_models: Option<IndexMap<String, Option<TierPool>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,7 +162,7 @@ pub struct Config {
     pub tier_labels: BTreeMap<String, String>,
     // absent keeps LiteLLM's pinned default map, while an explicit empty map is used as given
     #[serde(default, alias = "tiers")]
-    pub tier_models: Option<BTreeMap<String, TierPool>>,
+    pub tier_models: Option<IndexMap<String, TierPool>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
