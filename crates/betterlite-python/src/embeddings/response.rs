@@ -1,5 +1,8 @@
 use super::convert::EmbeddingArguments;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::call_helpers::response_metadata::{
+    OVERHEAD_MS, RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
+};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::embedding::{EmbeddingRecord, EmbeddingVector};
@@ -39,13 +42,28 @@ pub(crate) fn hidden_params(
     response_ms: f64,
     overhead_ms: Option<f64>,
 ) -> HiddenParams {
-    let mut hidden = metadata(facts, cost, additional_headers, response_ms);
-    if let Some(overhead) = overhead_ms.and_then(Number::from_f64) {
-        hidden.insert(
-            String::from("litellm_overhead_time_ms"),
-            Json::Number(overhead),
-        );
+    let mut timing = TimingMetrics::new();
+    timing.insert(RESPONSE_MS.to_owned(), response_ms);
+    if let Some(overhead) = overhead_ms {
+        timing.insert(OVERHEAD_MS.to_owned(), overhead);
     }
+    let api_base = facts
+        .api_base
+        .map_or(Json::Null, |base| Json::Text(base.to_owned()));
+    let mut hidden = HiddenParams::new();
+    let stamp = ResponseStamp {
+        timing,
+        // the logging object's callback_duration_ms, 0.0 because betterlite runs no callbacks
+        callback_duration_ms: 0.0_f64,
+        phases: None,
+        call_id: Some(facts.call_id),
+        api_base: Some(api_base),
+        model_id: Some(facts.model_id.map_or(Json::Null, Clone::clone)),
+        response_cost: cost,
+        additional_headers: Some(additional_headers),
+        model_name: Some(facts.litellm_model),
+    };
+    stamp_response_metadata(&mut hidden, stamp);
     if let Some(provider) = facts.provider {
         hidden.insert(
             String::from("custom_llm_provider"),
@@ -57,41 +75,6 @@ pub(crate) fn hidden_params(
         hidden.retain(|name, _| name.as_str() == "custom_llm_provider");
     }
     hidden
-}
-// the base hidden params every answer carries, before the wrapper's optional stamps
-fn metadata(
-    facts: &HiddenFacts<'_>,
-    cost: Json,
-    additional_headers: AdditionalHeaders,
-    response_ms: f64,
-) -> HiddenParams {
-    [
-        (
-            "_response_ms",
-            Number::from_f64(response_ms).map_or(Json::Null, Json::Number),
-        ),
-        (
-            "callback_duration_ms",
-            Number::from_f64(0.0_f64).map_or(Json::Null, Json::Number),
-        ),
-        ("litellm_call_id", Json::Text(facts.call_id.to_owned())),
-        (
-            "api_base",
-            facts
-                .api_base
-                .map_or(Json::Null, |base| Json::Text(base.to_owned())),
-        ),
-        ("model_id", facts.model_id.map_or(Json::Null, Clone::clone)),
-        ("response_cost", cost),
-        ("additional_headers", Json::Object(additional_headers)),
-        (
-            "litellm_model_name",
-            Json::Text(facts.litellm_model.to_owned()),
-        ),
-    ]
-    .into_iter()
-    .map(|(name, value)| (String::from(name), value))
-    .collect()
 }
 // LiteLLM prices a request against the custom pair when both halves are given, and the catalog otherwise
 #[must_use]

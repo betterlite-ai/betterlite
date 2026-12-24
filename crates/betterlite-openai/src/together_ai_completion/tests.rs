@@ -4,6 +4,7 @@ use rstest::rstest;
 use serde_json::{Map, Value};
 
 use super::{TogetherCompletionError, project_prompt, transform_completion_request};
+use crate::text_completion_transport::error::TransformError;
 
 fn value(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -26,7 +27,10 @@ fn a_single_text_message_becomes_its_string() {
 #[case::three_messages(vec![message(r#""a""#), message(r#""b""#), message(r#""c""#)])]
 fn several_messages_are_refused(#[case] messages: Vec<Value>) {
     let error = transform_completion_request("together/llama", &messages, Map::new()).unwrap_err();
-    assert!(matches!(error, TogetherCompletionError::MultiplePrompts));
+    assert!(matches!(
+        error,
+        TransformError::Together(TogetherCompletionError::MultiplePrompts)
+    ));
     assert_eq!(
         error.to_string(),
         "TogetherAI does not support multiple prompts."
@@ -40,7 +44,10 @@ fn several_messages_are_refused(#[case] messages: Vec<Value>) {
 fn token_content_is_refused(#[case] content: &str) {
     let error = transform_completion_request("together/llama", &[message(content)], Map::new())
         .unwrap_err();
-    assert!(matches!(error, TogetherCompletionError::Integers));
+    assert!(matches!(
+        error,
+        TransformError::Together(TogetherCompletionError::Integers)
+    ));
     assert_eq!(
         error.to_string(),
         "TogetherAI does not support integers as input"
@@ -50,7 +57,10 @@ fn token_content_is_refused(#[case] content: &str) {
 #[test]
 fn an_empty_message_list_hits_the_token_rule() {
     let error = transform_completion_request("together/llama", &[], Map::new()).unwrap_err();
-    assert!(matches!(error, TogetherCompletionError::Integers));
+    assert!(matches!(
+        error,
+        TransformError::Together(TogetherCompletionError::Integers)
+    ));
 }
 
 #[test]
@@ -100,5 +110,8 @@ fn the_request_overlays_optional_params_over_model_and_prompt() {
 fn the_request_keeps_the_prompt_rule() {
     let error = transform_completion_request("together/llama", &[message("[1, 2]")], Map::new())
         .unwrap_err();
-    assert!(matches!(error, TogetherCompletionError::Integers));
+    assert!(matches!(
+        error,
+        TransformError::Together(TogetherCompletionError::Integers)
+    ));
 }
