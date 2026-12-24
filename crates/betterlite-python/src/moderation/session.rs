@@ -7,12 +7,12 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
-use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -56,9 +56,8 @@ impl TextSession {
             serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
-        let snapshot =
-            CatalogSnapshot::bundled(&mut BundledCatalog::default(), CatalogProvenance::default());
-        let catalog = Arc::clone(&snapshot.catalog);
+        let model_cost = Arc::new(CatalogStore::bundled());
+        let catalog = Arc::clone(&model_cost.load().catalog);
         let completion = CompletionCatalog::new(&catalog);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let executor = CompletionExecutor {
@@ -70,7 +69,7 @@ impl TextSession {
             defaults: openai_defaults(&environment),
             environment,
             catalog,
-            model_cost: Arc::new(CatalogStore::from(Arc::new(snapshot))),
+            model_cost,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
