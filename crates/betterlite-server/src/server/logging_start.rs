@@ -122,7 +122,7 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
 
 // Router.__init__ builds RouterBudgetLimiting after load_config's callbacks and before the proxy hooks, and it adds itself to litellm.callbacks
 pub(super) fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
-    let Some(installed) = state.routing_budgets.get().and_then(Option::as_ref) else {
+    let Some(installed) = state.routing_budgets.get() else {
         return;
     };
     let identity = CallbackIdentity {

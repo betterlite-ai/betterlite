@@ -18,7 +18,7 @@ const PROVIDER_KEY: &str = "provider_spend:openai:1d";
 const NOW_SECONDS: i64 = 1_704_067_200;
 
 async fn log_success(state: &ServerState) {
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap();
     let logger = BudgetLogger {
         runtime: Arc::clone(&installed.runtime),
     };
@@ -89,7 +89,7 @@ async fn the_reset_time_counts_what_is_left_of_the_window(
     #[case] expected: Option<&str>,
 ) {
     let (state, tasks) = installed_at(BUDGETS).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap();
     let mut memory = installed.runtime.increments.cache.memory.lock().unwrap();
     memory.delete(PROVIDER_KEY);
     memory
@@ -114,7 +114,7 @@ async fn no_runtime_serves_no_reads() {
     let state = state_for(&empty_config());
     assert!(provider_reads(&state).is_none());
     let (unbudgeted, tasks) = installed_at("").await;
-    assert!(unbudgeted.routing_budgets.get().unwrap().is_none());
+    assert!(unbudgeted.routing_budgets.get().is_none());
     assert!(provider_reads(&unbudgeted).is_none());
     shutdown(&tasks).await;
 }
