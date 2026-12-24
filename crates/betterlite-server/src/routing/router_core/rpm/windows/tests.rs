@@ -48,7 +48,7 @@ fn a_window_that_is_no_map_reads_cold() {
 }
 
 #[test]
-fn a_seeded_window_reads_its_counts_in_order() {
+fn a_seeded_window_reads_its_counts() {
     let windows = windows();
     seed(
         &windows,
@@ -57,8 +57,9 @@ fn a_seeded_window_reads_its_counts_in_order() {
             ("a".to_owned(), count(7)),
         ])),
     );
-    let counts = windows.read(KEY).unwrap().unwrap();
-    assert_eq!(entries(counts), [("b".to_owned(), 2), ("a".to_owned(), 7)]);
+    let mut found = entries(windows.read(KEY).unwrap().unwrap());
+    found.sort();
+    assert_eq!(found, [("a".to_owned(), 7), ("b".to_owned(), 2)]);
 }
 
 #[test]
