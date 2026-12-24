@@ -5,7 +5,7 @@ use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
-    apply_vendors, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
+    apply_vendors, code_kind, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
     prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
@@ -58,6 +58,7 @@ macro_rules! vendor_dispatch {
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
                 HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
+                HookKind::CustomCode(params) => code_kind::build(self, params, base),
                 HookKind::Alice(_) | HookKind::Onyx(_) | HookKind::OpenaiModeration(_)
                 | HookKind::NomaV2(_) | HookKind::Ovalix(_) | HookKind::McpJwtSigner(_)
                 | HookKind::Rubrik(_) | HookKind::AzurePromptShield(_)
@@ -78,8 +79,6 @@ macro_rules! vendor_dispatch {
 
 impl ClassPorts {
     vendor_dispatch! {
-        CustomCode => CUSTOM_CODE,
-
         McpEndUserPermission => MCP_END_USER_PERMISSION,
         McpSecurity => MCP_SECURITY;
         IbmGuardrails => ibm,
