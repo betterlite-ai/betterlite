@@ -44,7 +44,7 @@ const CLOUD_INIT: &str = r#"{"api_key":"test-key","connection_id":"local-connect
 
 #[rstest]
 #[case::vantage_read("GET", "/vantage/settings", "")]
-#[case::vantage_write("PUT", "/vantage/settings", r#"{"base_url":"http://127.0.0.1:1"}"#)]
+#[case::vantage_write("PUT", "/vantage/settings", r#"{"integration_token":"local-token"}"#)]
 #[case::vantage_init("POST", "/vantage/init", VANTAGE_INIT)]
 #[case::vantage_preview("POST", "/vantage/dry-run", "{}")]
 #[case::vantage_export("POST", "/vantage/export", "{}")]
@@ -113,6 +113,8 @@ const SEED: &str = "
 users: [{user_id: owner}]
 teams: [{team_id: blue}]
 keys: [{token: sk-finance, user_id: owner, team_id: blue, role: internal_user}]
+jwt_mappings:
+  - {subject: owner, user_id: owner, jwt_claim_name: sub, jwt_issuer: local, is_active: false}
 finops: {}
 ";
 
