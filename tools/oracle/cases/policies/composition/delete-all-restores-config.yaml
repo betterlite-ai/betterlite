@@ -1,0 +1,151 @@
+# Deleting every database version of a policy that config also defines warns, leaves no version behind to
+# promote, and puts the config definition back in front of inspection, listing and chat.
+name: policy-composition-delete-all-restores-config
+config: |
+  model_list:
+    - model_name: chat-b079
+      litellm_params:
+        model: openai/chat-b079-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b079-restore-deployment
+  general_settings:
+    master_key: oracle-b079-restore
+  guardrails:
+    - guardrail_name: config-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/config-guard"
+        api_key: config-guard-key
+    - guardrail_name: db-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/db-guard"
+        api_key: db-guard-key
+  policies:
+    restored:
+      description: Config fallback
+      guardrails:
+        add: [config-guard]
+env: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    dashboard_governance: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: &completion
+      id: chatcmpl-b079-restore
+      object: chat.completion
+      created: 1700000000
+      model: chat-b079-upstream
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Checked., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 6
+        completion_tokens: 2
+        total_tokens: 8
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *completion
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin-json {authorization: Bearer oracle-b079-restore, content-type: application/json}
+      body: {policy_name: restored, description: Database override, guardrails_add: [db-guard]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+        - {pointer: /production_at, why: each gateway stamps its own promotion time}
+  - request:
+      method: POST
+      path: /policies/name/restored/versions
+      headers: *admin-json
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /parent_version_id, why: the parent is the production id each database generated}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-restore
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-restore-db
+        x-litellm-trace-id: oracle-b079-restore-db-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the restored policy.}
+        policies: [restored]
+    compare: &chat
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
+  - request:
+      method: DELETE
+      path: /policies/name/restored/all-versions
+      headers: &admin {authorization: Bearer oracle-b079-restore}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /policies/name/restored/versions
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /policy/info/restored
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin
+      body: null
+    compare: *plain
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-restore
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-restore-config
+        x-litellm-trace-id: oracle-b079-restore-config-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the restored policy.}
+        policies: [restored]
+    compare: *chat
