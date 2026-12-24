@@ -52,6 +52,7 @@ upstream:
       created: 1700000000
       model: chat-b079-upstream
       system_fingerprint: fp_oracle
+      service_tier: default
       choices:
         - index: 0
           message: {role: assistant, content: Checked., refusal: null, annotations: []}
@@ -61,6 +62,8 @@ upstream:
         prompt_tokens: 6
         completion_tokens: 2
         total_tokens: 8
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
   - status: 200
     headers: {content-type: application/json}
     body: {action: NONE}
