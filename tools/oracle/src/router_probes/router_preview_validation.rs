@@ -21,7 +21,7 @@ pub struct Input {
     pad: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Output {
     status: u16,
     verdict: Option<Verdict>,
@@ -34,7 +34,8 @@ pub(crate) fn run(
 ) -> Result<ProbeOutput, OperationError> {
     let mut output = Output {
         status: 200,
-        ..Output::default()
+        verdict: None,
+        view: None,
     };
     let invalid = |message| OperationError::InvalidRequest { message };
     match (input.parse(), &input.user) {

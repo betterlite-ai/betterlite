@@ -1,16 +1,19 @@
 #![cfg(test)]
 
 use betterlite_server_inference::router_preview_validation as preview;
-use std::{fs, path::Path};
+use rstest::rstest;
+use std::{fs, path::PathBuf};
 
 #[path = "../../../../betterlite-server-inference/src/router_preview_validation/tests/checks.rs"]
 mod checks;
 
-#[test]
-fn replays_the_preview_config_corpus() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/preview_config");
-    for entry in fs::read_dir(path).unwrap() {
-        let _result = super::preview_config(&fs::read(entry.unwrap().path()).unwrap());
+#[rstest]
+fn replays_the_preview_config_corpus(#[files("fuzz/corpus/preview_config/*")] path: PathBuf) {
+    let result = super::preview_config(&fs::read(&path).unwrap());
+    if path.ends_with("router-preview-validation-valid.json") {
+        result.unwrap();
+    } else if path.ends_with("router-preview-validation-invalid.json") {
+        assert!(matches!(result, Err(preview::error::Error::Json(_))));
     }
 }
 
