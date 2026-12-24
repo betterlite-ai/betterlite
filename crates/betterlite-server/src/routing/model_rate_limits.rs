@@ -12,6 +12,7 @@ use betterlite_router::routing_value_store::{
     RouteIncrement, RouteKey, RouteValue, RoutingValueStore, StoreRead,
 };
 
+pub mod logger;
 mod tests;
 
 // The stores a router already owns: its in-memory routing values and, when redis_settings is set, the Redis tier

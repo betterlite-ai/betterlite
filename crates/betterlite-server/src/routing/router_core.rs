@@ -53,7 +53,8 @@ struct HandleCooldowns {
 // The dynamic state a server route reads, and the callback its successes are logged to.
 pub struct RouterServices {
     prompt_affinity: Option<PromptAffinity>,
-    model_rate_limits: Option<ModelRateLimits>,
+    // shared with the ModelRateLimitLogger, so a logged success counts on the counters the model_rate_limits stage reads
+    pub(crate) model_rate_limits: Option<Arc<ModelRateLimits>>,
     request_scheduler: Option<Arc<RequestScheduler>>,
     deployment_affinity: Option<DeploymentAffinity>,
     cooldowns: Option<HandleCooldowns>,
@@ -88,7 +89,7 @@ impl RouterServices {
     // Router.add_optional_pre_call_checks registers the model rate-limit check beside the prompt caching one
     #[must_use]
     pub fn with_model_rate_limits(mut self, check: Option<ModelRateLimits>) -> Self {
-        self.model_rate_limits = check;
+        self.model_rate_limits = check.map(Arc::new);
         self
     }
 
@@ -130,7 +131,7 @@ impl RouteServices for RouterServices {
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
-        self.model_rate_limits.as_ref()
+        self.model_rate_limits.as_deref()
     }
 
     fn request_scheduler(&self) -> Option<&RequestScheduler> {
