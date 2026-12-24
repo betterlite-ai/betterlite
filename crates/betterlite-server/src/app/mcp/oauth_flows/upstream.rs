@@ -1,5 +1,6 @@
 mod tests;
 
+use std::fmt::Display;
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -30,9 +31,7 @@ impl UpstreamOauthClient {
         headers: HeaderMap,
         body: RequestBody,
     ) -> Result<UpstreamReply, TransportFailure> {
-        let target = Url::parse(url).map_err(|error| TransportFailure {
-            message: error.to_string(),
-        })?;
+        let target = Url::parse(url).map_err(|error| transport_failure(&error))?;
         let request = OutboundRequest {
             method: Method::POST,
             url: target,
@@ -45,15 +44,18 @@ impl UpstreamOauthClient {
             .client
             .send_following(request)
             .await
-            .map_err(|error| TransportFailure {
-                message: error.to_string(),
-            })?
+            .map_err(|error| transport_failure(&error))?
             .buffered(self.client.limits.body_bytes)
             .await
-            .map_err(|error| TransportFailure {
-                message: error.to_string(),
-            })?;
+            .map_err(|error| transport_failure(&error))?;
         upstream_reply(answered)
+    }
+}
+
+// the flows read a transport failure's message only, whatever failed underneath
+fn transport_failure(error: &dyn Display) -> TransportFailure {
+    TransportFailure {
+        message: error.to_string(),
     }
 }
 
@@ -64,9 +66,7 @@ fn upstream_reply(answered: UpstreamResponse) -> Result<UpstreamReply, Transport
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let text = String::from_utf8(answered.body).map_err(|error| TransportFailure {
-        message: error.to_string(),
-    })?;
+    let text = String::from_utf8(answered.body).map_err(|error| transport_failure(&error))?;
     Ok(UpstreamReply {
         status: answered.status,
         body: text,
@@ -76,9 +76,7 @@ fn upstream_reply(answered: UpstreamResponse) -> Result<UpstreamReply, Transport
 
 impl UpstreamHttp for UpstreamOauthClient {
     async fn post_json(&self, url: &str, body: &Json) -> Result<UpstreamReply, TransportFailure> {
-        let data = serde_json::to_vec(body).map_err(|error| TransportFailure {
-            message: error.to_string(),
-        })?;
+        let data = serde_json::to_vec(body).map_err(|error| transport_failure(&error))?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static(JSON_MEDIA_TYPE));
         self.exchange(url, headers, RequestBody::Json(data)).await
@@ -94,14 +92,10 @@ impl UpstreamForm for UpstreamOauthClient {
     ) -> Result<UpstreamReply, TransportFailure> {
         let mut sent = HeaderMap::new();
         for (name, value) in headers {
-            let header_name =
-                HeaderName::from_bytes(name.as_bytes()).map_err(|error| TransportFailure {
-                    message: error.to_string(),
-                })?;
-            let mut header_value =
-                HeaderValue::from_str(value.expose_secret()).map_err(|error| TransportFailure {
-                    message: error.to_string(),
-                })?;
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|error| transport_failure(&error))?;
+            let mut header_value = HeaderValue::from_str(value.expose_secret())
+                .map_err(|error| transport_failure(&error))?;
             header_value.set_sensitive(true);
             sent.insert(header_name, header_value);
         }
