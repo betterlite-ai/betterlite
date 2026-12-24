@@ -19,6 +19,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let canceller = statement_canceller(state);
     mount_tool_policy(ToolPolicyState {
         store: cli_writer_store(state),
+        reconnect: state.shared.db_reconnect.as_ref().map(Arc::clone),
         registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         canceller,
         deadline: STATEMENT_DEADLINE,

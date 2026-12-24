@@ -34,6 +34,7 @@ impl Started {
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
+            db_reconnect: self.database.as_ref().and_then(|db| db.reconnect.clone()),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(self),
             auth_cache: Arc::clone(&self.auth_cache.cache),

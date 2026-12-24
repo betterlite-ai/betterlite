@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_policy_store::deadline::{StatementBounds, StatementCanceller};
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
@@ -11,6 +12,8 @@ pub const STATEMENT_DEADLINE: Duration = Duration::from_secs(5);
 
 pub struct ToolPolicyState {
     pub store: Option<Arc<PostgresStore>>,
+    // the lifespan's one serving reconnect, so a refresh retry shares the watchdog's cooldown; None without a startup database
+    pub reconnect: Option<Arc<ServingReconnect>>,
     pub registry: Arc<Mutex<ToolPolicyRegistry>>,
     pub canceller: Box<dyn StatementCanceller>,
     pub deadline: Duration,

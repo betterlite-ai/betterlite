@@ -12,6 +12,12 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
+use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -47,6 +53,8 @@ const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FRO
 const HIDE_PERMISSION_TABLE_SQL: &str =
     r#"ALTER TABLE "LiteLLM_ObjectPermissionTable" RENAME TO "b062_hidden_object_permission""#;
 const DROP_TOOL_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ToolTable""#;
+const TOOL_INSERT_SQL: &str =
+    r#"INSERT INTO "LiteLLM_ToolTable" (tool_id, tool_name) VALUES ($1, $2)"#;
 
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
 use crate::tool_policy_routes::routes::routes;
@@ -97,6 +105,7 @@ impl Harness {
                 pool: Some(self.pool.clone()),
             })),
             Arc::clone(&self.registry),
+            None,
         ))
     }
 
@@ -141,6 +150,31 @@ impl Harness {
         row.and_then(|found| found.get::<_, Option<String>>(0))
     }
 
+    // the route reads the pool the reconnect probes, as the lifespan's serving pool and its one reconnect are
+    fn serving(&self) -> (Arc<NativePool>, Arc<ServingReconnect>) {
+        let raw = self.fixture.options.url.expose_secret();
+        let separator = if raw.contains('?') { '&' } else { '?' };
+        let url = SecretString::from(format!("{raw}{separator}sslmode=disable"));
+        let transport = PoolTransport { max_size: Some(4) };
+        let pool = Arc::new(
+            NativePoolProvider
+                .build(&url, Some(&transport))
+                .expect("the native pool builds"),
+        );
+        let engine = ServingEngine {
+            pool: Arc::clone(&pool),
+            availability: Arc::new(Availability::default()),
+            reader: None,
+        };
+        let reconnect = ServingReconnect::new(
+            engine,
+            ReconnectSettings::default(),
+            Arc::new(SystemClock),
+            Some(url),
+        );
+        (pool, Arc::new(reconnect))
+    }
+
     async fn close(self) {
         self.pool.close();
         self.fixture
@@ -153,9 +187,11 @@ impl Harness {
 fn policy_state(
     store: Option<Arc<PostgresStore>>,
     registry: Arc<Mutex<ToolPolicyRegistry>>,
+    reconnect: Option<Arc<ServingReconnect>>,
 ) -> ToolPolicyState {
     ToolPolicyState {
         store,
+        reconnect,
         registry,
         canceller: Box::new(TlsCanceller { tls: NoTls }),
         deadline: Duration::from_secs(5),
@@ -462,6 +498,77 @@ async fn refresh_failure_keeps_write() {
     harness.close().await;
 }
 
+// The view's filter answers SQLSTATE 08006 on its first call only, so the refresh's first tool read fails as a dropped connection does.
+const FAIL_FIRST_TOOL_READ_SQL: &str = r#"
+CREATE SEQUENCE tool_reads;
+CREATE FUNCTION fail_first_tool_read() RETURNS boolean AS $$
+BEGIN
+    IF nextval('tool_reads') = 1 THEN
+        RAISE EXCEPTION 'transient database connection failure' USING ERRCODE = '08006';
+    END IF;
+    RETURN true;
+END;
+$$ LANGUAGE plpgsql;
+ALTER TABLE "LiteLLM_ToolTable" RENAME TO original_tools;
+CREATE VIEW "LiteLLM_ToolTable" AS SELECT * FROM original_tools WHERE fail_first_tool_read();
+"#;
+
+// A scoped update writes no tool row, so the view's counter sees only the refresh's tool reads.
+#[tokio::test]
+async fn tool_policy_refresh_retries_through_the_state_reconnect() {
+    let harness = Harness::start().await;
+    harness.execute(TEAM_INSERT_SQL, &[&"team-retry"]).await;
+    harness
+        .execute(TOOL_INSERT_SQL, &[&"tool-seeded", &"seeded_tool"])
+        .await;
+    let client = harness.pool.get().await.expect("a fixture connection");
+    client
+        .batch_execute(FAIL_FIRST_TOOL_READ_SQL)
+        .await
+        .expect("the failing view installs");
+    harness.registry.lock().expect("the registry").initialized = true;
+    let (pool, reconnect) = harness.serving();
+    let router = routes(policy_state(
+        Some(Arc::new(pool.store())),
+        Arc::clone(&harness.registry),
+        Some(Arc::clone(&reconnect)),
+    ));
+    let reply = send(
+        router,
+        Method::POST,
+        "/v1/tool/policy",
+        Some(r#"{"tool_name":"get_weather","input_policy":"blocked","team_id":"team-retry"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "betterlite answered {}",
+        reply.body_text()
+    );
+    let attached = harness
+        .scope_permission(TEAM_PERMISSION_SQL, "team-retry")
+        .await
+        .expect("the team carries a permission");
+    let registry = harness.registry.lock().expect("the registry");
+    let blocked = registry.blocked_tools_by_permission.get(&attached).cloned();
+    let seeded = registry.input_policies.contains_key("seeded_tool");
+    drop(registry);
+    assert_eq!(blocked, Some(vec![String::from("get_weather")]));
+    assert!(seeded);
+    let reads: i64 = client
+        .query_one("SELECT last_value FROM tool_reads", &[])
+        .await
+        .expect("the read counter")
+        .get(0);
+    assert_eq!(reads, 2);
+    assert_eq!(reconnect.policy.snapshot().consecutive_failures, 0);
+    drop(client);
+    pool.close();
+    harness.close().await;
+}
+
 // LiteLLM allocates the scope's permission before the change helper rejects the empty tool name.
 #[tokio::test]
 async fn empty_tool_name_allocates_then_fails() {
@@ -529,6 +636,7 @@ async fn composed_paths_are_unique() {
     let router = routes(policy_state(
         None,
         Arc::new(Mutex::new(ToolPolicyRegistry::default())),
+        None,
     ));
     let policy = send(router.clone(), Method::POST, "/v1/tool/policy", None, None).await;
     assert_eq!(policy.status, StatusCode::UNPROCESSABLE_ENTITY);
