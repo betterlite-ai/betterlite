@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::responses::{Launcher, Source, whole_response};
+use super::responses::{Launcher, ResponsesAdapter, Source, whole_response};
 use super::vector::{Embeddings, VectorContext};
 use super::{Owners, call_types, container_model};
 use crate::call_ports::controls::FallbackControlsAdapter;
@@ -13,7 +13,7 @@ use crate::call_ports::providers::GenericProvidersAdapter;
 use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{
-    Target, completion, entry, fallbacks_adapter, parts, text,
+    Target, completion, entry, fallbacks_adapter, parts, server_error, text,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -29,7 +29,7 @@ use betterlite_provider::api::vector_store_contracts::config::{
     EmbeddingEntry, Params, VectorStoreEmbeddingExecutor,
 };
 use betterlite_provider::api::vector_store_contracts::error::VectorStoreEmbeddingError;
-use betterlite_router::chat_stream_fallback::ports::Launch;
+use betterlite_router::chat_stream_fallback::ports::{Launch, mid_stream_failure};
 use betterlite_router::responses_stream_fallback::ports::FallbackLauncher as _;
 use betterlite_router::responses_stream_fallback::ports::{
     FallbackResponse, FallbackStream, PrimaryStream,
@@ -39,7 +39,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_generic::ports::GenericAttempt;
+use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt as _};
 
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants, EmbeddingFactory, Executor};
@@ -481,7 +481,13 @@ struct Feed(Option<Vec<u8>>);
 #[async_trait]
 impl GenericStream for Feed {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        Ok(self.0.take())
+        let frame = self.0.take();
+        if frame.as_deref() == Some(b"interrupted".as_slice()) {
+            let failure =
+                mid_stream_failure(server_error(), String::from("partial"), false, "chat", None);
+            return Err(GenericError::from(failure.class));
+        }
+        Ok(frame)
     }
     async fn close(&mut self) {
         self.0 = None;
@@ -594,25 +600,35 @@ struct Backup;
 #[async_trait]
 impl GenericAttempt for Backup {
     async fn call(&self, request: RequestMap) -> Answer {
-        assert_eq!(request["model"], text("chat"));
+        assert_eq!(request["model"], text("backup"));
         Ok(GenericOutcome::Stream(Box::new(Feed(Some(EVENT.to_vec())))))
+    }
+}
+
+fn response_adapter() -> ResponsesAdapter {
+    let input = parts(vec![entry("chat", "dep", "openai/gpt-4o")]);
+    let router = Arc::new(ProxyRouter::build(input).unwrap());
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
+    let ports = services(router, &source);
+    ResponsesAdapter {
+        source,
+        generic: Arc::new(RouterGeneric::new(ports.clone(), Vec::new()).unwrap()),
+        settings: Arc::clone(&ports.completion.settings),
+        fallbacks: ports.fallbacks,
     }
 }
 
 #[tokio::test]
 async fn responses_launch() {
-    let input = parts(vec![entry("chat", "dep", "openai/gpt-4o")]);
-    let router = Arc::new(ProxyRouter::build(input).unwrap());
-    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     let mut launcher = Launcher {
         plain: Arc::new(Backup),
-        fallbacks: services(router, &source).fallbacks,
+        adapter: response_adapter(),
     };
     let mut launch = Launch {
         failure: plain_error("primary"),
         kwargs: RequestMap::from([("model".to_owned(), text("chat"))]),
         model_group: String::from("chat"),
-        fallbacks: Json::Null,
+        fallbacks: serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
@@ -657,4 +673,55 @@ async fn container_creation_passes_through_unknown_model() {
     };
     assert_eq!(fields["model"], text("unconfigured"));
     assert_eq!(fields["called"], text("acreate_container"));
+}
+
+struct Interrupted;
+#[async_trait]
+impl GenericAttempt for Interrupted {
+    async fn call(&self, request: RequestMap) -> Answer {
+        assert!(!request.contains_key("_mid_stream_fallback_controls"));
+        let frame = match &request["model"] {
+            Json::Text(group) if group == "a" => {
+                assert_eq!(request["input"], text("hello"));
+                b"interrupted".to_vec()
+            }
+            Json::Text(group) if group == "b" => {
+                let Json::List(items) = &request["input"] else {
+                    panic!("no continuation")
+                };
+                assert_eq!(items.len(), 3);
+                b"interrupted".to_vec()
+            }
+            Json::Text(group) if group == "c" => {
+                let Json::List(items) = &request["input"] else {
+                    panic!("no continuation")
+                };
+                assert_eq!(items.len(), 5);
+                assert_eq!(items[2], items[4]);
+                EVENT.to_vec()
+            }
+            other => panic!("unexpected group {other:?}"),
+        };
+        Ok(GenericOutcome::Stream(Box::new(Feed(Some(frame)))))
+    }
+}
+
+#[tokio::test]
+async fn responses_resume_after_two_stream_failures() {
+    let request = serde_json::from_str(
+        r#"{
+        "input":"hello","model":"a","stream":true,
+        "_mid_stream_fallback_controls":{"num_retries":0,"fallbacks":[{"a":["b","c"]}]}
+    }"#,
+    )
+    .unwrap();
+    let result = response_adapter()
+        .attempt(request, Arc::new(Interrupted))
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = result else {
+        panic!("missing stream")
+    };
+    assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
+    assert!(stream.next_chunk().await.unwrap().is_none());
 }
