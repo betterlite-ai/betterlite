@@ -1,0 +1,6 @@
+task: B8631
+deviations:
+  - what: When the router's anthropic_messages call fails on the chat bridge, the failure keeps its LiteLLM class, status and message but drops the bridge error's param, so the router's error has no param.
+    why: The router's failure record (MessagesFailure in betterlite-provider) has no param field. Adding one changes a crate outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L423-L504
+kept_bugs: []

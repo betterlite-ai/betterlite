@@ -8,6 +8,9 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_config::tls::{TlsPolicyError, Verification};
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::Ttl;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallCaller;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::proxy_logging::state::callbacks::callbacks;
@@ -45,6 +48,7 @@ fn ports_for(
         secrets: &started.secrets,
         live_environment: &started.environment,
         worker_prompt: false,
+        tool_calls: &started.tool_calls,
     })
 }
 
@@ -54,7 +58,6 @@ fn aws_for(started: &Started, chat: &ChatExecutor, env: &Env) -> AwsCredentialCh
 }
 
 fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Started) {
-    assert_eq!(ports.tool_cache.default_in_memory_ttl, Some(42.0_f64));
     assert!(!ports.routes.routes.is_empty());
     assert!(ports.embedder.get().is_none());
     assert_eq!(ports.token.0.len(), 32);
@@ -136,6 +139,50 @@ async fn handoff_live_secret_lookup() {
     let managed = lookup.get_secret_str("GUARD_VALUE").unwrap();
     assert_eq!(managed.expose_secret(), "managed");
     *started.secrets.manager.write().unwrap() = None;
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_tool_calls_class_ports_read_the_started_store() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let env = environment(&[]);
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let ports = ports_for(&handoff, &config_from("{}"), &env, chat, &aws).unwrap();
+    let probe = CacheValue::Integer(1_i64);
+    ports
+        .tool_calls
+        .for_key(None)
+        .set("probe", probe.clone(), Ttl::Absent);
+    let open = started
+        .tool_calls
+        .for_caller(&ToolCallCaller::Unauthenticated);
+    assert_eq!(open.get("probe"), Some(probe));
+    assert!(Arc::ptr_eq(
+        &started.outputs().tool_calls,
+        &started.tool_calls
+    ));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_tool_calls_port_follows_the_master_key_setting() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let env = environment(&[]);
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let config = config_from("general_settings: {master_key: sk-test}");
+    let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
+    ports
+        .tool_calls
+        .for_key(None)
+        .set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let open = started
+        .tool_calls
+        .for_caller(&ToolCallCaller::Unauthenticated);
+    assert_eq!(open.get("probe"), None);
     handoff.stop().await;
 }
 

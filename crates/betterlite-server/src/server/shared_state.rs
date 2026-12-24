@@ -21,7 +21,6 @@ use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_redact::error::RedactionError;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
@@ -56,8 +55,6 @@ pub enum SharedStateError {
     Budget(#[source] Box<BudgetServicesError>),
     #[error("the shared memory and Redis cache cannot be built")]
     Cache(#[source] Box<BackendError>),
-    #[error("the tool call cache cannot be built")]
-    ToolCalls(#[source] Box<RedactionError>),
     #[cfg(any(test, feature = "testing"))]
     #[error("the in-memory startup values cannot be built")]
     InMemory(#[source] Box<InMemoryError>),
@@ -95,8 +92,6 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
         .map_err(|source| SharedStateError::Cache(Box::new(source)))?;
     let settings = DualCacheSettings::from_environment(&values.environment);
     let cache = DualCache::new(Arc::new(memory), startup.redis.usage.clone(), settings);
-    let tool_calls = ToolCallStore::new(wall_clock())
-        .map_err(|source| SharedStateError::ToolCalls(Box::new(source)))?;
     let budget = build(ProductionBudget {
         db: startup.db.clone(),
         auth_cache: Arc::clone(&startup.auth_cache),
@@ -116,7 +111,7 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     Ok(Derived {
         aws_credentials,
         cache: Arc::new(cache),
-        tool_calls: Arc::new(tool_calls),
+        tool_calls: Arc::clone(&startup.tool_calls),
         router_views: Arc::new(RouterViews { handle }),
         agents: Arc::new(agents),
         budget: budget.services,
