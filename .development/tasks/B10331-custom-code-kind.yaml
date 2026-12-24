@@ -105,6 +105,10 @@ scope:
     - crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs
     - crates/betterlite/src/lifespan/startup/guardrails.rs
     - crates/betterlite/src/lifespan/guardrail_classes/tests.rs
+    - crates/betterlite/src/lifespan/guardrail_classes/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/registry.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/custom_code_test/python_sandbox/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/__init__.py#L30-L56
