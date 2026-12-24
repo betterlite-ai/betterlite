@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::deployment_catalog::error::CatalogLookupError;
-use crate::deployment_catalog::scope::{all_deployments, litellm_model};
+use crate::deployment_catalog::scope::{across_teams, all_deployments, litellm_model};
 use crate::deployment_catalog::types::{
     AliasSource, AliasStep, CandidateView, Candidates, CatalogMatch, LookupRequest,
 };
@@ -10,7 +10,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 
 mod patterns;
 
-pub use patterns::{early_deployments, pattern_deployments};
+pub(crate) use patterns::{early_deployments, pattern_deployments};
 
 const STRATEGY_MARKER_PREFIX: &str = "auto_router/";
 
