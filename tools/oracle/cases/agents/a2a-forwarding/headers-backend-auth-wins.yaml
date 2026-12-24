@@ -1,0 +1,17 @@
+kind: helper
+name: a2a-forwarding-headers-backend-auth-wins
+call:
+  b4788:
+    operation: forwarding_headers
+    caller_identity:
+      - [X-LiteLLM-User-Id, user-1]
+      - [X-LiteLLM-Team-Id, team-1]
+    trace_id: trace-1
+    agent_extra_headers:
+      - [X-Custom, kept]
+    backend_auth:
+      - [X-LiteLLM-User-Id, minted]
+      - [x-litellm-trace-id, other]
+env: {}
+compare:
+  ignore: []
