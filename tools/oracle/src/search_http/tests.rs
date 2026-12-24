@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::OracleError;
 use crate::http::Response;
-use crate::tests::booted_pair::{capture, provider_requests, run_pair};
+use crate::tests::booted_pair::{boot_pair, capture, provider_requests};
 use crate::tests::case_corpus::{decode_corpus_case, replay_case_corpus};
 
 const SIDES: [&str; 2] = ["litellm", "betterlite"];
@@ -103,7 +103,7 @@ fn search_provider_http(
     #[case] authorization: Option<&str>,
 ) {
     let (folder, name) = file.rsplit_once('/').unwrap();
-    let Some(root) = run_pair(&format!("search-parity/{folder}"), &[name]) else {
+    let Some(root) = boot_pair(&format!("search-parity/{folder}"), &[name]) else {
         return;
     };
     let tool_key = authorization.map(|value| fingerprint("authorization", value));
@@ -176,7 +176,7 @@ fn assert_grants(root: &Path, side: &str) {
 #[case::merge("catalog-merge", assert_merged_catalog)]
 #[case::grants("grants", assert_grants)]
 fn search_catalog_http(#[case] name: &str, #[case] check: fn(&Path, &str)) {
-    let Some(root) = run_pair(DATABASE, &[name]) else {
+    let Some(root) = boot_pair(DATABASE, &[name]) else {
         return;
     };
     check(root.path(), "litellm");
@@ -208,7 +208,7 @@ fn assert_router_kept(root: &Path, side: &str) {
 #[case::lifecycle("lifecycle", assert_lifecycle)]
 #[case::supported_db_objects("supported-db-objects", assert_router_kept)]
 fn search_lifecycle_http(#[case] name: &str, #[case] check: fn(&Path, &str)) {
-    let Some(root) = run_pair(DATABASE, &[name]) else {
+    let Some(root) = boot_pair(DATABASE, &[name]) else {
         return;
     };
     check(root.path(), "litellm");

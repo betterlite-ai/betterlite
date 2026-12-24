@@ -26,7 +26,7 @@ pub(crate) fn case_file(folder: &str, name: &str) -> Case {
 }
 
 // the named cases share one boot of each gateway, so they must share one config
-pub(crate) fn run_pair(folder: &str, names: &[&str]) -> Option<TempDir> {
+pub(crate) fn boot_pair(folder: &str, names: &[&str]) -> Option<TempDir> {
     // edited test shards run this package without building the gateway binary; booted-tests builds it
     if !Path::new(GATEWAY_BINARY).exists() {
         return None;

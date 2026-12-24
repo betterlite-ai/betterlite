@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::OracleError;
 use crate::http::Response;
-use crate::tests::booted_pair::{capture, run_pair};
+use crate::tests::booted_pair::{boot_pair, capture};
 use crate::tests::case_corpus::{decode_corpus_case, replay_case_corpus};
 
 mod discovery_capture_contract;
@@ -118,7 +118,7 @@ fn assert_catalog_side(root: &Path, side: &str) {
 
 #[test]
 fn discovery_catalog_http() {
-    let Some(root) = run_pair(
+    let Some(root) = boot_pair(
         FOLDER,
         &[
             "index-catalog",
@@ -152,7 +152,7 @@ fn assert_limit(response: &Response) {
 
 #[test]
 fn discovery_limit_http() {
-    let Some(root) = run_pair(FOLDER, &["index-limit"]) else {
+    let Some(root) = boot_pair(FOLDER, &["index-limit"]) else {
         return;
     };
     assert_limit(&capture(root.path(), "index-limit", "litellm"));
