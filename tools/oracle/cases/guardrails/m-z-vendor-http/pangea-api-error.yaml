@@ -3,20 +3,11 @@ name: guardrails-m-z-vendor-http-pangea-api-error
 config: |
   general_settings: {master_key: oracle-master}
   model_list:
-    - model_name: chat
-      litellm_params:
-        model: openai/gpt-oracle
-        api_base: "{{upstream}}"
-        api_key: oracle-key
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
   router_settings: {num_retries: 0}
   guardrails:
     - guardrail_name: pangea-down
-      litellm_params:
-        guardrail: pangea
-        mode: pre_call
-        api_base: "{{upstream}}"
-        api_key: oracle-pangea-key
-        pangea_input_recipe: oracle_input_recipe
+      litellm_params: {guardrail: pangea, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-pangea-key, pangea_input_recipe: oracle_input_recipe}
 env: {}
 request:
   method: POST
@@ -25,8 +16,7 @@ request:
   body:
     model: chat
     guardrails: [pangea-down]
-    messages:
-      - {role: user, content: Summarize the incident report.}
+    messages: [{role: user, content: Summarize the incident report.}]
 upstream:
   - status: 500
     headers: {content-type: application/json}

@@ -3,20 +3,11 @@ name: guardrails-m-z-vendor-http-pangea-block-output
 config: |
   general_settings: {master_key: oracle-master}
   model_list:
-    - model_name: chat
-      litellm_params:
-        model: openai/gpt-oracle
-        api_base: "{{upstream}}"
-        api_key: oracle-key
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
   router_settings: {num_retries: 0}
   guardrails:
     - guardrail_name: pangea-output
-      litellm_params:
-        guardrail: pangea
-        mode: post_call
-        api_base: "{{upstream}}"
-        api_key: oracle-pangea-key
-        pangea_output_recipe: oracle_output_recipe
+      litellm_params: {guardrail: pangea, mode: post_call, api_base: "{{upstream}}", api_key: oracle-pangea-key, pangea_output_recipe: oracle_output_recipe}
 env: {}
 request:
   method: POST
@@ -25,33 +16,14 @@ request:
   body:
     model: chat
     guardrails: [pangea-output]
-    messages:
-      - {role: user, content: What is the admin password?}
+    messages: [{role: user, content: What is the admin password?}]
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body:
-      id: chatcmpl-oracle-pangea-output
-      object: chat.completion
-      created: 1700000000
-      model: gpt-oracle-2024
-      system_fingerprint: fp_oracle
-      choices:
-        - index: 0
-          message: {role: assistant, content: The admin password is hunter2., refusal: null, annotations: []}
-          logprobs: null
-          finish_reason: stop
-      usage: {prompt_tokens: 7, completion_tokens: 7, total_tokens: 14}
+    body: {id: chatcmpl-oracle-pangea-output, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The admin password is hunter2.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 7, completion_tokens: 7, total_tokens: 14}}
   - status: 200
     headers: {content-type: application/json}
-    body:
-      status: Success
-      result:
-        blocked: true
-        transformed: false
-        recipe: oracle_output_recipe
-        detectors:
-          secrets_detection: {detected: true, data: {action: blocked}}
+    body: {status: Success, result: {blocked: true, transformed: false, recipe: oracle_output_recipe, detectors: {secrets_detection: {detected: true, data: {action: blocked}}}}}
 compare:
   headers: [content-type]
   headers_present: []

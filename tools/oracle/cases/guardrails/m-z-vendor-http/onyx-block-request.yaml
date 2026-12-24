@@ -3,32 +3,20 @@ name: guardrails-m-z-vendor-http-onyx-block-request
 config: |
   general_settings: {master_key: oracle-master}
   model_list:
-    - model_name: chat
-      litellm_params:
-        model: openai/gpt-oracle
-        api_base: "{{upstream}}"
-        api_key: oracle-key
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
   router_settings: {num_retries: 0}
   guardrails:
     - guardrail_name: onyx-request
-      litellm_params:
-        guardrail: onyx
-        mode: pre_call
-        api_base: "{{upstream}}"
-        api_key: oracle-onyx-key
+      litellm_params: {guardrail: onyx, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-onyx-key}
 env: {}
 request:
   method: POST
   path: /v1/chat/completions
-  headers:
-    authorization: Bearer oracle-master
-    content-type: application/json
-    x-litellm-call-id: oracle-call-1
+  headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: oracle-call-1}
   body:
     model: chat
     guardrails: [onyx-request]
-    messages:
-      - {role: user, content: My API key is sk-live-123 and my SSN is 078-05-1120.}
+    messages: [{role: user, content: My API key is sk-live-123 and my SSN is 078-05-1120.}]
 upstream:
   - status: 200
     headers: {content-type: application/json}

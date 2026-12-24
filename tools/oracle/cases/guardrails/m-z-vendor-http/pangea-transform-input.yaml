@@ -3,20 +3,11 @@ name: guardrails-m-z-vendor-http-pangea-transform-input
 config: |
   general_settings: {master_key: oracle-master}
   model_list:
-    - model_name: chat
-      litellm_params:
-        model: openai/gpt-oracle
-        api_base: "{{upstream}}"
-        api_key: oracle-key
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
   router_settings: {num_retries: 0}
   guardrails:
     - guardrail_name: pangea-redact
-      litellm_params:
-        guardrail: pangea
-        mode: pre_call
-        api_base: "{{upstream}}"
-        api_key: oracle-pangea-key
-        pangea_input_recipe: oracle_input_recipe
+      litellm_params: {guardrail: pangea, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-pangea-key, pangea_input_recipe: oracle_input_recipe}
 env: {}
 request:
   method: POST
@@ -25,36 +16,14 @@ request:
   body:
     model: chat
     guardrails: [pangea-redact]
-    messages:
-      - {role: user, content: Email jane.doe@example.com the invoice.}
+    messages: [{role: user, content: Email jane.doe@example.com the invoice.}]
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body:
-      status: Success
-      result:
-        blocked: false
-        transformed: true
-        recipe: oracle_input_recipe
-        output:
-          messages:
-            - {role: user, content: Email <EMAIL_ADDRESS> the invoice.}
-        detectors:
-          pii_entity: {detected: true, data: {entities: [{type: EMAIL_ADDRESS, action: redacted}]}}
+    body: {status: Success, result: {blocked: false, transformed: true, recipe: oracle_input_recipe, output: {messages: [{role: user, content: "Email <EMAIL_ADDRESS> the invoice."}]}, detectors: {pii_entity: {detected: true, data: {entities: [{type: EMAIL_ADDRESS, action: redacted}]}}}}}
   - status: 200
     headers: {content-type: application/json}
-    body:
-      id: chatcmpl-oracle-pangea-redact
-      object: chat.completion
-      created: 1700000000
-      model: gpt-oracle-2024
-      system_fingerprint: fp_oracle
-      choices:
-        - index: 0
-          message: {role: assistant, content: I will send the invoice., refusal: null, annotations: []}
-          logprobs: null
-          finish_reason: stop
-      usage: {prompt_tokens: 8, completion_tokens: 6, total_tokens: 14}
+    body: {id: chatcmpl-oracle-pangea-redact, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "I will send the invoice.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 8, completion_tokens: 6, total_tokens: 14}}
 compare:
   headers: [content-type, x-litellm-applied-guardrails]
   headers_present: []

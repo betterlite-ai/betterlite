@@ -1,0 +1,28 @@
+# a 401 from the analyzer is a configuration error that always fails closed, so the client gets 500 "RepelloAI Argus guardrail is misconfigured"
+name: guardrails-m-z-vendor-http-repello-misconfigured
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: repello-badkey
+      litellm_params: {guardrail: repelloai, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-repello-key, asset_id: oracle-asset, unreachable_fallback: fail_open}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [repello-badkey]
+    messages: [{role: user, content: Summarize the incident report.}]
+upstream:
+  - status: 401
+    headers: {content-type: application/json}
+    body: {detail: invalid api key}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, content-type]
+  ignore: []
