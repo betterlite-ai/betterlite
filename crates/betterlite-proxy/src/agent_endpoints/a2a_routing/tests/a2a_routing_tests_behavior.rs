@@ -120,11 +120,11 @@ fn served() -> FakeLookup {
     lookup(vec![agent(false, &format!(r#"{{"url":"{AGENT_URL}"}}"#))])
 }
 
-fn key_auth(is_proxy_admin: bool) -> Option<RoutingAuth<String>> {
-    Some(RoutingAuth {
+fn key_auth(is_proxy_admin: bool) -> RoutingAuth<String> {
+    RoutingAuth {
         is_proxy_admin,
         key: "key-1".to_owned(),
-    })
+    }
 }
 
 fn request(model: &str, auth: Option<RoutingAuth<String>>) -> A2aModelRequest<String> {
@@ -152,7 +152,7 @@ async fn route_a2a_model_answers_none_for_other_models_and_calls_nothing(#[case]
         &registry,
         &refusing,
         &bridge,
-        request(model, key_auth(false)),
+        request(model, Some(key_auth(false))),
     )
     .await
     .unwrap();
@@ -172,7 +172,7 @@ async fn route_a2a_model_fails_with_model_not_found_for_an_unknown_agent(
 ) {
     let registry = lookup(Vec::new());
     let bridge = FakeBridge::default();
-    let mut unknown = request(r#""a2a/ghost""#, key_auth(true));
+    let mut unknown = request(r#""a2a/ghost""#, Some(key_auth(true)));
     unknown.route_type = route_type.to_owned();
     let error = route_a2a_model(&registry, &gate(true), &bridge, unknown)
         .await
@@ -224,7 +224,7 @@ async fn route_a2a_model_keeps_a_failed_registry_lookup() {
 }
 
 #[rstest]
-#[case::caller_without_admin(key_auth(false))]
+#[case::caller_without_admin(Some(key_auth(false)))]
 #[case::no_key(None)]
 #[tokio::test]
 async fn route_a2a_model_refuses_an_agent_the_gate_refuses(
@@ -250,9 +250,9 @@ async fn route_a2a_model_refuses_an_agent_the_gate_refuses(
 }
 
 #[rstest]
-#[case::admin_skips_the_gate(false, key_auth(true), 0)]
-#[case::admin_of_a_managed_agent(true, key_auth(true), 1)]
-#[case::caller_without_admin(false, key_auth(false), 1)]
+#[case::admin_skips_the_gate(false, Some(key_auth(true)), 0)]
+#[case::admin_of_a_managed_agent(true, Some(key_auth(true)), 1)]
+#[case::caller_without_admin(false, Some(key_auth(false)), 1)]
 #[case::no_key(false, None, 1)]
 #[tokio::test]
 async fn route_a2a_model_asks_the_gate_unless_a_proxy_admin_calls_an_unmanaged_agent(
@@ -292,7 +292,7 @@ async fn route_a2a_model_sets_the_agent_url_as_api_base_and_answers_with_the_bri
         &registry,
         &gate(true),
         &bridge,
-        request(r#""a2a/helper""#, key_auth(false)),
+        request(r#""a2a/helper""#, Some(key_auth(false))),
     )
     .await
     .unwrap();
@@ -310,7 +310,7 @@ async fn route_a2a_model_sets_the_agent_url_as_api_base_and_answers_with_the_bri
 #[tokio::test]
 async fn route_a2a_model_replaces_an_api_base_the_caller_sent() {
     let bridge = FakeBridge::default();
-    let mut routed_request = request(r#""a2a/helper""#, key_auth(true));
+    let mut routed_request = request(r#""a2a/helper""#, Some(key_auth(true)));
     routed_request
         .data
         .insert("api_base".to_owned(), json(r#""http://caller.test""#));
