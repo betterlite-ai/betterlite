@@ -226,9 +226,8 @@ fn teams_response_serves_the_page_and_maps_the_error() {
 #[tokio::test]
 async fn managed_list_answers_each_route_without_a_database() {
     let state = TeamListState {
-        store: None,
+        stores: None,
         lookup: None,
-        availability: Availability::default(),
     };
     let v2 = managed_list(&state, None, None, ManagedParams::V2(V2Params::default())).await;
     assert_eq!(v2.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -301,9 +300,8 @@ fn management_failure_names_each_exception() {
 #[tokio::test]
 async fn ui_list_answers_without_a_database() {
     let state = TeamListState {
-        store: None,
+        stores: None,
         lookup: None,
-        availability: Availability::default(),
     };
     let response = ui_list(&state, &UiParams::default()).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -352,9 +350,8 @@ fn caller() -> AuthContext {
 #[tokio::test]
 async fn each_path_dispatches_to_its_own_route(#[case] path: &str, #[case] expected: StatusCode) {
     let state = TeamListState {
-        store: None,
+        stores: None,
         lookup: None,
-        availability: Availability::default(),
     };
     let application = router(state);
     let mut request = Request::get(path).body(Body::empty()).unwrap();

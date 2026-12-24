@@ -26,6 +26,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
+use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
@@ -38,8 +40,10 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
 
+use self::cached::{Lookup, finished, looked_up};
 use self::stepped::{StepRequest, answered, stepped_embedding};
 
+mod cached;
 mod provider_route;
 mod read_through;
 mod stepped;
@@ -70,6 +74,7 @@ pub(crate) fn embedding_routes(
         dispatch,
         read_through,
         step: Arc::new(OnceCell::new()),
+        cache: Arc::new(OnceCell::new()),
     })
 }
 
@@ -80,6 +85,7 @@ struct EmbeddingState {
     dispatch: Arc<Dispatch>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     step: StepSlot,
+    cache: CacheStepSlot,
 }
 
 fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
@@ -131,26 +137,34 @@ async fn embeddings(
         include_call_id: false,
         stepped: None,
     };
-    execute(&state, request, &deployment, call).await
+    execute(&state, request, &deployment, call, None).await
 }
 
 async fn execute(
     state: &EmbeddingState,
-    request: EmbeddingRequest,
+    mut request: EmbeddingRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
+    attempt: Option<Box<CacheAttempt>>,
 ) -> Response {
     let requested = request.model.clone();
+    let redactor = &state.executor.redactor;
+    let pending = match Box::pin(looked_up(attempt, &mut request)).await {
+        Lookup::Answered(hit) => {
+            return Box::pin(answered(hit, requested, deployment, call, redactor)).await;
+        }
+        Lookup::Call(kept) => kept,
+    };
     let operation = Operation::Embedding(DispatchEmbeddingRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     });
-    let redactor = &state.executor.redactor;
     match dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await {
         Ok(CallResult::Embedding(result)) => {
-            Box::pin(answered(result, requested, deployment, call, redactor)).await
+            let merged = finished(pending, result);
+            Box::pin(answered(merged, requested, deployment, call, redactor)).await
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt { entry: "embedding" };

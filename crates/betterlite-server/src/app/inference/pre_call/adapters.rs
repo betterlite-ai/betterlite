@@ -10,18 +10,18 @@ use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
+use betterlite_provider::api::chat_params::ChatParams;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
 use super::key::StepKey;
 use crate::api::vector_search_routes::registry::{RegistryError, Stores};
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{RouterSettingsSource, StreamOptionsCheck, VectorStoreAccess};
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 // the refusal bodies the store check writes are a detail string or a small error envelope
 const REFUSAL_BODY_LIMIT: usize = 0x0001_0000;
@@ -83,7 +83,7 @@ impl RouterSettingsSource<StepKey> for HierarchicalSettings {
         let state = &self.state;
         let ports = state.virtual_key_auth.central_ports.install(
             state,
-            || cli_writer_store(state),
+            || routed_stores(state),
             &self.tasks,
         );
         let resolved = match ports {
@@ -121,7 +121,7 @@ impl StreamOptionsCheck for StreamOptions {
             return false;
         };
         let resolution = router.lookup.resolution();
-        let parameters = OpenAiParameters {
+        let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map_snapshot(),
         };

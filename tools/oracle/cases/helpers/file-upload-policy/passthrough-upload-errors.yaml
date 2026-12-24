@@ -1,0 +1,103 @@
+kind: helper
+name: file-upload-policy-passthrough-upload-errors
+call:
+  file_upload_policy:
+    function: passthrough
+    purpose: assistants
+    target_model_names: []
+    model: m
+    target_storage: azure_storage
+    team_id: null
+    router: null
+calls:
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: []
+      model: m
+      target_storage: azure_storage
+      team_id: null
+      router: null
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: []
+      model: null
+      target_storage: default
+      team_id: null
+      router: null
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: []
+      model: ""
+      target_storage: ""
+      team_id: null
+      router: null
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: []
+      model: m
+      target_storage: null
+      team_id: null
+      router: null
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: []
+      model: m
+      target_storage: null
+      team_id: team-1
+      router:
+        credentials:
+          m: {custom_llm_provider: openai}
+        model_infos: {}
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: [t1, m]
+      model: null
+      target_storage: default
+      team_id: null
+      router:
+        credentials:
+          t1: {custom_llm_provider: vertex_ai}
+          d1: {custom_llm_provider: vertex_ai}
+          d2: {custom_llm_provider: vertex_ai}
+          m: {custom_llm_provider: openai}
+        model_infos:
+          t1: [{id: d1}, {}, {id: d2}]
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: [t1]
+      model: m
+      target_storage: null
+      team_id: null
+      router:
+        credentials:
+          t1: {custom_llm_provider: vertex_ai}
+          m: {custom_llm_provider: vertex_ai}
+          d1: {custom_llm_provider: vertex_ai}
+        model_infos:
+          t1: []
+          m: [{id: d1}, {id: d9}]
+  - file_upload_policy:
+      function: passthrough
+      purpose: batch
+      target_model_names: [t1]
+      model: m
+      target_storage: default
+      team_id: null
+      router:
+        credentials:
+          t1: {custom_llm_provider: vertex_ai}
+          m: {custom_llm_provider: vertex_ai}
+          d1: {custom_llm_provider: vertex_ai}
+          "7": {custom_llm_provider: vertex_ai}
+        model_infos:
+          m: [{id: d1}, {name: no-id}, {id: 7}]
+env: {}
+compare:
+  ignore: []

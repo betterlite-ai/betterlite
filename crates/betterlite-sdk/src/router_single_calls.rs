@@ -5,7 +5,7 @@ mod attempts;
 mod batch;
 mod blocking;
 mod calls;
-mod support;
+pub(crate) mod support;
 mod types;
 
 mod tests;

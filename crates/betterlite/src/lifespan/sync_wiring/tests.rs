@@ -493,6 +493,7 @@ fn world() -> World {
     });
     let database = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::default(),
         reconnect: None,
     };
@@ -550,6 +551,7 @@ fn object_rows(database: &DatabaseHandle) -> DatabaseObjectRows {
         settings,
     );
     let guardrail_rows = DatabaseGuardrailRows::new(
+        Arc::default(),
         Arc::default(),
         Arc::clone(&database.availability),
         redis_config_change_publisher::<TableError>(None),

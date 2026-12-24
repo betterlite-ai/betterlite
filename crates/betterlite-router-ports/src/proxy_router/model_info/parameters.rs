@@ -6,8 +6,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionRequest, resolve,
 };
-
-use crate::proxy_router::parameters::OpenAiParameters;
+use betterlite_provider::api::chat_params::ChatParams;
 
 const OLLAMA_PARAMS: &[&str] = &[
     "max_tokens",
@@ -69,7 +68,7 @@ impl SupportedParameterSource for RouterParameters<'_, '_> {
                 | ProviderIdentity::Known(_),
             )
             | None => {
-                let openai = OpenAiParameters {
+                let openai = ChatParams {
                     resolution: self.resolution,
                     cost_map: self.cost_map,
                 };
