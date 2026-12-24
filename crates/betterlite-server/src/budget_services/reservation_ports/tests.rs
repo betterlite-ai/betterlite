@@ -39,7 +39,7 @@ fn counters() -> [BudgetCounter; 2] {
     ]
 }
 
-const fn admission(counters: &[BudgetCounter]) -> AdmissionRequest<'_> {
+fn admission(counters: &[BudgetCounter]) -> AdmissionRequest<'_> {
     AdmissionRequest {
         counters,
         token: None,

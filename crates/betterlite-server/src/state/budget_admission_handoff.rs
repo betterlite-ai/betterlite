@@ -39,6 +39,7 @@ pub struct ReservationParts {
 }
 
 // the request's own collaborators the reservation reads beside the parts
+#[derive(Clone, Copy)]
 pub(crate) struct RequestInputs<'request> {
     pub(crate) counters: &'request dyn ReservationCounterSource,
     pub(crate) counter: Option<&'request Arc<Counter>>,
