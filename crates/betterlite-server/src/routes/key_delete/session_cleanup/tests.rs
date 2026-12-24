@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
@@ -69,13 +70,8 @@ async fn session_cleanup_deletes_an_expired_dashboard_key() {
     tasks.close();
     tasks.wait().await;
     let reader = store.session().await.unwrap();
-    let tokens: Vec<String> = reader
-        .query(TOKENS_SQL, &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .collect();
+    let rows = reader.query(TOKENS_SQL, &[]).await.unwrap();
+    let tokens: Vec<String> = rows.iter().map(|row| row.get::<_, String>(0)).collect();
     assert_eq!(tokens, ["hash-live", "hash-other-team"]);
     let audits = reader.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
     assert_eq!(audits.len(), 1);
@@ -115,7 +111,7 @@ async fn session_cleanup_locks_with_the_shared_spend_lock() {
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let deps = build(&state);
     let tick = cleanup_tick(&state, &deps).expect("the delete ports build");
-    assert!(std::ptr::addr_eq(
+    assert!(ptr::addr_eq(
         tick.lock.manager,
         Arc::as_ptr(&state.shared.model_sync.spend_lock)
     ));
