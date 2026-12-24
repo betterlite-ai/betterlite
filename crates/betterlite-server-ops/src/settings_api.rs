@@ -26,7 +26,7 @@ use tokio::sync::RwLock;
 pub(crate) mod audit_header;
 mod fixtures;
 pub mod live_effects;
-mod overlay;
+pub mod overlay;
 pub(crate) mod override_environment;
 mod tests;
 

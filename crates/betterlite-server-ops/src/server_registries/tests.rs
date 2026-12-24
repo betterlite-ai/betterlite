@@ -1,93 +1,24 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
-use betterlite_vertex::token_cache::error::CredentialCacheError;
-use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::key::CredentialKey;
 use betterlite_vertex::token_cache::record::{
     CacheRecord, CredentialSnapshot as VertexCredentialSnapshot,
 };
 use secrecy::SecretString;
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::PassThroughState;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
-use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver,
-};
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassthroughParams, RouteSpec, add_exact_path_route,
 };
 
-struct NoCredentials;
-
-impl CredentialExecutor for NoCredentials {
-    fn load<'borrow>(
-        &'borrow self,
-        _credentials: Option<&'borrow ConfiguredCredentials>,
-        _project: Option<&'borrow str>,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
-    > {
-        Box::pin(async { Err(CredentialCacheError::MissingCredentials) })
-    }
-
-    fn refresh<'borrow>(
-        &'borrow self,
-        _credential: &'borrow VertexCredentialSnapshot,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<VertexCredentialSnapshot, CredentialCacheError>>
-                + Send
-                + 'borrow,
-        >,
-    > {
-        Box::pin(async {
-            Ok(VertexCredentialSnapshot {
-                token: None,
-                state: None,
-                expires_at: None,
-                expired: None,
-                valid: None,
-                quota_project_id: None,
-                project_id: None,
-            })
-        })
-    }
-}
-
-fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
-    None
-}
-
-fn empty_state() -> PassThroughState {
-    let secrets = PassThroughSecrets {
-        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        lookup: Arc::new(SecretLookup::environment_only()),
-    };
-    let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
-    let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
-    let resolver: ProviderResolver = Arc::new(no_provider);
-    PassThroughState::new(
-        clock,
-        executor,
-        resolver,
-        CredentialSnapshot::default(),
-        secrets,
-    )
-}
-
 #[test]
 fn pass_new_state_starts_empty() {
-    let state = empty_state();
+    let state = PassThroughState::offline();
     let router = state
         .credentials
         .read()
@@ -109,7 +40,7 @@ fn pass_new_state_starts_empty() {
 
 #[test]
 fn pass_route_written_through_one_clone_is_seen_through_another() {
-    let state = empty_state();
+    let state = PassThroughState::offline();
     let writer = Arc::clone(&state.routes);
     let reader = Arc::clone(&state.routes);
     let methods = vec![String::from("POST")];
@@ -144,7 +75,7 @@ fn pass_route_written_through_one_clone_is_seen_through_another() {
 
 #[test]
 fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another() {
-    let state = empty_state();
+    let state = PassThroughState::offline();
     let writer = Arc::clone(&state.credentials);
     let reader = Arc::clone(&state.credentials);
     let record = vertex_config_from(None, &BTreeMap::new(), &SecretLookup::environment_only())
@@ -160,7 +91,7 @@ fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another(
 
 #[test]
 fn pass_vertex_tokens_written_through_one_clone_are_seen_through_another() {
-    let state = empty_state();
+    let state = PassThroughState::offline();
     let key = CredentialKey::new(None, None);
     let cached = Arc::new(VertexCredentialSnapshot {
         token: Some(SecretString::from("token")),

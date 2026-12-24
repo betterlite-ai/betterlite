@@ -58,10 +58,13 @@ use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
@@ -101,6 +104,14 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
+// the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
+#[derive(Clone)]
+pub struct SharedConfigSync {
+    pub pass_through: Arc<PassThroughState>,
+    pub config_overlay: Arc<dyn ConfigOverlayPort>,
+    pub runtime_overrides: Arc<RuntimeOverrides>,
+}
+
 pub struct SharedGuardrails {
     pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_list: Arc<Vec<RouterGuardrail>>,
@@ -121,6 +132,7 @@ pub struct Shared {
     pub db: Option<Arc<PostgresStore>>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
     pub tool_calls: Arc<ToolCallStore>,

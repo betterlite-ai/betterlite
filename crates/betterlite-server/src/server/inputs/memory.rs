@@ -47,7 +47,9 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
-use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    CacheEvents, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
 
@@ -71,7 +73,7 @@ pub enum InMemoryError {
     ToolCalls(#[from] RedactionError),
 }
 
-// what in_memory takes from the cache and logging values start makes
+// what in_memory takes from the cache, logging and reload values start makes
 struct MemoryValues {
     redis: SharedRedis,
     services: ClientServices,
@@ -83,6 +85,7 @@ struct MemoryValues {
     in_flight: Arc<InFlightRequests>,
     shutdown: Arc<ShutdownState>,
     cache_writes: Arc<CacheWriteTracker>,
+    periodic_reloads: Arc<PeriodicReloads>,
 }
 
 // the values that are built over the one outbound client
@@ -100,11 +103,11 @@ impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
         let values = memory_values()?;
-        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            config_sync: SharedConfigSync::offline(),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
@@ -122,7 +125,7 @@ impl StartupOutputs {
             proxy_logging: values.services.proxy_logging,
             router: values.router,
             credentials: Arc::default(),
-            periodic_reloads: Arc::new(reloads),
+            periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
@@ -153,6 +156,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
+    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
@@ -171,6 +175,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             tasks: TaskTracker::new(),
             cancellation: CancellationToken::new(),
         }),
+        periodic_reloads: Arc::new(reloads),
     })
 }
 
