@@ -10,6 +10,7 @@ use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
@@ -38,6 +39,8 @@ pub struct NonLlmInputs<'config> {
 
 pub struct LoadedNonLlm {
     pub agents: Arc<AgentRegistry>,
+    // the one VectorStores config boot fills, handed on to the database loaders, Started and Shared
+    pub vector_stores: Arc<VectorStores>,
     pub pass_through: Arc<PassThroughState>,
     pub mcp: Arc<McpRegistry>,
 }
@@ -79,6 +82,8 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         credential_list(&raw).map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     let snapshot = CredentialSnapshot::new(credential_entries(items));
     let agents = Arc::new(AgentRegistry::default());
+    let vector_stores = Arc::new(VectorStores::default());
+    let registries = boot_registries(&inputs, &agents, &vector_stores);
     let vertex = vertex_config(inputs.config)?;
     let environment = inputs.secrets.environment.lock().await.clone();
     let lookup = Arc::clone(&inputs.secrets.lookup);
@@ -99,12 +104,12 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .set_default_vertex_config(record);
-    let registries = boot_registries(&inputs.mcp, &inputs.python_hooks, inputs.config, &agents);
     load_non_llm_configs(&raw, inputs.config_file_path, &registries)
         .await
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     Ok(LoadedNonLlm {
         agents,
+        vector_stores,
         pass_through: state,
         mcp: inputs.mcp,
     })
@@ -112,15 +117,15 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
 
 // one McpRegistry and the one PythonHooks reach the boot, so a config tool or server lands where every reader looks
 fn boot_registries(
-    mcp: &Arc<McpRegistry>,
-    python_hooks: &Arc<PythonHooks>,
-    config: &Config,
+    inputs: &NonLlmInputs<'_>,
     agents: &Arc<AgentRegistry>,
+    vectors: &Arc<VectorStores>,
 ) -> BootRegistries {
     BootRegistries::new(
         Arc::clone(agents),
-        config.sections.mcp_tools.entries.clone(),
-        Arc::clone(mcp),
-        Arc::clone(python_hooks),
+        inputs.config.sections.mcp_tools.entries.clone(),
+        Arc::clone(&inputs.mcp),
+        Arc::clone(&inputs.python_hooks),
+        Arc::clone(vectors),
     )
 }

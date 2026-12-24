@@ -1,0 +1,18 @@
+kind: helper
+name: chat-params-vertex-and-gemini
+call:
+  b10542:
+    calls:
+      - {model: gemini-2.5-pro, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: gemini-2.0-flash, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: gemini-3-pro-preview, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: claude-sonnet-4-5, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: meta/llama-3.1-405b-instruct-maas, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: mistral-large@2407, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: jamba-1.5-mini@001, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: openai/gpt-oss-120b-maas, custom_llm_provider: vertex_ai, base_model: null}
+      - {model: gemini-2.5-flash, custom_llm_provider: gemini, base_model: null}
+      - {model: gemini-2.0-flash, custom_llm_provider: gemini, base_model: null}
+      - {model: gemini/gemini-2.5-pro, custom_llm_provider: null, base_model: null}
+env: {}
+compare: {ignore: []}

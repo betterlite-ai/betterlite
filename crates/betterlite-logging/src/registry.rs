@@ -1,3 +1,4 @@
+pub mod active;
 pub mod catalog;
 pub mod error;
 pub mod identity;

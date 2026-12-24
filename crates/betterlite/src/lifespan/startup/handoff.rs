@@ -101,6 +101,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
     Started {
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
+        reader_slot: Arc::clone(&first.reader_slot),
         availability: Arc::clone(&first.availability),
         failure_alerts: Arc::clone(&first.failure_alerts),
         proxy_state: Arc::clone(&first.proxy_state),
@@ -129,6 +130,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
         mcp_registry: booted.mcp,
+        vector_stores: Arc::clone(&booted.config_sync.object_sync.vector_stores),
         plugins: shared.plugins,
         credentials: shared.credentials,
         jwt_signer: shared.jwt_signer,

@@ -1,29 +1,29 @@
 use std::error::Error as StdError;
 use std::future::ready;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::agent_registry::AgentRegistryError;
+use betterlite_config::api::vector_store_registry::RegistryEntry;
 use betterlite_config::sections::mcp_tools::McpToolEntry;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_models::decisions::Json;
 use betterlite_server::app::mcp::python_tools::load_configured_tools;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 
 use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::non_llm::NonLlmRegistries;
 use crate::job_scheduler::BoxFuture;
 
-pub mod error;
 mod tests;
 
 #[path = "boot_registries/tests/support.rs"]
 pub(crate) mod test_support;
-
-use self::error::BootRegistryError;
 
 pub struct BootRegistries {
     agents: Arc<AgentRegistry>,
@@ -31,6 +31,7 @@ pub struct BootRegistries {
     tool_entries: Vec<McpToolEntry>,
     pub mcp: Arc<McpRegistry>,
     python_hooks: Arc<PythonHooks>,
+    vectors: Arc<VectorStores>,
 }
 
 impl BootRegistries {
@@ -40,13 +41,30 @@ impl BootRegistries {
         tool_entries: Vec<McpToolEntry>,
         mcp: Arc<McpRegistry>,
         python_hooks: Arc<PythonHooks>,
+        vectors: Arc<VectorStores>,
     ) -> Self {
         Self {
             agents,
             tool_entries,
             mcp,
             python_hooks,
+            vectors,
         }
+    }
+
+    // _init_non_llm_configs creates the store registry when it is None, then appends the entries one at a time, so a bad entry keeps the earlier ones
+    fn config_vector_stores(&self, registry: &JsonValue) -> Result<(), ConfigBootError> {
+        let entries: Vec<RegistryEntry> =
+            serde_json::from_value(registry.clone()).map_err(vectors_step)?;
+        let mut stores = self
+            .vectors
+            .stores
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        stores
+            .get_or_insert_with(VectorStoreRegistry::default)
+            .load_vector_stores_from_config(&entries)
+            .map_err(vectors_step)
     }
 }
 
@@ -83,10 +101,19 @@ impl NonLlmRegistries for BootRegistries {
 
     fn vector_stores<'config>(
         &'config self,
-        _registry: &'config JsonValue,
+        registry: &'config JsonValue,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        let key = "vector_store_registry";
-        boxed_step(key, ready(Err(BootRegistryError::NotBuilt { key })))
+        Box::pin(ready(self.config_vector_stores(registry)))
+    }
+}
+
+fn vectors_step<Source>(source: Source) -> ConfigBootError
+where
+    Source: StdError + Send + Sync + 'static,
+{
+    ConfigBootError::Step {
+        step: "vector_store_registry",
+        source: Box::new(source),
     }
 }
 
