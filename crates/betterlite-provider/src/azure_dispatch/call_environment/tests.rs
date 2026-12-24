@@ -337,14 +337,14 @@ fn call_environment_refuses_a_plain_prepare_over_a_reader() {
     let live = with_reader(None, &[], &[("AZURE_API_KEY", "vault-key")]);
     let error = azure(&live.composition)
         .prepare(&chat_operation(AZURE_CHAT), &row(None), &catalog())
-        .err()
-        .expect("the unread environment");
+        .expect_err("the unread environment");
     let OperationError::Provider { response } = error else {
         panic!("a provider error");
     };
     assert_eq!(response.status, 500);
     assert!(
-        String::from_utf8_lossy(&response.body)
+        str::from_utf8(&response.body)
+            .expect("a UTF-8 error body")
             .contains("the Azure call was prepared before its environment was read")
     );
     assert!(reads(&live).is_empty());
