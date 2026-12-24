@@ -15,6 +15,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::CreatePurpose;
 
 use crate::api::file_storage_service::error::StorageServiceError;
+use crate::api::file_storage_service::tests::publisher;
 use crate::api::file_storage_service::tests::support::{Recorder, backend_deps, upload_deps};
 use crate::api::file_upload_routing::error::{RouteError, UploadPolicyError};
 use crate::api::file_upload_routing::executed::ExecutedProbe;
@@ -53,6 +54,7 @@ struct Route<'case> {
     targets: &'case [&'case str],
     storage: Option<&'case str>,
     router_model: Option<&'case str>,
+    database: bool,
 }
 
 impl<'case> Route<'case> {
@@ -65,6 +67,7 @@ impl<'case> Route<'case> {
             targets: &[],
             storage: None,
             router_model: None,
+            database: false,
         }
     }
 
@@ -103,7 +106,8 @@ impl<'case> Route<'case> {
             write: &write,
             storage: upload_deps(backend_deps(
                 &Recorder::new(&[]),
-                None::<ManagedFileContentRepository<'static>>,
+                self.database
+                    .then(|| ManagedFileContentRepository::new(None, publisher())),
                 BTreeMap::new(),
             )),
             files: &self.files,
@@ -183,6 +187,15 @@ async fn an_executed_batch_model_routes_to_litellm_db() {
     );
     assert_eq!(param.as_deref(), Some("target_storage"));
     assert!(sent.is_empty());
+    route.database = true;
+    let (connected, written) = route.run(None).await;
+    let (refusal, named, _) = proxy(connected);
+    assert_eq!(
+        refusal,
+        "Uploading with target_model_names requires a database-connected proxy, and this proxy has no database configured"
+    );
+    assert_eq!(named.as_deref(), Some("target_model_names"));
+    assert!(written.is_empty());
 }
 
 #[tokio::test]

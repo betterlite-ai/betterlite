@@ -31,6 +31,13 @@ deviations:
       The shared record parser stops at a fixed depth instead of recursing until the stack runs out.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L332-L351
   - what: >-
+      The first record of an in-memory upload is read only when the upload is within ApiLimits's max_json_bytes
+      (16 MiB); a larger one fails with the ApiLimitError. LiteLLM splits the whole byte string with no limit.
+    why: >-
+      The JSON boundary bounds every body betterlite parses at once; a large batch file arrives as a spooled
+      stream, and the stream form reads lazily to the first record with no such bound.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L342-L343
+  - what: >-
       For passthrough uploads a deployment whose model_info.id is a list or an object makes the name not
       vertex-only; LiteLLM calls str() on it and looks the text up, which finds no deployment either.
     why: >-

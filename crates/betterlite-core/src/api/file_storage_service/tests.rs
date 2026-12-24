@@ -215,7 +215,7 @@ fn migrations() -> Vec<String> {
     vec![content_sql.to_owned(), managed_sql.to_owned()]
 }
 
-fn publisher() -> PublishChange<TableError> {
+pub(crate) fn publisher() -> PublishChange<TableError> {
     Arc::new(|_object: &str| {
         let future: PublishFuture<TableError> = Box::pin(async { Ok::<(), TableError>(()) });
         future
