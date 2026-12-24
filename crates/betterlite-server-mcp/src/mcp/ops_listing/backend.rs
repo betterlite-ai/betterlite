@@ -72,8 +72,8 @@ pub struct Native<'state, Fetch, Instructions, Factory> {
     pub logging: Option<&'state dyn CatalogLogging>,
 }
 
-impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: ClientFactory> Backend
-    for Native<'_, Fetch, Instructions, Factory>
+impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Send + Sync, Factory: ClientFactory>
+    Backend for Native<'_, Fetch, Instructions, Factory>
 {
     async fn tools(
         &self,

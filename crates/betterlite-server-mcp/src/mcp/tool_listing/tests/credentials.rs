@@ -46,8 +46,8 @@ async fn subject_reaches_exchange(#[case] oauth: bool, #[case] expected: &str) {
     let server = record(r#", "auth_type":"oauth2_token_exchange""#);
     let mut service = listing(vec![server.clone()]);
     let exchanger = Arc::new(Exchange::default());
-    service
-        .clients
+    Arc::get_mut(&mut service.clients)
+        .unwrap()
         .services
         .credentials
         .collaborators

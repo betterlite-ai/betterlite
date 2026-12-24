@@ -1,3 +1,5 @@
+pub mod exchange;
+
 use std::fmt::{self, Debug, Formatter};
 use std::pin::pin;
 use std::time::Duration;
@@ -79,8 +81,9 @@ impl UpstreamResponse {
     }
 }
 
+// an error built from a transport's response head has no stored httpx response to lend, so it answers an owned view
 pub trait UpstreamFailure {
-    fn response(&self) -> Option<&UpstreamResponse>;
+    fn response(&self) -> Option<UpstreamResponse>;
     fn cause(&self) -> Option<&dyn UpstreamFailure>;
 }
 

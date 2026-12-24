@@ -421,11 +421,11 @@ pub(crate) fn listing_with_one_server() -> ToolListing<SingleToolFetcher, Cachel
         Vec::new(),
     );
     ToolListing {
-        clients: demo_clients(),
+        clients: Arc::new(demo_clients()),
         fetcher: SingleToolFetcher,
-        instructions: CachelessInstructions,
+        instructions: Arc::new(CachelessInstructions),
         registry: Arc::new(RwLock::new(registry)),
-        local_tools: ToolRegistry::default(),
+        local_tools: Arc::new(ToolRegistry::default()),
         owners: Mutex::new(ToolOwners::default()),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
