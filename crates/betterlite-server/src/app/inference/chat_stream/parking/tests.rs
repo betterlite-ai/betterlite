@@ -83,6 +83,7 @@ fn caller_over(server: &Arc<ServerState>, state: &Arc<Mutex<LoggingState>>) -> S
         data,
         parts,
         logging: Some(Arc::clone(state)),
+        cache: None,
     }
 }
 
