@@ -1,13 +1,20 @@
 #![cfg(test)]
 
 use betterlite_http_fixture::server::Serving;
+use rstest::rstest;
 
 use crate::api::rerank_routes::tests::live_secrets::{Live, assert_body, authorization, provider};
 use crate::api::rerank_routes::tests::{error_body, error_text};
 
+const HUGGINGFACE: &str = "huggingface/BAAI/bge-reranker-base";
+const AZURE_AI: &str = "azure_ai/cohere-rerank-v3-english";
+const FIREWORKS_AI: &str = "fireworks_ai/qwen3-reranker-8b";
 const HUGGINGFACE_REPLY: &str = r#"[{"index":1,"score":0.2},{"index":0,"score":0.9}]"#;
 const COHERE_REPLY: &str = r#"{"id":"azure-1","results":[{"index":1,"relevance_score":0.2},{"index":0,"relevance_score":0.9}],"meta":{"billed_units":{"search_units":1}}}"#;
 const FIREWORKS_REPLY: &str = r#"{"id":"fireworks-1","data":[{"index":1,"relevance_score":0.2},{"index":0,"relevance_score":0.9}],"usage":{"prompt_tokens":3,"total_tokens":3}}"#;
+const HUGGINGFACE_BODY: &str = r#"{"raw_scores":false,"truncate":false,"truncation_direction":"Right","query":"q","texts":["a","b"],"return_text":true}"#;
+const AZURE_AI_BODY: &str = r#"{"model":"cohere-rerank-v3-english","query":"q","documents":["a","b"],"return_documents":true}"#;
+const FIREWORKS_AI_BODY: &str = r#"{"model":"fireworks/qwen3-reranker-8b","query":"q","documents":["a","b"],"return_documents":true}"#;
 const FIREWORKS_KEYS: [&str; 4] = [
     "FIREWORKS_API_KEY",
     "FIREWORKS_AI_API_KEY",
@@ -38,119 +45,60 @@ fn call(key: Option<&str>, serving: &Serving) -> String {
     format!(r#"{key_field},"api_base":"http://{}""#, serving.address)
 }
 
+// get_api_credentials computes Hugging Face's base chain even with a key, then drops it
+#[rstest]
+#[case::huggingface(HUGGINGFACE, HUGGINGFACE_REPLY, "/rerank", HUGGINGFACE_BODY, &["HF_API_BASE", "HUGGINGFACE_API_BASE"])]
+#[case::azure_ai(AZURE_AI, COHERE_REPLY, "/v1/rerank", AZURE_AI_BODY, &[])]
+#[case::fireworks_ai(FIREWORKS_AI, FIREWORKS_REPLY, "/inference/v1/rerank", FIREWORKS_AI_BODY, &[])]
 #[tokio::test]
-async fn hosted_huggingface_posts_litellm_body_with_the_call_key() {
+async fn hosted_call_key_and_base_post_litellm_request(
+    #[case] model: &str,
+    #[case] reply: &str,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] reads: &[&str],
+) {
     let live = hosted(&[]);
-    let serving = provider("200 OK", HUGGINGFACE_REPLY);
-    let extra = call(Some("hf-call"), &serving);
-    let (status, bytes) = live
-        .rerank("huggingface/BAAI/bge-reranker-base", &extra)
-        .await;
+    let serving = provider("200 OK", reply);
+    let extra = call(Some("call-key"), &serving);
+    let (status, bytes) = live.rerank(model, &extra).await;
     assert_eq!(status, 200, "{:?}", error_body(&bytes));
     let sent = serving.finish().expect("the upstream request");
-    assert!(sent.line.starts_with("POST /rerank "), "{}", sent.line);
+    let line = format!("POST {path} ");
+    assert!(sent.line.starts_with(&line), "{}", sent.line);
     let head = sent.head.to_lowercase();
     assert!(
-        head.contains("authorization: bearer hf-call"),
+        head.contains("authorization: bearer call-key"),
         "{}",
         sent.head
     );
-    assert_body(
-        &sent.body,
-        r#"{"raw_scores":false,"truncate":false,"truncation_direction":"Right","query":"q","texts":["a","b"],"return_text":true}"#,
-    );
-    // get_api_credentials computes the base chain even when it then drops it
-    assert_eq!(live.reads(), ["HF_API_BASE", "HUGGINGFACE_API_BASE"]);
+    assert_body(&sent.body, body);
+    assert_eq!(live.reads(), reads);
 }
 
+#[rstest]
+#[case::huggingface(HUGGINGFACE, HUGGINGFACE_REPLY, &[("HUGGINGFACE_API_KEY", "vault-key"), ("HF_API_BASE", "http://reader-base.example")], &["HUGGINGFACE_API_KEY", "HF_API_BASE"])]
+#[case::azure_ai(AZURE_AI, COHERE_REPLY, &[("AZURE_AI_API_KEY", "vault-key")], &["AZURE_AI_API_KEY"])]
 #[tokio::test]
-async fn hosted_huggingface_without_a_key_reads_the_key_then_the_base() {
-    let live = hosted(&[
-        ("HUGGINGFACE_API_KEY", "vault-hf"),
-        ("HF_API_BASE", "http://reader-base.example"),
-    ]);
-    let serving = provider("200 OK", HUGGINGFACE_REPLY);
-    let extra = call(None, &serving);
-    let (status, bytes) = live
-        .rerank("huggingface/BAAI/bge-reranker-base", &extra)
-        .await;
+async fn hosted_call_without_a_key_sends_the_reader_key(
+    #[case] model: &str,
+    #[case] reply: &str,
+    #[case] answers: &[(&str, &str)],
+    #[case] reads: &[&str],
+) {
+    let live = hosted(answers);
+    let serving = provider("200 OK", reply);
+    let (status, bytes) = live.rerank(model, &call(None, &serving)).await;
     assert_eq!(status, 200, "{:?}", error_body(&bytes));
-    assert_eq!(authorization(serving).as_deref(), Some("Bearer vault-hf"));
-    assert_eq!(live.reads(), ["HUGGINGFACE_API_KEY", "HF_API_BASE"]);
-}
-
-#[tokio::test]
-async fn hosted_azure_ai_posts_cohere_v1_body_to_the_foundry_route() {
-    let live = hosted(&[("AZURE_AI_API_KEY", "vault-azure")]);
-    let serving = provider("200 OK", COHERE_REPLY);
-    let extra = call(Some("azure-call"), &serving);
-    let (status, bytes) = live
-        .rerank("azure_ai/cohere-rerank-v3-english", &extra)
-        .await;
-    assert_eq!(status, 200, "{:?}", error_body(&bytes));
-    let sent = serving.finish().expect("the upstream request");
-    assert!(sent.line.starts_with("POST /v1/rerank "), "{}", sent.line);
-    let head = sent.head.to_lowercase();
-    assert!(
-        head.contains("authorization: bearer azure-call"),
-        "{}",
-        sent.head
-    );
-    assert_body(
-        &sent.body,
-        r#"{"model":"cohere-rerank-v3-english","query":"q","documents":["a","b"],"return_documents":true}"#,
-    );
-    assert!(live.reads().is_empty(), "{:?}", live.reads());
-}
-
-#[tokio::test]
-async fn hosted_azure_ai_without_a_key_reads_azure_ai_api_key() {
-    let live = hosted(&[("AZURE_AI_API_KEY", "vault-azure")]);
-    let serving = provider("200 OK", COHERE_REPLY);
-    let extra = call(None, &serving);
-    let (status, bytes) = live
-        .rerank("azure_ai/cohere-rerank-v3-english", &extra)
-        .await;
-    assert_eq!(status, 200, "{:?}", error_body(&bytes));
-    assert_eq!(
-        authorization(serving).as_deref(),
-        Some("Bearer vault-azure")
-    );
-    assert_eq!(live.reads(), ["AZURE_AI_API_KEY"]);
-}
-
-#[tokio::test]
-async fn hosted_fireworks_ai_posts_its_prefixed_model_to_inference_rerank() {
-    let live = hosted(&[("FIREWORKS_API_KEY", "vault-fireworks")]);
-    let serving = provider("200 OK", FIREWORKS_REPLY);
-    let extra = call(Some("fireworks-call"), &serving);
-    let (status, bytes) = live.rerank("fireworks_ai/qwen3-reranker-8b", &extra).await;
-    assert_eq!(status, 200, "{:?}", error_body(&bytes));
-    let sent = serving.finish().expect("the upstream request");
-    assert!(
-        sent.line.starts_with("POST /inference/v1/rerank "),
-        "{}",
-        sent.line
-    );
-    let head = sent.head.to_lowercase();
-    assert!(
-        head.contains("authorization: bearer fireworks-call"),
-        "{}",
-        sent.head
-    );
-    assert_body(
-        &sent.body,
-        r#"{"model":"fireworks/qwen3-reranker-8b","query":"q","documents":["a","b"],"return_documents":true}"#,
-    );
-    assert!(live.reads().is_empty(), "{:?}", live.reads());
+    assert_eq!(authorization(serving).as_deref(), Some("Bearer vault-key"));
+    assert_eq!(live.reads(), reads);
 }
 
 #[tokio::test]
 async fn hosted_fireworks_ai_without_a_key_reads_the_four_names_in_the_branch_and_the_config() {
     let live = hosted(&[]);
     let serving = provider("200 OK", FIREWORKS_REPLY);
-    let extra = call(None, &serving);
-    let (status, bytes) = live.rerank("fireworks_ai/qwen3-reranker-8b", &extra).await;
+    let (status, bytes) = live.rerank(FIREWORKS_AI, &call(None, &serving)).await;
     assert_ne!(status, 200);
     let message = error_text(&error_body(&bytes), "message");
     assert!(
@@ -169,9 +117,8 @@ async fn hosted_fireworks_ai_without_a_key_reads_the_four_names_in_the_branch_an
 async fn hosted_azure_ai_keeps_a_provider_4xx_status() {
     let live = hosted(&[]);
     let serving = provider("401 Unauthorized", r#"{"message":"invalid api key"}"#);
-    let extra = call(Some("azure-call"), &serving);
     let (status, bytes) = live
-        .rerank("azure_ai/cohere-rerank-v3-english", &extra)
+        .rerank(AZURE_AI, &call(Some("call-key"), &serving))
         .await;
     assert_eq!(status, 401, "{:?}", error_body(&bytes));
     serving.finish().expect("the upstream request");

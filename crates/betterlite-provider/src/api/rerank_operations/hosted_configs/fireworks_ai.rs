@@ -15,6 +15,7 @@ use crate::api::rerank_contracts::{
 };
 
 // LiteLLM's FireworksAIRerankConfig over betterlite-openai's Fireworks rerank URL, parameters, auth and reply
+#[derive(Default)]
 pub struct FireworksAiRerankConfig {
     // validate_environment's own read of the four key names, made at the call when the passed key is empty
     pub env: FireworksEnv,

@@ -18,9 +18,7 @@ pub enum FamilyChoice {
     // B8171's config for the provider that named one of the three DashScope brands
     Dashscope(ProviderId),
     // the three hosted configs LiteLLM's selector answers, each with its own key and base reads
-    AzureAi,
-    HuggingFace,
-    FireworksAi,
+    Hosted(HostedFamily),
     HostedVllm,
     Nvidia,
     Refused(FamilyRefusal),
@@ -31,6 +29,13 @@ pub enum FamilyChoice {
 pub enum FamilyRefusal {
     Unsupported,
     NotWired,
+}
+
+#[derive(Clone, Copy)]
+pub enum HostedFamily {
+    AzureAi,
+    HuggingFace,
+    FireworksAi,
 }
 
 // LiteLLM's trailing else refuses the default Cohere config for every provider but cohere and the proxy
@@ -54,9 +59,9 @@ pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
         SelectedConfig::Voyage => FamilyChoice::Family(RerankConfig::Voyage),
         SelectedConfig::HostedVllm => FamilyChoice::HostedVllm,
         SelectedConfig::NvidiaRetrieval | SelectedConfig::NvidiaRanking => FamilyChoice::Nvidia,
-        SelectedConfig::AzureAi => FamilyChoice::AzureAi,
-        SelectedConfig::HuggingFace => FamilyChoice::HuggingFace,
-        SelectedConfig::FireworksAi => FamilyChoice::FireworksAi,
+        SelectedConfig::AzureAi => FamilyChoice::Hosted(HostedFamily::AzureAi),
+        SelectedConfig::HuggingFace => FamilyChoice::Hosted(HostedFamily::HuggingFace),
+        SelectedConfig::FireworksAi => FamilyChoice::Hosted(HostedFamily::FireworksAi),
         SelectedConfig::VertexAi | SelectedConfig::Watsonx => {
             FamilyChoice::Refused(FamilyRefusal::NotWired)
         }

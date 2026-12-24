@@ -20,6 +20,7 @@ use crate::embedding_rerank_providers::rerank::LIMITS;
 use crate::embedding_rerank_providers::rerank::config::V1_PARAMS;
 
 // LiteLLM's AzureAIRerankConfig: Cohere's v1 body on B556's Foundry URL, auth and reply
+#[derive(Default)]
 pub struct AzureAiRerankConfig {
     // the AZURE_AI_API_KEY answer read at the call, only when the dispatcher handed no key
     pub environment_key: Option<SecretString>,
