@@ -13,7 +13,7 @@ pub mod auxiliary;
 pub mod bytez;
 mod bytez_reply;
 mod chat;
-mod credentials;
+pub(crate) mod credentials;
 pub mod dispatch;
 pub mod error;
 mod execution;
@@ -22,7 +22,7 @@ mod gdc;
 mod parameters;
 mod reply;
 mod selection;
-mod tests;
+pub(crate) mod tests;
 mod wire;
 
 use self::execution::cometapi_embedding;

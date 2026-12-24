@@ -26,7 +26,7 @@ const GDC_MODEL: &str = "model_list:\n- model_name: alias\n  litellm_params:\n  
 const COMETAPI_BASE: &str = "https://api.cometapi.com/v1/";
 const GDC_BASE: &str = "https://gdc.example";
 
-fn config(source: &str) -> Config {
+pub(crate) fn config(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -34,7 +34,7 @@ fn config(source: &str) -> Config {
     .expect("the config")
 }
 
-fn catalog() -> CatalogCapabilities {
+pub(crate) fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
         chat_models: BTreeSet::new(),
         text_models: BTreeSet::new(),
@@ -42,7 +42,11 @@ fn catalog() -> CatalogCapabilities {
 }
 
 // a call's own deployment with an empty base, so the chains reach their variables
-fn entry(model: &str, api_key: Option<&str>, runtime: &Arc<RegionalRuntime>) -> Deployment {
+pub(crate) fn entry(
+    model: &str,
+    api_key: Option<&str>,
+    runtime: &Arc<RegionalRuntime>,
+) -> Deployment {
     let params = format!(r#"{{"model":"{model}"}}"#);
     let mut entry = Deployment::from_params(serde_json::from_str(&params).expect("the params"))
         .expect("the deployment");
@@ -63,7 +67,7 @@ fn chat(model: &str) -> OperationRequest {
     }))
 }
 
-fn embedding(model: &str) -> OperationRequest {
+pub(crate) fn embedding(model: &str) -> OperationRequest {
     OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from(model),
         request: serde_json::from_str::<EmbeddingRequest>(r#"{"model":"client","input":"hi"}"#)

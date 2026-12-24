@@ -4,8 +4,8 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
 use crate::sections::Section as _;
 use crate::sections::{
-    agent_host_settings, compatible_embedding_settings, deepseek_identity, gdc_settings,
-    host_identity_settings, hosted_chat_settings, openai_like_settings, resource_sdk_settings,
+    agent_host_settings, deepseek_identity, gdc_settings, host_identity_settings,
+    hosted_chat_settings, resource_sdk_settings,
 };
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -170,10 +170,8 @@ where
         gdc_key: resolve_secret(raw.gdc_key, "litellm_settings.gdc_key", lookup)?,
         gdc_api_base: raw.gdc_api_base,
         bytez_key: resolve_secret(raw.bytez_key, "litellm_settings.bytez_key", lookup)?,
-        openai_like: openai_like_settings::Raw::default().convert(lookup)?,
         host_identity,
         deepseek: deepseek_identity::Raw::default().convert(lookup)?,
-        compatible_embedding: compatible_embedding_settings::Raw::default().convert(lookup)?,
         provider_environment,
         json_provider_credentials,
         agent_hosts,

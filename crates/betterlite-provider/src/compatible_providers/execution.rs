@@ -1,6 +1,3 @@
-use betterlite_config::sections::compatible_embedding_settings::{
-    EmbeddingFamily, Globals as EmbeddingGlobals,
-};
 use betterlite_config::sections::compatible_provider_settings::{
     DEFAULT_COMETAPI_API_BASE, DEFAULT_COMPACTIFAI_API_BASE, Settings,
 };
@@ -124,19 +121,9 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
         };
         return host.provider_info(&settings.agent_hosts, preferred, key);
     }
+    // the credential stage ran the shared arm's chains, so an openai_like embedding keeps the base and key it came with
     if provider == ProviderId::OpenaiLike {
-        let resolved = settings.compatible_embedding.identity(
-            EmbeddingFamily::OpenAiLike,
-            &EmbeddingGlobals {
-                api_base: settings.api_base.clone(),
-                api_key: settings.api_key.clone(),
-                openai_like_key: settings.openai_like_key.clone(),
-                cometapi_key: settings.cometapi_key.clone(),
-            },
-            base,
-            key,
-        );
-        return (resolved.api_base, resolved.api_key);
+        return (base.map(str::to_owned), key.cloned());
     }
     let registry = JSONProviderRegistry::load();
     if registry.exists(&provider.to_string()) {

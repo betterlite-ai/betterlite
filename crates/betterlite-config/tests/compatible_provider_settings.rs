@@ -46,7 +46,6 @@ fn reads_every_litellm_global(
 }
 
 #[rstest]
-#[case::openai_like("OPENAI_LIKE_API_KEY", { let select: KeyField = |config| config.openai_like.api_key.as_ref(); select })]
 #[case::deepseek("DEEPSEEK_API_KEY", { let select: KeyField = |config| config.deepseek.api_key.as_ref(); select })]
 #[case::heroku("HEROKU_API_KEY", { let select: KeyField = |config| config.agent_hosts.heroku_api_key.as_ref(); select })]
 #[case::datarobot("DATAROBOT_API_TOKEN", { let select: KeyField = |config| config.host_identity.datarobot_api_token.as_ref(); select })]
@@ -67,7 +66,6 @@ fn reads_key_aliases(#[case] name: &str, #[case] select: fn(&Settings) -> Option
 }
 
 #[rstest]
-#[case::openai_like("OPENAI_LIKE_API_BASE", { let select: BaseField = |config| config.openai_like.api_base.as_deref(); select })]
 #[case::deepseek("DEEPSEEK_API_BASE", { let select: BaseField = |config| config.deepseek.api_base.as_deref(); select })]
 #[case::heroku("HEROKU_API_BASE", { let select: BaseField = |config| config.agent_hosts.heroku_api_base.as_deref(); select })]
 #[case::datarobot("DATAROBOT_ENDPOINT", { let select: BaseField = |config| config.host_identity.datarobot_endpoint.as_deref(); select })]
@@ -207,16 +205,15 @@ fn compatible_defaults_receive_loaded_environment() {
 fn keeps_shared_leaf_settings_and_gdc_base() {
     let loaded = settings(
         "litellm_settings:\n  gdc_api_base: https://gdc.test\n",
-        &[("OPENAI_LIKE_API_KEY", "embedding-key")],
+        &[("DEEPSEEK_API_KEY", "leaf-key")],
     );
     assert_eq!(loaded.gdc_api_base.as_deref(), Some("https://gdc.test"));
     assert_eq!(
         loaded
-            .compatible_embedding
-            .openai_like
+            .deepseek
             .api_key
             .as_ref()
             .map(SecretString::expose_secret),
-        Some("embedding-key")
+        Some("leaf-key")
     );
 }

@@ -7,13 +7,14 @@ use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::execution::DEFAULT_OPENAI_BASE;
+use crate::compatible_embedding_call::credentials as shared_arm;
 use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Purpose, Resolved, read_failure};
 
 // one link of a main.py `or` chain: a value the call already holds, or a variable read only once every link before it is unset
 #[derive(Clone, Copy)]
-enum Link<'call> {
+pub(crate) enum Link<'call> {
     Key(Option<&'call SecretString>),
     Text(Option<&'call str>),
     Variable(&'static str),
@@ -43,6 +44,13 @@ pub(super) async fn stage(
         RequestKind::Embedding(_) => Purpose::Embedding,
         RequestKind::Other => return Ok(()),
     };
+    if provider == ProviderId::OpenaiLike && purpose == Purpose::Embedding {
+        // a deployment that names no base carries the OpenAI one, which the openai_like arm reads as unset
+        if deployment.api_base == DEFAULT_OPENAI_BASE {
+            deployment.api_base.clear();
+        }
+        return shared_arm::stage(deployment).await;
+    }
     let Some(runtime) = deployment.regional.clone() else {
         return Ok(());
     };
@@ -124,7 +132,7 @@ fn arm_chains<'call>(
 }
 
 // the first link that holds or answers a non-empty value; get_secret_str reads a manager's "true" as unset
-async fn first_set(
+pub(crate) async fn first_set(
     links: &[Link<'_>],
     secrets: &LiveSecrets,
 ) -> Result<Option<SecretString>, OperationError> {

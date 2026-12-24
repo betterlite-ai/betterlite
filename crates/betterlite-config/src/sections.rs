@@ -125,7 +125,6 @@ pub mod cloud_storage;
 pub mod code_interpreter_interception;
 pub mod codestral_credentials;
 pub mod cohere_rerank_settings;
-pub mod compatible_embedding_settings;
 pub mod compatible_image_credentials;
 pub mod compatible_provider_settings;
 pub mod compatible_providers_m_z;
@@ -613,7 +612,7 @@ sections! {
     cisco_verdict_contracts, classifier_context, classifier_message_text, claude_gateway_oauth,
     claude_gateway_policy, claude_platform_inputs, claude_skill_write, cli_login_flow, clickhouse_spend_logging,
     cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings,
-    compatible_embedding_settings, compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
+    compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
     complexity_adaptive_placement, complexity_config, complexity_placement,
     complexity_placement_gates, complexity_scoring, complexity_sessions, complexity_turn_overrides,
     component_contracts, compresr_writeback, compression_interception_state, content_category,

@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::{
-    agent_host_settings, compatible_embedding_settings, deepseek_identity, gdc_settings,
-    host_identity_settings, hosted_chat_settings, openai_like_settings, resource_sdk_settings,
+    agent_host_settings, deepseek_identity, gdc_settings, host_identity_settings,
+    hosted_chat_settings, resource_sdk_settings,
 };
 use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -86,14 +86,12 @@ pub struct Settings {
     pub gdc_key: Option<SecretString>,
     pub gdc_api_base: Option<String>,
     pub bytez_key: Option<SecretString>,
-    pub openai_like: openai_like_settings::Settings,
     pub agent_hosts: agent_host_settings::Settings,
     pub gdc: gdc_settings::Settings,
     pub gdc_models: BTreeMap<String, gdc_settings::CallSettings>,
     pub host_identity: host_identity_settings::Settings,
     pub hosted_chat: hosted_chat_settings::Settings,
     pub deepseek: deepseek_identity::Settings,
-    pub compatible_embedding: compatible_embedding_settings::Settings,
     pub provider_environment: BTreeMap<String, SecretString>,
     pub json_provider_credentials: BTreeMap<ProviderId, JsonProviderCredentials>,
 }

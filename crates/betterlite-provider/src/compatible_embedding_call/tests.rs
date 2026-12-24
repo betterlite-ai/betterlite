@@ -1,14 +1,13 @@
 #![cfg(test)]
 
+mod live_credentials;
 mod send;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::compatible_embedding_settings::{Globals, Settings};
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
@@ -78,29 +77,10 @@ async fn serve(listener: &TcpListener) -> String {
     String::from_utf8(request).unwrap()
 }
 
-const ENVIRONMENT: &[(&str, &str)] = &[
-    ("OPENAI_LIKE_API_BASE", "http://env.example/v1"),
-    ("OPENAI_LIKE_API_KEY", "sk-env"),
-];
-
-fn settings(environment: &[(&str, &str)]) -> Settings {
-    let lookup = environment
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    ConfigLoader { lookup }
-        .load("")
-        .expect("an empty config loads")
-        .sections
-        .compatible_embedding_settings
-}
-
 #[test]
-fn the_handler_call_carries_the_shared_embedding_identity() {
+fn the_handler_call_carries_the_given_base_and_key() {
     let input = Json::Text(String::from("a"));
     let options = IndexMap::new();
-    let globals = Globals::default();
-    let settings = settings(ENVIRONMENT);
     let supplied_key = SecretString::from(String::from("sk-explicit"));
     let embedding = SharedEmbedding {
         model: "m",
@@ -112,8 +92,6 @@ fn the_handler_call_carries_the_shared_embedding_identity() {
         custom_endpoint: false,
         timeout: Duration::from_secs(30),
         mode: Mode::Async,
-        globals: &globals,
-        settings: &settings,
     };
     let explicit = embedding.handler_call();
     assert_eq!(explicit.api_base.as_deref(), Some("https://explicit/v1"));
@@ -122,18 +100,14 @@ fn the_handler_call_carries_the_shared_embedding_identity() {
         .as_ref()
         .map(|secret| secret.expose_secret().to_owned());
     assert_eq!(explicit_key.as_deref(), Some("sk-explicit"));
-    let inherited = SharedEmbedding {
+    let unset = SharedEmbedding {
         api_base: None,
         api_key: None,
         ..embedding
     }
     .handler_call();
-    assert_eq!(inherited.api_base.as_deref(), Some("http://env.example/v1"));
-    let inherited_key = inherited
-        .api_key
-        .as_ref()
-        .map(|secret| secret.expose_secret().to_owned());
-    assert_eq!(inherited_key.as_deref(), Some("sk-env"));
+    assert!(unset.api_base.is_none());
+    assert!(unset.api_key.is_none());
 }
 
 #[rstest]
@@ -150,8 +124,6 @@ fn caller_headers_only_replace_extra_headers_when_nonempty(
         Json::Text(String::from("1")),
     )]));
     let options = IndexMap::from([(String::from("extra_headers"), existing.clone())]);
-    let globals = Globals::default();
-    let settings = settings(&[]);
     let embedding = SharedEmbedding {
         model: "m",
         input: &input,
@@ -162,8 +134,6 @@ fn caller_headers_only_replace_extra_headers_when_nonempty(
         custom_endpoint: false,
         timeout: Duration::from_secs(30),
         mode: Mode::Async,
-        globals: &globals,
-        settings: &settings,
     };
     let call = embedding.handler_call();
     let extra_headers = call
@@ -187,8 +157,6 @@ fn caller_headers_only_replace_extra_headers_when_nonempty(
 fn the_call_keeps_the_original_input_timeout_mode_and_endpoint_flag() {
     let input = Json::List(vec![Json::Text(String::from("a"))]);
     let options = IndexMap::new();
-    let globals = Globals::default();
-    let settings = settings(&[]);
     let explicit_key = SecretString::from(String::from("sk-explicit"));
     let embedding = SharedEmbedding {
         model: "m",
@@ -200,8 +168,6 @@ fn the_call_keeps_the_original_input_timeout_mode_and_endpoint_flag() {
         custom_endpoint: true,
         timeout: Duration::from_secs(7),
         mode: Mode::Sync,
-        globals: &globals,
-        settings: &settings,
     };
     let call = embedding.handler_call();
     assert_eq!(call.model, "m");
@@ -395,8 +361,6 @@ async fn the_shared_handler_plans_sends_and_finishes_the_original_call() {
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let input = Json::List(vec![Json::Text(String::from("a"))]);
     let options = IndexMap::new();
-    let globals = Globals::default();
-    let settings = settings(&[]);
     let key = SecretString::from(String::from("sk-explicit"));
     let embedding = SharedEmbedding {
         model: "m",
@@ -408,8 +372,6 @@ async fn the_shared_handler_plans_sends_and_finishes_the_original_call() {
         custom_endpoint: false,
         timeout: Duration::from_secs(5),
         mode: Mode::Async,
-        globals: &globals,
-        settings: &settings,
     };
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let (mut state, env) = logging_fixture(&redactor);
