@@ -2,6 +2,7 @@ model_list:
   - model_name: chat
     litellm_params:
       model: openai/oracle-model
+      ssl_verify: true
       api_key: deployment-key
       api_base: http://OPENAI_HOST/v1
 router_settings:

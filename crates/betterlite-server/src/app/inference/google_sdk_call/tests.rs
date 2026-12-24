@@ -248,10 +248,18 @@ async fn adapter_finds_the_deployment_by_id_then_by_model(
 ) {
     let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
     let parts = upstreams(idle(), openai);
-    let fields = data(model, model_id, &parts.openai);
+    let mut fields = data(model, model_id, &parts.openai);
+    // without the call's base and key, the request shows which row was picked
+    fields.remove("api_base");
+    fields.remove("api_key");
     run(&parts, fields, Entry::Await).await.unwrap();
     let sent = parts.openai.finish().unwrap();
-    assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    let head = sent.head.to_ascii_lowercase();
+    assert!(
+        head.contains("authorization: bearer deployment-key"),
+        "{head}"
+    );
 }
 
 #[tokio::test]
