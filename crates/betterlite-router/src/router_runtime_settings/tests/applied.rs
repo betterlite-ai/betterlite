@@ -10,6 +10,7 @@ use crate::router_runtime_settings::RouterRuntimeSettings;
 use crate::router_runtime_settings::applied::AppliedSettings;
 use crate::router_runtime_settings::error::RouterSettingsError;
 use crate::routing_timeouts::seconds::Seconds as TimeoutSeconds;
+use crate::static_eligibility::optional::OptionalPreCallCheck;
 
 fn values(entries: Vec<(&str, JsonValue)>) -> BTreeMap<String, JsonValue> {
     pairs(entries).into_iter().collect()
@@ -193,4 +194,79 @@ fn applied_values_treat_a_negative_allowed_fails_as_zero() {
     let stored = values(vec![("allowed_fails", json!(-1_i64))]);
     let applied = AppliedSettings::from_values(&stored).unwrap();
     assert_eq!(applied.allowed_fails, Some(0_u32));
+}
+
+fn checks_of(value: JsonValue) -> Option<Vec<OptionalPreCallCheck>> {
+    let stored = values(vec![("optional_pre_call_checks", value)]);
+    AppliedSettings::from_values(&stored)
+        .unwrap()
+        .optional_pre_call_checks
+}
+
+#[test]
+fn applied_checks_parse_the_list_in_its_order() {
+    assert_eq!(
+        checks_of(json!(["enforce_model_rate_limits", "prompt_caching"])),
+        Some(vec![
+            OptionalPreCallCheck::EnforceModelRateLimits,
+            OptionalPreCallCheck::PromptCaching,
+        ])
+    );
+}
+
+// set_optional_pre_call_checks returns on None, and a router that never saw the key keeps its startup checks
+#[test]
+fn applied_checks_leave_a_null_and_an_absent_list_unset() {
+    assert_eq!(checks_of(JsonValue::Null), None);
+    let applied =
+        AppliedSettings::from_values(&values(vec![("num_retries", json!(1_i64))])).unwrap();
+    assert_eq!(applied.optional_pre_call_checks, None);
+}
+
+// add_optional_pre_call_checks builds nothing for a name outside the literal, and an empty list still drops the toggleable checks
+#[test]
+fn applied_checks_skip_an_unknown_name() {
+    assert_eq!(
+        checks_of(json!(["no_such_check", "session_affinity"])),
+        Some(vec![OptionalPreCallCheck::SessionAffinity])
+    );
+    assert_eq!(checks_of(json!(["no_such_check"])), Some(Vec::new()));
+    assert_eq!(checks_of(json!([])), Some(Vec::new()));
+}
+
+#[rstest]
+#[case::a_bare_name(json!("prompt_caching"))]
+#[case::a_number_entry(json!(["prompt_caching", 1_i64]))]
+fn applied_checks_name_a_list_that_does_not_parse(#[case] value: JsonValue) {
+    let stored = values(vec![("optional_pre_call_checks", value)]);
+    let Err(RouterSettingsError::Target { name, message }) = AppliedSettings::from_values(&stored)
+    else {
+        panic!("the list parses");
+    };
+    assert_eq!(name, "optional_pre_call_checks", "{message}");
+}
+
+// update_settings stores the list it handed set_optional_pre_call_checks, and a later null keeps it
+#[test]
+fn applied_checks_reach_the_published_values() {
+    let mut router = RouterRuntimeSettings::default();
+    let mut recorder = Recorder::default();
+    let listed = pairs(vec![(
+        "optional_pre_call_checks",
+        json!(["prompt_caching"]),
+    )]);
+    router.update_settings(&mut recorder, &listed).unwrap();
+    let applied = AppliedSettings::from_values(published_once(&recorder)).unwrap();
+    assert_eq!(
+        applied.optional_pre_call_checks,
+        Some(vec![OptionalPreCallCheck::PromptCaching])
+    );
+    let mut later = Recorder::default();
+    let cleared = pairs(vec![("optional_pre_call_checks", JsonValue::Null)]);
+    router.update_settings(&mut later, &cleared).unwrap();
+    let kept = AppliedSettings::from_values(published_once(&later)).unwrap();
+    assert_eq!(
+        kept.optional_pre_call_checks,
+        Some(vec![OptionalPreCallCheck::PromptCaching])
+    );
 }

@@ -26,6 +26,7 @@ use tokio::runtime::Handle;
 
 use super::RouterPortError;
 use super::inputs::Inputs;
+use super::source::CheckedSource;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::state::ServerState;
 
@@ -55,7 +56,11 @@ fn base_adapters(
     let router_handle = Arc::clone(&state.shared.router);
     let source: Arc<dyn RouterSource> = router_handle;
     let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
-        source: Arc::clone(&source),
+        // the selection reads the router through its optional checks, reconciled before each pick
+        source: Arc::new(CheckedSource {
+            handle: Arc::clone(&state.shared.router),
+            services: Arc::clone(&inputs.router_services),
+        }),
         config: Arc::new(inputs.routing_config(state, runtime)?),
     });
     let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {

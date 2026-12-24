@@ -35,6 +35,8 @@ use crate::state::ServerState;
 
 pub(super) struct Inputs {
     pub(super) services: Arc<dyn RouteServices>,
+    // the same services, whose optional checks the routing port reconciles against the router's applied list
+    pub(super) router_services: Arc<RouterServices>,
     pub(super) scheduler: Option<Arc<RequestScheduler>>,
     pub(super) limits: Arc<dyn TokenLimits + Send + Sync>,
     pub(super) params: Arc<dyn ParamSupport + Send + Sync>,
@@ -52,9 +54,9 @@ impl Inputs {
             runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
                 .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
         );
-        let services = started_services(state)?;
+        let services = Arc::new(started_services(state)?);
         let scheduler = services.scheduler();
-        let route_services: Arc<dyn RouteServices> = Arc::new(services);
+        let route_services: Arc<dyn RouteServices> = Arc::<RouterServices>::clone(&services);
         let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
             source: Arc::clone(&router_source),
         });
@@ -71,6 +73,7 @@ impl Inputs {
             .router;
         Ok(Self {
             services: route_services,
+            router_services: services,
             scheduler,
             limits,
             params,

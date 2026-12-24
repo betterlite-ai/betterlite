@@ -19,7 +19,7 @@ use betterlite_tokenizer::reservation::schedule::BoundedPool;
 use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 
-use super::model_rate_limits::{ModelRateLimitStores, build};
+use super::model_rate_limits::{ModelRateLimitInputs, ModelRateLimitStores, build};
 use super::routing_value_store::{shared_store, wall_clock};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
@@ -128,12 +128,19 @@ pub fn token_attempt(state: &ServerState, counter: Arc<Counter>) -> Option<Attem
         local: Arc::clone(&runtime.local),
         remote: runtime.io.remote.clone(),
     };
+    // Router.add_optional_pre_call_checks builds the check only when the config names enforce_model_rate_limits
+    let enforced = state
+        .config
+        .sections
+        .model_rate_limits
+        .enforce_model_rate_limits;
     Attempt::bind(Arc::new(reservations), runtime.refunds.clone(), |hook| {
-        build(
-            &state.config.sections.model_rate_limits,
-            stores,
-            Some(hook),
-            Arc::new(SystemTime::now),
-        )
+        enforced.then(|| {
+            build(ModelRateLimitInputs {
+                stores,
+                io: Some(hook),
+                clock: Arc::new(SystemTime::now),
+            })
+        })
     })
 }

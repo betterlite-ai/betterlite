@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod applied_checks;
 mod cooldown_selection;
 mod runtime_settings;
 

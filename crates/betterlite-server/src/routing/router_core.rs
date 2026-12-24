@@ -35,13 +35,16 @@ use betterlite_router_ports::router_caches::reads::CooldownReads;
 use rand::Rng;
 
 use self::health::HealthReads;
+use self::optional_checks::OptionalChecks;
 use self::rpm::RpmReads;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
-use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs, build};
+use crate::routing::model_rate_limits::ModelRateLimitInputs;
+use crate::routing::prompt_affinity::{self, PromptAffinityError, PromptAffinityInputs};
 use crate::routing::request_scheduler;
 
 mod health;
+pub mod optional_checks;
 pub mod rpm;
 pub mod startup;
 mod tests;
@@ -57,18 +60,16 @@ struct HandleCooldowns {
 
 // The dynamic state a server route reads, and the callback its successes are logged to.
 pub struct RouterServices {
-    prompt_affinity: Option<PromptAffinity>,
-    // shared with the ModelRateLimitLogger, so a logged success counts on the counters the model_rate_limits stage reads
-    pub(crate) model_rate_limits: Option<Arc<ModelRateLimits>>,
+    // the routing port reconciles these against the router's applied list before each selection
+    pub(crate) optional: OptionalChecks,
     request_scheduler: Option<Arc<RequestScheduler>>,
-    deployment_affinity: Option<DeploymentAffinity>,
     cooldowns: Option<HandleCooldowns>,
     health: Option<HealthReads>,
     rpm: RpmReads,
 }
 
 impl RouterServices {
-    // Router.add_optional_pre_call_checks: the prompt caching check exists only when the config names it
+    // Router.__init__: add_optional_pre_call_checks over the config's list, with every optional check's service ready for a later list
     pub fn from_config<Memory>(
         config: &Config,
         inputs: PromptAffinityInputs<Memory>,
@@ -76,11 +77,10 @@ impl RouterServices {
     where
         Memory: MemoryCacheOps + 'static,
     {
+        let dependencies = prompt_affinity::dependencies(&config.sections.prompt_affinity, inputs)?;
         Ok(Self {
-            prompt_affinity: build(&config.sections.prompt_affinity, inputs)?,
-            model_rate_limits: None,
+            optional: OptionalChecks::from_config(config, dependencies),
             request_scheduler: request_scheduler::build(config),
-            deployment_affinity: deployment_affinity::from_config(config),
             cooldowns: None,
             health: None,
             rpm: RpmReads::new(config.sections.router_core.routing_strategy),
@@ -93,10 +93,10 @@ impl RouterServices {
         self.request_scheduler.clone()
     }
 
-    // Router.add_optional_pre_call_checks registers the model rate-limit check beside the prompt caching one
+    // Router.add_optional_pre_call_checks builds the model rate-limit check beside the prompt caching one
     #[must_use]
-    pub fn with_model_rate_limits(mut self, check: Option<ModelRateLimits>) -> Self {
-        self.model_rate_limits = check.map(Arc::new);
+    pub fn with_model_rate_limits(mut self, inputs: Option<ModelRateLimitInputs>) -> Self {
+        self.optional = self.optional.with_model_rate_limits(inputs);
         self
     }
 
@@ -144,15 +144,15 @@ impl RouterServices {
 
 impl RouteServices for RouterServices {
     fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
-        self.deployment_affinity.as_ref()
+        self.optional.deployment_affinity()
     }
 
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
-        self.prompt_affinity.as_ref()
+        self.optional.prompt_affinity()
     }
 
     fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
-        self.model_rate_limits.as_deref()
+        self.optional.model_rate_limits()
     }
 
     fn request_scheduler(&self) -> Option<&RequestScheduler> {
@@ -206,7 +206,8 @@ impl CallbackLogger for RouterServices {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let Some(affinity) = &self.prompt_affinity else {
+        // set_optional_pre_call_checks removed the callback while prompt_caching is off, so nothing is recorded
+        let Some(affinity) = self.optional.prompt_affinity() else {
             return Ok(());
         };
         let payload = &event.payload;

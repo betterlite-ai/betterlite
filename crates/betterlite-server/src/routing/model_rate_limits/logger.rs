@@ -5,19 +5,23 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_models::decisions::Json;
-use betterlite_router::model_rate_limits::service::{ModelRateLimits, SuccessUsage};
+use betterlite_router::model_rate_limits::service::SuccessUsage;
+use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_tokenizer::reservation::RequestBody;
+
+use crate::routing::router_core::RouterServices;
 
 mod tests;
 
 // the callback name LiteLLM reports for the check, its class name
 const CALLBACK_NAME: &str = "ModelRateLimitingCheck";
 
-// ModelRateLimitingCheck's logging hooks, over the one check the route's model_rate_limits stage reads
+// ModelRateLimitingCheck's logging hooks, over the services whose model_rate_limits stage reads the same check
 pub struct ModelRateLimitLogger {
-    pub check: Arc<ModelRateLimits>,
+    pub services: Arc<RouterServices>,
 }
 
+// set_optional_pre_call_checks removes the callback with the check, so while enforce_model_rate_limits is off no hook counts
 #[async_trait]
 impl CallbackLogger for ModelRateLimitLogger {
     fn callback_name(&self) -> &str {
@@ -25,26 +29,32 @@ impl CallbackLogger for ModelRateLimitLogger {
     }
 
     fn log_success_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.check.log_success_event(&success_usage(event));
+        if let Some(check) = self.services.model_rate_limits() {
+            check.log_success_event(&success_usage(event));
+        }
         Ok(())
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.check.log_failure_event(&mut reservation_fields(event));
+        if let Some(check) = self.services.model_rate_limits() {
+            check.log_failure_event(&mut reservation_fields(event));
+        }
         Ok(())
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.check
-            .async_log_success_event(&success_usage(&event))
-            .await;
+        if let Some(check) = self.services.model_rate_limits() {
+            check.async_log_success_event(&success_usage(&event)).await;
+        }
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.check
-            .async_log_failure_event(&mut reservation_fields(&event))
-            .await;
+        if let Some(check) = self.services.model_rate_limits() {
+            check
+                .async_log_failure_event(&mut reservation_fields(&event))
+                .await;
+        }
         Ok(())
     }
 }

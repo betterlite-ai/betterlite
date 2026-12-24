@@ -14,12 +14,14 @@ use betterlite_router::io_token_reservations::error::{IoChannel, IoPreCallError}
 use betterlite_router::model_rate_limits::error::{ModelRateLimitError, RateLimitChannel};
 use betterlite_router::model_rate_limits::service::ModelRateLimits;
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::static_eligibility::optional::OptionalPreCallCheck;
 use betterlite_tokenizer::reservation::RequestBody;
 use serde_json::Number;
 
 use super::ModelRateLimitLogger;
 use crate::routes::tests::state_for;
 use crate::routing::router_core::RouterServices;
+use crate::routing::router_core::optional_checks::tests::reconciled;
 use crate::routing::router_core::startup::startup_services;
 
 const SOURCE: &str =
@@ -52,16 +54,15 @@ const PAYLOAD: &str = r#"{
     "hidden_params": {"model_id": "dep-other", "litellm_model_name": "openai/gpt-4o"}
 }"#;
 
-fn started() -> RouterServices {
+fn started() -> Arc<RouterServices> {
     let lookup: BTreeMap<String, String> = BTreeMap::new();
     let config = ConfigLoader { lookup }.load(SOURCE).unwrap();
-    startup_services(&state_for(&config)).unwrap()
+    Arc::new(startup_services(&state_for(&config)).unwrap())
 }
 
-fn logger(services: &RouterServices) -> ModelRateLimitLogger {
-    let check = services.model_rate_limits.as_ref().unwrap();
+fn logger(services: &Arc<RouterServices>) -> ModelRateLimitLogger {
     ModelRateLimitLogger {
-        check: Arc::clone(check),
+        services: Arc::clone(services),
     }
 }
 
@@ -244,5 +245,56 @@ async fn a_blocking_failure_refunds_the_reservation_the_pre_call_made() {
         .async_pre_call_check(&deployment, &mut prompt())
         .await
         .expect_err("the second reservation was never refunded");
+    itpm_refusal(&error);
+}
+
+// set_optional_pre_call_checks removes the check with its callback, so a success logged while it is off counts nothing once it is back
+#[tokio::test]
+async fn a_dropped_check_counts_no_success() {
+    let services = started();
+    let logger = logger(&services);
+    let deployment = limited("tpm", 100);
+    assert!(reconciled(&services, &[]));
+    assert!(services.model_rate_limits().is_none());
+    logger
+        .async_log_success_event(event(payload(500), JsonObject::new()))
+        .await
+        .unwrap();
+    logger
+        .log_success_event(&event(payload(500), JsonObject::new()))
+        .unwrap();
+    assert!(reconciled(
+        &services,
+        &[OptionalPreCallCheck::EnforceModelRateLimits]
+    ));
+    check(&services)
+        .async_pre_call_check(&deployment, &mut RequestBody::new())
+        .await
+        .expect("nothing was counted while the check was off");
+}
+
+// a refund logged while the check is off frees nothing, as the removed callback never ran
+#[tokio::test]
+async fn a_dropped_check_refunds_no_reservation() {
+    let services = started();
+    let deployment = limited("itpm", 3);
+    let mut first = prompt();
+    check(&services)
+        .async_pre_call_check(&deployment, &mut first)
+        .await
+        .expect("the first reservation fits");
+    assert!(reconciled(&services, &[]));
+    logger(&services)
+        .async_log_failure_event(failure(&first))
+        .await
+        .unwrap();
+    assert!(reconciled(
+        &services,
+        &[OptionalPreCallCheck::EnforceModelRateLimits]
+    ));
+    let error = check(&services)
+        .async_pre_call_check(&deployment, &mut prompt())
+        .await
+        .expect_err("the first reservation still holds its tokens");
     itpm_refusal(&error);
 }

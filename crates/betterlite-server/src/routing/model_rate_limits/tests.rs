@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::model_rate_limits as section;
 use betterlite_config::sections::routing_state_store::connection::Connection;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
@@ -35,7 +34,7 @@ use betterlite_tokenizer::reservation::RequestBody;
 use serde_json::Number;
 use tokio::runtime::Builder;
 
-use super::{ModelRateLimitStores, RoutingRateLimitCache, build};
+use super::{ModelRateLimitInputs, ModelRateLimitStores, RoutingRateLimitCache, build};
 use crate::routing::prompt_affinity::PromptAffinityInputs;
 use crate::routing::router_core::RouterServices;
 
@@ -97,16 +96,6 @@ fn remote_settings(port: u16) -> StateSettings {
             timeout_log_interval: Duration::from_secs(1),
         },
     }
-}
-
-#[test]
-fn build_requires_the_config_name() {
-    let disabled = section::Settings::default();
-    assert!(build(&disabled, stores(local()), None, clock()).is_none());
-    let enabled = section::Settings {
-        enforce_model_rate_limits: true,
-    };
-    assert!(build(&enabled, stores(local()), None, clock()).is_some());
 }
 
 #[test]
@@ -238,18 +227,14 @@ fn a_redis_outage_keeps_the_rpm_check() {
     local
         .increment(&rpm, &RouteIncrement::Counter(1), None)
         .expect("the local rpm counter seeds");
-    let check = build(
-        &section::Settings {
-            enforce_model_rate_limits: true,
-        },
-        ModelRateLimitStores {
+    let check = build(ModelRateLimitInputs {
+        stores: ModelRateLimitStores {
             local,
             remote: Some(Arc::new(store)),
         },
-        None,
-        clock(),
-    )
-    .expect("the check is registered");
+        io: None,
+        clock: clock(),
+    });
     server.set_down(true);
     let error = runtime
         .block_on(check.async_pre_call_check(&deployment, &mut RequestBody::new()))
@@ -349,7 +334,7 @@ impl CacheFacts for NoFacts {
     }
 }
 
-// the config names no optional check, so the prompt caching check is never built and never reads these inputs
+// the configs leave prompt_caching out, so the check built over these inputs never reads them
 fn inputs() -> PromptAffinityInputs<LocalMemoryOps> {
     let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 0.0_f64);
     let memory = LocalMemoryOps::new(1024, clock).expect("the memory cache opens");
@@ -375,27 +360,35 @@ fn inputs() -> PromptAffinityInputs<LocalMemoryOps> {
     }
 }
 
-fn router_services() -> RouterServices {
+fn router_services(checks: &str) -> RouterServices {
     let lookup: BTreeMap<String, String> = BTreeMap::new();
+    let source =
+        format!("model_list: []\nrouter_settings:\n  optional_pre_call_checks: [{checks}]\n");
     let config = ConfigLoader { lookup }
-        .load("model_list: []\nrouter_settings:\n  optional_pre_call_checks: []\n")
+        .load(&source)
         .expect("the test config loads");
     RouterServices::from_config(&config, inputs()).expect("the router builds")
 }
 
-// Router.add_optional_pre_call_checks: RouterServices carries the check the server registered, and none when it registered none
+pub(crate) fn rate_limit_inputs() -> Option<ModelRateLimitInputs> {
+    Some(ModelRateLimitInputs {
+        stores: stores(local()),
+        io: None,
+        clock: clock(),
+    })
+}
+
+// Router.add_optional_pre_call_checks: RouterServices answers the check the config names over the stores startup handed over, and none otherwise
 #[test]
 fn the_router_services_expose_the_registered_check() {
-    assert!(router_services().model_rate_limits().is_none());
-    let check = build(
-        &section::Settings {
-            enforce_model_rate_limits: true,
-        },
-        stores(local()),
-        None,
-        clock(),
-    )
-    .expect("the check is registered");
-    let services = router_services().with_model_rate_limits(Some(check));
-    assert!(services.model_rate_limits().is_some());
+    assert!(
+        router_services("enforce_model_rate_limits")
+            .model_rate_limits()
+            .is_none()
+    );
+    let named =
+        router_services("enforce_model_rate_limits").with_model_rate_limits(rate_limit_inputs());
+    assert!(named.model_rate_limits().is_some());
+    let unnamed = router_services("").with_model_rate_limits(rate_limit_inputs());
+    assert!(unnamed.model_rate_limits().is_none());
 }
