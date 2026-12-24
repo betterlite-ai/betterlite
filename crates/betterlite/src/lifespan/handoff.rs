@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
-use betterlite_server::state::shared::{SharedConfigSync, SharedModelSync};
+use betterlite_server::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -58,9 +58,7 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
-            guardrail_runtime: Arc::clone(&self.guardrail_runtime),
-            router_guardrails: Arc::clone(&self.router_guardrails),
-            guardrail_classes: Arc::clone(&self.guardrail_classes),
+            guardrails: SharedGuardrails::from(self),
             policies: Arc::clone(&self.policies),
             policy_registry: Arc::clone(&self.policy_registry),
             attachment_registry: Arc::clone(&self.attachment_registry),
@@ -82,6 +80,17 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
             tool_calls: Arc::clone(&self.tool_calls),
+        }
+    }
+}
+
+// the guardrail runtime, the router list and the class registry start built, handed over as one group
+impl From<&Started> for SharedGuardrails {
+    fn from(started: &Started) -> Self {
+        Self {
+            runtime: Arc::clone(&started.guardrail_runtime),
+            router_list: Arc::clone(&started.router_guardrails),
+            classes: Arc::clone(&started.guardrail_classes),
         }
     }
 }
