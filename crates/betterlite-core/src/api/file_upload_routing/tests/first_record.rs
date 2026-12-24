@@ -82,7 +82,7 @@ impl BufRead for FailingRead {
 
 impl Seek for FailingRead {
     fn seek(&mut self, _position: SeekFrom) -> io::Result<u64> {
-        self.seeks += 1;
+        self.seeks = self.seeks.saturating_add(1);
         Ok(0)
     }
 }

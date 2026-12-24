@@ -108,7 +108,6 @@ async fn datadog_payload_inspection_noop_behavior() {
     let (logger, _transport) = support::build(&direct(), &support::Environment::new(), Vec::new());
     let payload = logger
         .request_response_payload("request-id", None, None)
-        .await
-        .expect("the Datadog read never fails");
-    assert!(payload.is_none());
+        .await;
+    assert!(payload.unwrap().is_none());
 }
