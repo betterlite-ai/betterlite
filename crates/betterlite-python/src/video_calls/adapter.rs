@@ -171,7 +171,7 @@ impl VideoHttpConfig for OpenAiVideoConfig {
 }
 
 impl VideoGenerationConfig for OpenAiVideoConfig {
-    // map_openai_params hands the declared options on unchanged, as OpenAIVideoConfig does
+    // map_openai_params hands every option on unchanged, loose keywords too, as OpenAIVideoConfig does
     fn map_openai_params(
         &self,
         // ast-grep-ignore: no-long-names

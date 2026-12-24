@@ -4,17 +4,21 @@ use std::net::{IpAddr, Ipv4Addr};
 use betterlite_http::user_url::address::is_blocked_ip;
 use betterlite_http::user_url::error::SsrfError;
 use betterlite_http::user_url::split::{parse_ipv6, urlparse};
+use betterlite_logging::python_json;
+use betterlite_models::decisions::Json;
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::HostedVllmVideoError;
 
-// _serialize_form_value: a string is itself and every other value its JSON text
-#[must_use]
-fn serialize_form_value(value: &Value) -> String {
-    let Value::String(text) = value else {
-        return value.to_string();
-    };
-    text.clone()
+// _serialize_form_value: a string is itself and every other value the text of Python's json.dumps
+fn serialize_form_value(value: &Value) -> Result<String, HostedVllmVideoError> {
+    if let Value::String(text) = value {
+        return Ok(text.clone());
+    }
+    let json =
+        Json::deserialize(value).map_err(|source| HostedVllmVideoError::FormJson { source })?;
+    Ok(python_json::dumps(&json))
 }
 
 // _maybe_json: a string that starts with { or [ is a JSON reference, and a broken one is an error rather than a literal
@@ -38,7 +42,7 @@ pub(super) fn form_value(
     allowed_hosts: &[String],
 ) -> Result<String, HostedVllmVideoError> {
     reject_unsafe_media_urls(key, value, allowed_hosts)?;
-    Ok(serialize_form_value(value))
+    serialize_form_value(value)
 }
 
 // _reject_unsafe_media_urls: only the three reference fields carry media URLs, and a bare string URL is checked too

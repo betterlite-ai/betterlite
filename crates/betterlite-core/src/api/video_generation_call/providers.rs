@@ -25,7 +25,7 @@ pub trait VideoGenerationConfig: VideoHttpConfig {
     ) -> Params;
 }
 
-// OpenAIVideoConfig's map_openai_params hands the declared options on unchanged; every OpenAI video config shares it
+// OpenAIVideoConfig's map_openai_params hands every option on unchanged, loose keywords too; every OpenAI video config shares it
 #[must_use]
 // ast-grep-ignore: no-long-names
 pub fn openai_video_params(options: &VideoCreateOptionalRequestParams) -> Params {
@@ -62,6 +62,7 @@ pub fn openai_video_params(options: &VideoCreateOptionalRequestParams) -> Params
     if let Some(body) = &options.extra_body {
         params.insert("extra_body".to_owned(), text_map(body));
     }
+    params.extend(options.extra.clone());
     params
 }
 

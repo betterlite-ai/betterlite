@@ -215,7 +215,7 @@ fn the_form_renders_bools_and_containers_as_json_text() {
         form(value(
             r#"{
                 "enable_frame_interpolation": false,
-                "extra_params": {"a": 1},
+                "extra_params": {"a": 1, "b": [true, null]},
                 "lora": ["first", "second"]
             }"#,
         )),
@@ -224,8 +224,8 @@ fn the_form_renders_bools_and_containers_as_json_text() {
                 "model": "model",
                 "prompt": "prompt",
                 "enable_frame_interpolation": "false",
-                "extra_params": "{\"a\":1}",
-                "lora": "[\"first\",\"second\"]"
+                "extra_params": "{\"a\": 1, \"b\": [true, null]}",
+                "lora": "[\"first\", \"second\"]"
             }"#,
         )
     );

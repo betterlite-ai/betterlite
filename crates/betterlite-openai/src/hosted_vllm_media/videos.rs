@@ -51,6 +51,11 @@ pub enum HostedVllmVideoError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("a form value cannot be written as JSON text")]
+    FormJson {
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 // get_supported_openai_params is the OpenAI list followed by the vLLM-Omni fields, in LiteLLM's order
