@@ -39,7 +39,7 @@ pub(super) fn response(mut data: UsageData) -> Result<VantageExportResponse, Van
     })
 }
 
-// Prisma's raw query writes UTC offsets and floats as Python emits them, where chrono and Decimal write Z and integers
+// Prisma raw rows spell UTC offsets with +00:00 and doubles with a decimal point where chrono and Decimal do not
 fn prisma_projection(samples: &mut [UsageRow]) {
     for sample in samples {
         prisma_spend(sample);
