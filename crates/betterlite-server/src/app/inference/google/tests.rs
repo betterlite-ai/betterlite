@@ -12,6 +12,9 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
+use super::mount;
+use crate::app::inference::router_calls::router_calls;
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
@@ -42,6 +45,13 @@ fn server() -> Arc<ServerState> {
     state_for(&loader.load(CONFIG).unwrap())
 }
 
+// google::mount alone on an empty router, behind the key check routes::router puts around it
+fn google_router() -> Router {
+    let state = server();
+    let calls = router_calls(&state).unwrap();
+    with_key_auth(mount(Router::new(), &state, &calls), &state)
+}
+
 #[rstest]
 #[case::v1beta_generate("/v1beta/models/gemini-2.0-flash:generateContent")]
 #[case::v1beta_stream("/v1beta/models/gemini-2.0-flash:streamGenerateContent")]
@@ -54,10 +64,7 @@ async fn a_genai_route_without_a_key_is_the_auth_401(#[case] path: &str) {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"contents":[]}"#))
         .unwrap();
-    let response = router(server(), Router::new(), Router::new())
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = google_router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -92,10 +99,7 @@ async fn another_method_on_the_model_info_path_is_its_405(#[case] method: Method
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from("{}"))
         .unwrap();
-    let response = router(server(), Router::new(), Router::new())
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = google_router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(
         response.headers().get(ALLOW),
