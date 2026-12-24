@@ -217,6 +217,19 @@ async fn mount_validation_drops_input() {
     );
 }
 
+#[tokio::test]
+async fn mount_register_name_type_matches_pydantic() {
+    let state = state_for(&config(""));
+    let path = "/guardrails/register";
+    let body = r#"{"guardrail_name":42,"litellm_params":{}}"#;
+    let response = send(&mounted(&state), Method::POST, path, body).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        text(response).await,
+        r#"{"detail":[{"type":"string_type","loc":["body","guardrail_name"],"msg":"Input should be a valid string"}]}"#
+    );
+}
+
 #[rstest]
 #[case::at_limit(0x0040_0000, StatusCode::UNPROCESSABLE_ENTITY)]
 #[case::above_limit(0x0040_0001, StatusCode::INTERNAL_SERVER_ERROR)]
