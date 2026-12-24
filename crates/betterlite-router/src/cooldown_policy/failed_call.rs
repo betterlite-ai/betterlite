@@ -19,7 +19,7 @@ const BACKGROUND_COST_POLL: &str = "background_response_cost_poll";
 const CONNECTION_ERROR_TEXT: &str = "APIConnectionError";
 
 // the owned values one CooldownAttempt borrows
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedCall {
     pub deployment_id: String,
     pub failure: FailureFacts,
@@ -49,7 +49,8 @@ impl FailedCall {
         };
         let deployment_id = model_info_id(params)?.to_owned();
         let moment = |key: &str| {
-            text_field(details, key).and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
+            let stamp = text_field(details, key)?;
+            DateTime::parse_from_rfc3339(stamp).ok()
         };
         let window = CallWindow {
             started: moment("api_call_start_time").or(Some(state.start_time)),

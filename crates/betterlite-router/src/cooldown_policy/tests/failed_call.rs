@@ -23,12 +23,12 @@ fn failed(params: &str, facts: &str) -> Option<FailedCall> {
     FailedCall::from_logging(&state, &exception(facts), NOW_MILLIS)
 }
 
-fn class_of(facts: &str) -> FailureClass {
-    failed(STAMPED, facts).unwrap().failure.class
+fn stamped(facts: &str) -> FailedCall {
+    failed(STAMPED, facts).unwrap()
 }
 
-fn retry_after_of(facts: &str) -> Option<Seconds> {
-    failed(STAMPED, facts).unwrap().header_retry_after
+fn class_of(facts: &str) -> FailureClass {
+    stamped(facts).failure.class
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn the_header_cooldown_follows_the_source_order(
     #[case] facts: &str,
     #[case] expected: Option<Seconds>,
 ) {
-    assert_eq!(retry_after_of(facts), expected);
+    assert_eq!(stamped(facts).header_retry_after, expected);
 }
 
 #[rstest]
