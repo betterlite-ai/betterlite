@@ -13,7 +13,7 @@ use crate::db_object_sync::search_tools::parse::parse_search_tools;
 pub(super) fn entries(
     config: &Config,
     secrets: &SecretLookup,
-    environment: &BTreeMap<String, String>,
+    references: &BTreeMap<String, String>,
 ) -> Result<Vec<SearchToolEntry>, RouterBootError> {
     let mut search_config = ConfigObject::new();
     if let Some(value) = config.document.values.get("search_tools") {
@@ -37,7 +37,7 @@ pub(super) fn entries(
         search_config.insert("general_settings".to_owned(), general);
     }
     let values = raw::config_map_to_json_value(&search_config)?;
-    let tools = parse_search_tools(&values, secrets, environment)?.unwrap_or_default();
+    let tools = parse_search_tools(&values, secrets, references)?.unwrap_or_default();
     let merged = merge_search_tools(&tools, &[]);
     Ok(router_entries(merged))
 }

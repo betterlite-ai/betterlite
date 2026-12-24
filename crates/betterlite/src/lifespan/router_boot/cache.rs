@@ -70,12 +70,13 @@ pub(super) fn flag(settings: Option<&ConfigObject>, key: &str) -> bool {
 pub(super) fn params(
     settings: Option<&ConfigObject>,
     secrets: &SecretLookup,
+    references: &BTreeMap<String, String>,
     environment: &BTreeMap<String, String>,
 ) -> Result<CacheParams, RouterBootError> {
     let value = settings.and_then(|object| object.get(CACHE_PARAMS_KEY));
     match value {
         Some(ConfigValue::Object(object)) if !object.is_empty() => {
-            Ok(resolve_cache_entries(object, secrets, environment)?.into_params())
+            Ok(resolve_cache_entries(object, secrets, references)?.into_params())
         }
         Some(ConfigValue::Object(_) | ConfigValue::Null) | None => {
             redis_env_params(secrets, environment)

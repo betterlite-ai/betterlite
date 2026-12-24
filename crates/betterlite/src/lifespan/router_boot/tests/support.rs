@@ -351,6 +351,7 @@ pub(crate) async fn standalone_cache() -> (Arc<RedisCache>, RefusedPort) {
 }
 
 pub(crate) struct BootEnv {
+    pub(crate) references: BTreeMap<String, String>,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) secrets: SecretLookup,
     pub(crate) caches: Arc<RecordingCaches>,
@@ -364,6 +365,7 @@ pub(crate) struct BootEnv {
 impl BootEnv {
     pub(crate) fn new(environment: BTreeMap<String, String>) -> Self {
         Self {
+            references: environment.clone(),
             environment,
             secrets: SecretLookup::environment_only(),
             caches: RecordingCaches::new(false),
@@ -377,6 +379,11 @@ impl BootEnv {
 
     pub(crate) fn with_secrets(mut self, secrets: SecretLookup) -> Self {
         self.secrets = secrets;
+        self
+    }
+
+    pub(crate) fn with_references(mut self, references: BTreeMap<String, String>) -> Self {
+        self.references = references;
         self
     }
 
@@ -394,6 +401,7 @@ impl BootEnv {
         CacheBootInputs {
             config,
             secrets: &self.secrets,
+            references: &self.references,
             environment: &self.environment,
             usage_redis: self.usage.as_ref().map(Arc::clone),
             attach: self.caches.targets(),
@@ -416,6 +424,7 @@ impl BootEnv {
         boot_router(RouterBootInputs {
             config,
             secrets: &self.secrets,
+            references: &self.references,
             environment: &self.environment,
             timezones: &self.timezones,
             cache,

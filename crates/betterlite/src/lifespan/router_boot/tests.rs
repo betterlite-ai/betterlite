@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod plugins;
+mod pre_overlay;
 mod startup;
 pub(crate) mod support;
 
@@ -208,15 +209,17 @@ fn cache_params_default_to_redis_environment_values_when_empty_or_absent() {
     let missing = config_object(vec![("cache", boolean(true))]);
     let null_params = config_object(vec![("cache_params", ConfigValue::Null)]);
     let empty_params = config_object(vec![("cache_params", object(vec![]))]);
-    assert_redis_defaults(&cache::params(None, &secrets, &vars).expect("missing settings default"));
     assert_redis_defaults(
-        &cache::params(Some(&missing), &secrets, &vars).expect("missing params default"),
+        &cache::params(None, &secrets, &vars, &vars).expect("missing settings default"),
     );
     assert_redis_defaults(
-        &cache::params(Some(&null_params), &secrets, &vars).expect("null params default"),
+        &cache::params(Some(&missing), &secrets, &vars, &vars).expect("missing params default"),
     );
     assert_redis_defaults(
-        &cache::params(Some(&empty_params), &secrets, &vars).expect("empty params default"),
+        &cache::params(Some(&null_params), &secrets, &vars, &vars).expect("null params default"),
+    );
+    assert_redis_defaults(
+        &cache::params(Some(&empty_params), &secrets, &vars, &vars).expect("empty params default"),
     );
 }
 
@@ -224,7 +227,7 @@ fn cache_params_default_to_redis_environment_values_when_empty_or_absent() {
 fn cache_params_defaults_omit_an_unset_password() {
     let secrets = SecretLookup::environment_only();
     let vars = environment(&[]);
-    let params = cache::params(None, &secrets, &vars).expect("the empty defaults resolve");
+    let params = cache::params(None, &secrets, &vars, &vars).expect("the empty defaults resolve");
     assert_eq!(params.get("type"), Some(&Json::Text("redis".to_owned())));
     assert_eq!(params.get("host"), Some(&Json::Null));
     assert_eq!(params.get("port"), Some(&Json::Null));
@@ -265,7 +268,7 @@ fn cache_params_and_litellm_settings_shape_errors_stop_startup() {
         ("cache_params", text("redis")),
     ]);
     let params_error =
-        cache::params(Some(&bad_params), &secrets, &vars).expect_err("text params fail");
+        cache::params(Some(&bad_params), &secrets, &vars, &vars).expect_err("text params fail");
     assert!(matches!(params_error, RouterBootError::CacheParamsShape));
     assert_eq!(
         params_error.to_string(),
