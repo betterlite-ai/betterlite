@@ -67,6 +67,7 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
             tool_calls: Arc::clone(&self.tool_calls),
+            trace_receiver: self.trace_receiver.clone(),
         }
     }
 }

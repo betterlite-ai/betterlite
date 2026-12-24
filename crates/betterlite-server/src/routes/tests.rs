@@ -3,11 +3,13 @@
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_openai::chat::execution::ChatExecutor;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -28,16 +30,25 @@ pub(crate) fn empty_config() -> Config {
 
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
+    let (executor, values) = executor_and_shared(config);
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(values),
+    ))
+}
+
+// the executor and the in-memory Shared state_for builds, so a test can set a Shared field before the state exists
+#[must_use]
+pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = Arc::new(
-        shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            BTreeMap::new(),
-        )
-        .unwrap(),
-    );
-    Arc::new(ServerState::new(config, Arc::new(executor), shared))
+    let values = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    (executor, values)
 }
 
 #[tokio::test]

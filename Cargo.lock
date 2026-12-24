@@ -5003,6 +5003,7 @@ dependencies = [
  "betterlite-streaming",
  "betterlite-test-ports",
  "betterlite-tokenizer",
+ "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
  "bytes",

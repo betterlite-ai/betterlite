@@ -1,0 +1,13 @@
+task: B110
+deviations:
+  - what: >-
+      Until a native ClickHouse trace backend and OTLP codec are assigned, a configured ClickHouse receiver without an
+      injected backend stays unavailable even when CLICKHOUSE_URL names a working store. Otherwise authorized
+      receiver-dependent requests return HTTP 501, with B3867's detail JSON or OTLP message body and no OpenAI
+      type/param/code fields; auth and missing-query-secret errors keep precedence.
+    why: >-
+      The existing tasks leave the excluded native bridge unimplemented. Returning success with a fake store would lose
+      trace data; the architect must assign the missing backend and remove this limitation before advertising enabled
+      ingestion.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L35-L66
+kept_bugs: []

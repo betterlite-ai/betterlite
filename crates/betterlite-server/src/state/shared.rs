@@ -23,6 +23,7 @@ use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::redis_cache_wiring::build::{
     RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
 };
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -152,6 +153,8 @@ pub struct Shared {
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<SharedAgents>,
     pub budget: Arc<BudgetServices>,
+    // the receiver the lifespan's tracing step started, None while no trace store runs
+    pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<RouterCompletion>,

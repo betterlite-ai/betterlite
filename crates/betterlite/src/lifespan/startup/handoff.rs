@@ -143,6 +143,8 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         in_flight: shared.in_flight,
         spend_producer: Arc::new(OnceLock::new()),
         spend_runtime: Arc::new(OnceLock::new()),
+        // no native trace store exists, so the tracing step never starts a receiver to hand over
+        trace_receiver: None,
         stop: booted.stop,
     }
 }

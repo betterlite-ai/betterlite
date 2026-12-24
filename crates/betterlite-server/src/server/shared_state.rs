@@ -177,6 +177,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         prompts: values.startup.prompts,
         agents: derived.agents,
         budget: derived.budget,
+        trace_receiver: values.startup.trace_receiver,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
