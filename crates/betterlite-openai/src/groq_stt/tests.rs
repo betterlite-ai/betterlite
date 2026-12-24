@@ -160,7 +160,7 @@ fn the_mapper_keeps_the_existing_params_under_the_new_ones() {
     let mapper = GroqSttMapper {
         global_drop_params: false,
     };
-    let mapped = mapper
+    let merged = mapper
         .map_openai_params(
             &params(r#"{"response_format":"verbose_json"}"#),
             params(r#"{"prompt":"keep"}"#),
@@ -169,7 +169,7 @@ fn the_mapper_keeps_the_existing_params_under_the_new_ones() {
         )
         .expect("the mapped params");
     assert_eq!(
-        mapped,
+        merged,
         params(r#"{"prompt":"keep","response_format":"verbose_json"}"#)
     );
 }

@@ -80,7 +80,10 @@ fn a_two_string_list_is_refused() {
 #[test]
 fn an_empty_list_is_refused_as_integers() {
     let error = project_prompt(value("[]")).unwrap_err();
-    assert!(matches!(error, TogetherCompletionError::Integers));
+    assert!(matches!(
+        error,
+        TransformError::Together(TogetherCompletionError::Integers)
+    ));
 }
 
 #[test]
@@ -110,5 +113,8 @@ fn the_request_overlays_optional_params_over_model_and_prompt() {
 fn the_request_keeps_the_prompt_rule() {
     let error = transform_completion_request("together/llama", &[message("[1, 2]")], Map::new())
         .unwrap_err();
-    assert!(matches!(error, TogetherCompletionError::Integers));
+    assert!(matches!(
+        error,
+        TransformError::Together(TogetherCompletionError::Integers)
+    ));
 }

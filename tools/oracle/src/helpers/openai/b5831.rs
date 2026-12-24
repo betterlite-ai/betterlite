@@ -117,13 +117,15 @@ fn messages_step(step: &ChatMessagesStep) -> Value {
     serde_json::to_value(messages).unwrap_or(Value::Null)
 }
 
+// a prompt the shared projection refuses reads as the prompt kind, as Together's own prompt error does
 const fn completion_kind(error: &TransformError) -> &'static str {
-    match error {
-        TransformError::Together(TogetherCompletionError::Integers) => "integers",
-        TransformError::Together(TogetherCompletionError::MultiplePrompts) => "multiple_prompts",
-        TransformError::Together(TogetherCompletionError::Prompt(_))
-        | TransformError::Prompt(_)
-        | TransformError::Fireworks(_) => "prompt",
+    let TransformError::Together(together) = error else {
+        return "prompt";
+    };
+    match together {
+        TogetherCompletionError::Integers => "integers",
+        TogetherCompletionError::MultiplePrompts => "multiple_prompts",
+        TogetherCompletionError::Prompt(_) => "prompt",
     }
 }
 
