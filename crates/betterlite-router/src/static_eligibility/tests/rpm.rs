@@ -16,8 +16,8 @@ fn limited(id: &str, rpm: Option<Json>) -> DeploymentSpec {
     }
 }
 
-fn integer(value: i64) -> Option<Json> {
-    Some(Json::Number(Number::from(value)))
+fn integer(value: i64) -> Json {
+    Json::Number(Number::from(value))
 }
 
 fn counts(local: i64, window: i64) -> RpmUsage {
@@ -37,17 +37,17 @@ fn kept(rpm: Option<Json>, used: RpmUsage) -> bool {
 }
 
 #[rstest]
-#[case::local_under(integer(3), counts(2, 0), true)]
-#[case::local_at(integer(3), counts(3, 0), false)]
-#[case::local_over(integer(3), counts(4, 0), false)]
-#[case::window_under(integer(3), counts(0, 2), true)]
-#[case::window_at(integer(3), counts(0, 3), false)]
-#[case::window_over(integer(3), counts(0, 9), false)]
-#[case::larger_is_the_window(integer(5), counts(1, 5), false)]
-#[case::larger_is_the_local(integer(5), counts(5, 1), false)]
-#[case::both_under(integer(5), counts(4, 4), true)]
-#[case::zero_rpm_with_no_usage(integer(0), counts(0, 0), false)]
-#[case::negative_rpm(integer(-1), counts(0, 0), false)]
+#[case::local_under(Some(integer(3)), counts(2, 0), true)]
+#[case::local_at(Some(integer(3)), counts(3, 0), false)]
+#[case::local_over(Some(integer(3)), counts(4, 0), false)]
+#[case::window_under(Some(integer(3)), counts(0, 2), true)]
+#[case::window_at(Some(integer(3)), counts(0, 3), false)]
+#[case::window_over(Some(integer(3)), counts(0, 9), false)]
+#[case::larger_is_the_window(Some(integer(5)), counts(1, 5), false)]
+#[case::larger_is_the_local(Some(integer(5)), counts(5, 1), false)]
+#[case::both_under(Some(integer(5)), counts(4, 4), true)]
+#[case::zero_rpm_with_no_usage(Some(integer(0)), counts(0, 0), false)]
+#[case::negative_rpm(Some(integer(-1)), counts(0, 0), false)]
 #[case::no_rpm(None, counts(100, 100), true)]
 #[case::null_rpm(Some(Json::Null), counts(100, 100), true)]
 #[case::float_rpm_is_ignored(float(1.0), counts(100, 100), true)]
@@ -60,7 +60,7 @@ fn kept(rpm: Option<Json>, used: RpmUsage) -> bool {
     counts(i64::MAX, i64::MAX),
     true
 )]
-#[case::skipped_strategy_keeps_a_deployment_at_its_limit(integer(1), RpmUsage::Skipped, true)]
+#[case::skipped_strategy_keeps_a_deployment_at_its_limit(Some(integer(1)), RpmUsage::Skipped, true)]
 fn rpm_check_keeps_or_drops(
     #[case] rpm: Option<Json>,
     #[case] used: RpmUsage,
@@ -72,8 +72,8 @@ fn rpm_check_keeps_or_drops(
 #[test]
 fn rpm_check_reads_the_counts_of_each_deployment_id() {
     let pool = vec![
-        limited("full", integer(2)),
-        limited("free", integer(2)),
+        limited("full", Some(integer(2))),
+        limited("free", Some(integer(2))),
         limited("unlimited", None),
     ];
     let mut causes = Vec::new();
@@ -96,7 +96,7 @@ fn rpm_check_reads_the_counts_of_each_deployment_id() {
 fn rpm_check_leaves_an_untouched_pool_not_limited() {
     let mut causes = Vec::new();
     let result = filter_rpm(
-        vec![limited("a", integer(9))],
+        vec![limited("a", Some(integer(9)))],
         |_| counts(1, 1),
         &mut causes,
     );
