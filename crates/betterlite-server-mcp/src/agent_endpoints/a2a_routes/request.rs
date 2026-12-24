@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::mem;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -38,10 +39,9 @@ where
     call.data = body;
     if call.data.get("jsonrpc").and_then(AgentJson::as_str) != Some("2.0") {
         let message = "Invalid Request: jsonrpc must be '2.0'";
-        let body = Json(jsonrpc_error(&call.body_id, INVALID_REQUEST, message));
-        return Err(Halt::Answer(
-            (StatusCode::BAD_REQUEST, body).into_response(),
-        ));
+        let answer = Json(jsonrpc_error(&call.body_id, INVALID_REQUEST, message));
+        let response = (StatusCode::BAD_REQUEST, answer).into_response();
+        return Err(Halt::Answer(Box::new(response)));
     }
     let method = method_name::<Auth>(call.data.get("method"))?;
     let original_method = call
@@ -97,14 +97,9 @@ fn lift_litellm_params(body: &mut JsonMap) {
         return;
     };
     let owned = owned_names();
-    let names: Vec<String> = params
-        .keys()
-        .filter(|name| !KEPT_IN_PARAMS.contains(&name.as_str()) && owned.contains(*name))
-        .cloned()
-        .collect();
-    let lifted: Vec<(String, AgentJson)> = names
+    let (lifted, kept): (JsonMap, JsonMap) = mem::take(params)
         .into_iter()
-        .filter_map(|name| params.remove(&name).map(|value| (name, value)))
-        .collect();
+        .partition(|(name, _)| !KEPT_IN_PARAMS.contains(&name.as_str()) && owned.contains(name));
+    *params = kept;
     body.extend(lifted);
 }

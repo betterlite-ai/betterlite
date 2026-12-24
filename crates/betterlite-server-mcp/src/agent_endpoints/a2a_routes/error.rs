@@ -66,7 +66,7 @@ pub enum Halt<Auth>
 where
     Auth: Error + 'static,
 {
-    Answer(Response),
+    Answer(Box<Response>),
     Failed(InvokeError<Auth>),
 }
 

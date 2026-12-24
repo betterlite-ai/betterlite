@@ -324,7 +324,8 @@ impl AgentSend for FakeSend {
     }
 
     fn enqueue_deferred(&self, _logging: &mut LoggingState) {
-        lock(&self.seen).enqueued += 1;
+        let mut seen = lock(&self.seen);
+        seen.enqueued = seen.enqueued.saturating_add(1);
     }
 }
 

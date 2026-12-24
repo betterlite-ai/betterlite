@@ -51,7 +51,7 @@ where
             let served = prepared.served;
             match resubscribe(call, rpc.params, prepared) {
                 Ok(stream) => relay(state, call, served, stream),
-                Err(answer) => Ok(answer),
+                Err(answer) => Ok(*answer),
             }
         }
         method if FORWARDED.contains(&method) => {

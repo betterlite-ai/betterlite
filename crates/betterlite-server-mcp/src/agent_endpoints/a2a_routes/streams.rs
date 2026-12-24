@@ -42,14 +42,13 @@ pub fn message_stream(call: &Invocation, params: AgentJson, prepared: Prepared) 
 }
 
 // tasks/resubscribe: the agent's SSE answer goes through the same generator, so agent guardrails see it too; without an agent URL it answers no_url
-#[must_use]
 pub fn resubscribe(
     call: &Invocation,
     params: AgentJson,
     prepared: Prepared,
-) -> Result<StreamRequest, Response> {
+) -> Result<StreamRequest, Box<Response>> {
     let Some(agent_url) = prepared.agent_url else {
-        return Err(no_url(call));
+        return Err(Box::new(no_url(call)));
     };
     let converted = converted_params(params, prepared.served, RESUBSCRIBE);
     let request = EventSourceRequest {

@@ -101,7 +101,9 @@ where
     let Some(agent) = state.agents.agent(&call.agent_id).await else {
         let message = format!("Agent '{}' not found", call.agent_id);
         let body = Json(jsonrpc_error(&call.body_id, SERVER_ERROR, &message));
-        return Err(Halt::Answer((StatusCode::NOT_FOUND, body).into_response()));
+        return Err(Halt::Answer(Box::new(
+            (StatusCode::NOT_FOUND, body).into_response(),
+        )));
     };
     let card = stored_field::<AuthFailure<P>>(&agent.agent_card_params, CARD_FIELD)?;
     let headers = lowercase_headers(&call.parts.headers);
@@ -121,7 +123,7 @@ where
         agent_name.unwrap_or_else(|| call.agent_id.clone())
     );
     if agent_url.is_none() && !is_truthy(litellm_params.get(PROVIDER_KEY)) {
-        return Err(Halt::Answer(no_url(call)));
+        return Err(Halt::Answer(Box::new(no_url(call))));
     }
     Ok(Checked {
         agent,

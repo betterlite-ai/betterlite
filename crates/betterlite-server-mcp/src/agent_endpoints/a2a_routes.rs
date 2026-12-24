@@ -108,17 +108,17 @@ where
 }
 
 // the key check runs in the mount's layer, so a request without its auth context answers 401
-fn caller_key(caller: Option<Extension<AuthContext>>) -> Result<UserAPIKeyAuth, Response> {
+fn caller_key(caller: Option<Extension<AuthContext>>) -> Result<UserAPIKeyAuth, Box<Response>> {
     let Some(Extension(context)) = caller else {
-        return Err(unauthenticated());
+        return Err(Box::new(unauthenticated()));
     };
     default_management_auth(context.principal.source_key.0.as_ref()).map_err(|error| {
         let detail = AgentJson::String(error.to_string());
-        (
+        let response = (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(DetailBody { detail }),
-        )
-            .into_response()
+        );
+        Box::new(response.into_response())
     })
 }
 
@@ -134,7 +134,7 @@ where
     let (parts, _body) = request.into_parts();
     match caller_key(caller) {
         Ok(key) => card::agent_card(&state, &agent_id, &key, &parts).await,
-        Err(refused) => refused,
+        Err(refused) => *refused,
     }
 }
 
@@ -149,7 +149,7 @@ where
 {
     let key = match caller_key(caller) {
         Ok(key) => key,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     let (parts, body) = request.into_parts();
     let mut call = Invocation {
@@ -164,7 +164,8 @@ where
         Err(source) => Err(Halt::Failed(InvokeError::Read(source))),
     };
     match outcome {
-        Ok(answer) | Err(Halt::Answer(answer)) => answer,
+        Ok(answer) => answer,
+        Err(Halt::Answer(answer)) => *answer,
         Err(Halt::Failed(error)) => {
             let hook = state.failure.as_ref();
             failure_response(hook, &call.key, &mut call.data, &call.body_id, error).await

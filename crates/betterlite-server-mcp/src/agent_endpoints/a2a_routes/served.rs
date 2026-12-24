@@ -1,5 +1,5 @@
 use betterlite_a2a::agent_card::ProtocolVersion;
-use betterlite_a2a::version_convert::{JsonObject, normalize_stream_event, request_id};
+use betterlite_a2a::version_convert::{self, JsonObject, normalize_stream_event};
 use betterlite_core::agents::json::AgentJson;
 use betterlite_proxy::agent_endpoints::a2a_stream::ports::StreamEventConverter;
 use indexmap::IndexMap;
@@ -71,8 +71,8 @@ pub struct ServedEvents {
 }
 
 impl StreamEventConverter for ServedEvents {
-    fn convert(&self, event: JsonObject, request: Option<&AgentJson>) -> JsonObject {
-        let jsonrpc_id = request.and_then(request_id);
+    fn convert(&self, event: JsonObject, request_id: Option<&AgentJson>) -> JsonObject {
+        let jsonrpc_id = request_id.and_then(version_convert::request_id);
         normalize_stream_event(event, self.version, jsonrpc_id.as_ref())
     }
 }
