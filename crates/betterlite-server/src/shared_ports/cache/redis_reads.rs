@@ -13,7 +13,7 @@ use betterlite_redis::redis_connection_settings::secret_reads::read_through_mana
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
-use super::ResponseCacheReinit;
+use super::CacheRuntimeEnv;
 use super::failure::{settings_failure, wiring_failure};
 use crate::cache_settings_update::manager::CacheReinitError;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
@@ -24,7 +24,7 @@ pub(super) struct UsageRequest {
     pub(super) redis_flush_size: Option<usize>,
 }
 
-impl ResponseCacheReinit {
+impl CacheRuntimeEnv {
     // RedisCache builds its client through get_secret, so only a Redis cache opens over the manager's answers
     pub(super) async fn open_environment(
         &self,
@@ -42,7 +42,7 @@ impl ResponseCacheReinit {
             | LiteLlmCacheType::Disk
             | LiteLlmCacheType::QdrantSemantic
             | LiteLlmCacheType::AzureBlob
-            | LiteLlmCacheType::Gcs => Ok(Cow::Borrowed(&self.env.environment)),
+            | LiteLlmCacheType::Gcs => Ok(Cow::Borrowed(&self.environment)),
         }
     }
 
@@ -54,11 +54,11 @@ impl ResponseCacheReinit {
         default_ttl: i64,
     ) -> Result<RedisCache, CacheReinitError> {
         let wiring = RedisCacheWiring {
-            factory: Arc::clone(&self.env.wiring.factory),
-            store: Arc::clone(&self.env.wiring.store),
-            hooks: Arc::clone(&self.env.wiring.hooks),
-            policy: self.env.wiring.policy,
-            clock: Arc::clone(&self.env.wiring.clock),
+            factory: Arc::clone(&self.wiring.factory),
+            store: Arc::clone(&self.wiring.store),
+            hooks: Arc::clone(&self.wiring.hooks),
+            policy: self.wiring.policy,
+            clock: Arc::clone(&self.wiring.clock),
             default_ttl,
             default_major_version: DEFAULT_REDIS_MAJOR_VERSION,
         };
@@ -89,7 +89,7 @@ impl ResponseCacheReinit {
         &self,
         overrides: &RedisOverrides,
     ) -> Result<BTreeMap<String, String>, RedisSettingsError> {
-        let (environment, _replayed) = read_through_manager(&self.env.secrets, |probe| {
+        let (environment, _replayed) = read_through_manager(&self.secrets, |probe| {
             resolve_redis_kwargs(overrides.clone(), ClientKind::Async, probe)
         })
         .await?;

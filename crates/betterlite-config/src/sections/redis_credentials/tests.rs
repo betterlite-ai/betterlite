@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 
 use aws_credential_types::Credentials;
@@ -757,10 +757,6 @@ fn pairs_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn exposed(secret: Option<&SecretString>) -> Option<String> {
-    secret.map(|value| value.expose_secret().to_owned())
-}
-
 #[test]
 fn resolve_with_picks_gcp_from_a_lookup_the_load_had_not() {
     let settings = load("{}", BTreeMap::new());
@@ -793,13 +789,13 @@ fn resolve_with_over_the_load_map_answers_what_the_load_answered(#[case] pairs: 
     );
     assert_eq!(resolved.warnings, settings.warnings);
     assert_eq!(
-        exposed(resolved.url.as_ref()),
-        exposed(settings.url.as_ref())
+        resolved.url.as_ref().map(ExposeSecret::expose_secret),
+        settings.url.as_ref().map(ExposeSecret::expose_secret)
     );
     assert_eq!(resolved.username, settings.username);
     assert_eq!(
-        exposed(resolved.password.as_ref()),
-        exposed(settings.password.as_ref())
+        resolved.password.as_ref().map(ExposeSecret::expose_secret),
+        settings.password.as_ref().map(ExposeSecret::expose_secret)
     );
     assert_eq!(resolved.environment_snapshot, settings.environment_snapshot);
 }

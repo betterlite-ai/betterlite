@@ -181,13 +181,12 @@ async fn stored_values_reach_the_fields_redacted() {
 
 #[tokio::test]
 async fn live_overlay_route_reads_the_manager() {
-    let reader = RecordingReader::default();
+    let reader = Arc::new(RecordingReader::default());
     reader
         .answers
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert("REDIS_HOST".to_owned(), "vault-host".to_owned());
-    let reader = Arc::new(reader);
     let live = live_with_reader(
         Arc::clone(&reader),
         Some(vec!["REDIS_HOST".to_owned()]),
