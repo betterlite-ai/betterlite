@@ -115,7 +115,7 @@ struct ContainerAdapter {
 fn container_model(args: &mut RequestMap) -> Option<String> {
     let id = text_of(args, "container_id")?;
     let decoded = decode_container_id(id);
-    if let Some(raw) = decoded.response_id.flatten() {
+    if let Some(raw) = decoded.response_id {
         args.insert("container_id".to_owned(), Json::Text(raw));
     }
     if let Some(provider) = decoded

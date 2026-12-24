@@ -430,8 +430,10 @@ fn container_model_precedence() {
         ("model_id".to_owned(), text(" forwarded ")),
     ]);
     assert_eq!(container_model(&mut args).as_deref(), Some("dep"));
+    assert_eq!(args["container_id"], text("raw"));
     assert_eq!(args["custom_llm_provider"], text("other"));
     assert_eq!(container_model(&mut args).as_deref(), Some("forwarded"));
+    assert_eq!(args["container_id"], text("raw"));
     args.insert("model_id".to_owned(), text(" "));
     assert_eq!(container_model(&mut args), None);
 }
