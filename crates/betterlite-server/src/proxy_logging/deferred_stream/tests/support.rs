@@ -658,23 +658,20 @@ impl Harness {
         }
     }
 
-    pub(crate) fn arm(
+    pub(crate) fn source(
         &self,
-        producer: StreamProducer,
-        route_type: RouteType,
         callbacks: Vec<Arc<dyn ProxyCallback>>,
         gated: &[&str],
-    ) {
-        let source = FakeSource {
+    ) -> Arc<dyn DeferredGuardrailSource> {
+        Arc::new(FakeSource {
             callbacks,
             gated: gated.iter().map(|name| (*name).to_owned()).collect(),
             streamed_from: Arc::clone(&self.streamed_from),
             hooks: self.hooks.clone(),
-        };
-        self.arm_with(producer, route_type, Arc::new(source));
+        })
     }
 
-    pub(crate) fn arm_with(
+    pub(crate) fn arm(
         &self,
         producer: StreamProducer,
         route_type: RouteType,

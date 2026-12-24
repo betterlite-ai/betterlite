@@ -111,7 +111,7 @@ fn deferred_arming_follows_the_stream_producer(
     #[case] armed: bool,
 ) {
     let harness = Harness::with_cost(None);
-    harness.arm(producer, route_type, Vec::new(), &[]);
+    harness.arm(producer, route_type, harness.source(Vec::new(), &[]));
     assert_eq!(harness.armed(), armed);
     assert_eq!(harness.park(assembled_response(), Some(false)), armed);
 }
@@ -126,8 +126,7 @@ async fn deferred_chat_completion_runs_a_native_hook_before_success() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     assert!(harness.park(assembled_response(), Some(true)));
     fire(Some(parked(&harness)));
@@ -153,8 +152,7 @@ async fn deferred_native_completion_logs_the_assembled_response_without_guardrai
     harness.arm(
         StreamProducer::Native(Arc::<RecordedQueue>::clone(&harness.queue)),
         RouteType::AnthropicMessages,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -174,8 +172,7 @@ async fn deferred_native_completion_enqueues_a_parked_job() {
     harness.arm(
         StreamProducer::Native(Arc::<RecordedQueue>::clone(&harness.queue)),
         RouteType::Responses,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     let ran = Arc::new(Mutex::new(false));
     harness.parking.park(flagged_job(&ran));
@@ -199,8 +196,7 @@ async fn deferred_chat_completion_runs_a_parked_job() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     let ran = Arc::new(Mutex::new(false));
     harness.parking.park(flagged_job(&ran));
@@ -216,8 +212,7 @@ fn deferred_take_without_parked_args_keeps_the_completion() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     assert!(harness.parking.take_deferred().is_none());
     assert!(harness.armed());
@@ -249,8 +244,7 @@ async fn deferred_fire_schedules_once() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     assert!(harness.park(assembled_response(), Some(false)));
     fire(Some(parked(&harness)));
@@ -268,8 +262,7 @@ async fn deferred_request_data_edited_after_arming_reaches_the_guardrail_run() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     lock(&harness.data.0).insert("late".to_owned(), GuardrailValue::Text("edit".to_owned()));
     assert!(harness.park(assembled_response(), None));
@@ -337,8 +330,7 @@ async fn deferred_guardrail_walk_skips(#[case] skipped: Hooked, #[case] gated: &
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        gated,
+        harness.source(vec![callback(&hooked)], gated),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -376,8 +368,7 @@ async fn deferred_http_block_marks_guardrail_blocked_and_still_logs(
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -403,8 +394,7 @@ async fn deferred_other_hook_error_is_not_a_block_and_the_walk_goes_on() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        listed,
-        &[],
+        harness.source(listed, &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -432,8 +422,7 @@ async fn deferred_gate_error_stops_the_walk_and_still_logs() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        listed,
-        &[],
+        harness.source(listed, &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -493,8 +482,7 @@ async fn deferred_hook_metadata_and_records_reach_the_logged_state(
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -563,8 +551,7 @@ async fn deferred_records_join_the_logged_records_once() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -596,8 +583,7 @@ async fn deferred_litellm_metadata_edits_keep_the_logged_bucket() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        vec![callback(&hooked)],
-        &[],
+        harness.source(vec![callback(&hooked)], &[]),
     );
     assert!(harness.park(assembled_response(), None));
     fire(Some(parked(&harness)));
@@ -641,8 +627,7 @@ fn deferred_discard_for_failure_bills_the_failure_row(
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     assert!(harness.park(billed_response(), None));
     let error = StreamWrapError::from(blocked());
@@ -669,8 +654,7 @@ fn deferred_failure_row_without_usage_bills_nothing() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     assert!(harness.park(assembled_response(), None));
     assert!(discard_for_failure(
@@ -687,8 +671,7 @@ fn deferred_clear_empties_every_parked_value() {
     harness.arm(
         StreamProducer::Native(Arc::<RecordedQueue>::clone(&harness.queue)),
         RouteType::Responses,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     assert!(harness.park(assembled_response(), None));
     let ran = Arc::new(Mutex::new(false));
@@ -722,8 +705,7 @@ fn deferred_dropped_parking_disarms_the_completion() {
     harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
-        Vec::new(),
-        &[],
+        harness.source(Vec::new(), &[]),
     );
     let state = Arc::clone(&harness.parking.state);
     // the parking, the armed completion, the recorded success handlers and this test
@@ -769,7 +751,7 @@ async fn deferred_proxy_logging_loads_the_installed_hooks() {
     let harness = Harness::with_cost(None);
     let alice = BTreeMap::from([("user".to_owned(), GuardrailValue::Text("alice".to_owned()))]);
     lock(&harness.data.0).insert("metadata".to_owned(), GuardrailValue::Object(alice));
-    harness.arm_with(
+    harness.arm(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
         Arc::<ProxyLogging>::clone(&proxy.logging),
