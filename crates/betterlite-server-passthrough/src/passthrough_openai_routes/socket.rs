@@ -7,6 +7,7 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_auth::model_grant_intersection::error::IntersectionError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -91,7 +92,19 @@ pub async fn relay_authorized_socket(
     relay.relay(&args, socket, key).await;
 }
 
+// enforced_model_allowlists raises on a failed read, so the socket fails closed instead of reading an empty answer
+#[derive(Debug, thiserror::Error)]
+pub enum AllowlistError {
+    #[error(transparent)]
+    Intersection(#[from] IntersectionError),
+    #[error("the model grant sources could not be built")]
+    SourcesUnavailable,
+}
+
 #[async_trait]
 pub trait ModelAllowlistPort: Send + Sync {
-    async fn model_allowlists(&self, auth: &UserAPIKeyAuth) -> Vec<Vec<String>>;
+    async fn model_allowlists(
+        &self,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<Vec<String>>, AllowlistError>;
 }

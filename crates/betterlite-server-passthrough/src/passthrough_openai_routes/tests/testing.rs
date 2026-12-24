@@ -23,7 +23,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
 use crate::passthrough_openai_routes::ports::{PassThroughRoutePort, RouteCall, RouteParams};
 use crate::passthrough_openai_routes::socket::{
-    ClientSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs, WebSocketRelayPort,
+    AllowlistError, ClientSocket, ModelAllowlistPort, SocketAuth, SocketRoute, SocketServePort,
+    WebSocketArgs, WebSocketRelayPort,
 };
 use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent};
 
@@ -295,4 +296,17 @@ async fn scripted_socket_records_accept_and_sent_bytes() {
             SocketEvent::SentBytes(b"frame".to_vec()),
         ]
     );
+}
+
+// enforced_model_allowlists raising on a failed database read
+pub(super) struct UnreadableAllowlists;
+
+#[async_trait]
+impl ModelAllowlistPort for UnreadableAllowlists {
+    async fn model_allowlists(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<Vec<String>>, AllowlistError> {
+        Err(AllowlistError::SourcesUnavailable)
+    }
 }

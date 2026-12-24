@@ -7,7 +7,9 @@ use betterlite_config::sections::passthrough_websocket::Settings;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
-use super::helpers::{INVALID_BASE_URL, MISSING_OPENAI_KEY, openai_base_target_url};
+use super::helpers::{
+    ALLOWLISTS_UNREAD, INVALID_BASE_URL, MISSING_OPENAI_KEY, openai_base_target_url,
+};
 use super::socket::{ModelAllowlistPort, RouteSocket, WebSocketRelayPort, relay_authorized_socket};
 use super::{OpenAiWsRefusal, negotiated_subprotocol, openai_websocket_target, openai_ws_refusal};
 use crate::pass_through_credentials::PassthroughEndpointRouter;
@@ -44,8 +46,8 @@ pub async fn openai_websocket_route(
         close_socket(socket.as_ref(), 1011, MISSING_OPENAI_KEY).await;
         return Response::new(Body::empty());
     };
-    if let Some(refusal) = openai_ws_refusal(deps.settings, &auth, deps.allowlists).await {
-        return refuse_openai_socket(socket.as_ref(), subprotocol.as_deref(), refusal).await;
+    if let Some(answer) = refused(socket.as_ref(), subprotocol.as_deref(), &auth, &deps).await {
+        return answer;
     }
     let environment = deps.credentials.secrets.environment.lock().await.clone();
     let base_url = openai_base_target_url(&environment);
@@ -76,6 +78,24 @@ pub async fn openai_websocket_route(
     let authorization = format!("Bearer {}", api_key.expose_secret());
     relay_authorized_socket(socket.as_ref(), &auth, deps.relay, authorization, target).await;
     Response::new(Body::empty())
+}
+
+// a refusal is answered on the socket, and a failed allowlist read closes it as the error LiteLLM raises there would
+async fn refused(
+    socket: &dyn RouteSocket,
+    subprotocol: Option<&str>,
+    auth: &UserAPIKeyAuth,
+    deps: &OpenAiWebSocketDeps<'_>,
+) -> Option<Response> {
+    match openai_ws_refusal(deps.settings, auth, deps.allowlists).await {
+        Ok(Some(refusal)) => Some(refuse_openai_socket(socket, subprotocol, refusal).await),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(%error, "the model allowlists of the key could not be read");
+            close_socket(socket, 1011, ALLOWLISTS_UNREAD).await;
+            Some(Response::new(Body::empty()))
+        }
+    }
 }
 
 async fn refuse_openai_socket(
