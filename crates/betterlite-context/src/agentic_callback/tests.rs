@@ -421,7 +421,7 @@ async fn chat_defaults_match_custom_logger() {
 }
 
 #[tokio::test]
-async fn chat_overrides_reach_the_trait_object() {
+async fn chat_gate_override_reaches_the_trait_object() {
     let fixture = call_fixture();
     let callback: Arc<dyn AgenticCallback> = Arc::new(ChatCallback { plan: chat_plan() });
 
@@ -439,6 +439,12 @@ async fn chat_overrides_reach_the_trait_object() {
         gate.tools.get("kwargs").map(|raw| raw.get()),
         Some("{\"max_tokens\":512}")
     );
+}
+
+#[tokio::test]
+async fn chat_plan_and_loop_overrides_reach_the_trait_object() {
+    let fixture = call_fixture();
+    let callback: Arc<dyn AgenticCallback> = Arc::new(ChatCallback { plan: chat_plan() });
 
     let loop_call = fixture.loop_call(&fixture.gate_tools);
     let plan = callback

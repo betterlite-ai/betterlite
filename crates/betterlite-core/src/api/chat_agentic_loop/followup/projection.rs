@@ -31,9 +31,12 @@ pub(crate) struct KwargsProjection<'call> {
 }
 
 // B4110 picks the surviving keys and the loop counters, and the request's and the patch's raw values fill them in
-pub(crate) fn projected_kwargs<Source: Error + 'static>(
+pub(crate) fn projected_kwargs<Source>(
     input: &KwargsProjection<'_>,
-) -> Result<JsonMap, ChatCallError<Source>> {
+) -> Result<JsonMap, ChatCallError<Source>>
+where
+    Source: Error + 'static,
+{
     let request_params = request_param_names(input.params);
     let request_values = key_values(input.request_kwargs);
     let patch_values = key_values(input.patch_kwargs);
