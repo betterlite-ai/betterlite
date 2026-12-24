@@ -106,13 +106,13 @@ impl CapabilityCompletion for RouterClassifier {
         &self,
         call: &CapabilityCall,
     ) -> Result<ClassifierReply, ClassifierCallError> {
+        // the body the capability prompt builds for the mode, never the mode enum's own serialization
         let view = capability_view(call)?;
         call_classifier_model(self.router.as_ref(), &view).await
     }
 }
 
 fn capability_view(call: &CapabilityCall) -> Result<CallView<'_>, ClassifierPortError> {
-    // the body the capability prompt builds for the mode, never the mode enum's own serialization
     let format: Json = serde_json::to_value(response_format(call.response_format))
         .and_then(serde_json::from_value)
         .map_err(ClassifierPortError::from)?;

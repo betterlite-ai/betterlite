@@ -9,6 +9,7 @@ use betterlite_cache::backend::{
 };
 use betterlite_cache::configuration::cache::{Backend, Cache};
 use betterlite_cache::coordinator::AsyncCacheProtocol as _;
+use betterlite_cache::disk::DiskError;
 use betterlite_cache::envelope::backend::StoredBackend;
 use betterlite_cache::envelope::facade::{Clock, ResponseCache};
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -75,8 +76,8 @@ fn stored_value(value: CachedValue) -> CacheValue {
     }
 }
 
-fn redis_read(
-    result: CacheResult<Option<CachedValue>>,
+fn redis_read<Failure: Error + Send + Sync + 'static>(
+    result: Result<Option<CachedValue>, Failure>,
     operation: &'static str,
 ) -> CacheResult<Option<CacheValue>> {
     result
@@ -84,8 +85,11 @@ fn redis_read(
         .map_err(|source| adapter(operation, source))
 }
 
-fn disk_result<T>(result: CacheResult<T>, operation: &'static str) -> CacheResult<T> {
-    result.map_err(|source| adapter(operation, source))
+fn disk_result<T>(result: Result<T, DiskError>, operation: &'static str) -> CacheResult<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(source) => Err(adapter(operation, source)),
+    }
 }
 
 macro_rules! slot_backend {
