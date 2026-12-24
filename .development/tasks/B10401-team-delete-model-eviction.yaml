@@ -72,6 +72,9 @@ scope:
     - crates/betterlite-server/src/routes/team_delete.rs
     - crates/betterlite-server/src/routes/team_delete/engine.rs
     - crates/betterlite-server/src/routes/team_delete/tests.rs
+    - crates/betterlite-server-management/src/model_patch/tests/support.rs
+    - crates/betterlite-server-management/src/model_patch/tests/postgres.rs
+    - crates/betterlite-server-management/src/model_patch/tests.rs
   lint_tables: false
 references:
   - why: delete_team_models deletes the rows, publishes the change, then evicts the catalog entries and the router deployments under MODEL_RECONCILE_LOCK.
