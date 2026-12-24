@@ -183,8 +183,9 @@ fn scan_line(
         }),
     }
 }
-struct ByteLines<'text> {
-    rest: &'text [u8],
+// bytes.splitlines: a line ends at \n, \r or \r\n
+pub(crate) struct ByteLines<'text> {
+    pub(crate) rest: &'text [u8],
 }
 impl<'text> Iterator for ByteLines<'text> {
     type Item = &'text [u8];

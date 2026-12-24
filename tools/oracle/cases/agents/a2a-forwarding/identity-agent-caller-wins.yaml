@@ -1,0 +1,13 @@
+kind: helper
+name: a2a-forwarding-identity-agent-caller-wins
+call:
+  b4788:
+    operation: caller_identity_headers
+    agent_caller:
+      user_id: user-agent
+      team_id: null
+    user_id: user-key
+    team_id: team-key
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,15 @@
+kind: helper
+name: file-upload-policy-passthrough-seed
+call:
+  file_upload_policy:
+    function: passthrough
+    purpose: batch
+    target_model_names: [t1]
+    model: null
+    target_storage: default
+    team_id: null
+    router:
+      credentials: {t1: {custom_llm_provider: vertex_ai}, d1: {custom_llm_provider: openai}}
+      model_infos: {t1: [{id: d1}]}
+env: {}
+compare: {ignore: []}
