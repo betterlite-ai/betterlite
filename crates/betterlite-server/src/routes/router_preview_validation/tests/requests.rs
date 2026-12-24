@@ -5,6 +5,11 @@ use super::{
     rstest, state_for, to_bytes,
 };
 
+const NON_OBJECT: &str =
+    r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Input should be an object"}]}"#;
+const MISSING_BODY: &str =
+    r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required"}]}"#;
+
 #[rstest]
 #[case::missing(VALIDATION, "{}", r#"{"detail":[{"type":"missing","loc":["body","complexity_router_config"],"msg":"Field required"}]}"#)]
 #[case::before_lookup(VALIDATION, r#"{"team_id":"t"}"#, r#"{"detail":[{"type":"missing","loc":["body","complexity_router_config"],"msg":"Field required"}]}"#)]
@@ -14,16 +19,16 @@ use super::{
     r#"{"detail":[{"type":"json_invalid","loc":["body",1],"msg":"JSON decode error"}]}"#
 )]
 #[case::wrong_team(AVAILABILITY, r#"{"team_id":42}"#, r#"{"detail":[{"type":"string_type","loc":["body","team_id"],"msg":"Input should be a valid string"}]}"#)]
-#[case::array(
-    AVAILABILITY,
-    "[null,null,{}]",
-    r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Input should be an object"}]}"#
-)]
+#[case::array(AVAILABILITY, "[null,null,{}]", NON_OBJECT)]
 #[case::malformed_array(
     AVAILABILITY,
     "[",
     r#"{"detail":[{"type":"json_invalid","loc":["body",1],"msg":"JSON decode error"}]}"#
 )]
+#[case::validation_null(VALIDATION, "null", NON_OBJECT)]
+#[case::availability_null(AVAILABILITY, " \tnull\r\n", NON_OBJECT)]
+#[case::validation_empty(VALIDATION, "", MISSING_BODY)]
+#[case::availability_empty(AVAILABILITY, "", MISSING_BODY)]
 #[tokio::test]
 async fn router_preview_validation_boundaries(
     #[case] path: &'static str,

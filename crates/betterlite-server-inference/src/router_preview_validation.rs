@@ -47,15 +47,19 @@ where
     if bytes.len() > MAX_BYTES {
         return Err(PreviewError::TooLarge);
     }
-    // Serde can otherwise populate struct fields positionally from an array.
-    if bytes.trim_ascii_start().starts_with(b"[") {
-        decode_body::<IgnoredAny>(bytes)?;
-        return Err(PreviewError::Body(BodyError::value_error(
-            &["body"],
-            "Input should be an object".to_owned(),
-        )));
+    match bytes.trim_ascii() {
+        // The shared decoder would treat an explicit null as an absent body.
+        b"null" => {}
+        // Check syntax without letting serde populate struct fields positionally.
+        [b'[', ..] => {
+            decode_body::<IgnoredAny>(bytes)?;
+        }
+        _ => return Ok(decode_body(bytes)?),
     }
-    Ok(decode_body(bytes)?)
+    Err(PreviewError::Body(BodyError::value_error(
+        &["body"],
+        "Input should be an object".to_owned(),
+    )))
 }
 
 #[derive(Debug)]

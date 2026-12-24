@@ -12,7 +12,7 @@ deviations:
   - what: Both preview endpoints return 401 for a malformed JSON request without a valid key. FastAPI can reject the JSON with 422 first.
     why: The gateway authenticates the caller before reading either preview body. For authenticated requests body validation still precedes team authorization.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L354-L364
-  - what: The 422 detail list gives the first issue's type, location and message. It omits the submitted input and context and uses value_error for unsupported shapes such as a non-object body.
+  - what: The 422 detail list gives the first issue's type, location and message. It omits the submitted input and context. Non-object bodies including JSON null use value_error instead of model_attributes_type. An empty body produces missing.
     why: The shared server decoder stops at the first serde failure and avoids echoing request data. It preserves missing, string_type and json_invalid issues.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/management_endpoints/auto_router_endpoints.py#L31-L50
   - what: A saved heuristic router with an explicit null keyword_tier_rules leaves heuristic_tuning.used_by_this_router false. LiteLLM fingerprints the supplied null and can mark the router as tuned.
