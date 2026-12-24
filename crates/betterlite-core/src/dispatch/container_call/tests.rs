@@ -173,7 +173,7 @@ fn dispatch() -> Dispatch {
     Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog))
 }
 
-fn context() -> CallContext {
+fn context() -> CallContext<'static> {
     CallContext::start(CallInputs {
         now: || SystemTime::UNIX_EPOCH,
         id: Uuid::nil,
