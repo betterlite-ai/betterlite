@@ -6,8 +6,13 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, header, request::Parts};
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_context_sources::sso::{SsoRuntime, is_provider_configured};
+use betterlite_auth::session_token_codec::builders::SessionTokenCodec;
 use betterlite_auth::trusted_network::request::NetworkRequest;
+use betterlite_config::sections::Sections;
+use betterlite_config::sections::session_token_codec::parse_max_ui_session_budget;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
+use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
 use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_management::login_routes::DecodeError;
@@ -124,7 +129,8 @@ async fn respond(
         .as_deref()
         .map(|store| PostgresLoginRows { store });
     let reader = rows.as_ref().map(|row| -> &dyn LoginRows { row });
-    let auth = service(state, &effects, reader);
+    let login = login_settings(state);
+    let auth = service(state, &login, &effects, reader);
     let (remote, throttle) = login_runtime(state, &context.network).await?;
     let local = Slot::composed(&state.server.auth_key_lookup).map_or_else(
         || Arc::clone(&state.cache),
@@ -166,10 +172,11 @@ async fn login_runtime<'state>(
 
 fn service<'state>(
     state: &'state LoginState,
+    login: &'state LoginSettings,
     effects: &'state PostgresUserUpdates,
     reader: Option<&'state dyn LoginRows>,
 ) -> PasswordLogin<'state> {
-    let settings = &state.sections;
+    let settings = &login.sections;
     let update = UpdateSettings {
         config: &settings.user_update,
         budget_reset: &settings.budget_reset,
@@ -198,7 +205,37 @@ fn service<'state>(
         },
         maintenance,
         keys: state,
-        experimental: &state.codec,
+        experimental: &login.codec,
         timezone: &state.zones,
+    }
+}
+
+// what one login reads from the settings LiteLLM keeps as module attributes, which a stored row replaces
+struct LoginSettings {
+    codec: SessionTokenCodec<OsNonces, TracingDiagnostics>,
+    sections: Sections,
+}
+
+// login_utils reads litellm.max_ui_session_budget on every login, so a stored budget applies without a restart
+fn login_settings(state: &LoginState) -> LoginSettings {
+    let shared = &state.server.shared;
+    let budget = shared.config_sync.runtime_overrides.current(
+        "max_ui_session_budget",
+        &state.sections.password_login.budget,
+        |value| parse_max_ui_session_budget(value, &shared.environment),
+    );
+    let mut sections = state.sections.clone();
+    sections.password_login.budget = budget;
+    LoginSettings {
+        codec: SessionTokenCodec {
+            cipher: StoredCipher {
+                settings: state.server.config.general_settings.cipher.clone(),
+                nonces: OsNonces,
+                diagnostics: TracingDiagnostics,
+            },
+            max_ui_session_budget: budget,
+            cli_expiration_hours: sections.session_token_codec.cli_expiration_hours,
+        },
+        sections,
     }
 }
