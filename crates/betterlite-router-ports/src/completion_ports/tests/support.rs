@@ -487,8 +487,7 @@ fn completion_parts(
     fallbacks: Arc<dyn FallbackRuns>,
     scheduler: SchedulerAdapter,
 ) -> RouterCompletionParts {
-    let source = &prompts.source;
-    let runtime = Handle::current();
+    let (source, runtime) = (&prompts.source, Handle::current());
     RouterCompletionParts {
         api_base: Arc::new(RuntimeApiBase::bundled()),
         routing: Arc::clone(&prompts.routing),

@@ -325,7 +325,7 @@ async fn an_armed_request_is_pending_and_skips_the_pre_call_count() {
     assert!(facts_for(&selection, &request).compaction_pending);
     assert!(lock(&harness.counter.0).is_empty());
     let plain = harness.adapter.begin("chat");
-    let selection = Selection(
+    let unarmed_selection = Selection(
         "plain",
         &messages,
         None,
@@ -333,7 +333,8 @@ async fn an_armed_request_is_pending_and_skips_the_pre_call_count() {
         None,
         Some(plain.as_ref()),
     );
-    assert!(routing.select(&selection).await.is_err());
+    let refusal = routing.select(&unarmed_selection).await.unwrap_err();
+    assert_eq!(refusal.class.metadata().status_code, 400);
     assert!(!lock(&harness.counter.0).is_empty());
 }
 

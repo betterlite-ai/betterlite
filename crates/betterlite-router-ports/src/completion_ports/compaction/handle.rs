@@ -50,11 +50,11 @@ impl CallHandle {
         }
     }
 
-    fn arming_for<'this>(
-        &'this self,
+    fn arming_for(
+        &self,
         router: &ProxyRouter,
         group: &str,
-    ) -> Result<(Arming<'this>, bool), RouterError> {
+    ) -> Result<(Arming<'_>, bool), RouterError> {
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let registered = aliases.get(group).map_or(group, String::as_str);
         let mut arming = Arming {
@@ -89,7 +89,7 @@ impl CallHandle {
     }
 }
 
-fn message_items(messages: &Json) -> Option<&[Json]> {
+const fn message_items(messages: &Json) -> Option<&[Json]> {
     match messages {
         Json::List(items) => Some(items.as_slice()),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => None,
