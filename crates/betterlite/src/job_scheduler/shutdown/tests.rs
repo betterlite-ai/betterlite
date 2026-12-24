@@ -60,14 +60,15 @@ async fn wait_for_in_flight(scheduler: &mut ProxyScheduler, expected: usize) -> 
 
 #[tokio::test]
 async fn pause_scheduled_jobs_only_pauses_a_running_scheduler() {
-    let mut scheduler = scheduler();
-    pause_scheduled_jobs(&mut scheduler);
-    assert_eq!(scheduler.state(), SchedulerState::Stopped);
-    scheduler.start();
-    pause_scheduled_jobs(&mut scheduler);
-    assert_eq!(scheduler.state(), SchedulerState::Paused);
-    assert!(scheduler.running());
-    scheduler.shutdown();
+    let locked = AsyncMutex::new(scheduler());
+    pause_scheduled_jobs(&locked).await;
+    assert_eq!(locked.lock().await.state(), SchedulerState::Stopped);
+    locked.lock().await.start();
+    pause_scheduled_jobs(&locked).await;
+    let mut held = locked.lock().await;
+    assert_eq!(held.state(), SchedulerState::Paused);
+    assert!(held.running());
+    held.shutdown();
 }
 
 #[tokio::test]

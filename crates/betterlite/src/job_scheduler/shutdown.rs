@@ -7,9 +7,11 @@ use crate::scheduled_job_stagger::JobScheduler as _;
 
 use super::{InFlightJob, ProxyScheduler};
 
-pub fn pause_scheduled_jobs(scheduler: &mut ProxyScheduler) {
-    if scheduler.running() {
-        scheduler.pause();
+// the scheduler stays locked only for the pause, as stop_in_flight_jobs locks it for each step
+pub async fn pause_scheduled_jobs(scheduler: &AsyncMutex<ProxyScheduler>) {
+    let mut held = scheduler.lock().await;
+    if held.running() {
+        held.pause();
     }
 }
 

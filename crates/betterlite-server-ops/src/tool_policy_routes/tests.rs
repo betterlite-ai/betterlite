@@ -53,8 +53,6 @@ const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FRO
 const HIDE_PERMISSION_TABLE_SQL: &str =
     r#"ALTER TABLE "LiteLLM_ObjectPermissionTable" RENAME TO "b062_hidden_object_permission""#;
 const DROP_TOOL_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ToolTable""#;
-const TOOL_INSERT_SQL: &str =
-    r#"INSERT INTO "LiteLLM_ToolTable" (tool_id, tool_name) VALUES ($1, $2)"#;
 
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
 use crate::tool_policy_routes::routes::routes;
@@ -498,8 +496,10 @@ async fn refresh_failure_keeps_write() {
     harness.close().await;
 }
 
-// The view's filter answers SQLSTATE 08006 on its first call only, so the refresh's first tool read fails as a dropped connection does.
+// The team and a seeded tool, then a view whose filter answers SQLSTATE 08006 on its first call only, so the refresh's first tool read fails as a dropped connection does.
 const FAIL_FIRST_TOOL_READ_SQL: &str = r#"
+INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ('team-retry');
+INSERT INTO "LiteLLM_ToolTable" (tool_id, tool_name) VALUES ('tool-seeded', 'seeded_tool');
 CREATE SEQUENCE tool_reads;
 CREATE FUNCTION fail_first_tool_read() RETURNS boolean AS $$
 BEGIN
@@ -512,15 +512,14 @@ $$ LANGUAGE plpgsql;
 ALTER TABLE "LiteLLM_ToolTable" RENAME TO original_tools;
 CREATE VIEW "LiteLLM_ToolTable" AS SELECT * FROM original_tools WHERE fail_first_tool_read();
 "#;
+const RETRY_POLICY: &str =
+    r#"{"tool_name":"get_weather","input_policy":"blocked","team_id":"team-retry"}"#;
+const TOOL_READS_SQL: &str = "SELECT last_value FROM tool_reads";
 
 // A scoped update writes no tool row, so the view's counter sees only the refresh's tool reads.
 #[tokio::test]
 async fn tool_policy_refresh_retries_through_the_state_reconnect() {
     let harness = Harness::start().await;
-    harness.execute(TEAM_INSERT_SQL, &[&"team-retry"]).await;
-    harness
-        .execute(TOOL_INSERT_SQL, &[&"tool-seeded", &"seeded_tool"])
-        .await;
     let client = harness.pool.get().await.expect("a fixture connection");
     client
         .batch_execute(FAIL_FIRST_TOOL_READ_SQL)
@@ -537,32 +536,25 @@ async fn tool_policy_refresh_retries_through_the_state_reconnect() {
         router,
         Method::POST,
         "/v1/tool/policy",
-        Some(r#"{"tool_name":"get_weather","input_policy":"blocked","team_id":"team-retry"}"#),
+        Some(RETRY_POLICY),
         None,
     )
     .await;
-    assert_eq!(
-        reply.status,
-        StatusCode::OK,
-        "betterlite answered {}",
-        reply.body_text()
-    );
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
     let attached = harness
         .scope_permission(TEAM_PERMISSION_SQL, "team-retry")
         .await
         .expect("the team carries a permission");
-    let registry = harness.registry.lock().expect("the registry");
-    let blocked = registry.blocked_tools_by_permission.get(&attached).cloned();
-    let seeded = registry.input_policies.contains_key("seeded_tool");
-    drop(registry);
+    // a block, so the registry guard is gone before the next await
+    let (blocked, seeded) = {
+        let registry = harness.registry.lock().expect("the registry");
+        let listed = registry.blocked_tools_by_permission.get(&attached).cloned();
+        (listed, registry.input_policies.contains_key("seeded_tool"))
+    };
     assert_eq!(blocked, Some(vec![String::from("get_weather")]));
     assert!(seeded);
-    let reads: i64 = client
-        .query_one("SELECT last_value FROM tool_reads", &[])
-        .await
-        .expect("the read counter")
-        .get(0);
-    assert_eq!(reads, 2);
+    let reads = client.query_one(TOOL_READS_SQL, &[]).await.unwrap();
+    assert_eq!(reads.get::<_, i64>(0), 2);
     assert_eq!(reconnect.policy.snapshot().consecutive_failures, 0);
     drop(client);
     pool.close();

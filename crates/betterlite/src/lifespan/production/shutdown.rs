@@ -100,9 +100,7 @@ impl ShutdownSteps for ProductionShutdown {
     }
     fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = scheduler {
-                pause_jobs(&mut *active.lock().await);
-            }
+            OptionFuture::from(scheduler.map(pause_jobs)).await;
             Ok(())
         })
     }
