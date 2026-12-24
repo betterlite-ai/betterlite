@@ -24,7 +24,7 @@ pub fn identity_settings(config: &Config) -> IdentitySettings {
 
 // _redact_sensitive_agent_fields sets jwt_auth_configured from enable_jwt_auth and litellm_jwtauth.agent_id_jwt_field.
 #[must_use]
-pub fn jwt_agent_settings(config: &Config) -> JwtAgentSettings {
+pub const fn jwt_agent_settings(config: &Config) -> JwtAgentSettings {
     let sections = &config.sections;
     JwtAgentSettings {
         enabled: sections.auth_backend_dispatch.enable_jwt_auth.0,

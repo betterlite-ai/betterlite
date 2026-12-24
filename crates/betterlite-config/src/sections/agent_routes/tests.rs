@@ -10,7 +10,7 @@ use super::Settings;
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn load(source: &str) -> Result<Settings, ConfigError> {
-    let lookup = BTreeMap::new();
+    let lookup = BTreeMap::<String, String>::new();
     Ok(ConfigLoader { lookup }.load(source)?.sections.agent_routes)
 }
 

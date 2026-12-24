@@ -129,18 +129,16 @@ fn identity_settings_keep_issuers_while_the_switch_is_off() {
 }
 
 #[rstest]
-#[case::nothing_set("", false, false)]
-#[case::switch_only(SWITCH_ONLY, true, false)]
-#[case::field_only(FIELD_ONLY, false, true)]
-#[case::both(JWT_CONFIG, true, true)]
+#[case::nothing_set("", [false, false])]
+#[case::switch_only(SWITCH_ONLY, [true, false])]
+#[case::field_only(FIELD_ONLY, [false, true])]
+#[case::both(JWT_CONFIG, [true, true])]
 fn jwt_agent_settings_read_the_switch_and_the_agent_field(
     #[case] source: &str,
-    #[case] enabled: bool,
-    #[case] field_set: bool,
+    #[case] expected: [bool; 2],
 ) {
     let settings = jwt_agent_settings(&config(source, &[]));
-    assert_eq!(settings.enabled, enabled);
-    assert_eq!(settings.agent_id_field_set, field_set);
+    assert_eq!([settings.enabled, settings.agent_id_field_set], expected);
 }
 
 #[test]
@@ -211,7 +209,7 @@ async fn with_a_router_the_embedder_runs_the_router_embedder() {
         .embedder_for("embed", &master_caller())
         .unwrap();
     let texts = [String::from("find a research agent")];
-    // the deployment's api_base refuses connections, so only the pre-call hook shows the call reached router_embedder
+    // the router has no aembedding executor yet, so the pre-call hook is what shows the call reached router_embedder
     embedder.embed(&texts).await.unwrap_err();
     assert_eq!(hooks.calls().pre_calls, 1);
 }
