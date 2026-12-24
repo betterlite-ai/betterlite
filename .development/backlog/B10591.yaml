@@ -1,13 +1,13 @@
 id: B10591
 milestone: M8 platform
 title: The spend log detail route reads stored bodies back through the active S3, GCS bucket and Datadog loggers
-status: todo
+status: done
 depends_on: [B10376, B10594]
 file: tasks/B10591-stored-body-read-back.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4439
