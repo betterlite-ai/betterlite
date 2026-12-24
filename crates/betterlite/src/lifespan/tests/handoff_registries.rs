@@ -44,15 +44,16 @@ async fn handoff_vector_stores_are_one() {
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(&started.vector_stores, &outputs.vector_stores));
     drop(outputs);
-    let stores = started.vector_stores.stores.read().unwrap();
-    let ids: Vec<Option<&str>> = stores
-        .as_ref()
-        .unwrap()
-        .stores
-        .iter()
-        .map(|store| store.vector_store_id.as_deref())
-        .collect();
-    assert_eq!(ids, vec![Some("vs-1")]);
-    drop(stores);
+    {
+        let stores = started.vector_stores.stores.read().unwrap();
+        let ids: Vec<Option<&str>> = stores
+            .as_ref()
+            .unwrap()
+            .stores
+            .iter()
+            .map(|store| store.vector_store_id.as_deref())
+            .collect();
+        assert_eq!(ids, vec![Some("vs-1")]);
+    }
     handoff.stop().await;
 }
