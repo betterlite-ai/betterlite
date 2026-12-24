@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod object_permissions;
+mod replica;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
