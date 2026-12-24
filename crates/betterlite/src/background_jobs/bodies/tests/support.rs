@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
-use betterlite_config::sections::key_rotation::Settings as KeyRotationSettings;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
@@ -13,7 +11,6 @@ use betterlite_db::budget_sweep::phase::ResetPhase;
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::GatewayRequestClock;
-use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::owner::PodId;
@@ -48,16 +45,6 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use betterlite_server::spend::runtime::parts::SpendRuntimeParts;
 use betterlite_server::spend::runtime::pricing::{PriceFuture, SpendPricingSource};
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
-use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
-use betterlite_server_management::key_create_caller::CreateCaller;
-use betterlite_server_management::key_delete::caller::DeleteCaller;
-use betterlite_server_management::key_management::error::CaughtFailure;
-use betterlite_server_management::key_regenerate::ports::Regenerated;
-use betterlite_server_management::key_rotation::ports::{KeyRegenerator, RotationClock};
-use betterlite_server_management::ui_session_cleanup::error::{HookError, SessionDeletionError};
-use betterlite_server_management::ui_session_cleanup::ports::{
-    CleanupClock, DeletedKeyHook, DeletedKeyHookCall, SessionDeletion, VerificationTokenDeleter,
-};
 use betterlite_server_ops::periodic_reloads::sources::{
     BetaHeadersSource, BetaMatrixFuture, CostMapFuture, ModelCostMapSource, ReloadSources,
 };
@@ -206,18 +193,6 @@ impl CloudClock for FixedClock {
 
 impl GatewayRequestClock for FixedClock {
     fn utc_now(&self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
-impl RotationClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
-impl CleanupClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
         self.0
     }
 }
@@ -628,51 +603,6 @@ impl PartitionPort for RecordingPartitions {
     }
 }
 
-pub(super) struct RecordingRegenerator;
-
-#[async_trait]
-impl KeyRegenerator for RecordingRegenerator {
-    async fn regenerate(
-        &self,
-        _request: &RegenerateKeyRequest,
-        _existing: &LiteLLMVerificationToken,
-        _caller: &CreateCaller,
-        _changed_by: &str,
-    ) -> Result<Regenerated, CaughtFailure> {
-        Err(CaughtFailure::Failure {
-            class: "Test",
-            message: String::from("unexpected regenerator call"),
-        })
-    }
-}
-
-pub(super) struct RecordingDeleter;
-
-#[async_trait]
-impl VerificationTokenDeleter for RecordingDeleter {
-    async fn delete(
-        &self,
-        _tokens: &[String],
-        _caller: &DeleteCaller,
-        _litellm_changed_by: Option<&str>,
-    ) -> Result<SessionDeletion, SessionDeletionError> {
-        Err(SessionDeletionError::Response(
-            serde_json::from_str::<u8>("bad").unwrap_err(),
-        ))
-    }
-}
-
-pub(super) struct RecordingDeletedHook;
-
-#[async_trait]
-impl DeletedKeyHook for RecordingDeletedHook {
-    async fn deleted(&self, _call: DeletedKeyHookCall<'_>) -> Result<(), HookError> {
-        Err(HookError {
-            message: String::from("unexpected deleted hook call"),
-        })
-    }
-}
-
 pub(super) struct FakeCostMapSource;
 
 impl ModelCostMapSource for FakeCostMapSource {
@@ -707,14 +637,6 @@ pub(super) fn general_settings() -> SettingsStore {
 
 pub(super) fn reset_settings() -> BudgetResetSettings {
     BudgetResetSettings::default()
-}
-
-pub(super) fn rotation_settings() -> KeyRotationSettings {
-    KeyRotationSettings::default()
-}
-
-pub(super) fn rotation_reset_settings() -> RotationResetSettings {
-    RotationResetSettings::default()
 }
 
 pub(super) struct TestPricing {
