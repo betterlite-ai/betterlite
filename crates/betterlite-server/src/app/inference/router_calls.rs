@@ -11,6 +11,7 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
