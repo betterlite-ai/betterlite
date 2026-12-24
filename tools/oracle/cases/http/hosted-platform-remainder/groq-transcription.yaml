@@ -1,0 +1,89 @@
+kind: http_scenario
+name: groq-transcription
+config: |-
+  model_list:
+    - model_name: groq-whisper
+      litellm_params:
+        model: groq/whisper-large-v3
+        api_base: "{{upstream}}"
+        api_key: oracle-groq-key
+  litellm_settings:
+    drop_params: false
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: verbose-json-reaches-groq
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: groq-whisper}
+          - {name: language, text: en}
+          - {name: response_format, text: verbose_json}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          text: Hello
+          task: transcribe
+          language: english
+          duration: 1.5
+          segments:
+            - {id: 0, seek: 0, start: 0.0, end: 1.0, text: Hello, tokens: [50364], temperature: 0.0, avg_logprob: -0.2, compression_ratio: 0.5, no_speech_prob: 0.01}
+          x_groq: {id: req_oracle}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: srt-refused-before-groq
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: groq-whisper}
+          - {name: response_format, text: srt}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: Error wording differs between implementations.
+      body: whole
+  - name: root-alias-stops-at-auth
+    request:
+      method: POST
+      path: /audio/transcriptions
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: groq-whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: Error wording differs between implementations.
+      body: whole

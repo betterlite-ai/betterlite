@@ -136,6 +136,7 @@ impl StartupOutputs {
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
+            vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
