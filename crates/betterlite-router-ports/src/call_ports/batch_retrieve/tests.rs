@@ -21,7 +21,7 @@ use betterlite_sdk::router_generic::ports::GenericProviders as _;
 use rstest::rstest;
 
 use super::{BatchCatalog, HealthyListAdapter, ModelListAdapter, catalog_error, request_facts};
-use crate::completion_ports::tests::support::{Services, text, two_deployments};
+use crate::completion_ports::tests::support::{Services, lock, text, two_deployments};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_caches::RouterCaches;
@@ -33,7 +33,7 @@ struct Live(Mutex<Option<Arc<ProxyRouter>>>);
 
 impl RouterSource for Live {
     fn current(&self) -> Result<Arc<ProxyRouter>, NoRouter> {
-        self.0.lock().unwrap().clone().ok_or(NoRouter)
+        lock(&self.0).clone().ok_or(NoRouter)
     }
 }
 
@@ -58,7 +58,7 @@ async fn each_list_reads_current_router() {
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), NoRouter.to_string());
-    *live.0.lock().unwrap() = Some(two_deployments());
+    *lock(&live.0) = Some(two_deployments());
     let rows = list.model_list(Some("chat")).unwrap();
     assert_eq!(rows.len(), 2);
     let restored = healthy
