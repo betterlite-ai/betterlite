@@ -8,5 +8,5 @@ request:
   method: DELETE
   path: /v1/skills/first?custom_llm_provider=anthropic
   headers: {authorization: Bearer sk-alice-token, content-type: application/json}
-  body: {skill_id: second, custom_llm_provider: litellm_proxy}
+  body: {skill_id: second, custom_llm_provider: litellm_proxy, metadata: null}
 compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

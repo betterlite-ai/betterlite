@@ -153,7 +153,9 @@ fn arguments(
     }
     // Only the authenticated principal may establish ownership, including on an otherwise empty DELETE.
     let mut metadata = SkillArgs::new();
-    if let Some(raw) = fields.shift_remove("metadata") {
+    if let Some(raw) = fields.shift_remove("metadata")
+        && !matches!(raw, Field::Null)
+    {
         let mut requester = normalized_metadata_object(MetadataField::Metadata, &raw, limits)?;
         requester.retain(|name, _| !name.starts_with("user_api_key_"));
         metadata.insert("requester_metadata".to_owned(), Field::Object(requester));

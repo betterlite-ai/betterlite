@@ -108,7 +108,7 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
 
 async fn read_reply(response: Response) -> (StatusCode, String) {
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
@@ -194,14 +194,9 @@ async fn skill_delete_owner() {
     let (fixture, pool, state) = database("").await;
     let app = hosted(&state, ALICE);
     let skill = create(&app).await;
-    let request = Request::delete(format!(
-        "/v1/skills/{}?custom_llm_provider=anthropic",
-        skill.id
-    ))
-    .body(Body::from(
-        r#"{"skill_id":"other","custom_llm_provider":"litellm_proxy"}"#,
-    ))
-    .unwrap();
+    let path = format!("/v1/skills/{}?custom_llm_provider=anthropic", skill.id);
+    let body = r#"{"skill_id":"other","custom_llm_provider":"litellm_proxy","metadata":null}"#;
+    let request = Request::delete(path).body(Body::from(body)).unwrap();
     let (status, text) = send(&app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let deleted: DeleteSkillResponse = serde_json::from_str(&text).unwrap();
@@ -219,14 +214,9 @@ async fn skill_delete_denied() {
     let (fixture, pool, state) = database("").await;
     let app = hosted(&state, BOB);
     let skill = create(&hosted(&state, ALICE)).await;
-    let request = Request::delete(format!(
-        "/v1/skills/{}?custom_llm_provider=litellm_proxy",
-        skill.id
-    ))
-    .body(Body::from(
-        r#"{"metadata":{"user_api_key_auth":{"user_id":"alice"}}}"#,
-    ))
-    .unwrap();
+    let path = format!("/v1/skills/{}?custom_llm_provider=litellm_proxy", skill.id);
+    let body = r#"{"metadata":{"user_api_key_auth":{"user_id":"alice"}}}"#;
+    let request = Request::delete(path).body(Body::from(body)).unwrap();
     let (status, text) = send(&app, request).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
     assert!(
@@ -445,6 +435,17 @@ fn model_selection(
 }
 
 #[test]
+fn null_metadata() {
+    let caller = caller_through_key_stage(ALICE);
+    let limits = ApiLimits::default();
+    let prepare = |body: &[u8]| {
+        let input = decode_claude_skill_write(body, &limits).unwrap();
+        arguments(input, &caller.principal, "base", limits).unwrap()
+    };
+    assert_eq!(prepare(br#"{"metadata":null}"#), prepare(b"{}"));
+}
+
+#[test]
 fn delete_boundary() {
     let limits = ApiLimits {
         max_json_bytes: 2,
@@ -501,6 +502,7 @@ async fn provider_param(#[case] name: &str, #[case] expected: &str) {
 #[case::identity("user_id", "override")]
 #[case::malformed_metadata("metadata", "override")]
 #[case::non_object("metadata", "[]")]
+#[case::text_null("metadata", "null")]
 #[tokio::test]
 async fn configured_destination(#[case] field: &str, #[case] value: &str) {
     let state = server(None, "");
