@@ -28,11 +28,11 @@ use tracing::Level;
 use tracing::subscriber::with_default;
 
 use super::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use super::failure::{CompletionFailure, wrapped_failure};
+use super::failure::{CompletionFailure, exception_text, wrapped_failure};
 use super::http::{HttpCompletionConstructor, HttpCompletionSdk, UpstreamFacts};
 use super::log::TracingCompletionLog;
 use super::transport_request;
-use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, answered, status_failure};
+use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, status_failure};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
 use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest};
@@ -335,10 +335,10 @@ fn a_streamed_status_error_answers_the_provider_type_and_param() {
 // getattr(e, field, "None") keeps a null field null, hands a missing one the literal "None" and passes text through
 #[test]
 fn a_missing_exception_field_answers_the_literal_none() {
-    let answered_text = answered(WireField::Text(String::from("prompt")));
+    let answered_text = exception_text(WireField::Text(String::from("prompt")));
     assert_eq!(answered_text.as_deref(), Some("prompt"));
-    assert_eq!(answered(WireField::Null), None);
-    assert_eq!(answered(WireField::MISSING).as_deref(), Some("None"));
+    assert_eq!(exception_text(WireField::Null), None);
+    assert_eq!(exception_text(WireField::MISSING).as_deref(), Some("None"));
 }
 
 fn unsupported_provider_scenario() {

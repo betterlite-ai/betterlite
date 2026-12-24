@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use ::http::HeaderMap;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
-use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::CatalogStore;
@@ -31,7 +30,7 @@ use crate::text_completion_transport::{TextCompletionConfigs, TextCompletionTran
 use crate::together_ai_completion;
 
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use self::failure::{CompletionFailure, INTERNAL_ERROR, transport_failure};
+use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
 
 pub mod catalog;
@@ -291,17 +290,8 @@ fn status_failure(status: &StatusError, redactor: &Redactor) -> CompletionFailur
     let metadata = class.metadata();
     CompletionFailure {
         status: metadata.status_code,
-        error_type: answered(metadata.error_type),
-        param: answered(metadata.param),
+        error_type: exception_text(metadata.error_type),
+        param: exception_text(metadata.param),
         message: status.message.clone(),
-    }
-}
-
-// getattr(e, "type", "None") in the completion route's stream generator: a null field stays null, a missing one is the literal "None"
-fn answered(field: WireField) -> Option<String> {
-    match field {
-        WireField::Text(text) => Some(text),
-        WireField::Null => None,
-        WireField::Missing(_) => Some(String::from("None")),
     }
 }

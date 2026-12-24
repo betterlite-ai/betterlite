@@ -102,39 +102,42 @@ fn agent_sources(resolver_fails: bool) -> AgentModelRows {
     }
 }
 
-fn row_name(row: &Json) -> String {
+fn text(row: &Json, field: &str) -> String {
     let Json::Object(fields) = row else {
         panic!("row object");
     };
-    let Some(Json::Text(name)) = fields.get("model_group") else {
-        panic!("model_group text");
+    let Some(Json::Text(name)) = fields.get(field) else {
+        panic!("{field} text");
     };
     name.clone()
 }
 
-fn rows(body: &Json) -> &[Json] {
+fn rows<'body>(body: &'body Json, list: &str) -> &'body [Json] {
     let Json::Object(fields) = body else {
         panic!("body object");
     };
-    let Some(Json::List(rows)) = fields.get("data") else {
-        panic!("data list");
+    let Some(Json::List(rows)) = fields.get(list) else {
+        panic!("{list} list");
     };
     rows
 }
 
 fn names(body: &Json) -> Vec<String> {
-    rows(body).iter().map(row_name).collect()
+    rows(body, "data")
+        .iter()
+        .map(|row| text(row, "model_group"))
+        .collect()
 }
 
 // the groups _get_model_group_info marks is_public_model_group
 fn public_names(body: &Json) -> Vec<String> {
     let mut public = Vec::new();
-    for row in rows(body) {
+    for row in rows(body, "data") {
         let Json::Object(fields) = row else {
             panic!("row object");
         };
         if fields.get("is_public_model_group") == Some(&Json::Bool(true)) {
-            public.push(row_name(row));
+            public.push(text(row, "model_group"));
         }
     }
     public
@@ -220,23 +223,9 @@ async fn db_override_public_model_groups() {
 }
 
 fn deprecated_names(body: &Json) -> Vec<String> {
-    let Json::Object(fields) = body else {
-        panic!("body object");
-    };
-    let Some(Json::List(upcoming)) = fields.get("upcoming") else {
-        panic!("upcoming list");
-    };
-    upcoming
+    rows(body, "upcoming")
         .iter()
-        .map(|row| {
-            let Json::Object(info) = row else {
-                panic!("row object");
-            };
-            let Some(Json::Text(name)) = info.get("model_name") else {
-                panic!("model_name text");
-            };
-            name.clone()
-        })
+        .map(|row| text(row, "model_name"))
         .collect()
 }
 
