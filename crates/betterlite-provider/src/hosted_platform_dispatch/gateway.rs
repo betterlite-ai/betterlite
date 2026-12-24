@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_config::sections::hosted_platform_keys::Settings as SectionSettings;
@@ -141,32 +140,30 @@ impl Adapter for HostedPlatform {
     }
 
     // Groq and Cloudflare chat and the Fireworks embedding read their provider variables here; with no gateway runtime nothing is read and prepare answers unavailable
-    fn credentials<'call>(
+    async fn credentials<'call>(
         &'call self,
         request: &'call OperationRequest,
         deployment: &'call mut Deployment,
-    ) -> impl Future<Output = Result<(), OperationError>> + Send + 'call {
-        async move {
-            let purpose = match request.kind() {
-                RequestKind::Chat(_) | RequestKind::Stream(_) => Purpose::Chat,
-                RequestKind::Embedding(_) => Purpose::Embedding,
-                RequestKind::Other => return Ok(()),
-            };
-            let Some(runtime) = deployment.regional.clone() else {
-                return Ok(());
-            };
-            let passed = Passed::from(&*deployment);
-            let resolved = credentials::resolve(
-                *self,
-                purpose,
-                passed,
-                &runtime.hosted.keys,
-                &runtime.secrets,
-            )
-            .await?;
-            resolved.apply(deployment);
-            Ok(())
-        }
+    ) -> Result<(), OperationError> {
+        let purpose = match request.kind() {
+            RequestKind::Chat(_) | RequestKind::Stream(_) => Purpose::Chat,
+            RequestKind::Embedding(_) => Purpose::Embedding,
+            RequestKind::Other => return Ok(()),
+        };
+        let Some(runtime) = deployment.regional.clone() else {
+            return Ok(());
+        };
+        let passed = Passed::from(&*deployment);
+        let resolved = credentials::resolve(
+            *self,
+            purpose,
+            passed,
+            &runtime.hosted.keys,
+            &runtime.secrets,
+        )
+        .await?;
+        resolved.apply(deployment);
+        Ok(())
     }
 
     async fn execute(

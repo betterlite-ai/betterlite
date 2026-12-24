@@ -57,7 +57,7 @@ pub fn read_failure(error: SecretTextError) -> OperationError {
         SecretTextError::NotText { name } => {
             format!("{name} holds a boolean where a text value belongs")
         }
-        SecretTextError::Lookup { name, source: _ } => {
+        SecretTextError::Lookup { name, .. } => {
             format!("{name} could not be read through the secret lookup")
         }
     };
