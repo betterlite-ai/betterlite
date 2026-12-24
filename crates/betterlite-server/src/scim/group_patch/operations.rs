@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_guardrails::cisco_conversation::json::Json;
 use betterlite_server_management::scim_member_identity::resolver::MemberResolver;
 use betterlite_server_management::scim_records::MANAGED_TEAM_METADATA_KEY;
@@ -56,7 +56,7 @@ struct Working {
 impl Changes {
     pub(super) async fn evaluate(
         services: &Services,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         request: &Patch,
         snapshot: &BTreeSet<String>,
         mut metadata: BTreeMap<String, JsonData>,
@@ -76,7 +76,7 @@ impl Changes {
             if lower.starts_with("members") {
                 let entries = member_entries(path, &value)?;
                 working
-                    .edit_members(services, store, operation.op, &entries)
+                    .edit_members(services, stores, operation.op, &entries)
                     .await?;
             } else {
                 working.attribute(lower, operation.op, value, raw);
@@ -114,25 +114,27 @@ impl Working {
     async fn edit_members(
         &mut self,
         services: &Services,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         op: PatchOp,
         entries: &[Member],
     ) -> Result<(), PatchError> {
         match op {
             PatchOp::Remove => {
-                let drop_ids = MemberResolver { store }
-                    .member_ids_to_drop(entries, &self.members)
-                    .await?;
+                let drop_ids = MemberResolver {
+                    store: stores.writer.as_ref(),
+                }
+                .member_ids_to_drop(entries, &self.members)
+                .await?;
                 for id in drop_ids {
                     self.members.remove(&id);
                 }
             }
             PatchOp::Add => self
                 .members
-                .extend(services.admit_members(store, entries).await?),
+                .extend(services.admit_members(stores, entries).await?),
             PatchOp::Replace => {
                 self.members = services
-                    .admit_members(store, entries)
+                    .admit_members(stores, entries)
                     .await?
                     .into_iter()
                     .collect();
