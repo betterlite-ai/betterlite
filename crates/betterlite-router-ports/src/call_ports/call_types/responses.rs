@@ -244,10 +244,13 @@ pub(super) fn whole_response(mut body: Json) -> Result<FallbackResponse, StreamF
     })
 }
 
-fn convert<Input, Output>(
+fn convert<Input, Output, Codec>(
     item: Option<Input>,
-    codec: impl FnOnce(Input) -> serde_json::Result<Output>,
-) -> Result<Option<Output>, GenericError> {
+    codec: Codec,
+) -> Result<Option<Output>, GenericError>
+where
+    Codec: FnOnce(Input) -> serde_json::Result<Output>,
+{
     item.map(codec)
         .transpose()
         .map_err(|error| GenericError::from(plain_error(&error.to_string())))
