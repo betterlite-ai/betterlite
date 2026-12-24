@@ -1,12 +1,12 @@
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{MessageContent, Role};
-use betterlite_router::classifier_context::native::NativePayload;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
-use betterlite_router::llm_classifier::call::ClassifierCall;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
 
+use super::router::{RecordedCall, RouterRequest};
 use super::{CallOut, Outcome};
+use crate::router_probes::error::OperationError;
 
 // the classification as the case reads it: a tier, a six-decimal score and cost, and its cause
 pub(super) fn outcome_of(outcome: &ClassifierOutcome) -> Outcome {
@@ -32,16 +32,18 @@ pub(super) fn outcome_of(outcome: &ClassifierOutcome) -> Outcome {
     }
 }
 
-// the one provider call and the facts every case about it asserts
-pub(super) fn call_out(call: &ClassifierCall) -> CallOut {
-    CallOut {
-        model: call.model.clone(),
-        origin: string_field(&call.metadata, "internal_call_origin"),
-        session_id: string_field(&call.session, "litellm_session_id"),
-        logging_off: call.turn_off_message_logging,
-        masked: masked(&call.proxy_server_request),
-        user_parts: user_parts(call),
-    }
+// the one router call and the facts every case about it asserts, read from the keywords it sent
+pub(super) fn call_out(call: &RecordedCall) -> Result<CallOut, OperationError> {
+    let (request, router) = call.read()?;
+    Ok(CallOut {
+        origin: string_field(&request.metadata, "internal_call_origin"),
+        session_id: request.litellm_session_id,
+        logging_off: request.turn_off_message_logging,
+        masked: masked(&request.proxy_server_request),
+        user_parts: user_parts(&request),
+        model: request.model,
+        router,
+    })
 }
 
 fn string_field(kwargs: &RequestKwargs, key: &str) -> Option<String> {
@@ -63,11 +65,11 @@ fn masked(request: &Json) -> Json {
 }
 
 // the part kinds the classifier model receives, mirroring the image case that must reach it
-fn user_parts(call: &ClassifierCall) -> Vec<String> {
-    if let Some(native) = &call.native {
-        return native_parts(native);
+fn user_parts(request: &RouterRequest) -> Vec<String> {
+    if !request.input.is_empty() {
+        return native_parts(&request.input);
     }
-    let Some(user) = call
+    let Some(user) = request
         .messages
         .iter()
         .find(|message| message.role == Role::User)
@@ -82,8 +84,8 @@ fn user_parts(call: &ClassifierCall) -> Vec<String> {
 }
 
 // the Responses call's last input item is the delegated task, whose parts reach the model
-fn native_parts(native: &NativePayload) -> Vec<String> {
-    let Some(Json::Object(task)) = native.input.last() else {
+fn native_parts(input: &[Json]) -> Vec<String> {
+    let Some(Json::Object(task)) = input.last() else {
         return Vec::new();
     };
     let Some(Json::List(parts)) = task.get("content") else {
