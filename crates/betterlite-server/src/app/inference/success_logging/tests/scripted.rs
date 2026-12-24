@@ -41,7 +41,7 @@ impl ProxyHooks for ScriptedHooks {
 
     fn post_call_success_hook<'call>(
         &'call self,
-        mut call: SuccessCall<'call>,
+        call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
         if let Some(entry) = &self.guardrail_entry {
             let metadata = call

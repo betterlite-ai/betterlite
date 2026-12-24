@@ -27,10 +27,10 @@ pub(crate) fn write_back_edits(state: &Mutex<LoggingState>, before: &JsonMap, af
     if let Err(error) = merge_edits(&mut logging.litellm_params, before, after) {
         tracing::warn!(%error, "the guardrail metadata was not written back to the logging state");
     }
-    if let Some(Json::Object(call_params)) = logging.model_call_details.get_mut("litellm_params") {
-        if let Err(error) = merge_edits(call_params, before, after) {
-            tracing::warn!(%error, "the guardrail metadata was not written back to the call details");
-        }
+    if let Some(Json::Object(call_params)) = logging.model_call_details.get_mut("litellm_params")
+        && let Err(error) = merge_edits(call_params, before, after)
+    {
+        tracing::warn!(%error, "the guardrail metadata was not written back to the call details");
     }
 }
 
