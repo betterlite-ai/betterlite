@@ -62,8 +62,6 @@ impl Started {
             router_guardrails: Arc::clone(&self.router_guardrails),
             guardrail_classes: Arc::clone(&self.guardrail_classes),
             policies: Arc::clone(&self.policies),
-            policy_registry: Arc::clone(&self.policy_registry),
-            attachment_registry: Arc::clone(&self.attachment_registry),
             router: Arc::clone(&self.router),
             credentials: Arc::clone(&self.credentials),
             periodic_reloads: Arc::clone(&self.periodic_reloads),
