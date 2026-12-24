@@ -193,6 +193,19 @@ fn caller_arguments() -> Object {
 #[case::region_empties_pool(behaviors::region_empties_pool())]
 #[case::region_skips_when_pre_call_disabled(behaviors::region_skips_when_pre_call_disabled())]
 #[case::region_skips_when_uncountable(behaviors::region_skips_when_uncountable())]
+#[case::rpm_drops_deployments_at_their_limit(behaviors::rpm_drops_deployments_at_their_limit())]
+#[case::rpm_skips_without_pre_call_checks_or_input(
+    behaviors::rpm_skips_without_pre_call_checks_or_input()
+)]
+#[case::rpm_runs_during_compaction(behaviors::rpm_runs_during_compaction())]
+#[case::rpm_skipped_by_the_strategy(behaviors::rpm_skipped_by_the_strategy())]
+#[case::rpm_reads_the_resolved_group(behaviors::rpm_reads_the_resolved_group())]
+#[case::rpm_error_comes_before_the_context_window_error(
+    behaviors::rpm_error_comes_before_the_context_window_error()
+)]
+#[case::rpm_without_a_limit_keeps_the_context_window_error(
+    behaviors::rpm_without_a_limit_keeps_the_context_window_error()
+)]
 #[case::order_lowest_wins(behaviors::order_lowest_wins())]
 #[case::order_after_blocked(behaviors::order_after_blocked())]
 #[case::headers_attach_to_object(settled(behaviors::headers_attach_to_object))]

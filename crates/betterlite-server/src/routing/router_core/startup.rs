@@ -50,8 +50,12 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
         &state.shared.bundled_catalog,
     )?);
     let inputs = prompt_affinity_inputs(state, Arc::clone(&counter))?;
-    let services = RouterServices::from_config(&state.config, inputs)?;
-    Ok(services.with_model_rate_limits(model_rate_limits_check(state, counter)))
+    let started = RouterServices::from_config(&state.config, inputs)?;
+    let services = started.with_model_rate_limits(model_rate_limits_check(state, counter));
+    let Some(runtime) = &state.token_limits else {
+        return Ok(services);
+    };
+    Ok(services.with_rpm_counters(Arc::clone(&runtime.counters)))
 }
 
 fn prompt_affinity_inputs(

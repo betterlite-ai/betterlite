@@ -27,11 +27,13 @@ use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::prompt_affinity::prefix::prompt_caching_cache_key;
 use betterlite_router::prompt_affinity::service::{FilterRequest, SuccessEvent};
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::{
     RouteIncrement, RouteKey, RouteValue, RoutingValueStore, StoreRead,
 };
+use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use betterlite_tokenizer::reservation::RequestBody;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -562,4 +564,31 @@ async fn the_model_rate_limit_check_reads_the_runtimes_shared_store() {
         panic!("expected a rate limit, got {error:?}");
     };
     assert_eq!(exceeded.channel, RateLimitChannel::Tpm);
+}
+
+#[tokio::test]
+async fn the_route_services_read_the_runtimes_request_counter() {
+    let mut state = state_with("model_list: []\n", &BTreeMap::new());
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime
+        .counters
+        .write("dep-a", 3, Some(Duration::from_secs(60)));
+    let services = startup_services(&state).unwrap();
+    assert_eq!(
+        services.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 3,
+            window: 0
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-b", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+    state.token_limits = None;
+    let without_runtime = startup_services(&state).unwrap();
+    assert_eq!(
+        without_runtime.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
 }

@@ -1,0 +1,6 @@
+task: B10279
+deviations:
+  - what: When the pre-call token count fails, the pool still goes through the rpm check. LiteLLM returns the unfiltered list there, so the rpm check never runs.
+    why: The route gets the token count ahead of the pool as an optional number, and a failed count and a pool with no declared window look alike by then. Dropping a deployment at its rpm is the safer answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12516-L12522
+kept_bugs: []

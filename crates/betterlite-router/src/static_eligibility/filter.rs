@@ -28,6 +28,9 @@ pub enum Cause {
         max_input_tokens: usize,
         input_tokens: usize,
     },
+    RateLimit {
+        model_name: String,
+    },
     Region {
         model_name: String,
     },
