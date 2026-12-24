@@ -8,6 +8,12 @@ use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::RouteMetadataError;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
+use betterlite_guardrails::custom_code::runtime::{
+    LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
+};
+use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
+use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
+use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::handler::{
@@ -27,7 +33,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
 use betterlite_server_guardrails::guardrail_dispatch::decisions::DecisionsSlot;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPorts, StreamPartsError, VertexCredentials, load_stream_parts,
+    ClassPorts, CustomCodeHosts, StreamPartsError, VertexCredentials, load_stream_parts,
 };
 use betterlite_server_guardrails::guardrail_dispatch::router_kinds::completion::CompletionSlot;
 use betterlite_server_guardrails::guardrail_ports::error::GuardrailPortError;
@@ -35,6 +41,7 @@ use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
 };
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
+use betterlite_server_guardrails::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
 use secrecy::SecretString;
 use uuid::Uuid;
@@ -72,6 +79,33 @@ impl InvocationClock for Offline {
 impl GuardrailSecrets for Offline {
     fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
         None
+    }
+}
+
+// the offline state has no Python host, so a custom code guardrail or test call fails to load
+fn offline_code() -> SandboxError<LoadFailure> {
+    SandboxError::Failed(LoadFailure::Runtime(RuntimeFailure {
+        message: "custom code cannot run without a started proxy's Python host".to_owned(),
+    }))
+}
+
+impl ModuleHost for Offline {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Err(offline_code())
+    }
+}
+
+impl SandboxHost for Offline {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
+        Err(offline_code())
     }
 }
 
@@ -116,6 +150,10 @@ pub(super) fn ports(
         xecguard: sections.xecguard_runtime,
         add_function_to_prompt: sections.legacy_guardrails.add_function_to_prompt,
         legacy_guardrails: sections.legacy_guardrails,
+        custom_code: CustomCodeHosts {
+            module: Arc::new(Offline),
+            sandbox: Arc::new(Offline),
+        },
         completion: CompletionSlot::new(),
         decisions: Arc::new(DecisionsSlot::new()),
     })

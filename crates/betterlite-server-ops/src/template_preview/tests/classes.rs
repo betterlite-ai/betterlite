@@ -19,6 +19,11 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::responses_tool_results::caller_store::{ToolCallCaller, ToolCallStore};
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::{
+    custom_code::runtime::{LoadFailure, LoadedModule, ModuleHost},
+    custom_code_execution::{
+        execution::error::SandboxError,
+        sandbox::{CompiledProgram, globals::SandboxGlobals},
+    },
     guardrail_deployment::markers::PreCallToken,
     guardrail_registry::{
         build::GuardrailFactories,
@@ -37,11 +42,17 @@ use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
         decisions::DecisionsSlot,
-        ports::{CallerToolCalls, ClassPorts, VertexCredentials, load_stream_parts},
+        ports::{
+            CallerToolCalls, ClassPorts, CustomCodeHosts, VertexCredentials, load_stream_parts,
+        },
         router_kinds::completion::CompletionSlot,
     },
     guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies},
-    guardrails::{catalog_apply::ports::NoSpans, unified_guardrail::apply_record::InvocationClock},
+    guardrails::{
+        catalog_apply::ports::NoSpans,
+        custom_code_test::run::{SandboxHost, SandboxModule},
+        unified_guardrail::apply_record::InvocationClock,
+    },
 };
 use betterlite_vertex::{
     credential_sources::sdk::CredentialClock,
@@ -85,6 +96,26 @@ impl CredentialExecutor for Offline {
         _credential: &'borrow CredentialSnapshot,
     ) -> BoxFuture<'borrow, Result<CredentialSnapshot, CredentialCacheError>> {
         Box::pin(async { Err(CredentialCacheError::MissingCredentials) })
+    }
+}
+
+// the preview loads no custom code, so both hosts refuse to load a module
+impl ModuleHost for Offline {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::MissingFunction))
+    }
+}
+impl SandboxHost for Offline {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::NotCallable))
     }
 }
 
@@ -157,6 +188,10 @@ fn ports() -> ClassPorts {
         }),
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
+        custom_code: CustomCodeHosts {
+            module: Arc::new(Offline),
+            sandbox: Arc::new(Offline),
+        },
         completion: CompletionSlot::new(),
         decisions: Arc::new(DecisionsSlot::new()),
     }

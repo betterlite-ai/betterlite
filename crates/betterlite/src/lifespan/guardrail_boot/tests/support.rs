@@ -20,6 +20,12 @@ use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
+use betterlite_guardrails::custom_code::runtime::{
+    LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
+};
+use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
+use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
+use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, LegacyPlan};
@@ -30,9 +36,12 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
-use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPortInputs, VertexCredentials};
+use betterlite_server_guardrails::guardrail_dispatch::ports::{
+    ClassPortInputs, CustomCodeHosts, VertexCredentials,
+};
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
+use betterlite_server_guardrails::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
 use secrecy::SecretString;
 
@@ -52,6 +61,31 @@ struct TestSecrets;
 impl GuardrailSecrets for TestSecrets {
     fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
         None
+    }
+}
+
+// the boot tests configure no custom code guardrail, so their hosts never start Python
+struct NoPython;
+
+impl ModuleHost for NoPython {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::Runtime(RuntimeFailure {
+            message: "the boot tests start no Python".to_owned(),
+        })))
+    }
+}
+
+impl SandboxHost for NoPython {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn SandboxModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::NotCallable))
     }
 }
 
@@ -120,6 +154,10 @@ fn ports() -> ClassPortInputs {
         }),
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
+        custom_code: CustomCodeHosts {
+            module: Arc::new(NoPython),
+            sandbox: Arc::new(NoPython),
+        },
     }
 }
 
