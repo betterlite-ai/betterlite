@@ -7,11 +7,16 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_delete::caller::DeleteCaller;
+use betterlite_server_management::key_delete::error::KeyDeleteError;
+use betterlite_server_management::key_delete::postgres::{
+    AuthStoreInvalidation, PostgresKeyDelete, PostgresKeyGroups,
+};
 use betterlite_server_management::key_delete::response::DeleteResponse;
 use tokio_util::task::TaskTracker;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::spend::cli_writer_store;
+use crate::key_archive::clock::SystemArchiveClock;
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::routes::key_update::events::{KeyEventDispatch, configured};
 use crate::state::ServerState;
@@ -65,4 +70,38 @@ fn mappings(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> DatabaseJwt
         }),
         tasks: TaskTracker::new(),
     }
+}
+
+// The tables, auth cache and key groups delete_verification_tokens writes through, for the route and the UI session cleanup alike.
+pub(super) struct DeletePorts<'state> {
+    pub(super) tables: PostgresKeyDelete<'state>,
+    pub(super) jwt: &'state DatabaseJwtMappings,
+    pub(super) invalidation: AuthStoreInvalidation<'state>,
+    pub(super) groups: PostgresKeyGroups<'state>,
+}
+
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn delete_ports(state: &KeyDeleteState) -> Result<DeletePorts<'_>, KeyDeleteError> {
+    let (Some(store), Some(jwt), Some(shared)) = (
+        state.database.as_deref(),
+        state.jwt.as_ref(),
+        state.invalidation.as_deref(),
+    ) else {
+        return Err(KeyDeleteError::NoDatabase);
+    };
+    Ok(DeletePorts {
+        tables: PostgresKeyDelete {
+            store,
+            clock: &SystemArchiveClock,
+        },
+        jwt,
+        invalidation: AuthStoreInvalidation {
+            invalidation: shared,
+        },
+        groups: PostgresKeyGroups {
+            store,
+            availability: &state.availability,
+            cache: shared,
+        },
+    })
 }

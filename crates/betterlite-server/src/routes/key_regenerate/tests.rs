@@ -129,7 +129,9 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    super::scheduler::rotation_once(state, Arc::clone(&store), tasks.clone()).await;
+    super::scheduler::rotation_tick(&state, &store, tasks.clone())
+        .run()
+        .await;
     tasks.close();
     tasks.wait().await;
     let reader = store.session().await.unwrap();
@@ -139,4 +141,15 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     assert_eq!(rows[0].get::<_, String>(1), "hash-due");
     drop(reader);
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn rotation_locks_with_the_shared_spend_lock() {
+    let state = state_for(&shared_config());
+    let store = cli_writer_store(&state).expect("the writer store builds");
+    let tick = super::scheduler::rotation_tick(&state, &store, TaskTracker::new());
+    assert!(std::ptr::addr_eq(
+        tick.lock,
+        Arc::as_ptr(&state.shared.model_sync.spend_lock)
+    ));
 }
