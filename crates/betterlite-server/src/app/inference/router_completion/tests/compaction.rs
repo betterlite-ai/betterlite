@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_anthropic::native_compaction::protocol::{CompactionProtocol, Mapping};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_privacy::PrivacyContext;
@@ -9,6 +10,8 @@ use betterlite_models::decisions::Json;
 use betterlite_router::router_compaction::port::SummaryDispatch as _;
 use betterlite_router_ports::completion_ports::compaction::error::CompactionPortError;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
@@ -18,8 +21,8 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use serde_json::Number;
 
 use super::{
-    ANSWER_JSON, assemble_with_targets, environment, install_router, json, json_request, model_of,
-    response_body, state_from,
+    ANSWER_JSON, assemble_with_targets, environment, json, json_request, model_of, response_body,
+    state_from,
 };
 use crate::state::ServerState;
 
@@ -34,16 +37,10 @@ const CONFIG: &str = "model_list:
       complexity_router_config:
         tiers: {SIMPLE: tier-model, MEDIUM: tier-model, COMPLEX: tier-model, REASONING: tier-model}
         context_compaction: {model: compactor-model, trigger_ratio: 0.5, max_tokens: 512}
-    model_info:
-      max_input_tokens: 1200
-      max_output_tokens: 200
   - model_name: tier-model
     litellm_params:
       model: openai/gpt-4o-mini
       api_key: deployment-key
-    model_info:
-      max_input_tokens: 1200
-      max_output_tokens: 200
   - model_name: compactor-model
     litellm_params:
       model: anthropic/claude-sonnet-4-6
@@ -152,7 +149,22 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterComple
 
 fn router_state(settings: &str) -> Arc<ServerState> {
     let state = state_from(&format!("{CONFIG}{settings}"), &environment());
-    assert!(install_router(&state, false));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    // betterlite-config declares no model_info token-limit keys, so the test hands the router its windows here
+    for entry in &mut parts.entries {
+        if matches!(entry.model_name.as_str(), "auto-compact" | "tier-model") {
+            entry.model_info.insert(
+                String::from("max_input_tokens"),
+                Json::Number(Number::from(1_200_u32)),
+            );
+            entry.model_info.insert(
+                String::from("max_output_tokens"),
+                Json::Number(Number::from(200_u32)),
+            );
+        }
+    }
+    let router = ProxyRouter::build(parts).unwrap();
+    assert!(state.shared.router.install(router));
     state
 }
 

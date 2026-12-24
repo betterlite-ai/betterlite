@@ -49,6 +49,12 @@ pub(super) struct Inputs {
     pub(super) enable_pre_call_checks: bool,
 }
 
+fn resolve_timeouts(state: &ServerState) -> Result<RouterTimeouts, RouterPortError> {
+    let resolved = timeouts::resolve(&state.config.sections.routing_timeouts)
+        .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
+    Ok(resolved.router)
+}
+
 impl Inputs {
     pub(super) fn load(state: &Arc<ServerState>) -> Result<Self, RouterPortError> {
         let router_handle = Arc::clone(&state.shared.router);
@@ -72,9 +78,7 @@ impl Inputs {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
         });
-        let timeouts = timeouts::resolve(&state.config.sections.routing_timeouts)
-            .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?
-            .router;
+        let timeouts = resolve_timeouts(state)?;
         let armings = Armings::from_config(&state.config)
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
         let sections = &state.config.sections;

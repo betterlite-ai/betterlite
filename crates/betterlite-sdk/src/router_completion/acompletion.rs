@@ -123,6 +123,16 @@ pub(crate) async fn complete_attempt(
     finish_outcome(router, context, compaction, slot, outcome)
 }
 
+fn async_attempt(
+    router: &RouterCompletion,
+    compaction: &Arc<dyn CallCompaction>,
+) -> Arc<RouterAsyncAttempt> {
+    Arc::new(RouterAsyncAttempt {
+        router: router.clone(),
+        compaction: Arc::clone(compaction),
+    })
+}
+
 // The three shapes a provider answer takes, each releasing or handing on the deployment slot.
 pub(super) fn finish_outcome(
     router: &RouterCompletion,
@@ -159,10 +169,7 @@ pub(super) fn finish_outcome(
                 stream,
                 model: model_name,
                 slot,
-                attempt: Arc::new(RouterAsyncAttempt {
-                    router: router.clone(),
-                    compaction: Arc::clone(compaction),
-                }),
+                attempt: async_attempt(router, compaction),
             };
             Ok(AsyncAnswer::Stream(parts.streams.wrap(Box::new(takeover))))
         }
