@@ -63,16 +63,23 @@ impl MessagesCallSteps {
 
     pub async fn call(
         &self,
-        data: JsonMap,
+        source: JsonMap,
         is_proxy_admin: bool,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let first = match self.attempt(&data, is_proxy_admin).await {
+        // the steps and the route input read only the request, so a read-through retry reuses them
+        let mut data = shared_steps(self.route_type, &source, self.mock.allowed)?;
+        let input = route_input(&data, is_proxy_admin, self.user_model.as_deref());
+        if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
+            merge_overrides(&mut data);
+        }
+        let plan = plan_messages_route(&input, self.routing.as_deref());
+        let first = match self.run_plan(data.clone(), &input, plan).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        let Some((model_name, read_through)) = data
-            .get("model")
-            .and_then(JsonValue::as_str)
+        let Some((model_name, read_through)) = input
+            .model
+            .as_deref()
             .filter(|name| !name.is_empty())
             .zip(self.read_through.as_deref())
         else {
@@ -83,24 +90,12 @@ impl MessagesCallSteps {
             // ast-grep-ignore: no-long-names - shared read-through flag
             .is_some_and(|not_found| not_found.retryable_with_model_read_through);
         if retryable && read_through.attempt_model(model_name).await {
-            self.attempt(&data, is_proxy_admin).await
+            // the read-through has changed the router's models, so the plan is read again
+            let retry = plan_messages_route(&input, self.routing.as_deref());
+            self.run_plan(data, &input, retry).await
         } else {
             Err(first)
         }
-    }
-
-    async fn attempt(
-        &self,
-        source: &JsonMap,
-        is_proxy_admin: bool,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut data = shared_steps(self.route_type, source, self.mock.allowed)?;
-        let input = route_input(&data, is_proxy_admin, self.user_model.as_deref());
-        let plan = plan_messages_route(&input, self.routing.as_deref());
-        if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
-            merge_overrides(&mut data);
-        }
-        self.run_plan(data, &input, plan).await
     }
 
     async fn run_plan(
