@@ -1,0 +1,110 @@
+# The attached pre_call pipeline scans the background creation before the provider call; retrieving the completed
+# response never turns that pipeline into a post_call scan.
+name: policy-inference-http-retrieval-pre-call-excluded
+config: |
+  model_list:
+    - model_name: responses-b9323-pre
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+      model_info:
+        id: b9323-pre-deployment
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+  guardrails:
+    - guardrail_name: pre-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/pre-guard"
+        api_key: pre-guard-key
+  policies:
+    pre-scan:
+      description: Scan the submission only
+      guardrails:
+        add: [pre-guard]
+      pipeline:
+        mode: pre_call
+        steps:
+          - guardrail: pre-guard
+  policy_attachments:
+    - policy: pre-scan
+      models: [responses-b9323-pre]
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_b9323_pre
+      object: response
+      created_at: 1700000500
+      status: queued
+      background: true
+      model: gpt-4o-mini-2024-07-18
+      output: []
+      parallel_tool_calls: true
+      tool_choice: auto
+      tools: []
+      usage: null
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_b9323_pre
+      object: response
+      created_at: 1700000500
+      status: completed
+      background: true
+      model: gpt-4o-mini-2024-07-18
+      output:
+        - type: message
+          id: msg_b9323_pre
+          status: completed
+          role: assistant
+          content:
+            - {type: output_text, text: Only the submission was scanned., annotations: []}
+      parallel_tool_calls: true
+      tool_choice: auto
+      tools: []
+      usage:
+        input_tokens: 8
+        input_tokens_details: {cached_tokens: 0}
+        output_tokens: 6
+        output_tokens_details: {reasoning_tokens: 0}
+        total_tokens: 14
+steps:
+  - request:
+      method: POST
+      path: /openai/v1/responses
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+        x-litellm-call-id: oracle-b9323-pre-create
+        x-litellm-trace-id: oracle-b9323-pre-create-trace
+      body:
+        model: responses-b9323-pre
+        input: Scan this submission.
+        background: true
+    captures:
+      - {name: pre-id, source: {body: {pointer: /id}}}
+    compare: &responses
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore:
+        - {pointer: /id, why: each gateway encrypts the response id it hands out with a fresh nonce}
+  - request:
+      method: GET
+      path: /openai/v1/responses/{{capture:pre-id:query}}
+      headers:
+        authorization: Bearer oracle-master
+        x-litellm-call-id: oracle-b9323-pre-retrieve
+        x-litellm-trace-id: oracle-b9323-pre-retrieve-trace
+      body: null
+    compare: *responses
