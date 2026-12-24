@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use betterlite_a2a::agentcore_transform::call::AgentCoreHandler;
 use betterlite_a2a::agentcore_transform::config::{
@@ -9,30 +8,25 @@ use betterlite_a2a::agentcore_transform::config::{
 use betterlite_a2a::completion_bridge::SystemSource;
 use betterlite_a2a::completion_bridge::dispatch::{A2AProviderDispatch, BridgeEvents};
 use betterlite_a2a::completion_bridge::params::BridgeCall;
-use betterlite_a2a::langflow_config::handle_non_streaming as langflow_send;
 use betterlite_a2a::provider_selector::A2AProviderConfig;
 use betterlite_a2a::pydantic_ai_handler::PydanticAIHandler;
 use betterlite_a2a::pydantic_ai_provider::{ProviderCall, PydanticAIProviderConfig};
-use betterlite_a2a::pydantic_ai_transformation::send::{
-    Delivery, ProjectedMessage, PydanticAITransformation, ReplayedStream,
-};
+use betterlite_a2a::pydantic_ai_transformation::send::{Delivery, PydanticAITransformation};
 use betterlite_a2a::watsonx_credentials::bearer::BearerTokens;
 use betterlite_a2a::watsonx_credentials::token_cache::BoundedTokenCache;
 use betterlite_a2a::watsonx_run::config::{Answer, ConfigCall, Reply, WatsonxRunConfig};
 use betterlite_a2a::watsonx_run::handler::RunHandler;
 use betterlite_a2a::watsonx_run::transport::MAX_RESPONSE_BYTES;
 use betterlite_core::agents::json::AgentJson;
-use futures_util::StreamExt as _;
-use serde::Serialize;
-use tokio::time::sleep;
 
 use super::agentcore::A2aAgentCore;
 use super::clock::A2aClock;
 use super::completion::A2aCompletion;
 use super::error::A2aProviderError;
 use super::transports::A2aHttp;
-use owned::{OwnedCall, langflow_stream};
+use delivered::Delivered;
 
+mod delivered;
 mod owned;
 
 type AgentCoreRequest<'call> = (
@@ -68,22 +62,6 @@ fn provider_kwargs(call: &BridgeCall<'_>) -> BTreeMap<String, AgentJson> {
         );
     }
     kwargs
-}
-
-// LiteLLM's fake streaming yields each event and then sleeps its delay before the next one
-fn paced<T, I>(steps: I) -> BridgeEvents<'static, A2aProviderError>
-where
-    T: Serialize + Send + 'static,
-    I: IntoIterator<Item = (T, Duration)> + Send + 'static,
-    I::IntoIter: Send,
-{
-    async_stream::stream! {
-        for (event, delay) in steps {
-            yield serde_json::to_value(event).map_err(A2aProviderError::Encode);
-            sleep(delay).await;
-        }
-    }
-    .boxed()
 }
 
 impl A2aProviders {
@@ -157,6 +135,24 @@ impl A2aProviders {
         };
         (config, request)
     }
+
+    async fn deliver<O>(
+        &self,
+        config: A2AProviderConfig,
+        call: &BridgeCall<'_>,
+    ) -> Result<O, A2aProviderError>
+    where
+        O: Delivered,
+    {
+        match config {
+            A2AProviderConfig::PydanticAI => O::pydantic(self.pydantic::<O::Pydantic>(call).await?),
+            A2AProviderConfig::BedrockAgentCore => O::agentcore(self.agentcore_request(call)).await,
+            A2AProviderConfig::LangFlow => O::langflow(&self.completion, call).await,
+            A2AProviderConfig::WatsonxOrchestrate => {
+                O::watsonx(self.watsonx(call, O::REPLY).await?)
+            }
+        }
+    }
 }
 
 impl A2AProviderDispatch for A2aProviders {
@@ -167,29 +163,7 @@ impl A2AProviderDispatch for A2aProviders {
         config: A2AProviderConfig,
         call: &BridgeCall<'_>,
     ) -> Result<AgentJson, A2aProviderError> {
-        match config {
-            A2AProviderConfig::PydanticAI => {
-                let answer = self.pydantic::<ProjectedMessage>(call).await?;
-                serde_json::to_value(answer).map_err(A2aProviderError::Encode)
-            }
-            A2AProviderConfig::BedrockAgentCore => {
-                let (mut agentcore, request) = self.agentcore_request(call);
-                Ok(Box::pin(agentcore.handle_non_streaming(&request)).await?)
-            }
-            A2AProviderConfig::LangFlow => {
-                let mut source = SystemSource;
-                let answer = langflow_send(call, &*self.completion, &mut source);
-                Ok(Box::pin(answer).await?)
-            }
-            A2AProviderConfig::WatsonxOrchestrate => {
-                match self.watsonx(call, Reply::Message).await? {
-                    Answer::Message(event) => {
-                        serde_json::to_value(event).map_err(A2aProviderError::Encode)
-                    }
-                    Answer::Stream(_) => Err(A2aProviderError::Delivery),
-                }
-            }
-        }
+        self.deliver(config, call).await
     }
 
     async fn handle_streaming(
@@ -197,34 +171,6 @@ impl A2AProviderDispatch for A2aProviders {
         config: A2AProviderConfig,
         call: &BridgeCall<'_>,
     ) -> Result<BridgeEvents<'static, A2aProviderError>, A2aProviderError> {
-        match config {
-            A2AProviderConfig::PydanticAI => {
-                let replayed = self.pydantic::<ReplayedStream>(call).await?;
-                Ok(paced(
-                    replayed
-                        .into_iter()
-                        .map(|step| (step.event, step.delay_after)),
-                ))
-            }
-            A2AProviderConfig::BedrockAgentCore => {
-                let (mut agentcore, request) = self.agentcore_request(call);
-                let events = Box::pin(agentcore.handle_streaming(&request)).await?;
-                Ok(events
-                    .map(|event| event.map_err(A2aProviderError::from))
-                    .boxed())
-            }
-            A2AProviderConfig::LangFlow => Ok(langflow_stream(
-                Arc::clone(&self.completion),
-                OwnedCall::from(call),
-            )),
-            A2AProviderConfig::WatsonxOrchestrate => {
-                match self.watsonx(call, Reply::Stream).await? {
-                    Answer::Stream(steps) => Ok(paced(
-                        steps.into_iter().map(|step| (step.event, step.delay_after)),
-                    )),
-                    Answer::Message(_) => Err(A2aProviderError::Delivery),
-                }
-            }
-        }
+        self.deliver(config, call).await
     }
 }

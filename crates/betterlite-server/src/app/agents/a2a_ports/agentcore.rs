@@ -15,8 +15,8 @@ use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::sections::bedrock_aws_endpoints;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_core::agents::json::AgentJson;
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_openai::aleph_alpha::lines::decode_lines;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -58,14 +58,16 @@ fn header_pairs(headers: &BTreeMap<String, String>) -> Vec<(String, Option<Strin
 
 impl A2aAgentCore {
     // the signed body is already JSON and its headers carry the Content-Type the signature covers
-    fn signed_post(&self, request: &HttpRequest<'_>) -> Result<OutboundRequest, A2aPortError> {
-        outbound(
+    async fn send_signed(&self, request: &HttpRequest<'_>) -> Result<StreamResponse, A2aPortError> {
+        let body = RequestBody::Json(request.body.to_vec());
+        let signed = outbound(
             Method::POST,
             request.url,
             request.headers,
-            RequestBody::Json(request.body.to_vec()),
+            body,
             self.timeout,
-        )
+        )?;
+        Ok(self.client.send_following(signed).await?)
     }
 }
 
@@ -128,12 +130,8 @@ impl AgentCoreRuntime for A2aAgentCore {
     }
 
     async fn post(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, A2aPortError> {
-        let answer = self
-            .client
-            .send_following(self.signed_post(request)?)
-            .await?
-            .buffered(self.client.limits.body_bytes)
-            .await?;
+        let response = self.send_signed(request).await?;
+        let answer = response.buffered(self.client.limits.body_bytes).await?;
         Ok(HttpResponse {
             status: answer.status,
             body: answer.body,
@@ -144,10 +142,7 @@ impl AgentCoreRuntime for A2aAgentCore {
         &self,
         request: &HttpRequest<'_>,
     ) -> Result<StreamedResponse<Self::Lines>, A2aPortError> {
-        let response = self
-            .client
-            .send_following(self.signed_post(request)?)
-            .await?;
+        let response = self.send_signed(request).await?;
         let status = response.response.status().as_u16();
         let content_type = response_content_type(&response);
         // httpx's aiter_lines over the body, each line bounded like a buffered answer
