@@ -23,6 +23,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::OpenAiDefaults;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -234,7 +235,9 @@ fn session_executor(
     environment: &BTreeMap<String, String>,
 ) -> Result<(ProxiedClient, Arc<ModelCatalog>, ChatExecutor), SessionError> {
     let client = outbound_client(environment)?;
-    let catalog = BundledCatalog::default().get();
+    let snapshot =
+        CatalogSnapshot::bundled(&mut BundledCatalog::default(), CatalogProvenance::default());
+    let catalog = Arc::clone(&snapshot.catalog);
     let completion = CompletionCatalog::new(&catalog);
     let capabilities = CatalogCapabilities {
         chat_models: completion.chat_models,
@@ -253,7 +256,7 @@ fn session_executor(
         mock_chat,
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        bundled_catalog: Arc::clone(&catalog),
+        model_cost: Arc::new(CatalogStore::from(Arc::new(snapshot))),
     };
     Ok((client, catalog, executor))
 }

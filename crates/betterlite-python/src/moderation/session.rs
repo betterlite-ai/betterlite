@@ -12,6 +12,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -37,6 +38,8 @@ pub(crate) enum Entry {
 pub(crate) struct TextSession {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) catalog: Arc<ModelCatalog>,
+    // the SDK has no proxy reload, so its executors read a store seeded once from the bundled map
+    pub(crate) model_cost: Arc<CatalogStore>,
     pub(crate) known_model_names: BTreeSet<String>,
     pub(crate) custom_providers: BTreeSet<String>,
     pub(crate) registry: JSONProviderRegistry,
@@ -53,7 +56,9 @@ impl TextSession {
             serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
-        let catalog = BundledCatalog::default().get();
+        let snapshot =
+            CatalogSnapshot::bundled(&mut BundledCatalog::default(), CatalogProvenance::default());
+        let catalog = Arc::clone(&snapshot.catalog);
         let completion = CompletionCatalog::new(&catalog);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let executor = CompletionExecutor {
@@ -65,6 +70,7 @@ impl TextSession {
             defaults: openai_defaults(&environment),
             environment,
             catalog,
+            model_cost: Arc::new(CatalogStore::from(Arc::new(snapshot))),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
@@ -178,7 +184,7 @@ impl TextSession {
             mock_chat,
             mock_embedding,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-            bundled_catalog: Arc::clone(&self.catalog),
+            model_cost: Arc::clone(&self.model_cost),
         })
     }
 }
