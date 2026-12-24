@@ -12,6 +12,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{any, post};
 use betterlite_prompts::arguments::json::Object;
+use serde::Deserialize;
 
 use crate::api::llm_api_exception::LlmApiAnswer;
 use crate::model_list::MODEL_INFO_PATH;
@@ -23,6 +24,13 @@ use self::ports::{GenaiRoutesState, GenerateContentCall, TokenCountRequest};
 const V1BETA_MODELS: &str = "/v1beta/models/{*rest}";
 // matchit refuses a catch-all beside the model info route's template, so the unversioned prefix shares it and adds a tail
 const MODELS_NESTED: &str = "/models/{model_id}/{*rest}";
+
+// the templates' captures: the v1beta catch-all fills rest, the model info template model_id alone, and its nested form both
+#[derive(Deserialize)]
+struct ModelPath {
+    model_id: Option<String>,
+    rest: Option<String>,
+}
 
 // which of the two dispatch methods a path selects
 #[derive(Clone, Copy)]
@@ -51,16 +59,16 @@ where
 async fn handle<K>(
     State(state): State<GenaiRoutesState<K>>,
     Extension(key): Extension<K>,
-    Path(segments): Path<Vec<String>>,
+    Path(path): Path<ModelPath>,
     request: Parts,
     body: Bytes,
 ) -> Response
 where
     K: Clone + Send + Sync + 'static,
 {
-    let rest = segments.join("/");
-    let Some((model, operation)) = operation::split(&rest) else {
-        return response::not_found();
+    let name = model_name(&path);
+    let Some((model, operation)) = operation::split(&name) else {
+        return unmatched(&path);
     };
     let mut data = match request::decode(&body) {
         Ok(data) => data,
@@ -92,9 +100,28 @@ where
     }
 }
 
-async fn method_not_allowed(Path(segments): Path<Vec<String>>) -> Response {
-    if operation::split(&segments.join("/")).is_some() {
-        response::method_not_allowed()
+// a lone segment always meets the model info route first, so only the other templates check the suffix
+async fn method_not_allowed(Path(path): Path<ModelPath>) -> Response {
+    if path.rest.is_some() && operation::split(&model_name(&path)).is_some() {
+        response::method_not_allowed("POST")
+    } else {
+        unmatched(&path)
+    }
+}
+
+// FastAPI's {model_name:path} as one string: the nested template splits the name at its first slash
+fn model_name(path: &ModelPath) -> String {
+    match (&path.model_id, &path.rest) {
+        (Some(head), Some(tail)) => format!("{head}/{tail}"),
+        (Some(name), None) | (None, Some(name)) => name.clone(),
+        (None, None) => String::new(),
+    }
+}
+
+// LiteLLM includes GET /models/{model_id} before the Google router, so Starlette's first partial match on a lone segment is that route and its 405
+fn unmatched(path: &ModelPath) -> Response {
+    if path.rest.is_none() {
+        response::method_not_allowed("GET")
     } else {
         response::not_found()
     }

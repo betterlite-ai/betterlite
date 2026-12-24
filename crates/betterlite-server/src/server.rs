@@ -168,7 +168,7 @@ pub(crate) async fn application(
     let include_call_id = error_body.include_call_id_in_error_body;
     let llm_router = router_calls(&state)?;
     let chat_endpoints = chat_routes_with_call_id(calls, include_call_id)?;
-    let endpoints = google::mount(chat_endpoints, &state, &llm_router)?;
+    let endpoints = google::mount(chat_endpoints, &state, &llm_router);
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
     let routed = routes::router(Arc::clone(&state), endpoints, embeddings)
         .layer(Extension(counter))

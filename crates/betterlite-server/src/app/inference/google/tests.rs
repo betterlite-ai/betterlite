@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{Request, StatusCode};
+use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderValue, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use rstest::rstest;
 use serde::Deserialize;
@@ -43,7 +43,7 @@ fn server() -> Arc<ServerState> {
 // application() hands the mounted routes to routes::router beside the chat routes, under the key check and the model info routes
 fn application(state: &Arc<ServerState>) -> Router {
     let calls = router_calls(state).unwrap();
-    let google = mount(Router::new(), state, &calls).unwrap();
+    let google = mount(Router::new(), state, &calls);
     router(Arc::clone(state), google, Router::new())
 }
 
@@ -75,4 +75,26 @@ async fn the_model_info_route_still_answers_beside_the_unversioned_prefix() {
     let model: ModelObject = serde_json::from_slice(&body).unwrap();
     assert_eq!(model.id, "gemini-2.0-flash");
     assert_eq!(model.owned_by, "gemini");
+}
+
+// LiteLLM's GET /models/{model_id} meets a lone segment first, so a POST without a generate suffix or another method is its 405
+#[rstest]
+#[case::post_without_operation(Method::POST)]
+#[case::put(Method::PUT)]
+#[case::delete(Method::DELETE)]
+#[tokio::test]
+async fn another_method_on_the_model_info_path_is_its_405(#[case] method: Method) {
+    let request = Request::builder()
+        .method(method)
+        .uri("/models/gemini-2.0-flash")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = application(&server()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        response.headers().get(ALLOW),
+        Some(&HeaderValue::from_static("GET"))
+    );
 }
