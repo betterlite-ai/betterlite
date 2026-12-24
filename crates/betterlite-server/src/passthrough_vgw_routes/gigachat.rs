@@ -8,7 +8,8 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::gigachat_tokens::request::GigachatTokenRequest;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
-use betterlite_openai::gigachat_utils::get_api_base;
+use betterlite_openai::gigachat_utils::{API_BASE_VARIABLE, environment_base, get_api_base};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
 
 use super::VgwRouteDeps;
@@ -83,7 +84,7 @@ where
         model.unwrap_or("None"),
         endpoint
     );
-    let target = match direct_target(deps.gigachat_route.api_base.as_deref(), endpoint) {
+    let target = match direct_target(&deps.credentials.secrets, endpoint).await {
         Ok(target) => target,
         Err(failure) => return failure.into_response(),
     };
@@ -114,9 +115,13 @@ where
     }
 }
 
-// get_api_base(None, route.api_base) joined to the endpoint, the base falling back to the GigaChat API
-fn direct_target(api_base: Option<&str>, endpoint: &str) -> Result<String, RouteFailure> {
-    let base = get_api_base(None, api_base);
+// get_api_base(None) joined to the endpoint: GIGACHAT_API_BASE through the live reader on every request, then the GigaChat API
+async fn direct_target(secrets: &LiveSecrets, endpoint: &str) -> Result<String, RouteFailure> {
+    let api_base = environment_base(secrets, None).await.map_err(|_source| {
+        tracing::error!("the GigaChat route could not read {API_BASE_VARIABLE}");
+        RouteFailure::Internal
+    })?;
+    let base = get_api_base(None, api_base.as_deref());
     provider_target_url(&base, endpoint).map_err(|error| {
         tracing::error!(%error, "the GigaChat api base could not be joined to the endpoint");
         RouteFailure::Internal

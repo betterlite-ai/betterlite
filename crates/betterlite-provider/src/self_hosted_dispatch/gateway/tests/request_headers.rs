@@ -4,6 +4,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -160,8 +162,16 @@ fn lm_studio_experimental_handler_uses_base_handler_authorization_precedence(
     .load("model_list: []\n")
     .expect("the config");
     let regional = Arc::new(
-        RegionalRuntime::new(&config, &client(), Arc::new(ModelCatalog::default()))
-            .expect("the regional runtime"),
+        RegionalRuntime::new(
+            &config,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .expect("the regional runtime"),
     );
     let mut built = deployment("http://host:8000/v1", Some("sk-own"), Some(&self_hosted));
     built.regional = Some(regional);

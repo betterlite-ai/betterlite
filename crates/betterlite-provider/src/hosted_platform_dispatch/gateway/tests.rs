@@ -23,11 +23,14 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use http::header::AUTHORIZATION;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
 use crate::azure_dispatch::call::Composition;
@@ -94,8 +97,18 @@ fn runtime() -> Arc<RegionalRuntime> {
 fn runtime_with_lookup(lookup: BTreeMap<String, String>) -> Arc<RegionalRuntime> {
     let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(proxy)).unwrap();
-    let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
-    Arc::new(RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap())
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("model_list: []\n")
+    .unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(lookup)),
+    };
+    Arc::new(
+        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), secrets).unwrap(),
+    )
 }
 
 fn deployment(model: &str, with_runtime: bool) -> Deployment {
