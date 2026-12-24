@@ -16,6 +16,7 @@ use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 struct ImageEnvironment<'state> {
     state: &'state ServerState,
@@ -55,8 +56,17 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .with_image_media(Arc::new(images)),
         ),
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
-        pre_call_generation: image_routes::standalone_step(config, ModelDefaults::default()),
-        pre_call_edit: image_routes::standalone_step(config, model_defaults.clone()),
+        pre_call_generation: image_routes::standalone_step(
+            config,
+            ModelDefaults::default(),
+            SharedCli::default(),
+        ),
+        // image edits run base_process_llm_request, which reads the CLI model and the user_* overrides
+        pre_call_edit: image_routes::standalone_step(
+            config,
+            model_defaults.clone(),
+            state.shared.cli.clone(),
+        ),
         model_defaults,
         hooks: Arc::new(PassthroughHooks),
         include_call_id: config

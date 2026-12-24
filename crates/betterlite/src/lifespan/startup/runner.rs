@@ -6,6 +6,7 @@ use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
+use betterlite_server::state::shared::SharedCli;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 use rust_decimal::Decimal;
 
@@ -42,6 +43,7 @@ pub(super) struct Assembled {
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
+    pub(super) cli: SharedCli,
 }
 
 impl Booting<'_, '_> {
@@ -49,7 +51,7 @@ impl Booting<'_, '_> {
     pub(super) async fn boot(&mut self, first: &First) -> Result<Startup, LifespanError> {
         let prometheus_directory = prometheus_directory(&self.runner.inputs.environment);
         self.runner.early(prometheus_directory.as_deref()).await?;
-        let (config_path, worker_prompt) = self.runner.configuration().await?;
+        let (config_path, cli, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
@@ -83,6 +85,7 @@ impl Booting<'_, '_> {
             agents: non_llm.agents,
             config_sync,
             chat: resolved.chat,
+            cli,
         };
         Box::pin(self.finish(first, assembled, built)).await
     }
@@ -101,6 +104,7 @@ impl Booting<'_, '_> {
             agents,
             config_sync,
             chat,
+            cli,
         } = assembled;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
@@ -114,6 +118,7 @@ impl Booting<'_, '_> {
             agents,
             config_sync,
             model_sync,
+            cli,
         };
         Ok(Startup {
             started: started(first, shared, booted),

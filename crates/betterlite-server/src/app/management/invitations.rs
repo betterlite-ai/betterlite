@@ -15,7 +15,6 @@ use crate::invitation_routes::state::{
 };
 use crate::invitation_routes::store::PostgresInvitations;
 use crate::management_admins::adapters::{LookupUserReads, PostgresTeamReads};
-use crate::pre_call::rewrites::CliOverrides;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{request_scheduler, routing_timeouts};
 use crate::state::ServerState;
@@ -83,9 +82,8 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
             router: Arc::clone(&state.shared.router),
         })),
         completion_model: sections.moderation_model.completion_model.clone(),
-        // The gateway currently rejects --model at startup and supplies no CLI overrides.
-        cli_model: None,
-        overrides: CliOverrides::default(),
+        cli_model: state.shared.cli.user_model.clone(),
+        overrides: state.shared.cli.cli_overrides.clone(),
         timeouts,
     }
 }

@@ -27,6 +27,7 @@ pub(crate) struct RouteState {
     pub(crate) store: Option<Arc<PostgresStore>>,
     pub(crate) availability: Availability,
     pub(crate) credentials: CredentialSnapshot,
+    pub(crate) user_model: Option<String>,
 }
 
 impl RouteState {
@@ -52,6 +53,7 @@ impl RouteState {
             store: cli_writer_store(state),
             availability: Availability::default(),
             credentials: CredentialSnapshot::new(Vec::new()),
+            user_model: state.shared.cli.user_model.clone(),
         }
     }
 }

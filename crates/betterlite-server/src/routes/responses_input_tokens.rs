@@ -10,7 +10,6 @@ use crate::api::responses_input_tokens::ports::{
     Authentication, ResponsesInputTokensState, ServerTokenCounter,
 };
 use crate::api::responses_input_tokens::routes as adapter_routes;
-use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::ServerState;
 
@@ -34,8 +33,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(PreCallSettings {
             fallback_errors: config.sections.fallback_errors.clone(),
             pre_call: config.sections.pre_call.clone(),
-            overrides: CliOverrides::default(),
-            user_model: None,
+            overrides: state.shared.cli.cli_overrides.clone(),
+            user_model: state.shared.cli.user_model.clone(),
             model_defaults: ModelDefaults::default(),
         })),
         compact: Arc::new(UnbuiltCompact),

@@ -50,7 +50,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedModelSync, SharedRedis};
+use crate::state::shared::{SharedCli, SharedModelSync, SharedRedis};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -67,6 +67,7 @@ pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub response_cache: Arc<ResponseCacheSlot>,
     pub cache_reinit: Arc<ResponseCacheReinit>,

@@ -34,6 +34,7 @@ impl Started {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(&self.model_sync),
+            cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),

@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
@@ -28,7 +27,6 @@ use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
 use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
-use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::ServingRouter;
@@ -61,25 +59,21 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");
         }),
-        settings: step_settings(&state.config),
+        settings: step_settings(state),
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
-// the binary has no CLI model or parameter flags, so every override stays unset
-fn step_settings(config: &Config) -> PreCallSettings {
+// base_process_llm_request reads the CLI model and the user_* overrides initialize stored
+fn step_settings(state: &ServerState) -> PreCallSettings {
+    let config = &state.config;
     let moderation = &config.sections.moderation_model;
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides {
-            temperature: None,
-            request_timeout: None,
-            max_tokens: None,
-            api_base: None,
-        },
-        user_model: None,
+        overrides: state.shared.cli.cli_overrides.clone(),
+        user_model: state.shared.cli.user_model.clone(),
         model_defaults: ModelDefaults {
             completion_model: moderation.completion_model.clone(),
             image_generation_model: moderation.image_generation_model.clone(),

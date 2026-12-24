@@ -25,8 +25,9 @@ use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
-use crate::pre_call::rewrites::{CliOverrides, resolve_call_id};
+use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
+use crate::state::shared::SharedCli;
 
 use self::success::ImageHooks;
 
@@ -168,12 +169,13 @@ async fn method_not_allowed() -> Response {
 pub(crate) fn standalone_step(
     config: &Config,
     model_defaults: ModelDefaults,
+    cli: SharedCli,
 ) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides::default(),
-        user_model: None,
+        overrides: cli.cli_overrides,
+        user_model: cli.user_model,
         model_defaults,
     });
     Arc::new(Admission(Arc::new(step)))
