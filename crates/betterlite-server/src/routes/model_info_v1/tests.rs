@@ -753,11 +753,14 @@ async fn live_rows_never_carry_the_api_key(#[case] by_id: bool) {
     assert!(!answer.contains(STORED_SECRET));
 }
 
-// LiteLLM checks llm_model_list first, and an empty handle is a proxy whose list never loaded.
+// LiteLLM checks llm_model_list first on both branches, and an empty handle is a proxy whose list never loaded.
+#[rstest]
+#[case::listing("/model/info")]
+#[case::by_id("/model/info?litellm_model_id=id-first")]
 #[tokio::test]
-async fn live_rows_empty_handle_answers_model_list_missing() {
+async fn live_rows_empty_handle_answers_model_list_missing(#[case] uri: &str) {
     let state = loaded_state(CONFIG);
-    let (status, body) = call(&state, Some(&master_caller()), "/model/info").await;
+    let (status, body) = call(&state, Some(&master_caller()), uri).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let Json::Object(fields) = &body else {
         panic!("object body");

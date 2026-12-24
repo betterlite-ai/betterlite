@@ -42,20 +42,17 @@ impl CredentialSource for ConfigCatalog {
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
-        let resolved = resolve_credentials(
-            &self.router.catalog_snapshot(),
-            model_id,
-            team_id,
-            &NO_CREDENTIALS,
-        )
-        .map_err(|error| failed(&error))?;
-        Ok(resolved.map(|credentials| {
-            let mut fields = credentials.fields;
-            for field in CREDENTIAL_FIELDS {
-                fields.shift_remove(field);
-            }
-            fields
-        }))
+        let snapshot = self.router.catalog_snapshot();
+        let Some(credentials) = resolve_credentials(&snapshot, model_id, team_id, &NO_CREDENTIALS)
+            .map_err(|error| failed(&error))?
+        else {
+            return Ok(None);
+        };
+        let mut fields = credentials.fields;
+        for field in CREDENTIAL_FIELDS {
+            fields.shift_remove(field);
+        }
+        Ok(Some(fields))
     }
 
     fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {

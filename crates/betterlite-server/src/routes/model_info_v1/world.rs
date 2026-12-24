@@ -72,7 +72,10 @@ impl RequestWorld {
 
     // Router.model_list and get_model_list_from_model_alias: the rows and alias rows every listing branch reads.
     pub(super) fn rows(&self) -> Result<(Vec<JsonObject>, Vec<JsonObject>), ModelInfoError> {
-        let router = self.loaded_router()?;
+        // an empty handle lists nothing, so the pipeline's loaded check answers MODEL_LIST_MISSING first
+        let Some(router) = &self.router else {
+            return Ok((Vec::new(), Vec::new()));
+        };
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
         let rows = snapshot
@@ -94,7 +97,9 @@ impl RequestWorld {
 
     // Router.get_deployment: the id index answers the last row registered under the id.
     pub(super) fn deployment(&self, model_id: &str) -> Result<Option<JsonObject>, ModelInfoError> {
-        let router = self.loaded_router()?;
+        let Some(router) = &self.router else {
+            return Ok(None);
+        };
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
         let found = queries.lookup.get_deployment(model_id).map_err(|error| {

@@ -31,12 +31,8 @@ struct FileModels {
 
 // The config file loaded, with no router in the handle yet, as a proxy before startup installs one.
 pub(crate) fn loaded_state(source: &str) -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .expect("config");
-    state_for(&config)
+    let lookup = BTreeMap::<String, String>::new();
+    state_for(&ConfigLoader { lookup }.load(source).expect("config"))
 }
 
 // The routes build no router, so a test installs the one startup builds from the file's raw model_list.
