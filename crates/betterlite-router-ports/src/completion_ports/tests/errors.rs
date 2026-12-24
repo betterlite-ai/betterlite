@@ -388,6 +388,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
             model_response: Json::List(vec![Json::Null]),
             json_mode: false,
             converted_from_mock: false,
+            additional_headers: JsonObject::new(),
         },
         messages: request.get("messages").unwrap().clone(),
         model: String::from("gpt-4o"),
