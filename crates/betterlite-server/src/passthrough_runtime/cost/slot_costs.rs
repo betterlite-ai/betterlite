@@ -16,14 +16,15 @@ pub struct SlotCosts {
 
 impl ResponseCostService for SlotCosts {
     fn completion_cost(&self, request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
-        match self.server.cost_service.service.as_ref() {
-            Ok(service) => {
-                price(service, self.counter.as_ref(), request).map_err(PortFailure::from)
-            }
-            Err(error) => Err(PortFailure::from(CostPortError::Slot {
-                reason: error.to_string(),
-            })),
-        }
+        let service =
+            self.server
+                .cost_service
+                .service
+                .as_ref()
+                .map_err(|error| CostPortError::Slot {
+                    reason: error.to_string(),
+                })?;
+        price(service, self.counter.as_ref(), request).map_err(PortFailure::from)
     }
 }
 

@@ -56,7 +56,7 @@ async fn guarded(
     parts: bool,
     answer: Result<Option<JsonValue>, ProxyHookError>,
 ) -> (Arc<ServerState>, Arc<Hooked>) {
-    let (_router, server) = booted(&config("127.0.0.1:9", "")).await;
+    let (_router, server) = Box::pin(booted(&config("127.0.0.1:9", ""))).await;
     let logging = &server.shared.proxy_logging;
     if parts {
         let bases = FakeBases(BTreeMap::from([(GUARD, event_hook)]));
@@ -186,7 +186,7 @@ async fn parking_a_blocked_stream_runs_the_hook_once_and_leaves_nothing_armed() 
         now: SystemTime::now,
         counter: counter(&server),
     };
-    let body: Vec<_> = chat_stream(input).await.unwrap().collect().await;
+    let body: Vec<_> = Box::pin(chat_stream(input)).await.unwrap().collect().await;
     assert!(body.iter().all(Result::is_ok));
     drop(body);
     drain_tasks(&server).await;

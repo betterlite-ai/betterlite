@@ -47,7 +47,7 @@ async fn parked(
 ) -> Parked {
     let streamed = reply("200 OK", &[("content-type", "text/event-stream")], STREAM);
     let upstream = serve(streamed, Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
+    let (app, state, test) = Box::pin(hooked_app("openai/gpt-4o-mini", upstream.address, "")).await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let bases = FakeBases(BTreeMap::from([(GUARD, event_hook)]));
@@ -76,7 +76,7 @@ async fn parked(
 // streams the chat request through the route and waits for the logs it scheduled
 async fn streamed(parked: Parked) -> (Arc<Hooked>, Arc<SeenSuccesses>) {
     let request = posted("/v1/chat/completions", ASKED_STREAM);
-    let exchange = exchanged(parked.app, request, parked.upstream).await;
+    let exchange = Box::pin(exchanged(parked.app, request, parked.upstream)).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(
         exchange.body.ends_with("data: [DONE]\n\n"),
