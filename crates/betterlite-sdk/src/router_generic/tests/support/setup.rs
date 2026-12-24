@@ -102,8 +102,8 @@ fn fake_clients() -> Arc<FakeClients> {
 
 fn fake_compaction() -> Arc<FakeCompaction> {
     Arc::new(FakeCompaction {
-        calls: Mutex::new(Vec::new()),
-        fail_with: Mutex::new(None),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        fail_with: Arc::new(Mutex::new(None)),
     })
 }
 

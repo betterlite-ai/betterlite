@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::passthrough_call::{PassthroughBody, PassthroughReply};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -27,8 +28,9 @@ use crate::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
@@ -527,13 +529,34 @@ impl ReasoningSteps for StubReasoning {
 
 struct StubCompaction;
 
-#[async_trait]
+struct StubCall;
+
 impl Compaction for StubCompaction {
+    fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
+        Arc::new(StubCall)
+    }
+}
+
+#[async_trait]
+impl CallCompaction for StubCall {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        false
+    }
+
     async fn compact(
         &self,
         _deployment: &Deployment,
         request: RequestMap,
-        _surface: &str,
     ) -> Result<RequestMap, RouterError> {
         Ok(request)
     }

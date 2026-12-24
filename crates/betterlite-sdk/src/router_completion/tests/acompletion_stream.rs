@@ -82,8 +82,7 @@ async fn acompletion_stream_releases_the_slot_when_the_target_fails() {
     lock(&harness.async_target.queue)
         .push_back(Err(CallError::from(plain_error("the provider is down"))));
     harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the provider fails");
@@ -97,8 +96,7 @@ async fn acompletion_stream_releases_the_slot_when_the_answer_is_blocked() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness.routing.blocked.store(true, Ordering::SeqCst);
     harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the blocked answer fails");

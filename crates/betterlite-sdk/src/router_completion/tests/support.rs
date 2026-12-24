@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::details::{
     MidStreamFallbackDetails, MidStreamStatus, ResponseDetails, TimeoutDetails, TimeoutStatus,
 };
@@ -26,8 +27,8 @@ use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement, ReasoningSteps,
-    RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement,
+    ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PromptCalls,
@@ -311,19 +312,48 @@ pub(super) struct CompactionRecord {
 }
 
 pub(super) struct FakeCompaction {
-    pub calls: Mutex<Vec<CompactionRecord>>,
+    pub calls: Arc<Mutex<Vec<CompactionRecord>>>,
+    pub begun: Mutex<Vec<String>>,
+}
+
+struct FakeCall {
+    calls: Arc<Mutex<Vec<CompactionRecord>>>,
+    surface: String,
+}
+
+impl Compaction for FakeCompaction {
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+        lock(&self.begun).push(surface.to_owned());
+        Arc::new(FakeCall {
+            calls: Arc::clone(&self.calls),
+            surface: surface.to_owned(),
+        })
+    }
 }
 
 #[async_trait]
-impl Compaction for FakeCompaction {
+impl CallCompaction for FakeCall {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        false
+    }
+
     async fn compact(
         &self,
         _deployment: &Deployment,
         mut request: RequestMap,
-        surface: &str,
     ) -> Result<RequestMap, RouterError> {
         lock(&self.calls).push(CompactionRecord {
-            surface: surface.to_owned(),
+            surface: self.surface.clone(),
             request: request.clone(),
         });
         request.insert(String::from("compacted"), Json::Bool(true));
@@ -837,7 +867,8 @@ fn fake_reasoning() -> Arc<FakeReasoning> {
 
 fn fake_compaction() -> Arc<FakeCompaction> {
     Arc::new(FakeCompaction {
-        calls: Mutex::new(Vec::new()),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        begun: Mutex::new(Vec::new()),
     })
 }
 
@@ -894,6 +925,12 @@ pub(super) struct Harness {
 }
 
 impl Harness {
+    // one attempt over a fresh compaction handle, as with_fallbacks begins one per call
+    pub(super) async fn attempt(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        let compaction = self.router.parts.compaction.begin("chat");
+        self.router.acompletion_attempt(request, &compaction).await
+    }
+
     pub(super) fn new(settings: RouterSettings, deployment: Deployment) -> Self {
         let fakes = build_fakes(deployment);
         let router = RouterCompletion {

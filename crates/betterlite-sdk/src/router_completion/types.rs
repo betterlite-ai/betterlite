@@ -11,8 +11,9 @@ use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
 use super::acompletion::{RouterAsyncAttempt, finish_outcome};
+use super::ports::CallCompaction;
 use super::support::{AttemptContext, message_list, text_field};
-use super::{CountKind, ORIGINAL_FUNCTION, RouterCompletion};
+use super::{CHAT_SURFACE, CountKind, ORIGINAL_FUNCTION, RouterCompletion};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
@@ -150,13 +151,15 @@ pub trait DeploymentSlot: Send {
     fn release(self: Box<Self>);
 }
 
-// (model group, messages, specific_deployment, request kwargs, the route's authenticated caller): Router.async_get_available_deployment's inputs.
+// (model group, messages, specific_deployment, request kwargs, the route's authenticated caller, the call's compaction
+// handle): Router.async_get_available_deployment's inputs. Only the async attempt passes a handle, as only its hook arms one.
 pub struct Selection<'request>(
     pub &'request str,
     pub &'request Json,
     pub Option<&'request str>,
     pub &'request RequestMap,
     pub Option<&'request UserAPIKeyAuth>,
+    pub Option<&'request dyn CallCompaction>,
 );
 
 // The two calls _prompt_management_factory ends in, over the RouterCompletion that runs the factory.
@@ -184,17 +187,21 @@ impl PromptCalls<'_> {
             group: model,
             request,
         };
+        let compaction = self.0.parts.compaction.begin(CHAT_SURFACE);
         let outcome = self
             .0
             .parts
             .async_target
             .call(context.request.clone(), None);
-        finish_outcome(self.0, &context, None, outcome.await?)
+        finish_outcome(self.0, &context, &compaction, None, outcome.await?)
     }
 
     // async_function_with_fallbacks: B310 walking an attempt that runs one deployment.
     pub async fn with_fallbacks(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt(self.0.clone()));
+        let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt {
+            router: self.0.clone(),
+            compaction: self.0.parts.compaction.begin(CHAT_SURFACE),
+        });
         let run = self.0.fallback_run(request);
         self.0.parts.fallbacks.run(Box::new(run), attempt).await
     }

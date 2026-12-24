@@ -28,8 +28,9 @@ use self::acompletion::{QueuedCompletion, attempt_error, begin_attempt, complete
 use self::batch::stamp_fastest;
 use self::completion::run_sync_fallbacks;
 use self::ports::{
-    ApiBaseLookup, Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    ApiBaseLookup, CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use self::stream_fallback::{Phase, SyncFallbackStream};
 use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
@@ -193,9 +194,10 @@ impl RouterCompletion {
     pub async fn acompletion_attempt(
         &self,
         request: RequestMap,
+        compaction: &Arc<dyn CallCompaction>,
     ) -> Result<AsyncAnswer, RouterError> {
-        let mut context = begin_attempt(self, request).await?;
-        match complete_attempt(self, &mut context).await {
+        let mut context = begin_attempt(self, compaction, request).await?;
+        match complete_attempt(self, compaction, &mut context).await {
             Ok(answer) => Ok(answer),
             Err(error) => {
                 let deployment = Some(&context.deployment);

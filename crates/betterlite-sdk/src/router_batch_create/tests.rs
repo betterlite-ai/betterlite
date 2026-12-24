@@ -30,8 +30,9 @@ use crate::call_wrapper::target::CallTarget;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::tests::TestLookup;
 use crate::router_completion::types::{
@@ -781,15 +782,9 @@ impl ReasoningSteps for Unused {
     }
 }
 
-#[async_trait]
 impl Compaction for Unused {
-    async fn compact(
-        &self,
-        _: &Deployment,
-        _: RequestMap,
-        _: &str,
-    ) -> Result<RequestMap, RouterError> {
-        Err(RouterError::from("unexpected compaction"))
+    fn begin(&self, _: &str) -> Arc<dyn CallCompaction> {
+        panic!("unexpected compaction")
     }
 }
 
