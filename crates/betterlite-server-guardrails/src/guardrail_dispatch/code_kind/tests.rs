@@ -224,9 +224,8 @@ fn code_kind_missing_fields_stop_the_build_with_litellms_message(
     #[case] params: &str,
     #[case] message: &str,
 ) {
-    let mut settings = GuardrailSettings::default();
-    settings.guardrail_name = name.map(str::to_owned);
-    let base = GuardrailBase::new(settings, false).unwrap();
+    let mut base = GuardrailBase::new(GuardrailSettings::default(), false).unwrap();
+    base.settings.guardrail_name = name.map(str::to_owned);
     let litellm = decode_litellm_params(params.as_bytes()).unwrap();
     let Err(error) = build(&ports(), &litellm, &base) else {
         panic!("the build must fail");
