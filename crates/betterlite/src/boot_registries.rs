@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::future;
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
@@ -31,6 +32,21 @@ impl BootRegistries {
     pub const fn new(agents: Arc<AgentRegistry>, vectors: Arc<VectorStores>) -> Self {
         Self { agents, vectors }
     }
+
+    // _init_non_llm_configs creates the store registry when it is None, then appends the entries one at a time, so a bad entry keeps the earlier ones
+    fn config_vector_stores(&self, registry: &JsonValue) -> Result<(), ConfigBootError> {
+        let entries: Vec<RegistryEntry> =
+            serde_json::from_value(registry.clone()).map_err(vectors_step)?;
+        let mut stores = self
+            .vectors
+            .stores
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        stores
+            .get_or_insert_with(VectorStoreRegistry::default)
+            .load_vector_stores_from_config(&entries)
+            .map_err(vectors_step)
+    }
 }
 
 impl NonLlmRegistries for BootRegistries {
@@ -62,24 +78,11 @@ impl NonLlmRegistries for BootRegistries {
         Box::pin(async { Err(not_built("mcp_servers")) })
     }
 
-    // _init_non_llm_configs creates the store registry when it is None, then appends the entries one at a time, so a bad entry keeps the earlier ones
     fn vector_stores<'config>(
         &'config self,
         registry: &'config JsonValue,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async move {
-            let entries: Vec<RegistryEntry> =
-                serde_json::from_value(registry.clone()).map_err(vectors_step)?;
-            let mut stores = self
-                .vectors
-                .stores
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            stores
-                .get_or_insert_with(VectorStoreRegistry::default)
-                .load_vector_stores_from_config(&entries)
-                .map_err(vectors_step)
-        })
+        Box::pin(future::ready(self.config_vector_stores(registry)))
     }
 }
 

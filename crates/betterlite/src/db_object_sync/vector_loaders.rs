@@ -1,52 +1,68 @@
 use std::future::Future;
-use std::sync::PoisonError;
+use std::sync::{PoisonError, RwLock};
 
 use betterlite_core::api::vector_store_registry::index::VectorStoreIndexRegistry;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
+use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 
-use super::DbObjectSync;
-use super::ports::{DbObjectStore, DbObjectStoreError};
+use super::ports::DbObjectStoreError;
 
 mod tests;
 
-// _init_vector_stores_in_db: an empty table leaves the registry as it is, a None registry is created holding the rows, and an existing one adds each store, keeping the first record of an id it has
-pub(super) async fn init_vector_stores(sync: &DbObjectSync, db: &dyn DbObjectStore) {
-    let Some(stores) = table_rows(db.vector_stores_from_db()).await else {
-        return;
-    };
-    let mut registry = sync
-        .vector_stores
-        .stores
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(existing) = registry.as_mut() {
-        for store in stores {
-            existing.add_store(store);
-        }
-        return;
-    }
-    let mut created = VectorStoreRegistry::default();
-    created.stores.extend(stores);
-    *registry = Some(created);
+pub(super) trait RowRegistry {
+    type Row;
+
+    fn created(rows: Vec<Self::Row>) -> Self;
+
+    fn merge(&mut self, row: Self::Row);
 }
 
-// _init_vector_store_indexes_in_db: the same, with each index upserted by name into an existing registry
-pub(super) async fn init_vector_store_indexes(sync: &DbObjectSync, db: &dyn DbObjectStore) {
-    let Some(indexes) = table_rows(db.vector_indexes_from_db()).await else {
+impl RowRegistry for VectorStoreRegistry {
+    type Row = LiteLlmManagedVectorStore;
+
+    fn created(rows: Vec<LiteLlmManagedVectorStore>) -> Self {
+        let mut registry = Self::default();
+        registry.stores.extend(rows);
+        registry
+    }
+
+    // _init_vector_stores_in_db keeps the first record of an id the registry already has
+    fn merge(&mut self, row: LiteLlmManagedVectorStore) {
+        self.add_store(row);
+    }
+}
+
+impl RowRegistry for VectorStoreIndexRegistry {
+    type Row = LiteLlmManagedVectorStoreIndex;
+
+    fn created(rows: Vec<LiteLlmManagedVectorStoreIndex>) -> Self {
+        Self { indexes: rows }
+    }
+
+    // _init_vector_store_indexes_in_db upserts each index by name
+    fn merge(&mut self, row: LiteLlmManagedVectorStoreIndex) {
+        self.upsert(row);
+    }
+}
+
+// _init_vector_stores_in_db and _init_vector_store_indexes_in_db: an empty table leaves the registry as it is, a None registry is created holding the rows, and an existing one merges each row
+pub(super) async fn load_rows<Registry, Read>(read: Read, slot: &RwLock<Option<Registry>>)
+where
+    Registry: RowRegistry,
+    Read: Future<Output = Result<Vec<Registry::Row>, DbObjectStoreError>>,
+{
+    let Some(rows) = table_rows(read).await else {
         return;
     };
-    let mut registry = sync
-        .vector_stores
-        .indexes
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut registry = slot.write().unwrap_or_else(PoisonError::into_inner);
     if let Some(existing) = registry.as_mut() {
-        for index in indexes {
-            existing.upsert(index);
+        for row in rows {
+            existing.merge(row);
         }
         return;
     }
-    *registry = Some(VectorStoreIndexRegistry { indexes });
+    *registry = Some(Registry::created(rows));
 }
 
 // LiteLLM's index loader logs the store loader's text too, so both failures read the same
