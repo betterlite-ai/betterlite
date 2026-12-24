@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
-use std::sync::{Arc, Mutex, Weak};
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use async_trait::async_trait;
 use betterlite_anthropic::native_compaction::dispatch::error::DispatchError;
@@ -11,11 +11,18 @@ use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, CallCounts, RouterError};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
+use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_single_calls::support::router_from_generic;
 use tokio::sync::OnceCell;
 
 use super::error::CompactionPortError;
+
+const UNBOUND: &str = "the compaction summary router is not bound";
+const DROPPED: &str = "the compaction summary router was dropped";
+const STREAMED: &str = "the compaction summary call streamed";
 
 struct Bound {
     parts: Weak<RouterCompletionParts>,
@@ -27,6 +34,8 @@ struct Bound {
 #[derive(Default)]
 pub struct RouterSummary {
     bound: OnceCell<Bound>,
+    // each RouterCalls build adds its RouterGeneric over the one cached completion, and any live one can answer
+    generics: Mutex<Vec<Weak<RouterGeneric>>>,
 }
 
 impl RouterSummary {
@@ -39,36 +48,72 @@ impl RouterSummary {
         }));
     }
 
+    // RouterGeneric's parts hold the completion that holds this adapter, so it is kept weakly as well
+    pub fn bind_generic(&self, router: &Arc<RouterGeneric>) {
+        let mut generics = self.generics.lock().unwrap_or_else(PoisonError::into_inner);
+        generics.retain(|kept| kept.strong_count() > 0);
+        generics.push(Arc::downgrade(router));
+    }
+
     fn router(&self) -> Result<RouterCompletion, RouterError> {
-        let bound = self
-            .bound
-            .get()
-            .ok_or_else(|| RouterError::from("the compaction summary router is not bound"))?;
+        let bound = self.bound.get().ok_or_else(|| RouterError::from(UNBOUND))?;
         let parts = bound
             .parts
             .upgrade()
-            .ok_or_else(|| RouterError::from("the compaction summary router was dropped"))?;
+            .ok_or_else(|| RouterError::from(DROPPED))?;
         Ok(RouterCompletion {
             parts,
             settings: Arc::clone(&bound.settings),
             counters: Arc::clone(&bound.counters),
         })
     }
+
+    fn generic(&self) -> Result<Arc<RouterGeneric>, RouterError> {
+        let generics = self.generics.lock().unwrap_or_else(PoisonError::into_inner);
+        if generics.is_empty() {
+            return Err(RouterError::from(UNBOUND));
+        }
+        generics
+            .iter()
+            .find_map(Weak::upgrade)
+            .ok_or_else(|| RouterError::from(DROPPED))
+    }
 }
 
-struct ChildRouter(RouterCompletion);
+fn summary_fields(body: Json) -> Result<Mapping, RouterError> {
+    match body {
+        Json::Object(fields) => Ok(fields),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => Err(
+            RouterError::from("the compaction summary answer is not an object"),
+        ),
+    }
+}
 
-impl CompactionRouter for ChildRouter {
+struct ChildRouter<'summary>(&'summary RouterSummary);
+
+impl CompactionRouter for ChildRouter<'_> {
     type Error = RouterError;
 
-    // RouterCompletion's handles only speak chat, and RouterGeneric's stay unarmed
+    // llms/compaction.py hands the payload to the router's own aanthropic_messages with custom_llm_provider and client None
     fn aanthropic_messages(
         &self,
-        _payload: &Mapping,
+        payload: &Mapping,
     ) -> impl Future<Output = Result<Mapping, RouterError>> + Send {
-        ready(Err(RouterError::from(
-            "RouterCompletion compacts through its chat completion only",
-        )))
+        let mut request = RequestMap::new();
+        request.insert(String::from("custom_llm_provider"), Json::Null);
+        request.insert(String::from("client"), Json::Null);
+        request.extend(payload.clone());
+        async move {
+            let router = self.0.generic()?;
+            let outcome = router
+                .anthropic_messages(request)
+                .await
+                .map_err(router_from_generic)?;
+            let GenericOutcome::Json(body) = outcome else {
+                return Err(RouterError::from(STREAMED));
+            };
+            summary_fields(body)
+        }
     }
 
     fn acompletion(
@@ -83,17 +128,11 @@ impl CompactionRouter for ChildRouter {
             request.insert((*key).to_owned(), (*value).clone());
         }
         async move {
-            let AsyncAnswer::Response(body) = self.0.acompletion(request).await? else {
-                return Err(RouterError::from("the compaction summary call streamed"));
+            let router = self.0.router()?;
+            let AsyncAnswer::Response(body) = router.acompletion(request).await? else {
+                return Err(RouterError::from(STREAMED));
             };
-            match *body {
-                Json::Object(fields) => Ok(fields),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-                    Err(RouterError::from(
-                        "the compaction summary answer is not an object",
-                    ))
-                }
-            }
+            summary_fields(*body)
         }
     }
 }
@@ -108,8 +147,7 @@ impl SummaryDispatch for RouterSummary {
         payload: &Mapping,
         _privacy: PrivacyContext,
     ) -> Result<Mapping, CompactionPortError> {
-        let child = ChildRouter(self.router().map_err(CompactionPortError::Summary)?);
-        dispatch(&child, protocol, payload)
+        dispatch(&ChildRouter(self), protocol, payload)
             .await
             .map_err(|error| match error {
                 DispatchError::Payload { source } => {

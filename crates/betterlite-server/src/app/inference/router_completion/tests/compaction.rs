@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_anthropic::native_compaction::protocol::{CompactionProtocol, Mapping};
+use betterlite_anthropic::native_compaction::protocol::CompactionProtocol;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -144,7 +144,9 @@ fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterComple
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target).unwrap()
+    assemble_with_targets(state, runtime, async_target, sync_target)
+        .unwrap()
+        .completion
 }
 
 fn router_state(settings: &str) -> Arc<ServerState> {
@@ -353,7 +355,8 @@ async fn the_summary_router_answers_an_error_until_bound_and_after_its_router_is
     let target = compacting(0, false);
     let completion = assembled(&state, &target);
     let summary = RouterSummary::default();
-    let payload = Mapping::new();
+    // a payload ChatCall reads, so the answer comes from the router the summary resolves
+    let payload = json_request(r#"{"model":"tier-model","messages":[]}"#);
     let privacy = PrivacyContext::default();
     let Err(CompactionPortError::Summary(unbound)) = summary
         .dispatch(CompactionProtocol::Chat, &payload, privacy)
@@ -370,11 +373,11 @@ async fn the_summary_router_answers_an_error_until_bound_and_after_its_router_is
         .dispatch(CompactionProtocol::Messages, &payload, privacy)
         .await
     else {
-        panic!("the summary router answered a messages summary");
+        panic!("the summary router answered a messages summary with no RouterGeneric bound");
     };
     assert_eq!(
         messages.to_string(),
-        "RouterCompletion compacts through its chat completion only"
+        "the compaction summary router is not bound"
     );
     drop(completion);
     let Err(CompactionPortError::Summary(gone)) = summary

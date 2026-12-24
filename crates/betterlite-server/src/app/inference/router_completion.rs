@@ -46,7 +46,14 @@ pub enum RouterPortError {
     Chains(#[source] Box<serde_json::Error>),
 }
 
-pub fn router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError> {
+// The completion and the summary router inside its compaction adapter, which RouterCalls binds to its RouterGeneric
+#[derive(Clone)]
+pub struct AssembledCompletion {
+    pub completion: RouterCompletion,
+    pub summary: Arc<RouterSummary>,
+}
+
+pub fn router_completion(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
     let slot = &state.shared.router_completion;
     if let Some(kept) = slot.get() {
         return Ok(kept.clone());
@@ -55,7 +62,7 @@ pub fn router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, R
     Ok(slot.get_or_init(|| built).clone())
 }
 
-fn build(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError> {
+fn build(state: &Arc<ServerState>) -> Result<AssembledCompletion, RouterPortError> {
     let runtime = routing_runtime(state)?;
     let client = Arc::new(
         Client::from_server(state)
@@ -80,7 +87,7 @@ fn assemble_with_targets(
     runtime: &RoutingRuntime,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
-) -> Result<RouterCompletion, RouterPortError> {
+) -> Result<AssembledCompletion, RouterPortError> {
     let settings = Arc::new(router_settings(state)?);
     let summary = Arc::new(RouterSummary::default());
     let built_parts = parts(state, runtime, async_target, sync_target, &summary)?;
@@ -90,5 +97,8 @@ fn assemble_with_targets(
         counters: Arc::new(Mutex::new(BTreeMap::new())),
     };
     summary.bind(&completion);
-    Ok(completion)
+    Ok(AssembledCompletion {
+        completion,
+        summary,
+    })
 }

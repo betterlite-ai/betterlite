@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod compaction;
+
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::net::SocketAddr;
@@ -321,8 +323,8 @@ async fn router_calls_builds_from_the_startup_router() {
         .router_completion
         .get()
         .expect("the chat calls are kept");
-    assert!(Arc::ptr_eq(&calls.completion.parts, &held.parts));
-    let shared = completion_parts(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls.completion.parts, &held.completion.parts));
+    let shared = completion_parts(&state).unwrap().completion;
     assert!(Arc::ptr_eq(&calls.completion.counters, &shared.counters));
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }

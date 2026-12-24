@@ -11,7 +11,6 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
-use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
@@ -23,7 +22,9 @@ use self::ports::call_ports;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 // The batch builders also need the settings and counters kept alongside the shared parts.
-use crate::app::inference::router_completion::router_completion as completion_parts;
+use crate::app::inference::router_completion::{
+    AssembledCompletion, router_completion as completion_parts,
+};
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
@@ -43,28 +44,35 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
     let mut executors = genai_executors(&Arc::new(genai));
     executors.extend(passthrough(state)?);
-    let completion = completion_parts(state)?;
-    assemble(state, completion, executors)
+    let assembled = completion_parts(state)?;
+    assemble(state, assembled, executors)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
-    completion: RouterCompletion,
+    assembled: AssembledCompletion,
     executors: CallExecutors,
 ) -> Result<RouterCalls, RouterCallsError> {
+    let AssembledCompletion {
+        completion,
+        summary,
+    } = assembled;
     let ports = call_ports(state, &completion)?;
     // built once: RouterCalls hands the client out, and its two executors lead the call type list
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     let mut listed = decisions_executors(&decisions);
     listed.extend(executors);
-    let generic =
-        RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?;
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,
+    );
+    // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
+    summary.bind_generic(&generic);
     let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
         .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
         completion: Arc::new(completion),
         decisions,
-        generic: Arc::new(generic),
+        generic,
         single: Arc::new(single),
     })
 }

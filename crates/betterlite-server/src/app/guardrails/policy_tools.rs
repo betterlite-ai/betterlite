@@ -90,7 +90,9 @@ fn compliance_state(state: &Arc<ServerState>) -> ComplianceState {
         policies: Arc::clone(&state.shared.policy_registry),
         guardrails,
         chat: Arc::new(RouterAgentChat {
-            completion: router_completion(state).map_err(Arc::new),
+            completion: router_completion(state)
+                .map(|assembled| assembled.completion)
+                .map_err(Arc::new),
         }),
         host: Arc::clone(&classes.custom_code().module),
         code_clock: || UnixClock.now_unix(),

@@ -16,7 +16,7 @@ pub fn batch_retrieve(
     state: &Arc<ServerState>,
     executor: Arc<dyn GenericCallExecutor>,
 ) -> Result<RouterBatchRetrieve, RouterPortError> {
-    let completion = completion_parts(state)?;
+    let completion = completion_parts(state)?.completion;
     let runtime = state
         .token_limits
         .as_ref()
