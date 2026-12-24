@@ -18,7 +18,7 @@ use betterlite_openai::code_interpreter_plans::initialization::InterceptionLogge
 use betterlite_openai::code_interpreter_plans::pre_call::{CallType, pre_call_deployment_hook};
 use betterlite_openai::code_interpreter_plans::records::CodeExecutionToolCalls;
 use betterlite_openai::code_interpreter_plans::request::PlanRequest;
-use betterlite_openai::sandbox_lifecycle::cache_operations::SystemClock;
+use betterlite_openai::sandbox_lifecycle::cache_operations::{SandboxCache, SystemClock};
 use betterlite_openai::sandbox_lifecycle::hooks::{PlanMetadata, SandboxHooks as _};
 use betterlite_openai::sandbox_lifecycle::lifecycle::SandboxProvider;
 use betterlite_sdk::call_setup::RequestMap;
@@ -75,6 +75,24 @@ pub fn build(inputs: &BuildInputs<'_>) -> Result<SdkCallbackEntry, RegistryError
         pre_request: None,
         search: None,
     })
+}
+
+impl CodeInterpreterCallback {
+    fn sandbox<'call>(
+        &'call self,
+        logger: &'call mut InterceptionLogger<NoSandboxConfig>,
+    ) -> (
+        SandboxProvider<'call, NoSandboxConfig, DispatchRegistry, ToolRegistry>,
+        &'call mut SandboxCache,
+    ) {
+        let provider = SandboxProvider {
+            sandbox_config: logger.sandbox_config.as_ref(),
+            registry: &self.registry,
+            tool_registry: &self.tools,
+            sandbox_tool_name: logger.sandbox_tool_name.as_deref(),
+        };
+        (provider, &mut logger.cache)
+    }
 }
 
 impl CallbackLogger for CodeInterpreterCallback {
@@ -203,16 +221,8 @@ impl AgenticCallback for CodeInterpreterCallback {
         let metadata = plan_metadata(plan)?;
         let parsed = serde_json::from_str(response.get()).map_err(|error| agentic_error(&error))?;
         let mut logger = self.logger.lock().await;
-        let state = &mut *logger;
-        let provider = SandboxProvider {
-            sandbox_config: state.sandbox_config.as_ref(),
-            registry: &self.registry,
-            tool_registry: &self.tools,
-            sandbox_tool_name: state.sandbox_tool_name.as_deref(),
-        };
-        let merged = provider
-            .post_response_hook(&mut state.cache, &metadata, parsed)
-            .await;
+        let (provider, cache) = self.sandbox(&mut logger);
+        let merged = provider.post_response_hook(cache, &metadata, parsed).await;
         drop(logger);
         to_raw_value(&merged).map_err(|error| agentic_error(&error))
     }
@@ -224,14 +234,8 @@ impl AgenticCallback for CodeInterpreterCallback {
     ) -> Result<(), AgenticHookError> {
         let metadata = plan_metadata(plan)?;
         let mut logger = self.logger.lock().await;
-        let state = &mut *logger;
-        let provider = SandboxProvider {
-            sandbox_config: state.sandbox_config.as_ref(),
-            registry: &self.registry,
-            tool_registry: &self.tools,
-            sandbox_tool_name: state.sandbox_tool_name.as_deref(),
-        };
-        provider.cleanup_hook(&mut state.cache, &metadata).await;
+        let (provider, cache) = self.sandbox(&mut logger);
+        provider.cleanup_hook(cache, &metadata).await;
         Ok(())
     }
 }

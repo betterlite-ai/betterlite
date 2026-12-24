@@ -15,9 +15,9 @@ use betterlite_auth::saml_assertion::binding::SamlReplayCache;
 use betterlite_auth::saml_provider::cache::SamlCache;
 use betterlite_auth::saml_provider::provider::SamlProvider;
 #[cfg(not(feature = "saml"))]
-use betterlite_auth::saml_provider::verify::UnavailableSamlVerifier;
+use betterlite_auth::saml_provider::verify::UnavailableSamlVerifier as SignatureVerifier;
 #[cfg(feature = "saml")]
-use betterlite_auth::saml_signature::xmlsec::XmlSignatureVerifier;
+use betterlite_auth::saml_signature::xmlsec::XmlSignatureVerifier as SignatureVerifier;
 use betterlite_auth::trusted_network::cidr::CidrRanges;
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_config::generic_sso_callback::load_callback_settings;
@@ -61,10 +61,7 @@ where
             fetcher: Arc::clone(&self.fetcher),
             clock: Arc::new(move || clock().timestamp()),
             backend_available: true,
-            #[cfg(feature = "saml")]
-            verifier: Arc::new(XmlSignatureVerifier),
-            #[cfg(not(feature = "saml"))]
-            verifier: Arc::new(UnavailableSamlVerifier),
+            verifier: Arc::new(SignatureVerifier),
         })
     }
 
