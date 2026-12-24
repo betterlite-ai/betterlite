@@ -11,6 +11,7 @@ use crate::app::guardrails::usage;
 use crate::app::guardrails::{policy_api, policy_mount};
 use crate::app::management::KEYED_PATHS;
 use crate::app::management::memory_sso::MEMORY_ROUTES;
+use crate::app::management::workflows::WORKFLOW_ROUTES;
 use crate::routes::prompt_tools::CONVERT;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::scim_placeholder_repair::{SCIM_PLACEHOLDER_MERGE_PATH, SCIM_PLACEHOLDERS_PATH};
@@ -93,4 +94,5 @@ pub(super) fn admits(route: &str) -> bool {
         || check_route_access(route, &SCIM_PLACEHOLDER_ROUTES)
         || organization_route(route)
         || check_route_access(route, &MEMORY_ROUTES)
+        || check_route_access(route, &WORKFLOW_ROUTES)
 }

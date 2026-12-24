@@ -32,7 +32,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         queue: invitations::queue(state),
     });
     let with_invitations = router.merge(protected);
-    memory_sso::mount(with_invitations, state)
+    let with_memory = memory_sso::mount(with_invitations, state);
+    workflows::mount(with_memory, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
