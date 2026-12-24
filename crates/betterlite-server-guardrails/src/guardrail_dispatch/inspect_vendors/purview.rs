@@ -131,6 +131,10 @@ impl VendorHook for PurviewHook {
             Ok(())
         })
     }
+
+    fn own_logging_hook(&self) -> bool {
+        true
+    }
 }
 pub(crate) fn build(
     ports: &ClassPorts,

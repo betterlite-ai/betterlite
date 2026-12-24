@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-mod fixtures;
+pub(in crate::guardrail_dispatch) mod fixtures;
 mod purview;
-mod test_ports;
+pub(in crate::guardrail_dispatch) mod test_ports;
 mod units;
-mod vendor_support;
+pub(in crate::guardrail_dispatch) mod vendor_support;
 mod vendors;

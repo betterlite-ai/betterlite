@@ -2,7 +2,10 @@ pub mod chat_setup;
 
 use crate::app;
 use crate::middleware::request_stack;
-use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
+use crate::proxy_logging::translations::error::TranslationsError;
+use crate::proxy_logging::translations::registry::{
+    install_translations, translation_registry, translations,
+};
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
@@ -18,11 +21,14 @@ use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
 use betterlite_error::envelope::error_body_call_id;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GlobalSkipFlags;
 use betterlite_logging::logging_service_events::middleware::service_events;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
+use betterlite_logging::registry::live::LiveLoggers;
 use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
 use inputs::ServerInputs;
 use logging_start::start_logging;
 use shared_state::shared_from_startup;
@@ -191,6 +197,23 @@ pub(crate) fn start_logging_empty(
         CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
         stream_assembler,
     )
+}
+
+// init_guardrails_v2 appends the held guardrails to litellm.callbacks after load_config added the configured loggers
+fn held_guardrail_loggers(
+    config: &Config,
+    state: &ServerState,
+) -> Result<Arc<dyn LiveLoggers>, ServerError> {
+    let registry = translations(&state.shared.proxy_logging).ok_or(TranslationsError::Missing)?;
+    let skip = &config.sections.guardrail_message_skip;
+    Ok(Arc::new(ClassLoggers {
+        classes: Arc::clone(&state.shared.guardrails.classes),
+        translations: registry,
+        global_flags: GlobalSkipFlags {
+            skip_system_message: skip.skip_system_message,
+            skip_tool_message: skip.skip_tool_message,
+        },
+    }))
 }
 
 #[derive(serde::Serialize)]

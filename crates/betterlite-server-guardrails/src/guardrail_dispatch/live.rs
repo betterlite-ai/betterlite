@@ -28,7 +28,8 @@ use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 
 use super::builtin_kinds;
 use super::ports::{CallerToolCalls, ClassPorts};
-use super::responses::presidio_response;
+use super::responses::PresidioStep::{Logging, PostCall};
+use super::responses::{presidio_response, xecguard_logging};
 use super::semantic::LazyRouter;
 use super::stream::{StreamCall, tool_failure};
 use super::vendor_hook::VendorHook;
@@ -134,10 +135,19 @@ impl LiveGuardrail {
         result: &mut GuardrailValue,
         call_type: &str,
     ) -> Result<(), GuardrailFailure> {
-        let Self::Vendor(hook) = self else {
-            return Ok(());
-        };
-        hook.logging_hook(kwargs, result, call_type).await
+        match self {
+            Self::Vendor(hook) => hook.logging_hook(kwargs, result, call_type).await,
+            Self::Presidio(guard) => {
+                presidio_response(guard, kwargs, result, Logging { call_type }).await
+            }
+            Self::Xecguard(guard) => xecguard_logging(guard, kwargs, result).await,
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_) => Ok(()),
+        }
     }
 
     pub async fn post_call_success(
@@ -160,7 +170,7 @@ impl LiveGuardrail {
                 };
                 post_call_success_hook(guard, data, format, &BTreeSet::new(), &mut *body)?;
             }
-            Self::Presidio(guard) => presidio_response(guard, data, &mut *body).await?,
+            Self::Presidio(guard) => presidio_response(guard, data, &mut *body, PostCall).await?,
             Self::SemanticGuard(guard) => {
                 return Ok(Some(
                     guard

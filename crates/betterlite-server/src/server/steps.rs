@@ -57,8 +57,9 @@ pub(super) fn build_logging(
     logging.install_builtin_hooks(builtin_hooks(builtin_inputs(config, state)))?;
     let settings = &config.sections.callback_settings;
     let resolver = state.callback_loggers.resolver();
-    let mut registry =
-        CallbackRegistry::new(settings.max_callbacks).with_resolver(Arc::clone(&resolver));
+    let mut registry = CallbackRegistry::new(settings.max_callbacks)
+        .with_resolver(Arc::clone(&resolver))
+        .with_live_loggers(super::held_guardrail_loggers(config, state)?);
     let registration = shared.budget.register(&mut registry);
     tracing::debug!(?registration, "model max budget limiter registration");
     register_callback_loggers(&mut registry, settings)?;

@@ -165,7 +165,7 @@ pub(super) fn fixed_clock() -> SystemTime {
         .unwrap()
 }
 
-pub(super) fn purview_live(base: &str) -> LiveGuardrail {
+pub(in crate::guardrail_dispatch) fn purview_live(base: &str) -> LiveGuardrail {
     assemble(
         purview_guardrail(base),
         &ports(),

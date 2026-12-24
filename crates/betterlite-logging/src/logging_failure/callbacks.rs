@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::callback_logger::CallbackLogger;
 use crate::dynamic_callbacks::{DynamicCallback, DynamicCallbackLists};
 use crate::registry::CallbackRegistry;
+use crate::registry::live::registered_loggers;
 use crate::registry::phases::CallbackPhase;
 
 pub struct FailureCallbacks<'callbacks> {
@@ -56,7 +57,7 @@ impl FailureCallbacks<'_> {
                     .iter()
                     .any(|callback| matches!(callback, DynamicCallback::Name(_)))
             });
-        let legacy_registry = self.registry.loggers(CallbackPhase::Failure).len()
+        let legacy_registry = registered_loggers(self.registry, CallbackPhase::Failure).len()
             < self
                 .registry
                 .phase_identities(CallbackPhase::Failure)

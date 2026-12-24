@@ -9,6 +9,7 @@ use super::delivery::{
     DeliveryPlan, callback_logger, deliver_async, deliver_sync, may_run_callback,
     shared_success_call,
 };
+use super::logging_hooks::{run_async_logging_hooks, run_sync_logging_hooks};
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
 use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost};
 use super::prepare::{Prepared, store_payload};
@@ -54,9 +55,15 @@ fn run_sync_success(
     request: &SuccessRequest,
 ) {
     if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
-        && let Some(plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
+        && let Some(mut plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
     {
-        run_sync_callbacks(handler, state, &plan);
+        match run_sync_logging_hooks(state, &mut plan) {
+            Ok(()) => run_sync_callbacks(handler, state, &plan),
+            Err(error) => tracing::error!(
+                %error,
+                "LiteLLM.LoggingError: [Non-Blocking] Exception occurred while success logging"
+            ),
+        }
     }
 }
 
@@ -80,7 +87,8 @@ async fn run_async_success(
     call: &SuccessRequest,
     context: &mut CorrelationContext,
 ) {
-    if let Some(plan) = begin_async(handler, logging, call).await {
+    if let Some(mut plan) = begin_async(handler, logging, call).await {
+        run_async_logging_hooks(handler, logging, &mut plan).await;
         let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {

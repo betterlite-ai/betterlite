@@ -1,5 +1,6 @@
 pub mod block_event;
 pub mod block_payload;
+pub mod callback;
 pub mod enqueue;
 pub mod error;
 pub mod event;
