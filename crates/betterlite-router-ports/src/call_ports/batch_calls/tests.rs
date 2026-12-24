@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_batch_calls::DeploymentCredentials as _;
 use betterlite_sdk::router_completion::types::RouterError;
@@ -12,7 +12,13 @@ use crate::completion_ports::tests::support::{Absent, entry, parts, text};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
 
-fn adapter(model: &str, extra: &[(&str, &str)]) -> BatchCredentialsAdapter {
+type Credentials = Arc<dyn Fn() -> CredentialSnapshot + Send + Sync>;
+
+fn adapter(
+    model: &str,
+    extra: &[(&str, &str)],
+    credentials: Credentials,
+) -> BatchCredentialsAdapter {
     let mut row = entry("batches", "dep-a", model);
     for &(name, value) in extra {
         row.litellm_params.insert(String::from(name), text(value));
@@ -21,14 +27,23 @@ fn adapter(model: &str, extra: &[(&str, &str)]) -> BatchCredentialsAdapter {
     let source: Arc<dyn RouterSource> = Arc::new(Arc::new(router));
     BatchCredentialsAdapter {
         source,
-        stored: BTreeMap::new(),
+        credentials,
     }
+}
+
+fn shared(key: &str) -> CredentialSnapshot {
+    let values = JsonObject::from([(String::from("api_key"), text(key))]);
+    CredentialSnapshot::new(vec![CredentialEntry {
+        credential_name: String::from("shared"),
+        credential_values: values,
+    }])
 }
 
 #[test]
 fn the_deployment_provider_wins_over_the_inferred_one() {
     let declared = [("custom_llm_provider", "openai")];
-    let credentials = adapter("no-such-provider/mystery", &declared)
+    let none: Credentials = Arc::new(CredentialSnapshot::default);
+    let credentials = adapter("no-such-provider/mystery", &declared, none)
         .credentials_with_provider("dep-a")
         .unwrap()
         .unwrap();
@@ -44,7 +59,8 @@ fn the_deployment_provider_wins_over_the_inferred_one() {
 
 #[test]
 fn without_a_declared_provider_the_model_prefix_names_it() {
-    let credentials = adapter("anthropic/claude-3-haiku-20240307", &[])
+    let none: Credentials = Arc::new(CredentialSnapshot::default);
+    let credentials = adapter("anthropic/claude-3-haiku-20240307", &[], none)
         .credentials_with_provider("dep-a")
         .unwrap()
         .unwrap();
@@ -56,7 +72,8 @@ fn without_a_declared_provider_the_model_prefix_names_it() {
 
 #[test]
 fn an_unknown_id_resolves_to_nothing() {
-    let credentials = adapter("openai/gpt-4o", &[])
+    let none: Credentials = Arc::new(CredentialSnapshot::default);
+    let credentials = adapter("openai/gpt-4o", &[], none)
         .credentials_with_provider("absent")
         .unwrap();
     assert_eq!(credentials, None);
@@ -65,11 +82,13 @@ fn an_unknown_id_resolves_to_nothing() {
 #[test]
 fn a_named_credential_overlays_the_deployment_fields() {
     let named = [("litellm_credential_name", "shared")];
-    let mut lookup = adapter("openai/gpt-4o", &named);
-    let values = JsonObject::from([(String::from("api_key"), text("sk-shared"))]);
-    lookup.stored.insert(String::from("shared"), values);
-    let credentials = lookup.credentials_with_provider("dep-a").unwrap().unwrap();
+    let stored: Credentials = Arc::new(|| shared("sk-shared"));
+    let credentials = adapter("openai/gpt-4o", &named, stored)
+        .credentials_with_provider("dep-a")
+        .unwrap()
+        .unwrap();
     assert_eq!(credentials.get("api_key"), Some(&text("sk-shared")));
+    assert_eq!(credentials.get("litellm_credential_name"), None);
     assert_eq!(
         credentials.get("custom_llm_provider"),
         Some(&text("openai"))
@@ -77,10 +96,27 @@ fn a_named_credential_overlays_the_deployment_fields() {
 }
 
 #[test]
+fn a_credential_stored_after_the_adapter_is_built_is_the_one_used() {
+    let named = [("litellm_credential_name", "shared")];
+    let list = Arc::new(Mutex::new(CredentialSnapshot::default()));
+    let live = Arc::clone(&list);
+    let stored: Credentials = Arc::new(move || live.lock().unwrap().clone());
+    let lookup = adapter("openai/gpt-4o", &named, stored);
+    let before = lookup.credentials_with_provider("dep-a").unwrap().unwrap();
+    assert_eq!(before.get("api_key"), Some(&text("sk-test")));
+    *list.lock().unwrap() = shared("sk-first");
+    let first = lookup.credentials_with_provider("dep-a").unwrap().unwrap();
+    assert_eq!(first.get("api_key"), Some(&text("sk-first")));
+    *list.lock().unwrap() = shared("sk-second");
+    let second = lookup.credentials_with_provider("dep-a").unwrap().unwrap();
+    assert_eq!(second.get("api_key"), Some(&text("sk-second")));
+}
+
+#[test]
 fn a_missing_router_answers_the_no_router_error() {
     let lookup = BatchCredentialsAdapter {
         source: Arc::new(Absent),
-        stored: BTreeMap::new(),
+        credentials: Arc::new(CredentialSnapshot::default),
     };
     let error = lookup.credentials_with_provider("dep-a").unwrap_err();
     assert_eq!(error, RouterError::from(NoRouter));
