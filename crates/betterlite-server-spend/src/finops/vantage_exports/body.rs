@@ -1,6 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_models::decisions::Json as JsonValue;
+use betterlite_server_base::json_body::json_error_position;
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Deserializer, error::Category};
@@ -12,17 +14,32 @@ pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, VantageExpo
     if bytes.is_empty() {
         return Err(VantageExportError::Missing);
     }
-    let input = bytes.trim_ascii();
     // serde also accepts structs as sequences, but these two endpoints require an object.
-    if !input.starts_with(b"{") {
-        serde_json::from_slice::<IgnoredAny>(input).map_err(VantageExportError::Syntax)?;
+    if !bytes.trim_ascii().starts_with(b"{") {
+        serde_json::from_slice::<IgnoredAny>(bytes).map_err(|error| syntax(bytes, error))?;
         return Err(VantageExportError::Object);
     }
-    let mut decoder = Deserializer::from_slice(input);
-    let value = serde_path_to_error::deserialize(&mut decoder)
-        .map_err(|source| VantageExportError::Invalid(Box::new(source)))?;
-    decoder.end().map_err(VantageExportError::Syntax)?;
+    let mut decoder = Deserializer::from_slice(bytes);
+    let value = match serde_path_to_error::deserialize(&mut decoder) {
+        Ok(value) => value,
+        Err(source) => {
+            if matches!(source.inner().classify(), Category::Syntax | Category::Eof) {
+                return Err(syntax(bytes, source.into_inner()));
+            }
+            // FastAPI parses the whole document before pydantic validates any field.
+            serde_json::from_slice::<JsonValue>(bytes).map_err(|error| syntax(bytes, error))?;
+            return Err(VantageExportError::Invalid(Box::new(source)));
+        }
+    };
+    decoder.end().map_err(|error| syntax(bytes, error))?;
     Ok(value)
+}
+
+fn syntax(bytes: &[u8], error: serde_json::Error) -> VantageExportError {
+    VantageExportError::Syntax {
+        position: json_error_position(bytes, &error),
+        error,
+    }
 }
 
 #[derive(Serialize)]
@@ -32,13 +49,30 @@ struct Validation<'field> {
 #[derive(Serialize)]
 struct Issue<'field> {
     r#type: &'static str,
-    loc: Vec<&'field str>,
+    loc: Vec<Loc<'field>>,
     msg: &'static str,
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Loc<'field> {
+    Field(&'field str),
+    Position(usize),
 }
 
 pub(super) fn validation(kind: &'static str, field: Option<&str>) -> Response {
-    let mut loc = vec!["body"];
-    loc.extend(field);
+    let mut loc = vec![Loc::Field("body")];
+    loc.extend(field.map(Loc::Field));
+    response(kind, loc)
+}
+
+pub(super) fn invalid_json(position: usize) -> Response {
+    response(
+        "json_invalid",
+        vec![Loc::Field("body"), Loc::Position(position)],
+    )
+}
+
+fn response(kind: &'static str, loc: Vec<Loc<'_>>) -> Response {
     let issue = Issue {
         r#type: kind,
         loc,
@@ -52,9 +86,6 @@ pub(super) fn validation(kind: &'static str, field: Option<&str>) -> Response {
 }
 
 pub(super) fn invalid(source: &serde_path_to_error::Error<serde_json::Error>) -> Response {
-    if matches!(source.inner().classify(), Category::Syntax | Category::Eof) {
-        return validation("json_invalid", None);
-    }
     let message = source.inner().to_string();
     if let Some((field, _)) = message
         .strip_prefix("unknown field `")

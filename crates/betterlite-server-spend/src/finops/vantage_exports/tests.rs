@@ -368,9 +368,22 @@ struct Validation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Issue {
-    loc: Vec<String>,
+    loc: Vec<Location>,
     r#type: String,
     msg: String,
+}
+#[derive(Deserialize, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+enum Location {
+    Field(String),
+    Position(usize),
+}
+
+fn body_location(field: Option<&str>, position: Option<usize>) -> Vec<Location> {
+    let mut loc = vec![Location::Field("body".to_owned())];
+    loc.extend(field.map(|part| Location::Field(part.to_owned())));
+    loc.extend(position.map(Location::Position));
+    loc
 }
 
 #[rstest]
@@ -398,7 +411,7 @@ async fn decode_validation(#[case] body: &str, #[case] field: &str, #[case] kind
     let errors: Validation = serde_json::from_slice(&response).unwrap();
     assert_eq!(errors.detail.len(), 1);
     let issue = errors.detail.first().unwrap();
-    assert_eq!(issue.loc, ["body", field]);
+    assert_eq!(issue.loc, body_location(Some(field), None));
     assert_eq!(issue.r#type, kind);
     assert!(!issue.msg.is_empty());
 }
@@ -607,19 +620,20 @@ async fn preview_without_credentials() {
 }
 
 #[rstest]
-#[case::absent("", "missing")]
-#[case::whitespace("   ", "json_invalid")]
-#[case::null("null", "model_attributes_type")]
-#[case::array("[]", "model_attributes_type")]
-#[case::truncated("{", "json_invalid")]
-#[case::extra("{}{}", "json_invalid")]
+#[case::absent("", "missing", None)]
+#[case::whitespace("   ", "json_invalid", Some(3))]
+#[case::null("null", "model_attributes_type", None)]
+#[case::array("[]", "model_attributes_type", None)]
+#[case::truncated("{", "json_invalid", Some(1))]
+#[case::extra("{}{}", "json_invalid", Some(2))]
+#[case::field_error_then_eof(r#"{"limit":"wrong""#, "json_invalid", Some(16))]
 #[tokio::test]
-async fn decode_document(#[case] input: &str, #[case] kind: &str) {
+async fn decode_document(#[case] input: &str, #[case] kind: &str, #[case] position: Option<usize>) {
     let app = routes(state(None)).layer(Extension(master_caller()));
     let response = send(app, "POST", EXPORT, input, StatusCode::UNPROCESSABLE_ENTITY).await;
     let errors: Validation = serde_json::from_slice(&response).unwrap();
     let issue = errors.detail.first().unwrap();
-    assert_eq!(issue.loc, ["body"]);
+    assert_eq!(issue.loc, body_location(None, position));
     assert_eq!(issue.r#type, kind);
 }
 
@@ -641,7 +655,7 @@ async fn decode_invalid_utf8() {
     let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
     let errors: Validation = serde_json::from_slice(&body).unwrap();
     let issue = errors.detail.first().unwrap();
-    assert_eq!(issue.loc, ["body"]);
+    assert_eq!(issue.loc, body_location(None, Some(10)));
     assert_eq!(issue.r#type, "json_invalid");
 }
 

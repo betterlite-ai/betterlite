@@ -115,7 +115,11 @@ pub enum VantageExportError {
     #[error("the request body is invalid")]
     Invalid(#[source] Box<serde_path_to_error::Error<serde_json::Error>>),
     #[error("the request is not valid JSON")]
-    Syntax(#[source] serde_json::Error),
+    Syntax {
+        position: usize,
+        #[source]
+        error: serde_json::Error,
+    },
     #[error("the database is not connected")]
     Database,
     #[error("Vantage settings have not been initialized")]
@@ -153,7 +157,7 @@ impl IntoResponse for VantageExportError {
             Self::Unconfigured => StatusCode::NOT_FOUND,
             Self::Missing => return body::validation("missing", None),
             Self::Object => return body::validation("model_attributes_type", None),
-            Self::Syntax(_) => return body::validation("json_invalid", None),
+            Self::Syntax { position, .. } => return body::invalid_json(*position),
             Self::Invalid(source) => return body::invalid(source),
             Self::Database
             | Self::Settings(_)

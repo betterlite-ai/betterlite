@@ -34,3 +34,10 @@ steps:
       headers: {authorization: Bearer oracle-master, content-type: application/json}
       body: {end_time_utc: "2025-02-30"}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/0/msg, why: betterlite writes its own message}]}
+  - request:
+      method: POST
+      path: /vantage/export
+      headers: {authorization: Bearer oracle-master}
+      body_kind: bytes
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/0/msg, why: betterlite writes its own message}]}
