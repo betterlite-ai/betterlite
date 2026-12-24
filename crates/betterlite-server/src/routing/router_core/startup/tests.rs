@@ -602,7 +602,7 @@ async fn the_route_services_read_the_group_window_from_the_router_cache() {
     let now = Utc::now();
     let window = Json::Object(IndexMap::from([(
         "dep-a".to_owned(),
-        Json::Number(Number::from(4)),
+        Json::Number(Number::from(4_i64)),
     )]));
     let next = now
         .checked_add_signed(chrono::TimeDelta::minutes(1))
