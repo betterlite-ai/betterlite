@@ -10,7 +10,7 @@ use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
+use betterlite_provider::api::chat_params::ChatParams;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
@@ -121,7 +121,7 @@ impl StreamOptionsCheck for StreamOptions {
             return false;
         };
         let resolution = router.lookup.resolution();
-        let parameters = OpenAiParameters {
+        let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map,
         };

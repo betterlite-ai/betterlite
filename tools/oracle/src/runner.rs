@@ -22,9 +22,9 @@ use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 
 pub(crate) mod browser_flow_group;
 pub(crate) mod compare_cases;
-mod config;
+pub(crate) mod config;
 mod files;
-mod fixtures;
+pub(crate) mod fixtures;
 pub(crate) mod http_scenarios;
 pub(crate) mod native_feature_eligibility;
 mod scenario;
