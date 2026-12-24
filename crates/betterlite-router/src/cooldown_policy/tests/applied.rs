@@ -33,11 +33,12 @@ fn source(key: &str, value: JsonValue) -> Arc<dyn AppliedSource> {
 async fn applied_cooldown_time_sets_the_cooldown_and_the_router_time() {
     let limited = rate_limit(429);
     let harness = harness(Fixture::new(vec![deployment("gpt", "a")]), policy(0_u32));
-    assert_eq!(harness.service.cooldown_time(), Seconds(5.0_f64));
+    assert_eq!(harness.service.applied.cooldown_time(), Seconds(5.0_f64));
     harness
         .service
-        .attach_applied(source("cooldown_time", json!(60_i64)));
-    assert_eq!(harness.service.cooldown_time(), Seconds(60.0_f64));
+        .applied
+        .attach(source("cooldown_time", json!(60_i64)));
+    assert_eq!(harness.service.applied.cooldown_time(), Seconds(60.0_f64));
     assert!(
         harness
             .cooling(CooldownSource::Callback(&attempt("a", &limited)))
@@ -53,8 +54,9 @@ async fn applied_without_a_cooldown_time_keeps_the_startup_time() {
     let harness = harness(Fixture::new(vec![deployment("gpt", "a")]), policy(0_u32));
     harness
         .service
-        .attach_applied(source("num_retries", json!(3_i64)));
-    assert_eq!(harness.service.cooldown_time(), Seconds(5.0_f64));
+        .applied
+        .attach(source("num_retries", json!(3_i64)));
+    assert_eq!(harness.service.applied.cooldown_time(), Seconds(5.0_f64));
 }
 
 #[tokio::test]
@@ -71,7 +73,8 @@ async fn applied_allowed_fails_changes_the_decision_for_a_500() {
     );
     harness
         .service
-        .attach_applied(source("allowed_fails", json!(0_i64)));
+        .applied
+        .attach(source("allowed_fails", json!(0_i64)));
     assert!(
         harness
             .cooling(CooldownSource::Callback(&attempt))

@@ -87,8 +87,18 @@ impl DeploymentHealthCache {
         if ttl.to_i64().is_none() {
             return Err(HealthSnapshotError::Expiry { seconds: expiry });
         }
-        let tier = &self.tier;
-        let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store_local(&merged, ttl, now);
+        self.shared.write(&merged, ttl).await;
+        Ok(())
+    }
+
+    // the memory tier write runs before the shared one, so its lock is never held across that await
+    fn store_local(&self, merged: &HealthSnapshot, ttl: f64, now: f64) {
+        let mut state = self
+            .tier
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         // InMemoryCache.set_cache prunes a TTL that ends exactly now before it writes, so such an expiry is replaced
         let kept_expiry = state
             .entries
@@ -103,9 +113,6 @@ impl DeploymentHealthCache {
                 expires_at,
             },
         );
-        drop(state);
-        self.shared.write(&merged, ttl).await;
-        Ok(())
     }
 
     // a snapshot the shared read answered lands in the memory tier, so the next read answers without one

@@ -72,7 +72,7 @@ async fn applied_cooldown_time_follows_the_installed_router() {
     let state = state_for(&config);
     let runtime = state.token_limits.as_ref().unwrap();
     let startup = Seconds(config.sections.cooldown_decisions.cooldown_time);
-    assert_eq!(runtime.cooldowns.cooldown_time(), startup);
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), startup);
     assert!(
         state
             .shared
@@ -80,9 +80,9 @@ async fn applied_cooldown_time_follows_the_installed_router() {
             .install_from_config(&config, false, RouterConstruction::default())
             .unwrap()
     );
-    assert_eq!(runtime.cooldowns.cooldown_time(), startup);
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), startup);
     let values = BTreeMap::from([(String::from("cooldown_time"), JsonValue::from(60_i64))]);
     let applied = AppliedSettings::from_values(&values).unwrap();
     *state.shared.router.get().unwrap().applied.write().unwrap() = Arc::new(applied);
-    assert_eq!(runtime.cooldowns.cooldown_time(), Seconds(60.0_f64));
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), Seconds(60.0_f64));
 }

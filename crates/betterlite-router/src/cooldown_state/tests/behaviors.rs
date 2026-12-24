@@ -34,9 +34,15 @@ pub(crate) async fn run(name: &str) {
             a_second_add_after_expiry().await;
         }
         "local_expiries_report_the_memory_tier_deadlines" => local_expiries_report().await,
-        "set_states_keeps_an_unexpired_local_ttl" => set_states_keeps_the_local_ttl().await,
         "the_minimum_cooldown_is_the_smallest_configured_time" => minimum_cooldown_is_smallest(),
         "the_minimum_cooldown_falls_back_to_the_router_default" => minimum_cooldown_falls_back(),
+        other => run_health(other).await,
+    }
+}
+
+async fn run_health(name: &str) {
+    match name {
+        "set_states_keeps_an_unexpired_local_ttl" => set_states_keeps_the_local_ttl().await,
         "set_states_merges_and_prunes_the_expired" => set_states_merges().await,
         "set_states_prefers_the_shared_snapshot" => set_states_prefers_shared().await,
         "set_states_falls_back_to_the_local_copy" => set_states_falls_back().await,
@@ -45,7 +51,7 @@ pub(crate) async fn run(name: &str) {
         }
         "an_explicitly_healthy_state_is_not_unhealthy" => a_healthy_state_is_not_unhealthy().await,
         "unhealthy_reads_the_shared_snapshot_once" => {
-            unhealthy_reads_the_shared_snapshot_once().await
+            unhealthy_reads_the_shared_snapshot_once().await;
         }
         other => run_pool(other),
     }

@@ -4,6 +4,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use crate::cooldown_decisions::decision::{CooldownDecision, CooldownRequest, decide};
 use crate::cooldown_decisions::failure::{FailureFacts, Seconds};
 use crate::cooldown_decisions::policy::CooldownPolicy;
+use crate::cooldown_policy::applied::AppliedPolicy;
 use crate::cooldown_policy::counter::AllowedFailsStore;
 use crate::cooldown_policy::error::CooldownPolicyError;
 use crate::cooldown_policy::event::{CooldownEvent, CooldownObserver, notify};
@@ -14,7 +15,6 @@ use crate::cooldown_policy::prepared::{
 use crate::cooldown_state::cooldown::{ActiveCooldown, CooldownCache};
 use crate::cooldown_state::record::CooldownRecord;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
-use crate::router_runtime_settings::applied::AppliedSource;
 use crate::routing_read_batch::{RequestReads, RoutingReadBatch};
 use crate::routing_state::counter::RouterCounters;
 use crate::routing_state::delta::DeltaStore;
@@ -56,13 +56,11 @@ pub enum CooldownSource<'failure> {
 
 // Router's cooldown services: the cache B307 keeps entries in, the minute counters B304 keeps, the shared allowed-fails counters and the observers
 pub struct CooldownPolicyService<S: DeltaStore + 'static> {
-    pub(super) settings: CooldownPolicy,
-    pub(super) counters: Arc<RouterCounters<S>>,
-    pub(super) cooldowns: CooldownCache,
-    pub(super) fails: AllowedFailsStore,
-    observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
-    // the installed router's runtime allowed_fails and cooldown_time over the settings above
-    pub(super) applied: RwLock<Option<Arc<dyn AppliedSource>>>,
+    pub applied: AppliedPolicy,
+    pub counters: Arc<RouterCounters<S>>,
+    pub cooldowns: CooldownCache,
+    pub fails: AllowedFailsStore,
+    pub observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
 }
 
 impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
@@ -75,12 +73,14 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         observers: Vec<Arc<dyn CooldownObserver>>,
     ) -> Self {
         Self {
-            settings,
+            applied: AppliedPolicy {
+                startup: settings,
+                source: RwLock::new(None),
+            },
             counters,
             cooldowns,
             fails,
             observers: RwLock::new(observers),
-            applied: RwLock::new(None),
         }
     }
 
@@ -99,7 +99,7 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         source: CooldownSource<'_>,
     ) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call + use<'call, S>
     {
-        let policy = self.effective_policy();
+        let policy = self.applied.current();
         let resolution = prepare(self.counters.as_ref(), &policy, lookup, source);
         async move {
             let Some(prepared) = resolution? else {
