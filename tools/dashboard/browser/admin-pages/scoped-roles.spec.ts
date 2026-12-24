@@ -33,10 +33,11 @@ const invitationOf = (email: string): Invitation => {
   return invitation;
 };
 
-// Opens Teams and waits for the scoped list the session's own role receives.
+// The landing page may have cached a team list, so a reload makes Teams fetch the one this role receives.
 const openTeams = async (page: Page): Promise<void> => {
-  const listed = nextCall(page, "GET", "/v2/team/list");
   await openPageNamed(page, "Teams");
+  const listed = nextCall(page, "GET", "/v2/team/list");
+  await page.reload();
   await succeeded(listed);
 };
 
@@ -95,9 +96,7 @@ test("an unrelated user sees no team and the proxy refuses its member add", asyn
   denied(refused.status());
 });
 
-test("an admin viewer reads every team without write controls and the proxy refuses its create", async ({
-  page,
-}) => {
+test("an admin viewer reads every team without write controls and the proxy refuses its create", async ({ page }) => {
   await claimInvitation(page, invitationOf(VIEWER), PASSWORD);
   await openTeams(page);
   await expect(page.getByRole("button", { name: SCOPED_TEAM })).toBeVisible();

@@ -47,7 +47,12 @@ export const recordCalls = (page: Page): Call[] => {
     const type = response.request().resourceType();
     if (type !== "fetch" && type !== "xhr") return;
     const url = new URL(response.url());
-    calls.push({ method: response.request().method(), path: url.pathname, query: url.searchParams, status: response.status() });
+    calls.push({
+      method: response.request().method(),
+      path: url.pathname,
+      query: url.searchParams,
+      status: response.status(),
+    });
   });
   return calls;
 };
@@ -187,7 +192,7 @@ export const claimInvitation = async (page: Page, invitation: Invitation, passwo
   await page.goto(invitation.link);
   await succeeded(credentials);
   await expect(page.getByLabel("Email Address")).toHaveValue(invitation.email);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Password", { exact: true }).fill(password);
   const claimed = nextCall(page, "POST", "/onboarding/claim_token");
   await page.getByRole("button", { name: "Sign Up", exact: true }).click();
   const claim = await succeeded(claimed);
@@ -209,7 +214,7 @@ export const createTeam = async (page: Page, alias: string, organization?: strin
   await page.getByTestId("create-team-button").click();
   const form = dialogNamed(page, "Create Team");
   await form.getByTestId("team-name-input").fill(alias);
-  if (organization !== undefined) await choose(page, form.getByLabel("Organization"), organization);
+  if (organization !== undefined) await choose(page, form.getByLabel(/^Organization/), organization);
   await form.getByLabel("Max Budget (USD)").fill("40");
   const created = nextCall(page, "POST", "/team/new");
   await form.getByTestId("create-team-submit").click();
@@ -228,7 +233,7 @@ export const addTeamMember = async (page: Page, email: string, role: "admin" | "
   await page.getByRole("tab", { name: "Members", exact: true }).click();
   await page.getByRole("button", { name: "Add Member", exact: true }).click();
   const form = dialogNamed(page, "Add Team Member");
-  await choose(page, form.getByLabel("Email"), email);
+  await choose(page, form.getByLabel("Email", { exact: true }), email);
   await select(page, form.getByLabel("Member Role"), new RegExp(`^${role}`));
   const added = nextCall(page, "POST", "/team/member_add");
   await form.getByRole("button", { name: "Add Member", exact: true }).click();

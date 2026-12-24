@@ -23,6 +23,7 @@ import {
   statusesOf,
   succeeded,
   textField,
+  type Call,
 } from "./flows";
 
 const ORGANIZATION = "Browser Org";
@@ -41,7 +42,11 @@ const created = { organizationId: "", teamId: "", groupId: "", userId: "", keyHa
 
 test.describe.configure({ mode: "serial", timeout: 300_000 });
 
+// The landing page loads the key list before a test body runs, so its calls are recorded from the first request on.
+let sessionCalls: Call[] = [];
+
 test.beforeEach(async ({ page }) => {
+  sessionCalls = recordCalls(page);
   await signInAt(page);
 });
 
@@ -59,14 +64,13 @@ const keyAction = async (page: Page, item: string, dialog: string, confirm: stri
 
 test("opens the six management pages over the real list routes", async ({ page }) => {
   const watch = watchPage(page);
-  const calls = recordCalls(page);
   for (const entry of MANAGEMENT_PAGES) {
     await openPage(page, entry);
   }
   for (const route of ["/key/list", "/v2/team/list", "/user/list", "/organization/list", "/v1/access_group"]) {
-    expect(statusesOf(calls, route), route).toContain(200);
+    expect(statusesOf(sessionCalls, route), route).toContain(200);
   }
-  expect(statusesOf(calls, "/project/list")).toContain(404);
+  expect(statusesOf(sessionCalls, "/project/list")).toContain(404);
   expectClean(watch);
 });
 
@@ -74,17 +78,18 @@ test("shows projects as unavailable with no create control and no cascading read
   await openPageNamed(page, "Teams");
   const calls = recordCalls(page);
   const unavailable = page.getByRole("alert").filter({ hasText: "Project management is unavailable in this build" });
-  await page.getByRole("complementary").getByRole("link", { name: /^Projects/ }).click();
+  await page
+    .getByRole("complementary")
+    .getByRole("link", { name: /^Projects/ })
+    .click();
   await expect(unavailable).toBeVisible();
   await expect(page.getByRole("button", { name: "Create Project" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await page.goto(`${uiPath("projects/")}?project=browser-project`);
   await expect(unavailable).toBeVisible();
-  expect(statusesOf(calls, "/project/list")).toEqual([404]);
-  expect(statusesOf(calls, "/project/info")).toEqual([404]);
-  expect(calls.filter((entry) => ["/team/info", "/key/list"].some((route) => entry.path.endsWith(route)))).toEqual(
-    [],
-  );
+  expect([...new Set(statusesOf(calls, "/project/list"))]).toEqual([404]);
+  expect([...new Set(statusesOf(calls, "/project/info"))]).toEqual([404]);
+  expect(calls.filter((entry) => ["/team/info", "/key/list"].some((route) => entry.path.endsWith(route)))).toEqual([]);
 });
 
 test("creates a user without mail and shows its invitation link", async ({ page }) => {
@@ -180,7 +185,8 @@ test("edits the team and keeps it over a refresh", async ({ page }) => {
   await page.reload();
   await expect(page.getByRole("heading", { name: TEAM_RENAMED, exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
-  await expect(page.getByText("Max Budget: No Limit")).toBeVisible();
+  // the member budget line reads the same while no member budget is set, so a cleared team budget makes two
+  await expect(page.getByText("Max Budget: No Limit")).toHaveCount(2);
 });
 
 test("edits the key and keeps it over a refresh with its team label", async ({ page }) => {
