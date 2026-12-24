@@ -2,10 +2,12 @@
 
 pub(crate) mod applied;
 mod cache;
+mod compaction_calls;
 mod errors;
 mod flows;
 mod no_deployment_mapping;
 mod observations;
+mod retry_after_reads;
 mod router_compaction_behaviors;
 mod routes;
 pub(crate) mod support;
@@ -102,7 +104,10 @@ fn prepare_pick(router: &ProxyRouter, context: &RouteContext<'_>) -> (StrategyDi
 // B016's pipeline run straight over the catalog: the pick each selection adapter has to agree with.
 async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[String]) -> String {
     let messages = request.get("messages").cloned().unwrap();
-    let facts = facts_for(&Selection("chat", &messages, None, request, None), request);
+    let facts = facts_for(
+        &Selection("chat", &messages, None, request, None, None),
+        request,
+    );
     let route_request = RouteRequest {
         model: "chat",
         facts: &facts,
@@ -150,7 +155,7 @@ async fn selection_matches_the_router(
     assert_eq!(own, expected);
     let routing = adapter(router);
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = if blocking {
         routing.select_sync(&selection).await
     } else {
@@ -171,7 +176,7 @@ async fn selection_without_router() {
     };
     let request = chat_request("chat");
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let error = routing.select(&selection).await.unwrap_err();
     assert_eq!(error.to_string(), NO_ROUTER);
     let blocking = routing.select_sync(&selection).await.unwrap_err();
@@ -183,7 +188,10 @@ async fn selection_without_router() {
 
 fn facts_of(request: &RequestMap) -> RequestFacts {
     let messages = request.get("messages").cloned().unwrap();
-    facts_for(&Selection("chat", &messages, None, request, None), request)
+    facts_for(
+        &Selection("chat", &messages, None, request, None, None),
+        request,
+    )
 }
 
 #[rstest]
@@ -222,7 +230,7 @@ async fn allowed_model_region_without_a_match_answers_no_deployment() {
     let mut request = chat_request("chat");
     request.insert(String::from("allowed_model_region"), text("apac"));
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let error = routing.select(&selection).await.unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -305,7 +313,7 @@ struct FirstPickFails {
 impl AsyncAttempt for FirstPickFails {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let messages = request.get("messages").cloned().unwrap();
-        let selection = Selection("chat", &messages, None, &request, None);
+        let selection = Selection("chat", &messages, None, &request, None, None);
         let picked = self.routing.select(&selection).await?;
         let Some(Json::Text(id)) = picked.model_info.get("id") else {
             panic!("every catalog deployment has an id");
