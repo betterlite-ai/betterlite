@@ -6,7 +6,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 
 use crate::api::messages_native_call::MessagesConfigSelector;
 use crate::json_messages_policy::JsonMessagesPolicy;
-use crate::messages_host_binding::{MessagesHostConfig, MessagesHostSelector};
+use crate::messages_host_binding::{MessagesHostConfig, MessagesHostSelector, NativeHost};
 
 const CLAUDE: &str = "claude";
 
@@ -109,7 +109,7 @@ impl MessagesConfigSelector<MessagesHostConfig> for JsonTail {
     fn select(&self, provider: &str, _model: &str) -> Option<MessagesHostConfig> {
         let identity: ProviderId = provider.parse().ok()?;
         match messages_api_policy(identity, &self.registry)? {
-            MessagesApiPolicy::Deepseek => Some(MessagesHostConfig::DeepSeek),
+            MessagesApiPolicy::Deepseek => Some(MessagesHostConfig::Native(NativeHost::DeepSeek)),
             MessagesApiPolicy::Json(slug) => {
                 let descriptor = self.registry.providers.get(&slug)?.clone();
                 Some(MessagesHostConfig::Json(Box::new(JsonMessagesPolicy {

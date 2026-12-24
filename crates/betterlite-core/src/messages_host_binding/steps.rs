@@ -1,9 +1,8 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
 use betterlite_anthropic::request::BillingHeader;
-use betterlite_config::sections::native_messages_hosts_settings::HostEnvironment;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_prompts::arguments::json::Object;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::messages_native_transform::capabilities::ThinkingCapabilities;
@@ -11,27 +10,21 @@ use crate::api::messages_thinking::response::decode_messages_response;
 use crate::json_messages_policy::{
     generic_complete_url, generic_transform_request, generic_validate_environment,
 };
-use crate::native_messages_hosts::keys::{BaseSources, resolve_key};
-use crate::native_messages_hosts::{deepseek, minimax, tencent};
+use crate::native_messages_hosts::keys::{KeySources, resolve_key};
 
 use super::error::MessagesHostError;
 use super::json::{credentials, passed_base};
-use super::native::{
-    HostParent, base_exception, base_sources, host_request, key_sources, native_prepared,
-};
+use super::native::base_exception;
 use super::{
     MessagesHostCall, MessagesHostConfig, MessagesHostException, MessagesHostPrepared,
     MessagesHostReply, MessagesHostStream, eden,
 };
 
-// the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
 impl MessagesHostConfig {
     #[must_use]
     pub const fn class_name(&self) -> &'static str {
         match self {
-            Self::DeepSeek => "DeepSeekAnthropicMessagesConfig",
-            Self::Tencent => "TencentAnthropicMessagesConfig",
-            Self::MiniMax => "MinimaxMessagesConfig",
+            Self::Native(host) => host.class_name(),
             Self::EdenAi(_) => "EdenAIAnthropicMessagesConfig",
             Self::Json(_) => "JSONProviderAnthropicMessagesConfig",
             Self::OpenAiLike { .. } => "OpenAILikeAnthropicMessagesConfig",
@@ -42,55 +35,54 @@ impl MessagesHostConfig {
     #[must_use]
     pub fn provider(&self) -> ProviderId {
         match self {
-            Self::DeepSeek => ProviderId::Deepseek,
-            Self::Tencent => ProviderId::Tencent,
-            Self::MiniMax => ProviderId::Minimax,
+            Self::Native(host) => host.provider(),
             Self::EdenAi(_) => ProviderId::Edenai,
             Self::Json(policy) => policy.descriptor.provider,
             Self::OpenAiLike { .. } => ProviderId::Anthropic,
         }
     }
 
+    // native_injection adds the betas for the three native hosts; the JSON subclass forwards them
     #[must_use]
     pub const fn filters_beta_headers(&self) -> bool {
-        matches!(
-            self,
-            // native_injection adds the betas for the three native hosts; the JSON subclass forwards them
-            Self::DeepSeek | Self::Tencent | Self::MiniMax
-        )
+        match self {
+            Self::Native(_) => true,
+            Self::EdenAi(_) | Self::Json(_) | Self::OpenAiLike { .. } => false,
+        }
     }
 
     // LiteLLM's should_strip_billing_metadata: the native policies and the JSON classes answer true, the generic one false
     #[must_use]
     pub fn billing_header(&self) -> BillingHeader {
         match self {
-            Self::DeepSeek => BillingHeader::from(deepseek::STRIPS_BILLING_METADATA),
-            Self::Tencent => BillingHeader::from(tencent::STRIPS_BILLING_METADATA),
-            Self::MiniMax => BillingHeader::from(minimax::STRIPS_BILLING_METADATA),
+            Self::Native(host) => host.billing_header(),
             Self::EdenAi(_) | Self::Json(_) => BillingHeader::Strip,
             Self::OpenAiLike { .. } => BillingHeader::Keep,
         }
     }
 
-    // the three native configs read their own environment; Eden's key comes from its own settings
+    // the native configs read their own environment; Eden's key comes from its own settings
     pub fn api_key(
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
-        let host = match self {
-            Self::DeepSeek => &call.sources.hosts.deepseek,
-            Self::Tencent => &call.sources.hosts.tencent,
-            Self::MiniMax => &call.sources.hosts.minimax,
-            Self::EdenAi(_) => return eden::api_key(call),
+        let hosts = call.sources.hosts;
+        let (environment, global) = match self {
+            // the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
+            Self::Native(host) => (
+                host.environment(hosts).api_key.as_ref(),
+                hosts.global_api_key.as_ref(),
+            ),
+            // OpenAILikeAnthropicMessagesConfig reads no environment, so only the caller's key counts
+            Self::OpenAiLike { .. } => (None, None),
             Self::Json(policy) => return Ok(policy.resolve_api_key(&credentials(call, None))),
-            Self::OpenAiLike { .. } => {
-                return Ok(call
-                    .api_key
-                    .filter(|key| !key.expose_secret().is_empty())
-                    .cloned());
-            }
+            Self::EdenAi(_) => return eden::api_key(call),
         };
-        Ok(resolve_key(key_sources(call, host)))
+        Ok(resolve_key(KeySources {
+            explicit: call.api_key,
+            environment,
+            global,
+        }))
     }
 
     pub fn complete_url(
@@ -98,17 +90,14 @@ impl MessagesHostConfig {
         call: &MessagesHostCall<'_>,
         api_base: Option<&str>,
     ) -> Result<String, MessagesHostError> {
-        let (complete, host): (fn(BaseSources<'_>) -> String, &HostEnvironment) = match self {
-            Self::DeepSeek => (deepseek::complete_url, &call.sources.hosts.deepseek),
-            Self::Tencent => (tencent::complete_url, &call.sources.hosts.tencent),
-            Self::MiniMax => (minimax::complete_url, &call.sources.hosts.minimax),
+        match self {
+            Self::Native(host) => Ok(host.complete_url(call, api_base)),
             // the JSON parent's get_complete_url: the caller's base, then the descriptor's api_base_env, then its default
             Self::EdenAi(policy) | Self::Json(policy) => {
-                return Ok(policy.complete_url(&credentials(call, api_base))?);
+                Ok(policy.complete_url(&credentials(call, api_base))?)
             }
-            Self::OpenAiLike { .. } => return Ok(generic_complete_url(api_base)?),
-        };
-        Ok(complete(base_sources(host, api_base)))
+            Self::OpenAiLike { .. } => Ok(generic_complete_url(api_base)?),
+        }
     }
 
     // the environment step returns the headers to send and the base the URL step then reads
@@ -117,39 +106,23 @@ impl MessagesHostConfig {
         call: &MessagesHostCall<'_>,
         headers: Headers,
     ) -> Result<MessagesHostPrepared, MessagesHostError> {
-        let host = match self {
-            Self::DeepSeek => &call.sources.hosts.deepseek,
-            Self::Tencent => &call.sources.hosts.tencent,
-            Self::MiniMax => &call.sources.hosts.minimax,
-            Self::EdenAi(policy) => {
-                let eden_headers = eden::validate_environment(policy, call, headers)?;
-                return Ok(passed_base(call, eden_headers));
-            }
-            Self::Json(policy) => {
-                let json_headers = policy.validate_environment(
-                    headers,
-                    &credentials(call, None),
-                    call.optional_params,
-                    call.messages,
-                )?;
-                return Ok(passed_base(call, json_headers));
-            }
-            Self::OpenAiLike { .. } => {
-                let generic_headers = generic_validate_environment(
-                    headers,
-                    call.api_key,
-                    call.optional_params,
-                    call.messages,
-                )?;
-                return Ok(passed_base(call, generic_headers));
-            }
+        let sent = match self {
+            Self::Native(host) => return host.validate_environment(call, headers),
+            Self::EdenAi(policy) => eden::validate_environment(policy, call, headers)?,
+            Self::Json(policy) => policy.validate_environment(
+                headers,
+                &credentials(call, None),
+                call.optional_params,
+                call.messages,
+            )?,
+            Self::OpenAiLike { .. } => generic_validate_environment(
+                headers,
+                call.api_key,
+                call.optional_params,
+                call.messages,
+            )?,
         };
-        let parent = if matches!(self, Self::DeepSeek) {
-            HostParent::Direct
-        } else {
-            HostParent::Inherited
-        };
-        native_prepared(call, headers, host, parent)
+        Ok(passed_base(call, sent))
     }
 
     pub async fn transform_request<Capabilities>(
@@ -161,9 +134,7 @@ impl MessagesHostConfig {
         Capabilities: ThinkingCapabilities + Send,
     {
         Ok(match self {
-            Self::DeepSeek => deepseek::transform_request(capabilities, host_request(call)).await?,
-            Self::Tencent => tencent::transform_request(capabilities, host_request(call)).await?,
-            Self::MiniMax => minimax::transform_request(capabilities, host_request(call)).await?,
+            Self::Native(host) => host.transform_request(capabilities, call).await?,
             // the JSON subclass strips the billing block and keeps cache hints whole only when its descriptor asks for ttl
             Self::EdenAi(policy) | Self::Json(policy) => {
                 policy
@@ -200,11 +171,7 @@ impl MessagesHostConfig {
             state,
         } = reply;
         match self {
-            Self::DeepSeek
-            | Self::Tencent
-            | Self::MiniMax
-            | Self::Json(_)
-            | Self::OpenAiLike { .. } => {
+            Self::Native(_) | Self::Json(_) | Self::OpenAiLike { .. } => {
                 decode_messages_response(body, status, limits).map_err(MessagesHostError::from)
             }
             Self::EdenAi(_) => eden::transform_response(body, status, limits, state)
@@ -215,12 +182,9 @@ impl MessagesHostConfig {
     #[must_use]
     pub const fn stream_iterator(&self) -> MessagesHostStream {
         match self {
-            Self::DeepSeek
-            | Self::Tencent
-            | Self::MiniMax
-            | Self::EdenAi(_)
-            | Self::Json(_)
-            | Self::OpenAiLike { .. } => MessagesHostStream::InheritedAnthropicSse,
+            Self::Native(_) | Self::EdenAi(_) | Self::Json(_) | Self::OpenAiLike { .. } => {
+                MessagesHostStream::InheritedAnthropicSse
+            }
         }
     }
 
@@ -228,11 +192,9 @@ impl MessagesHostConfig {
     #[must_use]
     pub fn error_class(&self, error_message: &str, status_code: u16) -> MessagesHostException {
         match self {
-            Self::DeepSeek
-            | Self::Tencent
-            | Self::MiniMax
-            | Self::Json(_)
-            | Self::OpenAiLike { .. } => base_exception(error_message, status_code),
+            Self::Native(_) | Self::Json(_) | Self::OpenAiLike { .. } => {
+                base_exception(error_message, status_code)
+            }
             Self::EdenAi(_) => eden::exception(error_message, status_code),
         }
     }

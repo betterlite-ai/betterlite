@@ -25,14 +25,20 @@ use crate::json_messages_policy::JsonMessagesPolicy;
 // the native /v1/messages configs: the four arms ProviderConfigManager names directly, its JSON registry tail and a deployment's pass-through
 #[derive(Clone, Debug)]
 pub enum MessagesHostConfig {
-    DeepSeek,
-    Tencent,
-    MiniMax,
+    Native(NativeHost),
     EdenAi(Box<JsonMessagesPolicy>),
     // JSONProviderAnthropicMessagesConfig: a registered provider whose supported_endpoints list /v1/messages
     Json(Box<JsonMessagesPolicy>),
     // OpenAILikeAnthropicMessagesConfig: a deployment whose model_info.supported_endpoints list /v1/messages
     OpenAiLike { cache_control_ttl: bool },
+}
+
+// DeepSeekAnthropicMessagesConfig, TencentAnthropicMessagesConfig and MinimaxMessagesConfig, each over its own environment block
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeHost {
+    DeepSeek,
+    Tencent,
+    MiniMax,
 }
 
 // get_provider_anthropic_messages_config: the minimax, deepseek, tencent and edenai arms, none of which reads the model
@@ -42,13 +48,13 @@ pub fn select_messages_host(provider: &str) -> Option<MessagesHostConfig> {
     if messages_api_policy(identity, &JSONProviderRegistry::default())
         == Some(MessagesApiPolicy::Deepseek)
     {
-        return Some(MessagesHostConfig::DeepSeek);
+        return Some(MessagesHostConfig::Native(NativeHost::DeepSeek));
     }
     if identity == ProviderId::Tencent {
-        return Some(MessagesHostConfig::Tencent);
+        return Some(MessagesHostConfig::Native(NativeHost::Tencent));
     }
     if identity == ProviderId::Minimax {
-        return Some(MessagesHostConfig::MiniMax);
+        return Some(MessagesHostConfig::Native(NativeHost::MiniMax));
     }
     if identity == ProviderId::Edenai {
         return Some(MessagesHostConfig::EdenAi(Box::new(JsonMessagesPolicy {

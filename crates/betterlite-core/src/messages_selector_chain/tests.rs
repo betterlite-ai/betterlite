@@ -7,7 +7,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 
 use super::{ChainLink, ChainLinks, MessagesSelectorChain, messages_selector_chain};
 use crate::api::messages_native_call::MessagesConfigSelector;
-use crate::messages_host_binding::MessagesHostConfig;
+use crate::messages_host_binding::{MessagesHostConfig, NativeHost};
 
 const CLAUDE_MODEL: &str = "claude-3-haiku";
 const ARMS: [&str; 6] = [
@@ -117,7 +117,9 @@ fn the_host_arm_sits_between_azure_and_copilot() {
     let host = chain(&Seen::default(), &["github_copilot"], &[]).select("deepseek", CLAUDE_MODEL);
     assert!(matches!(
         host,
-        Some(Answer::Host(MessagesHostConfig::DeepSeek))
+        Some(Answer::Host(MessagesHostConfig::Native(
+            NativeHost::DeepSeek
+        )))
     ));
 }
 
