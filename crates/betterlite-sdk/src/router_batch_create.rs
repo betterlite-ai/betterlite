@@ -71,18 +71,12 @@ impl GenericAttempt for CreateAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<GenericOutcome, GenericError> {
         // Each hop binds its own group outside kwargs, leaving the deployment model for the provider.
         let group = take_model(&mut request)?;
-        let result = self.create(&group, &mut request).await;
-        result.map_err(|mut error| {
+        let mut result = self.create(&group, &mut request).await;
+        if let Err(error) = &mut result {
             self.completion.record_count(&group, CountKind::Fail);
-            if let GenericError::Failed(failure) = &mut error
-                && let Some(Json::Object(info)) = request.get("model_info")
-                && let Some(Json::Text(id)) = info.get("id")
-                && !id.is_empty()
-            {
-                failure.retry_skip_deployment_id = Some(id.clone());
-            }
-            error
-        })
+            stamp_retry_skip(error, &request);
+        }
+        result
     }
 }
 
@@ -226,4 +220,19 @@ fn router_error(error: RouterError) -> GenericError {
         failed_deployment_id: error.failed_deployment_id,
         retry_skip_deployment_id: None,
     }))
+}
+
+fn stamp_retry_skip(error: &mut GenericError, request: &RequestMap) {
+    let GenericError::Failed(failure) = error else {
+        return;
+    };
+    let Some(Json::Object(info)) = request.get("model_info") else {
+        return;
+    };
+    let Some(Json::Text(id)) = info.get("id") else {
+        return;
+    };
+    if !id.is_empty() {
+        failure.retry_skip_deployment_id = Some(id.clone());
+    }
 }
