@@ -34,7 +34,7 @@ impl DeploymentPreCallCheck for ModelRateLimitPreCall {
         let Some(limits) = self.services.model_rate_limits() else {
             return Ok(());
         };
-        refusal(deployment, limits.pre_call_check(deployment))
+        refusal(deployment, &limits.pre_call_check(deployment))
     }
 
     async fn async_check(
@@ -52,14 +52,14 @@ impl DeploymentPreCallCheck for ModelRateLimitPreCall {
             }
         }
         let checked = limits.async_pre_call_check(deployment, &mut body).await;
-        refusal(deployment, checked)
+        refusal(deployment, &checked)
     }
 }
 
 // pre_call_check raises a rate limit and returns the deployment for every other failure it cannot read
 fn refusal(
     deployment: &DeploymentSpec,
-    checked: Result<(), ModelRateLimitError>,
+    checked: &Result<(), ModelRateLimitError>,
 ) -> Result<(), PreCallError> {
     match checked {
         Err(
