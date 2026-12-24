@@ -4,6 +4,7 @@ use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
 use betterlite_openai::reasoning_models::DropParams;
+use betterlite_openai::text_completion_transport::error::TransformError;
 use betterlite_openai::together_ai_chat::{
     LookupFailed, OptionMapping, TogetherAiChatConfig, TogetherCapabilities, TogetherFlag,
 };
@@ -116,11 +117,13 @@ fn messages_step(step: &ChatMessagesStep) -> Value {
     serde_json::to_value(messages).unwrap_or(Value::Null)
 }
 
-const fn completion_kind(error: &TogetherCompletionError) -> &'static str {
+const fn completion_kind(error: &TransformError) -> &'static str {
     match error {
-        TogetherCompletionError::Integers => "integers",
-        TogetherCompletionError::MultiplePrompts => "multiple_prompts",
-        TogetherCompletionError::Prompt(_) => "prompt",
+        TransformError::Together(TogetherCompletionError::Integers) => "integers",
+        TransformError::Together(TogetherCompletionError::MultiplePrompts) => "multiple_prompts",
+        TransformError::Together(TogetherCompletionError::Prompt(_))
+        | TransformError::Prompt(_)
+        | TransformError::Fireworks(_) => "prompt",
     }
 }
 
