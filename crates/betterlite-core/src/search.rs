@@ -18,9 +18,8 @@ use tracing::debug;
 use crate::api::search_http::{SearchHttpCall, execute_search};
 use betterlite_logging::logging_pre_post::context::LogContext;
 
-mod call_log;
+pub mod call_log;
 pub mod error;
-pub mod logging;
 mod params;
 pub mod query;
 

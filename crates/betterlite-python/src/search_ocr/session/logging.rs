@@ -1,4 +1,4 @@
-use betterlite_core::search::logging::logging_state as search_logging_state;
+use betterlite_core::search::call_log::logging_state as search_logging_state;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, LogSink, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
