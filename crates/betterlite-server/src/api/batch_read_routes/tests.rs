@@ -291,6 +291,26 @@ async fn routing_failures(
     assert!(!header_text(&headers, "x-litellm-call-id").is_empty());
 }
 
+// the shared read transport wires no Azure, Vertex or Anthropic executor, so the provider alias answers 400 before any upstream call (docs/deviations/B1051.yaml)
+#[rstest]
+#[case::azure("azure")]
+#[case::vertex_ai("vertex_ai")]
+#[case::anthropic("anthropic")]
+#[tokio::test]
+async fn unwired_provider_answers_400(#[case] provider: &str) {
+    let (api_base, seen, _tasks) = upstream(StatusCode::OK, IN_PROGRESS).await;
+    let server = state_for(&config(&openai_fallback(&api_base)));
+    let path = format!("/{provider}/v1/batches/batch_a");
+    let (status, _headers, answer) = fetch(server, &path, Some(MASTER), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(error_text(&answer, "code"), "400");
+    assert_eq!(
+        error_text(&answer, "message"),
+        format!("retrieving a batch from provider `{provider}` is not available in this build")
+    );
+    assert!(seen_lines(&seen).is_empty());
+}
+
 #[tokio::test]
 async fn routing_failures_name_the_missing_batch() {
     let server = state_for(&config(""));

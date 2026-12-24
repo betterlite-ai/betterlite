@@ -55,42 +55,28 @@ fn ids_of_a_model_encoded_batch() {
     assert!(ids.unified_batch_id.is_none());
 }
 
+// LiteLLM's `provider or header or query` yields the last operand, so only an empty query survives as a request
 #[rstest]
-#[case::path_first(Some("openai"), Some("azure"), Some("bedrock"), "openai")]
-#[case::header_beats_query(None, Some("openai"), Some("azure"), "openai")]
-#[case::query_alone(None, None, Some("openai"), "openai")]
-#[case::empty_path_skipped(Some(""), Some("azure"), None, "azure")]
+#[case::path_first(
+    Some("openai"),
+    Some("azure"),
+    Some("bedrock"),
+    Some("openai"),
+    "openai"
+)]
+#[case::header_beats_query(None, Some("openai"), Some("azure"), Some("openai"), "openai")]
+#[case::query_alone(None, None, Some("openai"), Some("openai"), "openai")]
+#[case::empty_path_skipped(Some(""), Some("azure"), None, Some("azure"), "azure")]
+#[case::empty_query(None, None, Some(""), Some(""), "openai")]
+#[case::empty_header_then_empty_query(None, Some(""), Some(""), Some(""), "openai")]
+#[case::empty_path_alone(Some(""), None, None, None, "openai")]
+#[case::empty_header_alone(None, Some(""), None, None, "openai")]
 fn plan_provider_order(
     #[case] path: Option<&str>,
     #[case] header: Option<&str>,
     #[case] query: Option<&str>,
-    #[case] expected: &str,
-) {
-    let chosen = plan(
-        &BatchReadIds::default(),
-        None,
-        providers(path, header, query),
-    );
-    assert_eq!(
-        chosen,
-        BatchReadPlan::Provider {
-            requested: Some(expected.to_owned()),
-            provider: expected.to_owned(),
-        }
-    );
-}
-
-// LiteLLM's `provider or header or query` yields the last operand, so only an empty query survives as a request
-#[rstest]
-#[case::empty_query(None, None, Some(""), Some(""))]
-#[case::empty_header_then_empty_query(None, Some(""), Some(""), Some(""))]
-#[case::empty_path_alone(Some(""), None, None, None)]
-#[case::empty_header_alone(None, Some(""), None, None)]
-fn plan_keeps_an_empty_query_as_given(
-    #[case] path: Option<&str>,
-    #[case] header: Option<&str>,
-    #[case] query: Option<&str>,
     #[case] requested: Option<&str>,
+    #[case] provider: &str,
 ) {
     let chosen = plan(
         &BatchReadIds::default(),
@@ -101,7 +87,7 @@ fn plan_keeps_an_empty_query_as_given(
         chosen,
         BatchReadPlan::Provider {
             requested: requested.map(str::to_owned),
-            provider: String::from("openai"),
+            provider: provider.to_owned(),
         }
     );
 }
