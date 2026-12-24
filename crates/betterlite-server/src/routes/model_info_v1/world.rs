@@ -13,6 +13,7 @@ use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::model_team_scope::postgres::PostgresScopeReads;
+use crate::proxy_router::handle::RouterHandle;
 use crate::routes::model_info_shared::{build_router, lay_over};
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
@@ -20,6 +21,7 @@ use crate::utility_routes::listing::ListingFilters;
 // Everything model_info_v1 answers from: the mounted router, the infer flag, the health setting and the proxy's shared state.
 pub(super) struct World {
     pub(super) router: Option<Arc<ProxyRouter>>,
+    pub(super) live_router: Arc<RouterHandle>,
     pub(super) infer_model_from_keys: bool,
     pub(super) health: HealthSettings,
     pub(super) filters: ListingFilters,
@@ -33,6 +35,7 @@ impl World {
         let settings = &config.sections.model_info_v1;
         Self {
             router: build_router(config, lay_over, &state.shared),
+            live_router: Arc::clone(&state.shared.router),
             infer_model_from_keys: settings.infer_model_from_keys,
             health: config.sections.model_visibility,
             filters: ListingFilters::new(

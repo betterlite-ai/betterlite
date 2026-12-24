@@ -41,7 +41,8 @@ use crate::team_access::caller::TeamCaller;
 #[async_trait]
 impl ModelInfoCatalog for RequestWorld {
     async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
-        let router = self.world.router.as_ref()?;
+        let live = self.world.live_router.get();
+        let router = live.as_ref().or(self.world.router.as_ref())?;
         router.model_info(model, provider)
     }
 }
