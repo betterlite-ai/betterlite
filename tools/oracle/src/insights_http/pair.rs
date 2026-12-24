@@ -10,6 +10,10 @@ use crate::cli::Options;
 use crate::gateway::{self, GatewayInput};
 use crate::process::Gateway;
 
+// edited test shards run the oracle without building the gateway, so a live pair test looks for it first
+pub(crate) const GATEWAY_BINARY: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/debug/betterlite");
+
 pub(crate) struct PeerInput<'input> {
     pub(crate) config_path: &'input Path,
     pub(crate) env: &'input BTreeMap<String, String>,

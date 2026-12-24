@@ -30,7 +30,7 @@ use crate::insights_http::error::InsightsHttpError;
 use crate::insights_http::origin::{
     BODY_LIMIT, COUNT_PATH, Endpoint, MESSAGES_PATH, RECORD_LIMIT, Reply,
 };
-use crate::insights_http::pair::{PeerInput, ProxyPair};
+use crate::insights_http::pair::{GATEWAY_BINARY, PeerInput, ProxyPair};
 use crate::insights_http::transport::{
     AnthropicFixture, CONNECTION_LIMIT, HEADER_LIMIT, HOST, ORIGIN,
 };
@@ -337,9 +337,7 @@ fn assert_stops_on_drop(pair: ProxyPair) {
 #[case::started(true)]
 #[case::betterlite_refused(false)]
 fn pair_cleanup(#[case] betterlite_starts: bool) {
-    let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/betterlite");
-    // edited test shards run this package without building the gateway binary; transport-tests builds it
-    if !binary.exists() {
+    if !Path::new(GATEWAY_BINARY).exists() {
         return;
     }
     let configs = tempdir().unwrap();
