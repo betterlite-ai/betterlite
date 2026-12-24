@@ -1,0 +1,72 @@
+# The playground's Anthropic tab: the Anthropic SDK posts /v1/messages with its x-api-key, max_tokens 1024 and the trace id, streamed and with streaming off.
+name: ui-playground-anthropic-stream-and-plain
+config: |
+  general_settings:
+    master_key: sk-route-test
+  model_list:
+    - model_name: playground-claude
+      litellm_params:
+        model: anthropic/claude-haiku-4-5-20251001
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"message_start","message":{"id":"msg_playground_stream","type":"message","role":"assistant","content":[],"model":"claude-haiku-4-5-20251001","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":4,"output_tokens":0}}}'
+      - '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+      - '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}'
+      - '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" there"}}'
+      - '{"type":"content_block_stop","index":0}'
+      - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}'
+      - '{"type":"message_stop"}'
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_playground_plain
+      type: message
+      role: assistant
+      model: claude-haiku-4-5-20251001
+      content:
+        - {type: text, text: Hello there}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 4, output_tokens: 2}
+steps:
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: &anthropic
+        content-type: application/json
+        x-api-key: sk-route-test
+        anthropic-version: "2023-06-01"
+        x-litellm-tags: playground
+      body:
+        model: playground-claude
+        messages:
+          - {role: user, content: Say hello.}
+        stream: true
+        max_tokens: 1024
+        litellm_trace_id: playground-trace-anthropic
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [x-api-key, anthropic-version]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: *anthropic
+      body:
+        model: playground-claude
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+        max_tokens: 1024
+        litellm_trace_id: playground-trace-anthropic
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [x-api-key, anthropic-version]
+      ignore: []

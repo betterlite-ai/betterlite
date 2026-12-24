@@ -1,0 +1,71 @@
+kind: http_scenario
+name: ui-playground-images-generate-and-edit
+# The playground generates with model and prompt, and edits two uploaded images as two requests with one image each.
+config: |-
+  model_list:
+    - model_name: playground-image
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-image-model
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: generation-sends-model-and-prompt
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-tags: playground}
+      body: {model: playground-image, prompt: a lighthouse at dusk}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: first-uploaded-image-is-its-own-edit
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test, x-litellm-tags: playground}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: playground-image}
+          - {name: image, filename: first.png, content_type: image/png, text: first-image}
+          - {name: prompt, text: add a red boat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: second-uploaded-image-is-its-own-edit
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test, x-litellm-tags: playground}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: playground-image}
+          - {name: image, filename: second.png, content_type: image/png, text: second-image}
+          - {name: prompt, text: add a red boat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{url: "https://images.example/second.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

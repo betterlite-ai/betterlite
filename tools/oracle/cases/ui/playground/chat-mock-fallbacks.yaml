@@ -1,0 +1,54 @@
+# The playground's fallback test switch sends mock_testing_fallbacks, so the primary fails without a provider call and the backup answers.
+name: ui-playground-chat-mock-fallbacks
+config: |
+  general_settings:
+    dangerously_allow_mock_testing_request_params: true
+  model_list:
+    - model_name: playground-primary
+      litellm_params:
+        model: openai/playground-primary-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: playground-backup
+      litellm_params:
+        model: openai/playground-backup-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+    fallbacks:
+      - playground-primary: [playground-backup]
+env: {}
+request:
+  method: POST
+  path: /chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: playground-primary
+    litellm_trace_id: playground-trace-fallback
+    messages:
+      - {role: user, content: Say hello.}
+    mock_testing_fallbacks: true
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-playground-backup
+      object: chat.completion
+      created: 1700000000
+      model: playground-backup-upstream
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello from the backup., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 5, total_tokens: 10}
+compare:
+  headers: [content-type, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore: []

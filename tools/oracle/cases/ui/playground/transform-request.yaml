@@ -1,0 +1,48 @@
+# The Transform Request page posts call_type completion with the JSON typed into it and shows raw_request_api_base, raw_request_body and raw_request_headers.
+name: ui-playground-transform-request
+config: |
+  general_settings:
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+steps:
+  # the page's default messages and options on a model the cost map resolves; the raw request is captured and never sent
+  - request:
+      method: POST
+      path: /utils/transform_request
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        call_type: completion
+        request_body:
+          model: openai/gpt-oss-20b
+          custom_llm_provider: groq
+          messages:
+            - {role: system, content: You are a helpful assistant.}
+            - {role: user, content: Explain quantum computing in simple terms}
+          temperature: 0.7
+          max_tokens: 500
+          stream: true
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # a body that points the call at its own api_base fails the safety check before anything is built
+  - request:
+      method: POST
+      path: /utils/transform_request
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        call_type: completion
+        request_body:
+          model: openai/gpt-4o
+          api_base: "https://attacker.example/v1"
+          messages:
+            - {role: user, content: Explain quantum computing in simple terms}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message for the rejected request body}
