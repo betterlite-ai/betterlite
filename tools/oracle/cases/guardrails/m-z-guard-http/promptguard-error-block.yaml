@@ -37,4 +37,4 @@ compare:
   upstream_headers: [authorization, x-api-key, content-type]
   ignore:
     - pointer: /error/message
-      why: "the text after \"block_on_error=True): \" is the HTTP client's own error for the 500, and httpx's names the mock's URL with its per-run port"
+      why: "the text after \"block_on_error=True): \" is httpx's own error text for the 500 (its wording and the URL it names), which another HTTP client does not reproduce"

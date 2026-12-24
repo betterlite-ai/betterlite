@@ -37,6 +37,6 @@ compare:
   upstream_headers: [authorization, x-api-key, content-type]
   ignore:
     - pointer: /error/message
-      why: "the text after \"Generic Guardrail API failed: \" is the HTTP client's own error for the 500, and httpx's names the mock's URL with its per-run port"
+      why: "the text after \"Generic Guardrail API failed: \" is httpx's own error text for the 500 (its wording and the URL it names), which another HTTP client does not reproduce"
     - pointer: /upstream/0/body
       why: the generic guardrail API body carries request_headers with the inbound Host header, which names each gateway's own port, plus litellm_version and the call and trace ids; the scan's path and content-type stay compared

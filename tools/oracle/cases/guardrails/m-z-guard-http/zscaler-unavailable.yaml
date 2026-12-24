@@ -38,6 +38,6 @@ compare:
   upstream_headers: [authorization, content-type]
   ignore:
     - pointer: /error/message
-      why: the message is the JSON of the user-facing error, whose reason is the HTTP client's own error text for the guard's status, and httpx's names the mock's URL with its per-run port
+      why: the message is the JSON of the user-facing error, and its reason is httpx's own error text for the status, since raise_for_status fires before _handle_response; another HTTP client does not reproduce that wording or the URL it names
     - pointer: /error/provider_specific_fields/reason
-      why: the reason is the HTTP client's own error text for the guard's status, and httpx's names the mock's URL with its per-run port; error_type stays compared
+      why: the reason is httpx's own error text for the status, since raise_for_status fires before _handle_response; another HTTP client does not reproduce that wording or the URL it names, and error_type stays compared
