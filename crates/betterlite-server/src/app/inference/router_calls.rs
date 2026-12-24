@@ -71,7 +71,7 @@ fn assemble(
     let source: Arc<dyn RouterSource> = handle;
     let weak = Arc::downgrade(state);
     let owners = Owners {
-        search: ports.fallbacks,
+        fallbacks: ports.fallbacks,
         assistants: Arc::new(AssistantAdapter(Arc::downgrade(state))),
         embeddings: Arc::new(VectorAdapter {
             source: Arc::clone(&source),

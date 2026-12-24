@@ -197,7 +197,7 @@ fn table() -> Arc<RouterCallTypes> {
     });
     let router = Arc::new(ProxyRouter::build(inputs).unwrap());
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
-    let search = fallbacks_adapter(Arc::clone(&router)).config;
+    let walk = fallbacks_adapter(Arc::clone(&router)).config;
     let ports = services(router, &source);
     let fake: Executor = Arc::new(Fake);
     let entries: Vec<_> = RouterCallType::ALL
@@ -207,7 +207,7 @@ fn table() -> Arc<RouterCallTypes> {
         .collect();
     let generic = Arc::new(RouterGeneric::new(ports.clone(), entries.clone()).unwrap());
     let owners = Owners {
-        search,
+        fallbacks: walk,
         assistants: Arc::new(Fake),
         embeddings: Arc::new(Fake),
     };
@@ -607,53 +607,89 @@ async fn responses_stream(#[case] close_early: bool) {
     assert!(stream.next_chunk().await.unwrap().is_none());
 }
 
-struct Backup;
-#[async_trait]
-impl GenericAttempt for Backup {
-    async fn call(&self, request: RequestMap) -> Answer {
-        assert_eq!(request["model"], text("backup"));
-        Ok(GenericOutcome::Stream(Box::new(Feed(Some(EVENT.to_vec())))))
-    }
-}
-
 fn response_adapter() -> ResponsesAdapter {
     let input = parts(vec![entry("chat", "dep", "openai/gpt-4o")]);
     let router = Arc::new(ProxyRouter::build(input).unwrap());
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
-    let ports = services(router, &source);
+    let ports = services(Arc::clone(&router), &source);
     ResponsesAdapter {
-        source,
+        source: Arc::clone(&source),
         generic: Arc::new(RouterGeneric::new(ports.clone(), Vec::new()).unwrap()),
         settings: Arc::clone(&ports.completion.settings),
-        fallbacks: ports.fallbacks,
+        fallbacks: Arc::new(GenericFallbacksAdapter {
+            source,
+            config: fallbacks_adapter(router).config,
+        }),
     }
 }
 
+#[derive(Default)]
+struct Hops(Mutex<Vec<RequestMap>>);
+#[async_trait]
+impl GenericAttempt for Hops {
+    async fn call(&self, request: RequestMap) -> Answer {
+        self.0.lock().unwrap().push(request);
+        Ok(GenericOutcome::Stream(Box::new(Feed(Some(EVENT.to_vec())))))
+    }
+}
+
+#[rstest]
+#[case::first_hop(r#"{"model":"chat","metadata":{}}"#, false, Some(1))]
+#[case::nested_hop(
+    r#"{"model":"chat","metadata":{},"fallback_depth":1,"max_fallbacks":3}"#,
+    false,
+    Some(2)
+)]
+#[case::depth_limit(
+    r#"{"model":"chat","fallback_depth":1,"max_fallbacks":1}"#,
+    false,
+    None
+)]
+#[case::disabled(r#"{"model":"chat"}"#, true, None)]
 #[tokio::test]
-async fn responses_launch() {
+async fn responses_launch(
+    #[case] kwargs: &str,
+    #[case] disable_fallbacks: bool,
+    #[case] depth: Option<i64>,
+) {
+    let hops = Arc::new(Hops::default());
     let mut launcher = Launcher {
-        plain: Arc::new(Backup),
+        plain: Arc::clone(&hops),
         adapter: response_adapter(),
     };
-    let mut launch = Launch {
+    let launch = Launch {
         failure: plain_error("primary"),
-        kwargs: RequestMap::from([("model".to_owned(), text("chat"))]),
+        kwargs: serde_json::from_str(kwargs).unwrap(),
         model_group: String::from("chat"),
         fallbacks: serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
-        disable_fallbacks: true,
+        disable_fallbacks,
     };
-    let Err(stopped) = launcher.launch(launch.clone()).await else {
-        panic!("disabled fallback ran")
+    let outcome = launcher.launch(launch).await;
+    let Some(expected) = depth else {
+        let Err(stopped) = outcome else {
+            panic!("a stopped walk ran a fallback")
+        };
+        assert_eq!(stopped.class, plain_error("primary"));
+        assert!(hops.0.lock().unwrap().is_empty());
+        return;
     };
-    assert_eq!(stopped.class, launch.failure);
-    launch.disable_fallbacks = false;
-    let FallbackResponse::Stream(mut backup) = launcher.launch(launch).await.unwrap() else {
+    let FallbackResponse::Stream(mut backup) = outcome.unwrap() else {
         panic!("missing backup")
     };
     assert!(backup.next_item().await.unwrap().is_some());
+    let sent = hops.0.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["model"], text("backup"));
+    let hop_depth = Json::Number(serde_json::Number::from(expected));
+    assert_eq!(sent[0]["fallback_depth"], hop_depth);
+    let Json::Object(metadata) = &sent[0]["metadata"] else {
+        panic!("no hop metadata")
+    };
+    assert_eq!(metadata["original_model_group"], text("chat"));
+    assert_eq!(metadata["attempted_fallbacks"], hop_depth);
 }
 
 #[tokio::test]
@@ -773,8 +809,7 @@ fn search_adapter() -> SearchAdapter {
     }
     let router = Arc::new(ProxyRouter::build(inputs).unwrap());
     SearchAdapter {
-        source: Arc::new(Arc::clone(&router)),
-        config: fallbacks_adapter(router).config,
+        walk: fallbacks_adapter(router),
         settings: Arc::new(RouterSettings::default()),
     }
 }
@@ -919,7 +954,7 @@ impl GenericAttempt for RetryBackup {
         if !self.0.swap(true, Ordering::Relaxed) {
             return Err(GenericError::from(server_error()));
         }
-        Backup.call(request).await
+        Ok(GenericOutcome::Stream(Box::new(Feed(Some(EVENT.to_vec())))))
     }
 }
 

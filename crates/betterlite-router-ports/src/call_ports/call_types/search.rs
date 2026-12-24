@@ -1,14 +1,12 @@
 use crate::call_ports::chains::ProviderTables;
 use crate::call_ports::errors::{fallback_error, router_from_generic};
-use crate::completion_ports::fallbacks::FallbacksConfig;
-use crate::router_source::RouterSource;
+use crate::completion_ports::fallbacks::FallbacksAdapter;
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::{Settings, chains::FallbackChainEntry};
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
-    ChainHop, FailedHop, FallbackRun, FallbackSuccessors, RetrySettings, Walk,
-    attempts::run_async_fallback,
+    ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
@@ -18,7 +16,6 @@ use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
 };
 use betterlite_router::router_core::headers::Response;
-use betterlite_router::routing_timeouts::plan::{DeploymentTimeouts, RequestTimeouts, TimeoutPlan};
 use betterlite_router::search_tool_routing::attempt::{SearchAttempt, SearchCall};
 use betterlite_router::search_tool_routing::error::SearchRunError;
 use betterlite_router::search_tool_routing::run::{SearchRoute, run_search_with_fallbacks};
@@ -31,12 +28,10 @@ use rand::rngs::{StdRng, SysRng};
 use rand::{Rng, SeedableRng as _};
 use secrecy::ExposeSecret as _;
 use std::sync::Arc;
-use std::time::Instant;
 
 pub(super) struct SearchAdapter {
-    pub(super) source: Arc<dyn RouterSource>,
+    pub(super) walk: FallbacksAdapter,
     pub(super) settings: Arc<RouterSettings>,
-    pub(super) config: Arc<FallbacksConfig>,
 }
 type Chain = Option<Vec<FallbackChainEntry>>;
 struct Successors {
@@ -65,7 +60,7 @@ impl SearchAdapter {
             fallbacks: plans.ordinary.clone().unwrap_or_default(),
             context_window_fallbacks: plans.window.clone().unwrap_or_default(),
             content_policy_fallbacks: plans.policy.clone().unwrap_or_default(),
-            max_fallbacks: self.config.max_fallbacks,
+            max_fallbacks: self.walk.config.max_fallbacks,
             expose_router_debug_in_errors: base.expose_router_debug_in_errors,
         };
         Ok((settings, plans))
@@ -75,27 +70,12 @@ impl SearchAdapter {
 #[async_trait]
 impl Search for SearchAdapter {
     async fn search(&self, request: GenericRequest, executor: Executor) -> Answer {
-        let router = self.source.current()?;
+        let router = self.walk.source.current()?;
         let tables = ProviderTables::new(&router);
-        let config = &self.config;
-        let timeouts = RequestTimeouts::default();
-        let deployment = DeploymentTimeouts::default();
-        let plan = TimeoutPlan::new(Instant::now(), &config.timeouts, &timeouts, &deployment)
-            .map_err(|error| fallback_error(FallbackError::from(error)).class)?;
+        let plan = self.walk.timeout_plan().map_err(|error| error.class)?;
         let (settings, plans) = self.plans(&request.args)?;
-        let run = FallbackRun {
-            settings: &settings,
-            names: &tables.provider_names(),
-            retry: RetrySettings {
-                router_num_retries: config.num_retries,
-                policies: &config.policies,
-                backoff: config.backoff,
-                plan: &plan,
-            },
-            access: config.access.as_deref(),
-            budget: config.budget.as_deref(),
-            observers: &[],
-        };
+        let names = tables.provider_names();
+        let run = self.walk.engine_run(&settings, &names, &plan);
         let route = SearchRoute {
             list: &router.search_tools,
             search: &ToolCall(executor),

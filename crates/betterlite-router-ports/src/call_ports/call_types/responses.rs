@@ -1,8 +1,8 @@
 use crate::call_ports::errors::{fallback_error, router_from_generic};
+use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::support::text_of;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::stream::chunk::Chunk;
@@ -22,7 +22,7 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor, Responses};
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_completion::types::FallbackRun;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks, MessagesAttempt};
+use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt};
 use std::sync::Arc;
 
 const CONTROLS: &str = "_mid_stream_fallback_controls";
@@ -32,7 +32,7 @@ pub(super) struct ResponsesAdapter {
     pub(super) source: Arc<dyn RouterSource>,
     pub(super) generic: Arc<RouterGeneric>,
     pub(super) settings: Arc<RouterSettings>,
-    pub(super) fallbacks: Arc<dyn GenericFallbacks>,
+    pub(super) fallbacks: Arc<GenericFallbacksAdapter>,
 }
 #[async_trait]
 impl Responses for ResponsesAdapter {
@@ -144,21 +144,11 @@ pub(super) struct Launcher {
     pub(super) adapter: ResponsesAdapter,
 }
 
-// B310 starts with the current hop. Supply its known failure without replaying a partial response.
-struct Resume {
-    launcher: Launcher,
-    depth: Option<Json>,
-    failure: ErrorClass,
-}
-
+// each fallback target streams through the same wrapper as the primary
 #[async_trait]
-impl GenericAttempt for Resume {
+impl GenericAttempt for Launcher {
     async fn call(&self, request: RequestMap) -> Answer {
-        if request.get("fallback_depth") == self.depth.as_ref() {
-            return Err(GenericError::from(self.failure.clone()));
-        }
-        let plain = Arc::clone(&self.launcher.plain);
-        self.launcher.adapter.attempt(request, plain).await
+        self.adapter.attempt(request, Arc::clone(&self.plain)).await
     }
 }
 
@@ -171,11 +161,6 @@ impl FallbackLauncher for Launcher {
                 original: None,
             });
         }
-        let resume = Resume {
-            launcher: self.clone(),
-            depth: launch.kwargs.get("fallback_depth").cloned(),
-            failure: launch.failure,
-        };
         let run = FallbackRun {
             request: launch.kwargs,
             fallbacks: launch.fallbacks,
@@ -183,7 +168,11 @@ impl FallbackLauncher for Launcher {
             context_window_fallbacks: launch.context_window_fallbacks,
             include_fallback_errors: launch.include_fallback_errors,
         };
-        let outcome = self.adapter.fallbacks.run(Box::new(run), Arc::new(resume));
+        let targets = Arc::new(self.clone());
+        let outcome = self
+            .adapter
+            .fallbacks
+            .walk(Box::new(run), targets, Some(launch.failure));
         match outcome.await.map_err(failure)? {
             GenericOutcome::Stream(stream) => {
                 Ok(FallbackResponse::Stream(Box::new(Source(stream))))
