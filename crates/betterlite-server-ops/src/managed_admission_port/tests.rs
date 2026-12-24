@@ -97,16 +97,12 @@ impl GrantSources for KeyGrants {
         ready(Ok(AgentAccess::Unrestricted))
     }
 
+    // only a managed actor's grouped grants read the strict key grants, and no case reaches them
     fn key_access_strict(
         &self,
         _auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<AgentAccess, AgentAccessError>> + Send {
-        ready(
-            self.granted
-                .clone()
-                .map(AgentAccess::Restricted)
-                .map_err(refusal),
-        )
+        ready(Ok(AgentAccess::Restricted(BTreeSet::new())))
     }
 
     fn access_group_ceiling(
@@ -225,10 +221,11 @@ fn refused(status: u16, detail: &str) -> Decision {
 }
 
 fn admitted(agent_id: &str) -> Decision {
+    let policy = Some(agent_id.to_owned());
     Decision {
         refusal: None,
-        managed: Some(agent_id.to_owned()),
-        billing: Some(agent_id.to_owned()),
+        managed: policy.clone(),
+        billing: policy,
         fresh: true,
         price: None,
     }
