@@ -363,8 +363,9 @@ pub(super) fn shutdown_state() -> ShutdownState {
 }
 
 pub(super) fn empty_running() -> Running {
+    let state = DatabaseState { configured: false };
     Running {
-        state: DatabaseState { configured: false },
+        state,
         startup: None,
         heartbeat: None,
         refresh: None,

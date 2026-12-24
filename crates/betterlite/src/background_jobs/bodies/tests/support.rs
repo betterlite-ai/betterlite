@@ -252,8 +252,9 @@ pub(super) struct RecordingLease {
 
 impl RecordingLease {
     pub(super) fn granting() -> Self {
+        let available = AtomicBool::new(true);
         Self {
-            available: AtomicBool::new(true),
+            available,
             outcome: Some(true),
             acquired: AtomicUsize::new(0),
             released: AtomicUsize::new(0),

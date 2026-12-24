@@ -58,7 +58,7 @@ pub(in crate::lifespan::startup) async fn complete(
         config_params: &parts.config_params,
     };
     let jobs = job_settings(step.config, &step.environment, inputs.startup.timezones());
-    let cleanup = cleanup_body(&step, &jobs);
+    let cleanup = cleanup_job(cleanup_inputs(&step, &jobs));
     let deployment_sync = one_deployment_sync(&step, &jobs, &cleanup);
     let (sync_port, model_read_through) = route_ports(&step, &deployment_sync);
     ModelSync {
@@ -88,8 +88,8 @@ fn job_settings(config: &Config, environment: &Env, timezones: TimeZoneDatabase)
     }
 }
 
-// the one body the startup registration and _update_general_settings' reschedule both add
-fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> JobFn {
+// the inputs the startup registration and _update_general_settings' reschedule both build the cleanup job from
+fn cleanup_inputs(step: &Step<'_>, jobs: &JobSettings) -> CleanupJobInputs {
     let policy = &step.config.sections.spend_storage;
     let store = step.database.map_or_else(
         || Arc::new(PostgresStore { pool: None }),
@@ -100,7 +100,7 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> JobFn {
         precreate_ahead: policy.precreate_ahead,
         clock: UtcPartitionClock,
     };
-    cleanup_job(CleanupJobInputs {
+    CleanupJobInputs {
         store,
         lock: Arc::<PodLockManager<RedisLockCache>>::clone(&step.leases.manager),
         current_settings: live_general_settings(Arc::clone(&step.assembled.config_sync.overlay)),
@@ -110,7 +110,7 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> JobFn {
         registry: Arc::clone(&step.assembled.shared.prometheus_registry),
         timezone: jobs.timezone.clone(),
         timezones: jobs.timezones.clone(),
-    })
+    }
 }
 
 fn one_deployment_sync(
