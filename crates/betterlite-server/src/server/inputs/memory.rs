@@ -74,20 +74,25 @@ pub enum InMemoryError {
 // what in_memory takes from the cache and logging values start makes
 struct MemoryValues {
     redis: SharedRedis,
-    model_sync: SharedModelSync,
+    services: ClientServices,
     auth_cache: MemoryAuthCache,
     spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     router: Arc<RouterHandle>,
     cache: CacheRuntime,
+    prometheus_registry: Arc<CollectorRegistry>,
+    in_flight: Arc<InFlightRequests>,
+    shutdown: Arc<ShutdownState>,
+    cache_writes: Arc<CacheWriteTracker>,
+}
+
+// the values that are built over the one outbound client
+struct ClientServices {
+    model_sync: SharedModelSync,
     secrets: Arc<SecretLookup>,
     jwt_signer: Arc<JwtSignerSlot>,
     guards: SharedGuardrails,
     policies: Arc<PolicyRuntime>,
     proxy_logging: Arc<ProxyLogging>,
-    prometheus_registry: Arc<CollectorRegistry>,
-    in_flight: Arc<InFlightRequests>,
-    shutdown: Arc<ShutdownState>,
-    cache_writes: Arc<CacheWriteTracker>,
     tool_calls: Arc<ToolCallStore>,
 }
 
@@ -99,22 +104,22 @@ impl StartupOutputs {
         Ok(Self {
             db: None,
             redis: values.redis,
-            model_sync: values.model_sync,
+            model_sync: values.services.model_sync,
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
-            secrets: values.secrets,
+            secrets: values.services.secrets,
             plugins: Arc::default(),
-            jwt_signer: values.jwt_signer,
-            guardrail_runtime: values.guards.runtime,
-            guardrail_classes: values.guards.classes,
-            router_guardrails: values.guards.router_list,
-            policy_registry: Arc::clone(&values.policies.policies),
-            attachment_registry: Arc::clone(&values.policies.attachments),
-            policies: values.policies,
-            proxy_logging: values.proxy_logging,
+            jwt_signer: values.services.jwt_signer,
+            guardrail_runtime: values.services.guards.runtime,
+            guardrail_classes: values.services.guards.classes,
+            router_guardrails: values.services.guards.router_list,
+            policy_registry: Arc::clone(&values.services.policies.policies),
+            attachment_registry: Arc::clone(&values.services.policies.attachments),
+            policies: values.services.policies,
+            proxy_logging: values.services.proxy_logging,
             router: values.router,
             credentials: Arc::default(),
             periodic_reloads: Arc::new(reloads),
@@ -132,7 +137,7 @@ impl StartupOutputs {
             in_flight: values.in_flight,
             shutdown: values.shutdown,
             environment: Arc::default(),
-            tool_calls: values.tool_calls,
+            tool_calls: values.services.tool_calls,
         })
     }
 }
@@ -148,42 +153,43 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
-    let client = ProxiedClient::outbound(&Arc::new(policy))?;
-    let proxy_logging = Arc::new(memory_logging(&auth_cache, client.clone())?);
-    let secrets = Arc::new(SecretLookup::environment_only());
-    let jwt_signer = Arc::new(JwtSignerSlot::new());
-    let (tool_calls, guards) =
-        memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
-    let policies = Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None));
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
             usage: None,
             buffer: None,
         },
-        model_sync: SharedModelSync::offline(&client)?,
+        services: client_services(&auth_cache)?,
         auth_cache,
         spend_counter_cache,
         router,
         cache,
-        guards,
-        policies,
-        jwt_signer,
-        secrets,
-        proxy_logging,
         prometheus_registry,
         in_flight,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
-        cache_writes: memory_cache_writes(),
-        tool_calls,
+        cache_writes: Arc::new(CacheWriteTracker {
+            tasks: TaskTracker::new(),
+            cancellation: CancellationToken::new(),
+        }),
     })
 }
 
-fn memory_cache_writes() -> Arc<CacheWriteTracker> {
-    Arc::new(CacheWriteTracker {
-        tasks: TaskTracker::new(),
-        cancellation: CancellationToken::new(),
+fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMemoryError> {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
+    let client = ProxiedClient::outbound(&Arc::new(policy))?;
+    let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
+    let secrets = Arc::new(SecretLookup::environment_only());
+    let jwt_signer = Arc::new(JwtSignerSlot::new());
+    let (tool_calls, guards) =
+        memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
+    Ok(ClientServices {
+        model_sync: SharedModelSync::offline(&client)?,
+        policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
+        secrets,
+        jwt_signer,
+        guards,
+        proxy_logging,
+        tool_calls,
     })
 }
 
