@@ -202,7 +202,7 @@ fn stream_source(
     logging: Arc<ChatRequestLogging>,
     tracker: TaskTracker,
 ) -> (StreamSource, Parts) {
-    let log = chunk_log(&input.caller.data, input.deployment);
+    let log = chunk_log(&input.caller.data, &input.deployment.litellm_model);
     let hidden = hidden_params(input.deployment, input.upstream_headers);
     let snapshot: Arc<dyn StreamSnapshot> = Arc::new(log.clone());
     let request = input.request;
@@ -256,13 +256,12 @@ where
 }
 
 // CustomStreamWrapper keeps the messages when they are a list, and the model without its provider prefix
-fn chunk_log(data: &JsonObject, deployment: &ChatDeployment) -> ChunkLog {
+pub(crate) fn chunk_log(data: &JsonObject, litellm_model: &str) -> ChunkLog {
     let messages = match data.get("messages") {
         Some(Json::List(messages)) => Some(messages.clone()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
         | None => None,
     };
-    let litellm_model = deployment.litellm_model.as_str();
     let model = litellm_model
         .split_once('/')
         .map_or(litellm_model, |(_, name)| name);

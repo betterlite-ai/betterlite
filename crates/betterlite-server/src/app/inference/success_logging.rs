@@ -47,7 +47,7 @@ pub(crate) fn chat_reply(
 }
 
 impl SuccessExit {
-    pub(crate) fn for_server(server: &Arc<ServerState>) -> Result<Self, ServerError> {
+    pub(crate) fn for_server(server: &ServerState) -> Result<Self, ServerError> {
         let wiring = Slot::wiring(server)?;
         Ok(Self {
             handler: Arc::clone(&wiring.success),

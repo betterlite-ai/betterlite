@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
@@ -284,10 +286,10 @@ async fn streamed_chat_forwards_tool_map_polyfill_and_logging() {
         &completion,
     );
     let spec = json_value(r#"{"edits":[{"type":"clear_tool_uses_20250919"}]}"#);
-    let mut state = logging_state();
+    let state = Mutex::new(logging_state());
     let mut message_call = messages_call(&messages, IndexMap::new(), Some(&spec));
     message_call.arguments.stream = Some(true);
-    message_call.logging = Some(&mut state);
+    message_call.logging = Some(&state);
     let outcome = run_async(
         &mut message_call,
         &deps,
@@ -361,8 +363,9 @@ async fn streamed_chat_forwards_tool_map_polyfill_and_logging() {
     let message_id = at(&start, &["message", "id"])
         .and_then(PromptJson::as_str)
         .expect("message_start names the message");
+    let recorded = state.lock().unwrap();
     assert_eq!(
-        state.streamed_anthropic_message_id.as_deref(),
+        recorded.streamed_anthropic_message_id.as_deref(),
         Some(message_id),
         "the caller's logging state records the streamed message id"
     );

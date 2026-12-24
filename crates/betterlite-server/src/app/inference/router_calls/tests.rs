@@ -51,7 +51,9 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError};
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
-use crate::routes::anthropic_messages::gateway::{GatewayRouterMessages, chat_failure};
+use crate::routes::anthropic_messages::gateway::router_messages::{
+    GatewayRouterMessages, chat_failure,
+};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;

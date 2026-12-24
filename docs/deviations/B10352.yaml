@@ -1,0 +1,5 @@
+task: B10352
+deviations:
+  - what: A bridged /v1/messages full reply with post-call guardrails set logs the Anthropic body turned back into a chat response, not the inner chat response LiteLLM parks.
+    why: The bridge cannot hold the inner chat response past the post-call hook, so B10347's deferred exit logs it; the content matches and only the response object's shape differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432

@@ -56,12 +56,9 @@ struct SummaryWire<'wire> {
     user: Option<&'wire str>,
 }
 
-#[async_trait]
-impl SummaryCompletion for ExecutorCompletion<'_> {
-    async fn complete(
-        &self,
-        call: SummaryCall<'_>,
-    ) -> Result<CompletionAnswer, SummaryCallFailure> {
+impl ExecutorCompletion<'_> {
+    // the whole chat response the summary deployment answered, for a caller that logs the call
+    pub async fn respond(&self, call: SummaryCall<'_>) -> Result<ChatResponse, SummaryCallFailure> {
         // litellm.completion validates the messages and drops their None fields before any provider call
         let converted: Vec<DecisionJson> = call.messages.iter().map(decision_json).collect();
         let messages = fix_openai_messages(&converted).map_err(|error| SummaryCallFailure {
@@ -97,7 +94,17 @@ impl SummaryCompletion for ExecutorCompletion<'_> {
             .map_err(|error| SummaryCallFailure {
                 message: error.to_string(),
             })?;
-        Ok(answer_from_response(&outcome.response))
+        Ok(outcome.response)
+    }
+}
+
+#[async_trait]
+impl SummaryCompletion for ExecutorCompletion<'_> {
+    async fn complete(
+        &self,
+        call: SummaryCall<'_>,
+    ) -> Result<CompletionAnswer, SummaryCallFailure> {
+        Ok(answer_from_response(&self.respond(call).await?))
     }
 }
 
@@ -120,7 +127,8 @@ fn decision_object(fields: &Object) -> IndexMap<String, DecisionJson> {
         .collect()
 }
 
-fn answer_from_response(response: &ChatResponse) -> CompletionAnswer {
+#[must_use]
+pub fn answer_from_response(response: &ChatResponse) -> CompletionAnswer {
     let content = response
         .choices
         .first()

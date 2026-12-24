@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::chunk_source::GatewayChunkSource;
+use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use async_trait::async_trait;
@@ -72,8 +73,11 @@ pub(crate) struct GatewayChatCompletion {
 
 pub(super) struct ChatCallContext {
     pub(super) api_key: Option<SecretString>,
-    // the /v1/messages pre-call state, which an xAI failure posts on
+    // the /v1/messages pre-call state, which an xAI failure posts on and the inner reply logs on
     pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
+    pub(super) exit: Option<SuccessExit>,
+    // the full reply complete() answered, logged once the handler returned
+    pub(super) answered: Mutex<Option<FullReply>>,
 }
 
 enum CallMode {
@@ -144,14 +148,28 @@ impl ChatCompletion for GatewayChatCompletion {
         let Exchange::Complete(body) = exchange else {
             return Err(GatewayChatError::Mode);
         };
-        serde_json::from_slice(&body).map_err(GatewayChatError::Decode)
+        let record = serde_json::from_slice(&body).map_err(GatewayChatError::Decode)?;
+        if let Some(context) = &self.context {
+            context.record_reply(&body);
+        }
+        Ok(record)
     }
     async fn stream(&self, arguments: &CompletionArguments) -> Result<Self::Source, Self::Error> {
         let (request, exchange) = self.exchange(arguments, CallMode::Stream).await?;
         let Exchange::Stream(body) = exchange else {
             return Err(GatewayChatError::Mode);
         };
-        Ok(GatewayChunkSource::new(&arguments.fields, &request, body))
+        let model = request.model.as_deref().unwrap_or_default();
+        let end = self
+            .context
+            .as_ref()
+            .and_then(|context| context.stream_end(&arguments.fields, model));
+        Ok(GatewayChunkSource::new(
+            &arguments.fields,
+            &request,
+            body,
+            end,
+        ))
     }
 }
 

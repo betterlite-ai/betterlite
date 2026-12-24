@@ -29,6 +29,8 @@ pub(crate) struct Logged {
     pub(crate) guardrails: Vec<String>,
     // the url and status of the upstream exchange the call details carried, None when the state held no exchange
     pub(crate) upstream: Option<(String, u16)>,
+    pub(crate) call_type: String,
+    pub(crate) key_hash: Option<String>,
 }
 
 #[derive(Default)]
@@ -61,6 +63,8 @@ impl SeenSuccesses {
                     .filter_map(|record| record.guardrail_name.clone().flatten())
                     .collect(),
                 upstream,
+                call_type: payload.call_type.clone(),
+                key_hash: payload.metadata.user_api_key_hash.clone(),
             });
     }
 }

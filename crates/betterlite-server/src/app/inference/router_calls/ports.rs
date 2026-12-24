@@ -25,7 +25,7 @@ use betterlite_sdk::router_single_calls::ports::{BlockingFallbacks, PreCallCheck
 
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::RouterPortError;
-use crate::routes::anthropic_messages::gateway::GatewayRouterMessages;
+use crate::routes::anthropic_messages::gateway::router_messages::GatewayRouterMessages;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::retry_policy;
 use crate::routing::router_core::startup::startup_services;
