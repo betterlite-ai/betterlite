@@ -1,0 +1,469 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_generic::RouterGeneric;
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use futures_util::stream;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+
+use super::failure::{class_failure, generic_failure, stream_failure};
+use super::{routed, router_routing, stream_items};
+use crate::app::inference::google_sdk_call::executors::SourceStream;
+use crate::app::inference::router_calls::router_calls;
+use crate::keepalive_interval::DeploymentLookup as _;
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::messages_call::{CallFailure, MessagesCallError};
+use crate::proxy_router::handle::RouterHandle;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::sse_data_generator::types::FailureKind;
+use crate::state::ServerState;
+use crate::stream_chunks::StreamItem;
+
+const FALLBACK: &str = include_str!("fixtures/fallback.yaml");
+const FACTS: &str = include_str!("fixtures/facts.yaml");
+const WILDCARD: &str = include_str!("fixtures/wildcard.yaml");
+const REGION: &str = include_str!("fixtures/region.yaml");
+const GEMINI_ANSWER: &str = include_str!("../google_sdk_call/fixtures/gemini_answer.json");
+const GEMINI_STREAM: &str = include_str!("../google_sdk_call/fixtures/gemini_stream.sse");
+const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
+const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
+
+fn installed(source: &str) -> Arc<ServerState> {
+    let variables = BTreeMap::new();
+    let config = ConfigLoader {
+        lookup: variables.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
+    let memory = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        variables,
+    )
+    .unwrap();
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(memory),
+    ));
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    state
+}
+
+fn generic(state: &Arc<ServerState>) -> Arc<RouterGeneric> {
+    router_calls(state).unwrap().generic
+}
+
+fn routing_for(route_type: &'static str, state: &Arc<ServerState>) -> Arc<dyn MessagesRouting> {
+    router_routing(route_type, Arc::clone(&state.shared.router), generic(state))
+}
+
+fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
+    serve(reply(status, headers, body), Duration::ZERO).unwrap()
+}
+
+fn fallback_state(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> {
+    installed(
+        &FALLBACK
+            .replace("{primary}", &primary.to_string())
+            .replace("{backup}", &backup.to_string()),
+    )
+}
+
+fn request(model: &str) -> JsonMap {
+    serde_json::from_str(&format!(
+        r#"{{"model":"{model}","contents":[{{"role":"user","parts":[{{"text":"hi"}}]}}]}}"#
+    ))
+    .unwrap()
+}
+
+fn model_id(outcome: &MessagesOutcome) -> Option<&str> {
+    let (MessagesOutcome::Message { hidden, .. } | MessagesOutcome::Stream { hidden, .. }) =
+        outcome;
+    hidden.get("model_id").and_then(JsonValue::as_str)
+}
+
+fn call_failure(answer: Result<MessagesOutcome, MessagesCallError>) -> CallFailure {
+    let Err(MessagesCallError::Call(failure)) = answer else {
+        panic!("the routing did not answer a call failure");
+    };
+    *failure
+}
+
+fn api_class(status: u16, body_type: Option<&str>, message: &str) -> ErrorClass {
+    ErrorClass::Api(Box::new(ApiDetails {
+        context: ErrorContext {
+            message: message.to_owned(),
+            model: Some("primary".to_owned()),
+            provider: Some(String::new()),
+            max_retries: None,
+            num_retries: None,
+            body_type: body_type.map(str::to_owned),
+            body_param: None,
+            body_code: None,
+        },
+        status,
+    }))
+}
+
+#[tokio::test]
+async fn agenerate_content_reaches_the_upstream_through_the_router() {
+    let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = fallback_state(primary.address, backup.address);
+    let routing = routing_for("agenerate_content", &state);
+    let outcome = routing.route_call(request("primary"), false).await.unwrap();
+    assert_eq!(model_id(&outcome), Some("primary-one"));
+    let MessagesOutcome::Message { body, .. } = outcome else {
+        panic!("the router answered no message");
+    };
+    assert!(body.contains_key("candidates"));
+    assert!(!body.contains_key("_hidden_params"));
+    let sent = primary.finish().unwrap();
+    assert!(
+        sent.line
+            .contains("/models/gemini-2.0-flash:generateContent"),
+        "{}",
+        sent.line
+    );
+    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn agenerate_content_falls_back_to_the_second_deployment_on_a_500() {
+    let primary = upstream(
+        "500 Internal Server Error",
+        &JSON_HEADERS,
+        r#"{"error":{"code":500,"message":"upstream broke"}}"#,
+    );
+    let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = fallback_state(primary.address, backup.address);
+    let routing = routing_for("agenerate_content", &state);
+    let outcome = routing.route_call(request("primary"), false).await.unwrap();
+    assert_eq!(model_id(&outcome), Some("backup-one"));
+    assert!(primary.finish().unwrap().line.contains("gemini-2.0-flash"));
+    assert!(backup.finish().unwrap().line.contains("gemini-1.5-flash"));
+}
+
+#[tokio::test]
+async fn specific_deployment_routes_a_deployment_name() {
+    let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = fallback_state(primary.address, backup.address);
+    let routing = routing_for("agenerate_content", &state);
+    let outcome = routing
+        .route_call(request("gemini/gemini-1.5-flash"), true)
+        .await
+        .unwrap();
+    assert_eq!(model_id(&outcome), Some("backup-one"));
+    assert!(backup.finish().unwrap().line.contains("gemini-1.5-flash"));
+}
+
+#[tokio::test]
+async fn agenerate_content_stream_answers_the_frames() {
+    let primary = upstream("200 OK", &SSE_HEADERS, GEMINI_STREAM);
+    let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = fallback_state(primary.address, backup.address);
+    let routing = routing_for("agenerate_content_stream", &state);
+    let outcome = routing.route_call(request("primary"), false).await.unwrap();
+    assert_eq!(model_id(&outcome), Some("primary-one"));
+    let MessagesOutcome::Stream { source, .. } = outcome else {
+        panic!("the router answered no stream");
+    };
+    let mut joined = Vec::new();
+    for item in source.items.collect::<Vec<_>>().await {
+        let StreamItem::Bytes(frame) = item.unwrap() else {
+            panic!("a routed frame is not raw bytes");
+        };
+        joined.extend_from_slice(&frame);
+    }
+    assert_eq!(joined, GEMINI_STREAM.as_bytes());
+    assert!(
+        primary
+            .finish()
+            .unwrap()
+            .line
+            .contains("streamGenerateContent")
+    );
+}
+
+#[tokio::test]
+async fn a_router_rate_limit_answers_a_call_failure_with_its_cooldown() {
+    let state = installed(REGION);
+    let routing = routing_for("agenerate_content", &state);
+    let mut data = request("primary");
+    data.insert("allowed_model_region".to_owned(), JsonValue::from("apac"));
+    let failure = call_failure(routing.route_call(data, false).await);
+    assert_eq!(failure.status, Some(429));
+    assert_eq!(failure.cooldown.map(f64::to_bits), Some(5.0_f64.to_bits()));
+}
+
+#[tokio::test]
+async fn unknown_route_type_is_a_500_that_names_it() {
+    let state = installed(FACTS);
+    let routing = routing_for("amystery_call", &state);
+    let failure = call_failure(routing.route_call(request("primary"), false).await);
+    assert_eq!(failure.status, Some(500));
+    assert!(
+        failure.message.contains("amystery_call"),
+        "{}",
+        failure.message
+    );
+}
+
+#[rstest]
+#[case::agent("a2a/my-agent", true)]
+#[case::model("primary", false)]
+#[tokio::test]
+async fn an_a2a_model_answers_not_built_without_an_upstream_request(
+    #[case] model: &str,
+    #[case] refused: bool,
+) {
+    let primary = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let backup = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
+    let state = fallback_state(primary.address, backup.address);
+    let routing = routing_for("agenerate_content", &state);
+    let answer = routing.a2a_agent(request(model)).await;
+    assert_eq!(answer.is_some(), refused);
+    if let Some(result) = answer {
+        let failure = call_failure(result);
+        assert!(
+            failure.message.contains("A2A agent routing"),
+            "{}",
+            failure.message
+        );
+    }
+    assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn a2a_check_without_a_model_answers_none() {
+    let state = installed(FACTS);
+    let routing = routing_for("agenerate_content", &state);
+    assert!(routing.a2a_agent(JsonMap::new()).await.is_none());
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Fact {
+    ModelNames,
+    Recognized,
+    DeploymentName,
+    TeamPublic,
+    Blocked,
+    Lookup,
+}
+
+fn ask(routing: &dyn MessagesRouting, fact: Fact, model: &str) -> bool {
+    match fact {
+        Fact::ModelNames => routing.model_names_has(model),
+        Fact::Recognized => routing.is_recognized_model(model),
+        Fact::DeploymentName => routing.is_deployment_name(model),
+        Fact::TeamPublic => routing.team_public_model_names_has(model),
+        Fact::Blocked => routing.all_blocked(model, None),
+        Fact::Lookup => !routing.deployments_for(model).is_empty(),
+    }
+}
+
+#[rstest]
+#[case::name(Fact::ModelNames, "primary", true)]
+#[case::unknown_name(Fact::ModelNames, "mystery", false)]
+#[case::recognized_id(Fact::Recognized, "primary-one", true)]
+#[case::unrecognized(Fact::Recognized, "mystery", false)]
+#[case::deployment_name(Fact::DeploymentName, "gemini/gemini-2.0-flash", true)]
+#[case::group_is_no_deployment_name(Fact::DeploymentName, "primary", false)]
+#[case::team_public(Fact::TeamPublic, "team-gemini", true)]
+#[case::not_team_public(Fact::TeamPublic, "primary", false)]
+#[case::paused(Fact::Blocked, "paused", true)]
+#[case::serving(Fact::Blocked, "primary", false)]
+#[case::group_rows(Fact::Lookup, "primary", true)]
+#[case::no_rows(Fact::Lookup, "mystery", false)]
+fn router_facts_answer_from_the_installed_router(
+    #[case] fact: Fact,
+    #[case] model: &str,
+    #[case] expected: bool,
+) {
+    let state = installed(FACTS);
+    let routing = routing_for("agenerate_content", &state);
+    assert_eq!(ask(routing.as_ref(), fact, model), expected);
+}
+
+#[rstest]
+#[case::names(Fact::ModelNames, "primary")]
+#[case::recognized(Fact::Recognized, "primary")]
+#[case::deployment_name(Fact::DeploymentName, "gemini/gemini-2.0-flash")]
+#[case::team_public(Fact::TeamPublic, "team-gemini")]
+#[case::blocked(Fact::Blocked, "paused")]
+#[case::lookup(Fact::Lookup, "primary")]
+fn router_facts_answer_no_while_the_handle_is_empty(#[case] fact: Fact, #[case] model: &str) {
+    let state = installed(FACTS);
+    let routing = router_routing(
+        "agenerate_content",
+        Arc::new(RouterHandle::default()),
+        generic(&state),
+    );
+    assert!(!ask(routing.as_ref(), fact, model));
+    assert!(
+        routing
+            .map_team_model(Some("team-gemini"), "team-a")
+            .is_none()
+    );
+    assert!(!routing.has_default_or_pattern());
+}
+
+#[rstest]
+#[case::own_team("team-a", Some("team-gemini"))]
+#[case::other_team("team-b", None)]
+fn map_team_model_names_the_team_model(#[case] team_id: &str, #[case] expected: Option<&str>) {
+    let state = installed(FACTS);
+    let routing = routing_for("agenerate_content", &state);
+    assert_eq!(
+        routing
+            .map_team_model(Some("team-gemini"), team_id)
+            .as_deref(),
+        expected
+    );
+}
+
+#[rstest]
+#[case::named_groups(FACTS, false)]
+#[case::wildcard(WILDCARD, true)]
+fn has_default_or_pattern_follows_the_starred_names(#[case] source: &str, #[case] expected: bool) {
+    let state = installed(source);
+    let routing = routing_for("agenerate_content", &state);
+    assert_eq!(routing.has_default_or_pattern(), expected);
+    assert!(!routing.pass_through_all_models());
+}
+
+#[rstest]
+#[case::router_rate_limit(
+    api_class(429, Some("rate_limit_error"), COOLDOWN_MESSAGE),
+    Some(12.5_f64)
+)]
+#[case::all_in_cooldown(
+    api_class(429, Some("all_deployments_in_cooldown"), COOLDOWN_MESSAGE),
+    Some(12.5_f64)
+)]
+#[case::untyped_429(api_class(429, None, COOLDOWN_MESSAGE), None)]
+#[case::other_type(api_class(429, Some("invalid_request_error"), COOLDOWN_MESSAGE), None)]
+#[case::other_status(api_class(503, Some("rate_limit_error"), COOLDOWN_MESSAGE), None)]
+#[case::no_seconds(
+    api_class(429, Some("rate_limit_error"), "No deployments available"),
+    None
+)]
+#[case::no_suffix(api_class(429, Some("rate_limit_error"), "Try again in 12.5"), None)]
+#[case::not_a_number(
+    api_class(429, Some("rate_limit_error"), "Try again in soon seconds."),
+    None
+)]
+#[case::plain(plain_error("Try again in 3.0 seconds."), None)]
+fn class_failure_reads_the_router_cooldown(
+    #[case] class: ErrorClass,
+    #[case] cooldown: Option<f64>,
+) {
+    let failure = class_failure(&class);
+    assert_eq!(
+        failure.cooldown.map(f64::to_bits),
+        cooldown.map(f64::to_bits)
+    );
+}
+
+#[test]
+fn class_failure_keeps_the_status_text_and_type() {
+    let failure = class_failure(&api_class(429, Some("rate_limit_error"), COOLDOWN_MESSAGE));
+    assert_eq!(failure.status, Some(429));
+    assert_eq!(failure.message, COOLDOWN_MESSAGE);
+    let plain = class_failure(&plain_error("broke"));
+    assert_eq!(plain.status, Some(500));
+    assert_eq!(plain.message, "broke");
+    assert_eq!(plain.error_type, None);
+    assert_eq!(plain.param, None);
+}
+
+#[rstest]
+#[case::class(
+    GenericError::from(api_class(429, Some("rate_limit_error"), COOLDOWN_MESSAGE)),
+    429
+)]
+#[case::argument(GenericError::from(FailureCause::Argument { key: "model".to_owned(), expected: "a string" }), 500)]
+#[case::unknown(GenericError::UnknownCallType("amystery_call".to_owned()), 500)]
+fn generic_failure_keeps_a_class_status(#[case] error: GenericError, #[case] status: u16) {
+    let message = error.to_string();
+    let MessagesCallError::Call(failure) = generic_failure(error) else {
+        panic!("the router error is no call failure");
+    };
+    assert_eq!(failure.status, Some(status));
+    assert_eq!(failure.message, message);
+}
+
+#[test]
+fn routed_json_moves_the_hidden_params_out_of_the_body() {
+    let body: Json =
+        serde_json::from_str(r#"{"id":"one","_hidden_params":"not an object"}"#).unwrap();
+    let Ok(MessagesOutcome::Message { body, hidden }) = routed(GenericOutcome::Json(body)) else {
+        panic!("the JSON body was not a message");
+    };
+    assert!(hidden.is_empty());
+    assert!(!body.contains_key("_hidden_params"));
+    assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("one"));
+}
+
+#[rstest]
+#[case::text(GenericOutcome::Json(Json::Text("plain".to_owned())))]
+#[case::bytes(GenericOutcome::Bytes(b"raw".to_vec()))]
+fn routed_answer_that_is_no_object_or_stream_fails(#[case] outcome: GenericOutcome) {
+    let failure = call_failure(routed(outcome));
+    assert_eq!(failure.status, Some(500));
+}
+
+#[tokio::test]
+async fn routed_stream_ends_after_a_failed_read() {
+    let items = vec![
+        Ok(StreamItem::Bytes(Bytes::from_static(b"data: one\n\n"))),
+        Err(stream_failure("the provider broke".to_owned())),
+        Ok(StreamItem::Bytes(Bytes::from_static(b"data: two\n\n"))),
+    ];
+    let reader = SourceStream {
+        items: stream::iter(items).boxed(),
+        hidden: HiddenParams::new(),
+    };
+    let read: Vec<_> = stream_items(Box::new(reader)).collect().await;
+    assert_eq!(read.len(), 2);
+    let Ok(StreamItem::Bytes(first)) = &read[0] else {
+        panic!("the first frame was lost");
+    };
+    assert_eq!(first.as_ref(), b"data: one\n\n");
+    let Err(failure) = &read[1] else {
+        panic!("the failed read was not reported");
+    };
+    assert!(failure.message.contains("the provider broke"));
+    assert_eq!(failure.kind, FailureKind::Other);
+}

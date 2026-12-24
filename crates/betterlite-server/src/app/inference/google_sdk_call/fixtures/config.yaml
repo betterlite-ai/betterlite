@@ -1,0 +1,18 @@
+model_list:
+  - model_name: gemini
+    model_info:
+      id: gemini-one
+    litellm_params:
+      model: gemini/gemini-2.0-flash
+      api_base: http://{gemini}
+      api_key: studio-key
+  - model_name: oracle
+    model_info:
+      id: oracle-one
+    litellm_params:
+      model: openai/oracle-model
+      api_base: http://{openai}/v1
+      api_key: deployment-key
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0

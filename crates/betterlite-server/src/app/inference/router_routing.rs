@@ -1,1 +1,208 @@
+pub mod failure;
+mod tests;
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_generic::RouterGeneric;
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use futures_util::stream;
+
+use self::failure::{class_failure, generic_failure, internal_failure, stream_failure};
+use crate::app::inference::google_sdk_call::converted;
+use crate::keepalive_interval::DeploymentLookup;
+use crate::messages_call::MessagesCallError;
+use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
+use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::RouterViews;
+use crate::shared_stream::call::SharedSource;
+use crate::sse_data_generator::types::ItemStream;
+use crate::stream_chunks::StreamItem;
+
+const A2A_PREFIX: &str = "a2a/";
+const HIDDEN_PARAMS: &str = "_hidden_params";
+const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
+
+struct RouterRouting {
+    route_type: &'static str,
+    views: RouterViews,
+    generic: Arc<RouterGeneric>,
+}
+
+// route_request's llm_router branch for one route type; every fact reads the router the handle holds now, so a reload reaches the next call
+#[must_use]
+pub fn router_routing(
+    route_type: &'static str,
+    router: Arc<RouterHandle>,
+    generic: Arc<RouterGeneric>,
+) -> Arc<dyn MessagesRouting> {
+    Arc::new(RouterRouting {
+        route_type,
+        views: RouterViews { handle: router },
+        generic,
+    })
+}
+
+impl DeploymentLookup for RouterRouting {
+    fn deployments_for(&self, model_name: &str) -> Vec<JsonValue> {
+        self.views
+            .current()
+            .map_or_else(Vec::new, |view| view.deployments_for(model_name))
+    }
+}
+
+#[async_trait]
+impl MessagesRouting for RouterRouting {
+    fn all_blocked(&self, model: &str, team_id: Option<&str>) -> bool {
+        BlockedModels::all_blocked(&self.views, model, team_id)
+    }
+
+    fn map_team_model(&self, model: Option<&str>, team_id: &str) -> Option<String> {
+        let router = self.views.handle.get()?;
+        let snapshot = router.catalog_snapshot();
+        router
+            .catalog_queries(&snapshot)
+            .map_team_model(model, team_id)
+            .inspect_err(|error| tracing::warn!(%error, "the team model lookup failed"))
+            .ok()
+            .flatten()
+    }
+
+    fn is_recognized_model(&self, model: &str) -> bool {
+        self.views.handle.get().is_some_and(|router| {
+            let snapshot = router.catalog_snapshot();
+            router.catalog_queries(&snapshot).is_recognized_model(model)
+        })
+    }
+
+    fn model_names_has(&self, model: &str) -> bool {
+        self.views
+            .handle
+            .get()
+            .is_some_and(|router| router.catalog_snapshot().model_names.contains(model))
+    }
+
+    fn team_public_model_names_has(&self, model: &str) -> bool {
+        self.views.handle.get().is_some_and(|router| {
+            router
+                .catalog_snapshot()
+                .team_public_model_names()
+                .contains(model)
+        })
+    }
+
+    // router_settings.router_general_settings is not a config key betterlite reads, so RouterGeneralSettings keeps its False default
+    fn pass_through_all_models(&self) -> bool {
+        false
+    }
+
+    // the proxy never sets default_deployment (router.py comments it out), and add_pattern registers exactly the starred model names
+    fn has_default_or_pattern(&self) -> bool {
+        self.views.handle.get().is_some_and(|router| {
+            router
+                .catalog_snapshot()
+                .model_names
+                .iter()
+                .any(|name| name.contains('*'))
+        })
+    }
+
+    fn is_deployment_name(&self, model: &str) -> bool {
+        self.views.handle.get().is_some_and(|router| {
+            router
+                .catalog_snapshot()
+                .deployment_names
+                .iter()
+                .any(|name| name == model)
+        })
+    }
+
+    async fn route_call(
+        &self,
+        data: JsonMap,
+        specific_deployment: bool,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        let mut request: RequestMap = converted(data)
+            .map_err(|class| MessagesCallError::Call(Box::new(class_failure(&class))))?;
+        if specific_deployment {
+            request.insert(SPECIFIC_DEPLOYMENT.to_owned(), Json::Bool(true));
+        }
+        let outcome = self
+            .generic
+            .dispatch_generic_call_type(self.route_type, request)
+            .await
+            .map_err(generic_failure)?;
+        routed(outcome)
+    }
+
+    // B4788 builds route_a2a_agent_request; until then an a2a/ model never reaches the router
+    async fn a2a_agent(&self, data: JsonMap) -> Option<Result<MessagesOutcome, MessagesCallError>> {
+        let model = data.get("model").and_then(JsonValue::as_str)?;
+        model.starts_with(A2A_PREFIX).then(|| {
+            Err(internal_failure(format!(
+                "A2A agent routing is not built yet, so the model {model} has no agent to answer it"
+            )))
+        })
+    }
+}
+
+// What the router's callable returned, in the shape the messages steps answer
+fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
+    match outcome {
+        GenericOutcome::Json(Json::Object(mut fields)) => {
+            let hidden = match fields.shift_remove(HIDDEN_PARAMS) {
+                Some(Json::Object(params)) => params,
+                None
+                | Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+                ) => HiddenParams::new(),
+            };
+            Ok(MessagesOutcome::Message {
+                body: json_map(fields)?,
+                hidden: json_map(hidden)?,
+            })
+        }
+        GenericOutcome::Stream(source) => {
+            let hidden = json_map(source.hidden_params())?;
+            Ok(MessagesOutcome::Stream {
+                source: SharedSource {
+                    items: stream_items(source),
+                    snapshot: None,
+                    buffered: None,
+                },
+                hidden,
+            })
+        }
+        GenericOutcome::Json(
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+        )
+        | GenericOutcome::Bytes(_)
+        | GenericOutcome::Http(_) => Err(internal_failure(
+            "the router answered with neither a JSON object nor a stream".to_owned(),
+        )),
+    }
+}
+
+fn json_map(fields: HiddenParams) -> Result<JsonMap, MessagesCallError> {
+    converted(fields).map_err(|class| MessagesCallError::Call(Box::new(class_failure(&class))))
+}
+
+// The router stream's chunks as raw bytes; a failed read ends the stream with its text
+fn stream_items(reader: Box<dyn GenericStream>) -> ItemStream {
+    stream::unfold(Some(reader), |state| async move {
+        let mut current = state?;
+        match current.next_chunk().await {
+            Ok(Some(chunk)) => Some((Ok(StreamItem::Bytes(Bytes::from(chunk))), Some(current))),
+            Ok(None) => None,
+            Err(error) => Some((Err(stream_failure(error.to_string())), None)),
+        }
+    })
+    .boxed()
+}
