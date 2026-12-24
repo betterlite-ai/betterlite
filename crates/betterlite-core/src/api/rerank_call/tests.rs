@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::future::{Future, pending, ready};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -618,7 +617,6 @@ fn plan_entry_runs_the_dispatcher() {
     let identity = FakeIdentity::resolved();
     let operations = FakeOperations::default();
     let settings = RerankSettings::default();
-    let environment = BTreeMap::new();
     let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
         environment: Arc::default(),
@@ -629,7 +627,6 @@ fn plan_entry_runs_the_dispatcher() {
         operations: &operations,
         settings: &settings,
         secrets: &secrets,
-        environment: &environment,
         redactor: &redactor,
     };
     let entry = PlanEntry { plan: &plan };

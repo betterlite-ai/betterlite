@@ -110,7 +110,6 @@ impl RerankRouter for DirectRerank {
             operations: &operations,
             settings: &self.settings,
             secrets: &self.server.shared.live_secrets,
-            environment: &self.environment,
             redactor,
         };
         let entry = PlanEntry { plan: &plan };

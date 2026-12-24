@@ -7,7 +7,6 @@ use super::{
     rerank_litellm_params,
 };
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
@@ -171,7 +170,6 @@ pub(super) fn log(
 pub(super) async fn credentials(
     settings: &RerankSettings,
     secrets: &LiveSecrets,
-    environment: &dyn EnvironmentLookup,
     prepared: &PreparedCall,
     mapped: &mut MappedOptions,
 ) -> Result<Credentials, Box<RawException>> {
@@ -185,7 +183,6 @@ pub(super) async fn credentials(
             generic_params: &prepared.generic_params,
             settings,
             secrets,
-            environment,
             headers: mapped.headers.clone(),
         },
         &mut mapped.params,

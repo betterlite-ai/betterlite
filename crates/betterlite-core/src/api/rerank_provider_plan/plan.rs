@@ -1,7 +1,6 @@
 use super::call::{GenericParams, RerankCall};
 use super::dispatch::{Headers, Params, RerankOperations, SendRequest};
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::LoggingState;
@@ -39,7 +38,6 @@ pub struct RerankPlan<'plan, Identity, Operations> {
     pub settings: &'plan RerankSettings,
     // every get_secret and get_secret_str the dispatcher makes reads through this at the call
     pub secrets: &'plan LiveSecrets,
-    pub environment: &'plan dyn EnvironmentLookup,
     pub redactor: &'plan Redactor,
 }
 pub async fn rerank<Identity, Operations>(
@@ -60,15 +58,9 @@ where
         &call,
     )?;
     log(plan.redactor, logging, &prepared, &mapped)?;
-    let auth = credentials(
-        plan.settings,
-        plan.secrets,
-        plan.environment,
-        &prepared,
-        &mut mapped,
-    )
-    .await
-    .map_err(|failure| raise(plan.redactor, *failure))?;
+    let auth = credentials(plan.settings, plan.secrets, &prepared, &mut mapped)
+        .await
+        .map_err(|failure| raise(plan.redactor, *failure))?;
     let request = SendRequest {
         config: mapped.config,
         provider: &prepared.provider,

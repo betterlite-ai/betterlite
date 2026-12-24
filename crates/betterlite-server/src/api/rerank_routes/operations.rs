@@ -122,7 +122,7 @@ impl<'call> ProxyOperations<'call> {
         }
         if request.config == SelectedConfig::Watsonx {
             return watsonx::send(
-                self.context.environment,
+                &self.context.server.shared.live_secrets,
                 &self.client,
                 self.context.redactor,
                 request,
@@ -193,13 +193,7 @@ impl RerankOperations for ProxyOperations<'_> {
         }
         let (params, config, model, provider) = optional_params(request);
         if config == SelectedConfig::Watsonx {
-            return watsonx::map_options(
-                self.context.environment,
-                self.client.clone(),
-                params,
-                model,
-                provider,
-            );
+            return watsonx::map_options(self.client.clone(), params, model, provider);
         }
         match family_choice(config, provider) {
             FamilyChoice::Family(kind) => {

@@ -62,7 +62,7 @@ pub(super) async fn execute(
     let identity = CatalogIdentity {
         context: &resolution,
     };
-    let plan = build_plan(&identity, &operations, &settings, &environment);
+    let plan = build_plan(&identity, &operations, &settings);
     let mut state = logging_state(&operations.redactor)?;
     let diagnostics = Diagnostics::default();
     let subscription = set_default(registry().with(diagnostics.clone()));
@@ -102,14 +102,12 @@ fn build_plan<'borrow, Identity>(
     identity: &'borrow Identity,
     operations: &'borrow Operations<'borrow>,
     settings: &'borrow RerankSettings,
-    environment: &'borrow BTreeMap<String, String>,
 ) -> RerankPlan<'borrow, Identity, Operations<'borrow>> {
     RerankPlan {
         identity,
         operations,
         settings,
         secrets: &operations.secrets,
-        environment,
         redactor: &operations.redactor,
     }
 }

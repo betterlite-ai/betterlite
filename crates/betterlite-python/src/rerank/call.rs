@@ -69,7 +69,6 @@ pub(crate) async fn call(
         operations: &operations,
         settings: &settings,
         secrets: &session.secrets,
-        environment: &session.environment,
         redactor: &session.redactor,
     };
     let response = dispatch(&plan, session, wire, &mut logging, entry).await?;

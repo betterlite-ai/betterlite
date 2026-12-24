@@ -143,11 +143,10 @@ fn mapped_params(request: &OptionsRequest<'_>) -> Params {
     params
 }
 
-// Case binds the provider operations to the settings and environment one scenario dispatches with.
+// Case binds the provider operations to the settings and the live environment one scenario dispatches with.
 struct Case<'case> {
     ops: &'case FakeOps,
     settings: RerankSettings,
-    environment: BTreeMap<String, String>,
     secrets: LiveSecrets,
     redactor: Redactor,
     runtime: Runtime,
@@ -164,9 +163,8 @@ impl<'case> Case<'case> {
             settings,
             secrets: LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(environment.clone())),
+                environment: Arc::new(AsyncMutex::new(environment)),
             },
-            environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                 .expect("the default redactor compiles"),
             runtime: Builder::new_current_thread()
@@ -190,7 +188,6 @@ impl<'case> Case<'case> {
             operations: self.ops,
             settings: &self.settings,
             secrets: &self.secrets,
-            environment: &self.environment,
             redactor: &self.redactor,
         };
         self.runtime.block_on(rerank(&plan, call, logging))

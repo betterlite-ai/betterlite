@@ -32,9 +32,15 @@ fn server() -> Arc<ServerState> {
     let shared_state = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        environment,
+        environment.clone(),
     )
     .expect("the shared state");
+    // the rerank reads its names from the live map, which the test state leaves empty
+    *shared_state
+        .live_secrets
+        .environment
+        .try_lock()
+        .expect("no read holds the live map yet") = environment;
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),

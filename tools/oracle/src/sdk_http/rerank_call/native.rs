@@ -74,7 +74,6 @@ pub(super) async fn execute(
         operations: &operations,
         settings: &settings,
         secrets: &operations.secrets,
-        environment: &environment,
         redactor: &operations.redactor,
     };
     let entry = PlanEntry { plan: &plan };

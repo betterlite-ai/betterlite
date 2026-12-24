@@ -22,14 +22,14 @@ const VOYAGE_REPLY: &str = r#"{"data":[{"index":1,"relevance_score":0.2},{"index
 type LiveMap = Arc<AsyncMutex<BTreeMap<String, String>>>;
 
 // a server whose LiveSecrets asks the recording reader for the hosted names and the shared map for the rest
-struct Live {
+pub(super) struct Live {
     state: Arc<ServerState>,
-    recording: Arc<RecordingReader>,
-    map: LiveMap,
+    pub(super) recording: Arc<RecordingReader>,
+    pub(super) map: LiveMap,
 }
 
 impl Live {
-    fn new(source: &str, answers: &[(&str, &str)], hosted: &[&str]) -> Self {
+    pub(super) fn new(source: &str, answers: &[(&str, &str)], hosted: &[&str]) -> Self {
         let recording = Arc::new(RecordingReader::default());
         recording.answers.lock().unwrap().extend(pairs(answers));
         let map: LiveMap = Arc::default();
@@ -51,7 +51,7 @@ impl Live {
         }
     }
 
-    async fn upstream(&self, name: &str, body: &str) -> Serving {
+    pub(super) async fn upstream(&self, name: &str, body: &str) -> Serving {
         let answer = reply("200 OK", &[("content-type", "application/json")], body);
         let serving = serve(answer, Duration::ZERO).expect("the fixture serves");
         self.map
@@ -61,8 +61,9 @@ impl Live {
         serving
     }
 
-    async fn rerank(&self, model: &str) -> u16 {
-        let body = format!(r#"{{"model":"{model}","query":"q","documents":["a","b"]}}"#);
+    // extra goes into the body after the documents, as more fields or an empty text
+    pub(super) async fn rerank(&self, model: &str, extra: &str) -> u16 {
+        let body = format!(r#"{{"model":"{model}","query":"q","documents":["a","b"]{extra}}}"#);
         let response = routes(&self.state, None)
             .layer(Extension(master_caller()))
             .oneshot(request("/v1/rerank", &body, Some("request-id")))
@@ -71,7 +72,7 @@ impl Live {
         response.status().as_u16()
     }
 
-    fn reads(&self) -> Vec<String> {
+    pub(super) fn reads(&self) -> Vec<String> {
         self.recording.reads.lock().unwrap().clone()
     }
 }
@@ -83,7 +84,7 @@ fn pairs(values: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn authorization(serving: Serving) -> Option<String> {
+pub(super) fn authorization(serving: Serving) -> Option<String> {
     let sent = serving.finish().expect("the upstream request");
     sent.head.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
@@ -100,7 +101,7 @@ async fn a_cohere_key_held_in_the_manager_reaches_the_upstream() {
         &["COHERE_API_KEY"],
     );
     let serving = live.upstream("COHERE_API_BASE", UPSTREAM).await;
-    assert_eq!(live.rerank(COHERE).await, 200);
+    assert_eq!(live.rerank(COHERE, "").await, 200);
     assert_eq!(authorization(serving).as_deref(), Some("Bearer vault-key"));
     assert_eq!(live.reads(), ["COHERE_API_KEY"]);
 }
@@ -113,7 +114,7 @@ async fn a_changed_manager_answer_reaches_the_next_call() {
         &["COHERE_API_KEY"],
     );
     let first = live.upstream("COHERE_API_BASE", UPSTREAM).await;
-    assert_eq!(live.rerank(COHERE).await, 200);
+    assert_eq!(live.rerank(COHERE, "").await, 200);
     assert_eq!(authorization(first).as_deref(), Some("Bearer first-key"));
     live.recording
         .answers
@@ -121,7 +122,7 @@ async fn a_changed_manager_answer_reaches_the_next_call() {
         .unwrap()
         .insert(String::from("COHERE_API_KEY"), String::from("rotated-key"));
     let second = live.upstream("COHERE_API_BASE", UPSTREAM).await;
-    assert_eq!(live.rerank(COHERE).await, 200);
+    assert_eq!(live.rerank(COHERE, "").await, 200);
     assert_eq!(authorization(second).as_deref(), Some("Bearer rotated-key"));
 }
 
@@ -137,7 +138,7 @@ async fn a_cohere_key_outside_hosted_keys_comes_from_the_map() {
         .await
         .insert(String::from("COHERE_API_KEY"), String::from("map-key"));
     let serving = live.upstream("COHERE_API_BASE", UPSTREAM).await;
-    assert_eq!(live.rerank(COHERE).await, 200);
+    assert_eq!(live.rerank(COHERE, "").await, 200);
     assert_eq!(authorization(serving).as_deref(), Some("Bearer map-key"));
     assert!(live.reads().is_empty());
 }
@@ -150,7 +151,7 @@ async fn a_settings_api_key_is_sent_without_a_manager_read() {
         &["COHERE_API_KEY"],
     );
     let serving = live.upstream("COHERE_API_BASE", UPSTREAM).await;
-    assert_eq!(live.rerank(COHERE).await, 200);
+    assert_eq!(live.rerank(COHERE, "").await, 200);
     assert_eq!(
         authorization(serving).as_deref(),
         Some("Bearer settings-key")
@@ -166,7 +167,7 @@ async fn a_voyage_key_is_read_once_and_passed_to_the_leaf() {
         &["VOYAGE_API_KEY"],
     );
     let serving = live.upstream("VOYAGE_API_BASE", VOYAGE_REPLY).await;
-    assert_eq!(live.rerank("voyage/rerank-2").await, 200);
+    assert_eq!(live.rerank("voyage/rerank-2", "").await, 200);
     assert_eq!(
         authorization(serving).as_deref(),
         Some("Bearer vault-voyage")
