@@ -1,0 +1,63 @@
+# Seeded keys pass database auth and then meet Lens's own role checks: the admin viewer reads but cannot write, and an internal user cannot read.
+name: lens-postgres-access-roles
+config: |
+  general_settings:
+    master_key: lens-roles-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: lens-viewer}, {user_id: lens-internal}, {user_id: lens-roles-owner}]
+    keys:
+      - {token: sk-lens-viewer, user_id: lens-viewer, role: proxy_admin_viewer}
+      - {token: sk-lens-internal, user_id: lens-internal, role: internal_user}
+      - {token: sk-lens-roles-billing, user_id: lens-roles-owner}
+steps:
+  - request:
+      method: GET
+      path: /lens
+      headers: &viewer {authorization: Bearer sk-lens-viewer, content-type: application/json}
+      body: null
+    compare: &read
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request: {method: GET, path: /lens, headers: {authorization: Bearer sk-lens-internal, content-type: application/json}, body: null}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  # valid bodies, so the viewer reaches the write check instead of a 422
+  - request:
+      method: POST
+      path: /lens
+      headers: *viewer
+      body: {name: Support review, model: lens-review, context: Replies stay polite., enabled: false}
+    compare: *refused
+  # analysis_key_id is the sha256 of sk-lens-roles-billing
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: *viewer
+      body: {analysis_key_id: "231814a0165e3c368291aa9d7ebce6d801601b89fedb4437715272d6c3847a0e"}
+    compare: *refused
+  - request: {method: GET, path: /lens/activity/available, headers: *viewer, body: null}
+    compare: *read
+  - request: {method: GET, path: /lens/agents, headers: *viewer, body: null}
+    compare: *read
+  # without a tracing store the sample answers 501 before any role check
+  - request:
+      method: POST
+      path: /lens/preview/sample
+      headers: *viewer
+      body: {settings: {name: Support review, model: lens-review, context: Replies stay polite.}}
+    compare: *refused

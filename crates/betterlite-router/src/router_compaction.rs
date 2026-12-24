@@ -20,6 +20,7 @@ use crate::router_predicates::JsonMap;
 use crate::static_eligibility::tokens::ContextWindowExceeded;
 
 pub mod arming;
+pub mod armings;
 pub mod error;
 pub mod parent;
 pub mod port;
