@@ -193,8 +193,7 @@ impl BatchOperation for CreateCall {
         input: Self::Input,
         mode: CallMode,
     ) -> Result<String, BatchError> {
-        let transport = core.transport();
-        core.create_with(input, mode, transport).await
+        core.create_with(input, mode, core.transport()).await
     }
 }
 
@@ -211,8 +210,7 @@ impl BatchOperation for ReadCall {
         input: Self::Input,
         mode: CallMode,
     ) -> Result<String, BatchError> {
-        let dispatch = core.dispatch();
-        core.retrieve_with(input, mode, dispatch).await
+        core.retrieve_with(input, mode, core.dispatch()).await
     }
 }
 
