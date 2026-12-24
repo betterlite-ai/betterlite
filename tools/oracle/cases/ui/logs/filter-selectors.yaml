@@ -127,6 +127,12 @@ database:
         - {token: sk-alias-48, key_alias: alias-48}
         - {token: sk-alias-49, key_alias: alias-49}
         - {token: sk-alias-50, key_alias: alias-50}
+    # fixed, distinct stamps keep the default created_at desc order of /user/list the same on both databases
+    scim:
+      users:
+        - {user_id: u-alpha, created_at: '2025-03-01T09:00:00', updated_at: '2025-03-01T09:00:00'}
+        - {user_id: u-beta, created_at: '2025-03-02T09:00:00', updated_at: '2025-03-02T09:00:00'}
+        - {user_id: u-gamma, created_at: '2025-03-03T09:00:00', updated_at: '2025-03-03T09:00:00'}
 steps:
   # KeyAliasFilterField's first page: useInfiniteKeyAliases sends page and size, never an empty search or team_id
   - request: {method: GET, path: "/key/aliases?page=1&size=50", headers: &session {authorization: Bearer sk-log-admin, content-type: application/json}, body: null}
@@ -149,12 +155,7 @@ steps:
     compare: *whole
   # useUserLookup reads one selected user with page_size 1
   - request: {method: GET, path: "/user/list?user_ids=u-beta&page=1&page_size=1", headers: *session, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
-      {pointer: /users/0/created_at, why: &clock each database stamps its own seeded rows},
-      {pointer: /users/0/updated_at, why: *clock}]}
+    compare: *whole
   # useUserEmailLookup sends the table's sorted, distinct user ids joined by commas, with page_size equal to their count
   - request: {method: GET, path: "/user/list?user_ids=u-alpha%2Cu-beta%2Cu-gamma&page=1&page_size=3", headers: *session, body: null}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
-      {pointer: /users/0/created_at, why: *clock}, {pointer: /users/0/updated_at, why: *clock},
-      {pointer: /users/1/created_at, why: *clock}, {pointer: /users/1/updated_at, why: *clock},
-      {pointer: /users/2/created_at, why: *clock}, {pointer: /users/2/updated_at, why: *clock}]}
+    compare: *whole
