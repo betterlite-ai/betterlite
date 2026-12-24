@@ -17,7 +17,7 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 
 use super::call_hooks::{ASKED_STREAM, STREAM};
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
@@ -87,9 +87,7 @@ async fn chat_stream_state_reaches_the_success_logger_once_with_the_step_call_id
         "{}",
         exchange.body
     );
-    let tracker = state.shared.http.tracker.clone();
-    tracker.close();
-    tracker.wait().await;
+    drain_tasks(&state).await;
     let ids = seen
         .ids
         .lock()

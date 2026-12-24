@@ -11,8 +11,8 @@ request:
   body: {model: 7, messages: [{role: user, content: hi}]}
 upstream: []
 compare:
-  headers: [content-type, x-litellm-call-id]
-  headers_present: []
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
   upstream_headers: []
   ignore:
     - {pointer: /error/message, why: betterlite writes its own message}

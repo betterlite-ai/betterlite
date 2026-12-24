@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::rewrites::resolve_call_id;
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::routes::chat::headers::failure_headers;
 use crate::sse_error_frames::exception_detail_parts;
@@ -103,13 +104,22 @@ fn clause_raised(message: String, status: u16) -> ProxyException {
     raised
 }
 
-// A rejection before resolve_call_id has no call id, even if a header was supplied.
-pub(crate) fn pre_call_response(error: PreCallError, include_call_id: bool) -> Response {
-    let written = error
+// Proxy-only failure logging assigns a fresh ID when the step failed before reading the client header.
+pub(crate) fn failure_call_id(error: &PreCallError) -> String {
+    error
         .data
         .get("litellm_call_id")
-        .and_then(JsonValue::as_str);
-    exception_response(&pre_call_exception(error.failure), written, include_call_id)
+        .and_then(JsonValue::as_str)
+        .map_or_else(|| resolve_call_id(None), str::to_owned)
+}
+
+pub(crate) fn pre_call_response(error: PreCallError, include_call_id: bool) -> Response {
+    let id = failure_call_id(&error);
+    exception_response(
+        &pre_call_exception(error.failure),
+        Some(&id),
+        include_call_id,
+    )
 }
 
 // openai_exception_handler: the status is int(code), the body is to_dict() and the exception's headers go out with the call id

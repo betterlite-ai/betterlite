@@ -9,7 +9,9 @@ use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 
 use super::ANSWER;
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
+use crate::routes::chat::call_hooks::tests::{
+    assert_generated_id, drain_tasks, exchanged, hooked_app, json, posted,
+};
 use crate::routes::chat::stepped::intake_view;
 
 #[tokio::test]
@@ -29,7 +31,8 @@ async fn a_model_that_is_no_string_is_refused_before_the_provider() {
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["param"], "model");
     assert_eq!(body["error"]["code"], "400");
-    assert!(!exchange.headers.contains_key("x-litellm-call-id"));
+    assert_generated_id(&exchange.headers);
+    assert!(body["error"].get("litellm_call_id").is_none());
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
     assert!(test.hooks.calls().during.is_empty());
 }
@@ -69,8 +72,7 @@ async fn the_step_call_id_names_the_answer() {
     let exchange = exchanged(app, posted("/v1/chat/completions", body), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert_eq!(exchange.headers["x-litellm-call-id"], "client-call");
-    state.shared.http.tracker.close();
-    state.shared.http.tracker.wait().await;
+    drain_tasks(&state).await;
     let statuses = test.statuses.statuses();
     assert_eq!(statuses.len(), 1);
     assert!(

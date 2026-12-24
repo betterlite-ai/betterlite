@@ -13,7 +13,9 @@ use tower::ServiceExt as _;
 
 use super::EMBEDDING_ANSWER;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
+use crate::routes::chat::call_hooks::tests::{
+    assert_generated_id, exchanged, hooked_app, json, posted,
+};
 
 const EMBEDDING_MODEL: &str = "openai/text-embedding-3-small";
 
@@ -38,7 +40,7 @@ async fn an_embedding_step_failure_answers_through_the_handler() {
     let body: JsonValue = serde_json::from_str(&exchange.body).unwrap();
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["param"], "model");
-    assert!(!exchange.headers.contains_key("x-litellm-call-id"));
+    assert_generated_id(&exchange.headers);
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
     assert!(test.hooks.calls().during.is_empty());
 }

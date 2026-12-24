@@ -1,14 +1,13 @@
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::text_completion_request::CompletionRequestError;
 
 use crate::pre_call::failure::PreCallError;
-use crate::routes::chat::call_hooks::failure::{clause_step_exception, exception};
+use crate::routes::chat::call_hooks::failure::{clause_step_exception, exception, failure_call_id};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 
@@ -91,12 +90,9 @@ pub(super) fn internal_failure(message: &str, call_id: &str, include_call_id: bo
 }
 
 pub(super) fn pre_call_failure(error: PreCallError, include_call_id: bool) -> Response {
-    let written = error
-        .data
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str);
+    let id = failure_call_id(&error);
     let raised = FailureAnswer::from(&clause_step_exception(error.failure));
-    render(&raised, written, include_call_id)
+    render(&raised, Some(&id), include_call_id)
 }
 
 // the except clause's ProxyException(message, type, param, code): a raised ProxyException keeps all four

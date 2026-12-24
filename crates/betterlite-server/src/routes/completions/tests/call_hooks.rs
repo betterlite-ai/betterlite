@@ -18,7 +18,9 @@ use super::{ANSWER, CHAT_ANSWER, CHAT_STREAM, STREAM};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
+use crate::routes::chat::call_hooks::tests::{
+    assert_generated_id, exchanged, hooked_app, json, posted,
+};
 use crate::routes::completions::error::{internal_failure, pre_call_failure};
 use crate::routes::completions::options::chat_input;
 
@@ -99,7 +101,7 @@ async fn a_completion_step_failure_keeps_its_status() {
     assert_eq!(body["error"]["message"], "'model' must be a string.");
     assert_eq!(body["error"]["param"], "model");
     assert_eq!(body["error"]["code"], "400");
-    assert!(!exchange.headers.contains_key("x-litellm-call-id"));
+    assert_generated_id(&exchange.headers);
     assert!(exchange.sent.is_empty(), "{}", exchange.sent);
     assert!(test.hooks.calls().during.is_empty());
 }

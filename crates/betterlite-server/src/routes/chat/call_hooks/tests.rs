@@ -5,6 +5,7 @@ use std::future::pending;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -23,8 +24,10 @@ use futures_util::FutureExt as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use super::failure::{RaisedAt, clause_exception, hook_exception, pre_call_response};
 use super::{CallFailure, RouteHooks, request_data};
@@ -74,6 +77,21 @@ pub(crate) async fn hooked_app(
         .await
         .unwrap();
     (app, state, test)
+}
+
+// The callback catalog's tracked waiter lives until server shutdown.
+pub(crate) async fn drain_tasks(state: &ServerState) {
+    state.shared.shutdown.start_shutdown();
+    let tracker = &state.shared.http.tracker;
+    tracker.close();
+    timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .expect("the server's tracked callbacks should finish on shutdown");
+}
+
+pub(crate) fn assert_generated_id(headers: &HeaderMap) {
+    let id = headers["x-litellm-call-id"].to_str().unwrap();
+    assert_eq!(Uuid::parse_str(id).unwrap().get_version_num(), 4_usize);
 }
 
 // the gateway's answer to one request, and the request the upstream received
@@ -285,15 +303,15 @@ fn exception(status: i64, param: Option<&str>) -> ProxyException {
 }
 
 #[rstest]
-#[case::written(json!({"litellm_call_id": "step-id"}), true, Some("step-id"), Some("step-id"))]
-#[case::early(json!({}), true, None, None)]
-#[case::left_out(json!({"litellm_call_id": "step-id"}), false, Some("step-id"), None)]
+#[case::written(json!({"litellm_call_id": "step-id"}), true, Some("step-id"))]
+#[case::early(json!({}), true, None)]
+#[case::early_left_out(json!({}), false, None)]
+#[case::left_out(json!({"litellm_call_id": "step-id"}), false, Some("step-id"))]
 #[tokio::test]
 async fn pre_call_failure_keeps_the_exception_fields(
     #[case] data: JsonValue,
     #[case] include: bool,
     #[case] header: Option<&str>,
-    #[case] in_body: Option<&str>,
 ) {
     let failure = PreCallFailure::Proxy(Box::new(exception(400, Some("model"))));
     let error = PreCallError {
@@ -302,13 +320,12 @@ async fn pre_call_failure_keeps_the_exception_fields(
     };
     let response = pre_call_response(error, include);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        response
-            .headers()
-            .get("x-litellm-call-id")
-            .map(|value| value.to_str().unwrap()),
-        header
-    );
+    if let Some(expected) = header {
+        assert_eq!(response.headers()["x-litellm-call-id"], expected);
+    } else {
+        assert_generated_id(response.headers());
+    }
+    let id = response.headers()["x-litellm-call-id"].clone();
     assert_eq!(response.headers()["retry-after"], "2");
     assert!(!response.headers().contains_key("set-cookie"));
     let body = body_of(response).await;
@@ -320,7 +337,7 @@ async fn pre_call_failure_keeps_the_exception_fields(
         body["error"]
             .get("litellm_call_id")
             .and_then(JsonValue::as_str),
-        in_body
+        include.then(|| id.to_str().unwrap())
     );
 }
 
