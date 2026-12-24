@@ -38,6 +38,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
@@ -94,6 +95,7 @@ pub struct StartupOutputs {
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub python_hooks: Arc<PythonHooks>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,

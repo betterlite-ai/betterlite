@@ -83,6 +83,7 @@ struct MemoryValues {
     in_flight: Arc<InFlightRequests>,
     shutdown: Arc<ShutdownState>,
     cache_writes: Arc<CacheWriteTracker>,
+    periodic_reloads: Arc<PeriodicReloads>,
 }
 
 // the values that are built over the one outbound client
@@ -100,7 +101,6 @@ impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
         let values = memory_values()?;
-        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         Ok(Self {
             db: None,
             redis: values.redis,
@@ -122,7 +122,7 @@ impl StartupOutputs {
             proxy_logging: values.services.proxy_logging,
             router: values.router,
             credentials: Arc::default(),
-            periodic_reloads: Arc::new(reloads),
+            periodic_reloads: values.periodic_reloads,
             model_reconcile_lock: ModelReconcileLock::default(),
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
@@ -132,6 +132,7 @@ impl StartupOutputs {
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
+            vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,
@@ -153,6 +154,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
+    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
     Ok(MemoryValues {
         redis: SharedRedis {
             factory,
@@ -171,6 +173,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             tasks: TaskTracker::new(),
             cancellation: CancellationToken::new(),
         }),
+        periodic_reloads: Arc::new(reloads),
     })
 }
 

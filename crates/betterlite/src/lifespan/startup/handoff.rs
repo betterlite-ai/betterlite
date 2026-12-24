@@ -126,6 +126,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         tool_policies: booted.loaded.guardrails.tool_policies,
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
+        vector_stores: Arc::clone(&booted.config_sync.object_sync.vector_stores),
         plugins: shared.plugins,
         credentials: shared.credentials,
         jwt_signer: shared.jwt_signer,

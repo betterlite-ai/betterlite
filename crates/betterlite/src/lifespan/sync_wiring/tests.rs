@@ -474,6 +474,7 @@ fn world() -> World {
         overlay: &overlay.state,
         environment: &base.environment,
         agents: &Arc::new(AgentRegistry::default()),
+        vector_stores: &Arc::default(),
         prompts: Prompts {
             registry: Arc::default(),
             callbacks,

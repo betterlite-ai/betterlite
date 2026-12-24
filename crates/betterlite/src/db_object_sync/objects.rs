@@ -11,8 +11,10 @@ use super::DbObjectSync;
 use super::ports::{DbObjectStore, DbObjectStoreError};
 use super::prompts::load_prompts;
 use super::search_tools::load::load_search_tools;
+use super::vector_loaders::{init_vector_store_indexes, init_vector_stores};
 use super::{
     AGENTS, GUARDRAILS, MCP, PASS_THROUGH_ENDPOINTS, POLICIES, PROMPTS, SEARCH_TOOLS, TOOLS,
+    VECTOR_STORE_INDEXES, VECTOR_STORES,
 };
 
 #[derive(Debug, Error)]
@@ -32,7 +34,13 @@ pub(super) async fn sync_objects(
 ) {
     run_gated(general, GUARDRAILS, db.sync_guardrails_from_db()).await;
     run_gated(general, POLICIES, sync_policies(db)).await;
-    // vector_stores and vector_store_indexes stay empty for B9998, so mcp follows the policies directly
+    run_gated(general, VECTOR_STORES, init_vector_stores(sync, db)).await;
+    run_gated(
+        general,
+        VECTOR_STORE_INDEXES,
+        init_vector_store_indexes(sync, db),
+    )
+    .await;
     run_gated(general, MCP, sync.init_mcp_servers_from_db()).await;
     run_gated(general, AGENTS, sync_agents(sync, db)).await;
     run_gated(general, PASS_THROUGH_ENDPOINTS, sync_pass_through(db)).await;

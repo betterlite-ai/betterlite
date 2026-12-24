@@ -296,6 +296,16 @@ async fn shared_tool_calls_keep_the_startup_store() {
 }
 
 #[tokio::test]
+async fn shared_vector_stores_keep_the_startup_registries() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let vector_stores = Arc::clone(&outputs.vector_stores);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&vector_stores, &shared.vector_stores));
+    assert!(shared.vector_stores.stores.read().unwrap().is_none());
+    assert!(shared.vector_stores.indexes.read().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn shared_tool_calls_offline_ports_read_the_startup_store() {
     let outputs = StartupOutputs::in_memory().unwrap();
     let chat = chat_executor(

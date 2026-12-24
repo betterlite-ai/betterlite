@@ -27,6 +27,8 @@ async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
             "guardrails",
             "policies",
             "attachments",
+            "vector_stores",
+            "vector_store_indexes",
             "agents",
             "pass_through",
             "prompts",

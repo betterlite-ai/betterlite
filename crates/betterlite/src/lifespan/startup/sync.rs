@@ -100,6 +100,7 @@ fn build_sync(
         overlay: &overlay.state,
         environment: &loaders.shared.environment,
         agents: &loaders.non_llm.agents,
+        vector_stores: &loaders.non_llm.vector_stores,
         prompts: Prompts {
             registry: Arc::clone(&prompts.registry),
             callbacks: Arc::clone(&prompts.callbacks),
