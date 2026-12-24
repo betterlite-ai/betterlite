@@ -71,16 +71,18 @@ fn settings_read_the_master_key_issuers_and_jwt_issuer_as_litellm_does() {
     );
     assert_eq!(subjects.issuers, ["https://idp.example.test"]);
     assert_eq!(subjects.cli_token_hours, 6);
-    let keys: Vec<&str> = [
-        &read.live.master_key,
-        &read.request.master_key,
-        &read.bridge.master_key,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|key| key.expose_secret())
-    .collect();
-    assert_eq!(keys, ["sk-master"; 3]);
+    assert_eq!(
+        read.live.master_key.as_ref().unwrap().expose_secret(),
+        "sk-master"
+    );
+    assert_eq!(
+        read.request.master_key.as_ref().unwrap().expose_secret(),
+        "sk-master"
+    );
+    assert_eq!(
+        read.bridge.master_key.as_ref().unwrap().expose_secret(),
+        "sk-master"
+    );
     assert_eq!(read.request.client_side_auth_header_name, "x-gateway-auth");
     assert!(read.bridge.jwt_client_field_set);
 }
