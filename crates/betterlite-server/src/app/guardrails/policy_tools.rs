@@ -2,6 +2,7 @@ mod agent_chat;
 pub(crate) mod completion;
 mod decisions;
 mod embedder;
+mod pipeline_test;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -135,6 +136,9 @@ pub fn mount(
         .merge(preview)
         .merge(compliance_routes(compliance_state(state)))
         .merge(catalog)
+        .merge(pipeline_test::routes(Arc::clone(
+            &state.shared.proxy_logging,
+        )))
 }
 
 // The guardrail classes read every slot per call; a slot keeps its first value, so a second start only logs
