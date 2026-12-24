@@ -160,6 +160,10 @@ fn found(result: Result<EligibilityResult, EligibilityError>) -> Result<Found, O
             outcome: Outcome::ContextExceeded,
             selected: Vec::new(),
         }),
+        Err(EligibilityError::RateLimited(_error)) => Ok(Found {
+            outcome: Outcome::RateLimited,
+            selected: Vec::new(),
+        }),
         Err(EligibilityError::Environment(error)) => Err(OperationError::InvalidRequest {
             message: error.to_string(),
         }),

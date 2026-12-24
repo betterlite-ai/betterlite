@@ -12,6 +12,7 @@ use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
+use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -89,6 +90,15 @@ pub trait RouteServices: Send + Sync {
     #[must_use]
     fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
         None
+    }
+
+    // _pre_call_checks' RPM CHECK reads: the local counter and the group's usage window for a deployment id, or that the routing strategy skips the check
+    #[must_use]
+    fn rpm_counts(&self, _model_id: &str, _group: &str) -> RpmUsage {
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 0,
+        })
     }
 
     // Router.cache's in-flight counters, which the least-busy strategy reads and every attempt updates

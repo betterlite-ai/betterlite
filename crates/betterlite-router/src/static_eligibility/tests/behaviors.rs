@@ -330,6 +330,7 @@ fn context_raises_when_no_window_fits() {
         }
         other @ (EligibilityError::Blocked { .. }
         | EligibilityError::Environment(_)
+        | EligibilityError::RateLimited(_)
         | EligibilityError::WebSearch(_)) => {
             panic!("expected a context window error, got {other:?}")
         }
@@ -707,6 +708,7 @@ fn context_error_when_params_remove_the_rest() {
         }
         other @ (EligibilityError::Blocked { .. }
         | EligibilityError::Environment(_)
+        | EligibilityError::RateLimited(_)
         | EligibilityError::WebSearch(_)) => {
             panic!("expected a context window error, got {other:?}")
         }

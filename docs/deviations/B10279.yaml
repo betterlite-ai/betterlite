@@ -1,0 +1,17 @@
+task: B10279
+deviations:
+  - what: When the pre-call token count fails, the pool still goes through the rpm check. LiteLLM returns the unfiltered list there, so the rpm check never runs.
+    why: The route gets the token count ahead of the pool as an optional number, and a failed count and a pool with no declared window look alike by then. Dropping a deployment at its rpm is the safer answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12516-L12522
+  - what: >-
+      When the group's cached rpm window is a truthy value that is not a map, or holds an entry that is not an
+      integer, betterlite treats the malformed part as cold and still runs the rpm check against the local counter.
+      LiteLLM skips the whole rpm check, local counter included, when the cached window is not a map, and its max()
+      with a non-integer entry raises instead of comparing counts.
+    why: >-
+      CacheWindows reads the window through the UsageWindows contract B317 built: a non-map value reads cold and a
+      non-integer entry is left out, and RpmReads then sees only integer counts. Neither shape is written by
+      LiteLLM's window updater or betterlite's, so no working setup relies on them, and keeping the local-counter
+      check on instead of silently disabling it or failing the request is the safer answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12540-L12546
+kept_bugs: []

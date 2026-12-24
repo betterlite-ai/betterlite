@@ -22,18 +22,23 @@ use betterlite_router::router_core::route::{
 use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, RouteServices,
 };
+use betterlite_router::router_observations::counter::CounterSink;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_state_store::RoutingStateStore;
+use betterlite_router::static_eligibility::rpm::RpmUsage;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
+use betterlite_router::usage_routing::window::UsageWindows;
 use betterlite_router_ports::router_caches::reads::CooldownReads;
 use rand::Rng;
 
+use self::rpm::RpmReads;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::deployment_affinity;
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs, build};
 use crate::routing::request_scheduler;
 
+pub mod rpm;
 pub mod startup;
 mod tests;
 
@@ -53,6 +58,7 @@ pub struct RouterServices {
     request_scheduler: Option<Arc<RequestScheduler>>,
     deployment_affinity: Option<DeploymentAffinity>,
     cooldowns: Option<HandleCooldowns>,
+    rpm: RpmReads,
 }
 
 impl RouterServices {
@@ -70,6 +76,7 @@ impl RouterServices {
             request_scheduler: request_scheduler::build(config),
             deployment_affinity: deployment_affinity::from_config(config),
             cooldowns: None,
+            rpm: RpmReads::new(config.sections.router_core.routing_strategy),
         })
     }
 
@@ -83,6 +90,20 @@ impl RouterServices {
     #[must_use]
     pub fn with_model_rate_limits(mut self, check: Option<ModelRateLimits>) -> Self {
         self.model_rate_limits = check;
+        self
+    }
+
+    // _pre_call_checks reads the router's local request counter, which every successful call bumps
+    #[must_use]
+    pub fn with_rpm_counters(mut self, counters: Arc<dyn CounterSink>) -> Self {
+        self.rpm = self.rpm.with_counters(counters);
+        self
+    }
+
+    // _pre_call_checks reads the group's `{model}:rpm:{HH-MM}` usage window from the router cache
+    #[must_use]
+    pub fn with_usage_windows(mut self, windows: Arc<dyn UsageWindows + Send + Sync>) -> Self {
+        self.rpm = self.rpm.with_windows(windows);
         self
     }
 
@@ -116,6 +137,10 @@ impl RouteServices for RouterServices {
 
     fn request_scheduler(&self) -> Option<&RequestScheduler> {
         self.request_scheduler.as_deref()
+    }
+
+    fn rpm_counts(&self, model_id: &str, group: &str) -> RpmUsage {
+        self.rpm.counts(model_id, group)
     }
 
     fn min_cooldown(&self, model_ids: &[String]) -> f64 {
