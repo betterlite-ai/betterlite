@@ -296,6 +296,7 @@ fn request_chains_resolve(names: &ProviderNames<'_>) {
         context_window_fallbacks: vec![group("gpt-4", vec![name("router-long")])],
         content_policy_fallbacks: Vec::new(),
         max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
     };
     let override_chain = vec![group("gpt-4", vec![name("request")])];
     let overrides = RequestOverrides {

@@ -7,7 +7,7 @@ description: >-
   resolves to (`resolve_model_alias(model) or model`), each healthy deployment weighs the value its model_info.id has
   in that group, 0 when absent, normalized by the largest; when no weight is above 0 it falls back to the
   deployments' weight, then rpm, then tpm, then a uniform choice. betterlite's shared pre-call step already writes
-  `_router_weights` (crates/betterlite-server/src/pre_call_step/router_branch.rs L28-L31), but the router's
+  `_router_weights` (crates/betterlite-server-ops/src/pre_call_step/router_branch.rs L28-L31), but the router's
   simple-shuffle arm (crates/betterlite-router/src/strategy.rs L68) weighs only weight, rpm and tpm. B023 applies
   the scoped weights in the gateway routes' own picks instead (routing/router_weights.rs Scope::pick, over
   betterlite-server-inference's router_weights::select), and those picks go away when the routes move onto the router

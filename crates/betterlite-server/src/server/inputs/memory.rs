@@ -12,12 +12,14 @@ use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::sections::redis_failure_policy::Settings as RedisFailureSettings;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_env::EnvError;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_redact::error::RedactionError;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
@@ -62,6 +64,8 @@ pub enum InMemoryError {
     Logging(#[from] ProxyLoggingError),
     #[error("the in-memory guardrails could not be built: {0}")]
     Guardrails(#[source] Box<OfflineError>),
+    #[error("the in-memory tool call store could not be built")]
+    ToolCalls(#[from] RedactionError),
 }
 
 // what in_memory takes from the cache and logging values start makes
@@ -79,6 +83,7 @@ struct MemoryValues {
     in_flight: Arc<InFlightRequests>,
     shutdown: Arc<ShutdownState>,
     cache_writes: Arc<CacheWriteTracker>,
+    tool_calls: Arc<ToolCallStore>,
 }
 
 impl StartupOutputs {
@@ -122,6 +127,7 @@ impl StartupOutputs {
             in_flight: values.in_flight,
             shutdown: values.shutdown,
             environment: Arc::default(),
+            tool_calls: values.tool_calls,
         })
     }
 }
@@ -142,8 +148,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     let proxy_logging = Arc::new(memory_logging(&auth_cache, client.clone())?);
     let secrets = Arc::new(SecretLookup::environment_only());
     let jwt_signer = Arc::new(JwtSignerSlot::new());
-    let guards = offline::guardrails(client, &proxy_logging, &secrets, &jwt_signer)
-        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    let (tool_calls, guards) = memory_guardrails(client, &proxy_logging, &secrets, &jwt_signer)?;
     let cache_writes = CacheWriteTracker {
         tasks: TaskTracker::new(),
         cancellation: CancellationToken::new(),
@@ -166,7 +171,20 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
         in_flight,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
         cache_writes: Arc::new(cache_writes),
+        tool_calls,
     })
+}
+
+fn memory_guardrails(
+    client: ProxiedClient,
+    logging: &ProxyLogging,
+    secrets: &Arc<SecretLookup>,
+    jwt_signer: &Arc<JwtSignerSlot>,
+) -> Result<(Arc<ToolCallStore>, SharedGuardrails), InMemoryError> {
+    let tool_calls = Arc::new(ToolCallStore::new(wall_clock())?);
+    let guards = offline::guardrails(client, logging, secrets, jwt_signer, &tool_calls)
+        .map_err(|source| InMemoryError::Guardrails(Box::new(source)))?;
+    Ok((tool_calls, guards))
 }
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach

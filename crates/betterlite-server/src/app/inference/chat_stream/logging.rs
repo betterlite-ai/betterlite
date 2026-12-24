@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
@@ -15,6 +15,7 @@ use tokio_util::task::TaskTracker;
 use super::assembly::assembled_chunks;
 use crate::guardrails::proxy_stream_wrapper::serve_log::{ParkedStreamLogging, fire};
 use crate::proxy_logging::deferred_stream::RequestParking;
+use crate::routing::routing_baselines;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging};
 
 // The request's logging object and what logs it; B10346 hands the chat route's state in
@@ -78,17 +79,27 @@ impl RequestLogging for ChatRequestLogging {
         fire(parking.map(|parked| -> &dyn ParkedStreamLogging { parked }));
     }
 
-    // only B342's auto-router baseline cache sets a baseline context, and B342 is not built yet
     fn baseline_cache_active(&self, _request_data: &JsonObject) -> bool {
-        false
+        let Some(logged) = self.logged.as_ref() else {
+            return false;
+        };
+        let state = logged.state.lock().unwrap_or_else(PoisonError::into_inner);
+        routing_baselines::baseline_cache_active(&state)
     }
 
     fn invalidate_baseline<'call>(
         &'call self,
-        _request_data: &'call JsonObject,
-        _reason: &'call str,
-        _completed: bool,
+        _: &'call JsonObject,
+        reason: &'call str,
+        completed: bool,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
+        let Some(logged) = self.logged.as_ref() else {
+            return Box::pin(async { Ok(()) });
+        };
+        let elapsed = (self.now)().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = elapsed.as_secs_f64();
+        let mut state = logged.state.lock().unwrap_or_else(PoisonError::into_inner);
+        routing_baselines::invalidate_baseline_cache(&mut state, reason, completed, now);
         Box::pin(async { Ok(()) })
     }
 

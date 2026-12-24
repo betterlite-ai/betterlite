@@ -75,7 +75,7 @@ description: >-
   Tests. In crates/betterlite-redact/src/secret/tests.rs, `a_cloned_redactor_redacts_like_its_source` is an rstest
   with a case for redact_string on "Bearer abcdefghij1234567890" and one for redact_internal_details on a text with a
   traceback; each case clones a Redactor and asserts the clone and its source both give the expected text. In
-  crates/betterlite-server/src/pre_call_step/tests/redaction.rs, `step_logs_through_the_redactor_it_is_given` builds a
+  crates/betterlite-server-ops/src/pre_call_step/tests/redaction.rs, `step_logs_through_the_redactor_it_is_given` builds a
   step over `Redactor::new(64)` and runs a body whose user field holds "sk-abcdefghijklmnopqrstuvwxyz"; the debug log
   keeps the key, while step_redacts_the_logged_body shows the default length redacts it. Use the user field: an
   api_key field matches a second pattern whatever the length. Fixtures that already hold a ServerState pass
@@ -95,12 +95,12 @@ scope:
   - crates/betterlite-redact/src/secret/internal.rs
   - crates/betterlite-redact/src/secret/tests.rs
   - crates/betterlite-server/src/state.rs
-  - crates/betterlite-server/src/pre_call_step.rs
-  - crates/betterlite-server/src/pre_call_step/step.rs
-  - crates/betterlite-server/src/pre_call_step/call_logging.rs
-  - crates/betterlite-server/src/pre_call_step/guardrail_phase.rs
-  - crates/betterlite-server/src/pre_call_step/tests.rs
-  - crates/betterlite-server/src/pre_call_step/tests/redaction.rs
+  - crates/betterlite-server-ops/src/pre_call_step.rs
+  - crates/betterlite-server-ops/src/pre_call_step/step.rs
+  - crates/betterlite-server-ops/src/pre_call_step/call_logging.rs
+  - crates/betterlite-server-ops/src/pre_call_step/guardrail_phase.rs
+  - crates/betterlite-server-ops/src/pre_call_step/tests.rs
+  - crates/betterlite-server-ops/src/pre_call_step/tests/redaction.rs
   - crates/betterlite-server/src/app/inference/pre_call.rs
   - crates/betterlite-server/src/api/image_routes.rs
   - crates/betterlite-server/src/api/image_routes/tests.rs
@@ -124,11 +124,11 @@ scope:
   - crates/betterlite-server/src/api/responses_read_routes/processor/write.rs
   - crates/betterlite-server/src/api/responses_read_routes/tests/harness.rs
   - crates/betterlite-server/src/app/inference/completion_target.rs
-  - crates/betterlite-server/src/cache_routes/admin.rs
-  - crates/betterlite-server/src/cache_routes/live.rs
-  - crates/betterlite-server/src/cache_routes/live/tests.rs
-  - crates/betterlite-server/src/cache_routes/test_write.rs
-  - crates/betterlite-server/src/cache_routes/test_write/tests.rs
+  - crates/betterlite-server-ops/src/cache_routes/admin.rs
+  - crates/betterlite-server-ops/src/cache_routes/live.rs
+  - crates/betterlite-server-ops/src/cache_routes/live/tests.rs
+  - crates/betterlite-server-ops/src/cache_routes/test_write.rs
+  - crates/betterlite-server-ops/src/cache_routes/test_write/tests.rs
   - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/errors.rs
   - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/flow.rs
   - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/logging.rs
@@ -164,7 +164,7 @@ references:
 - why: The production pre-call step builds a PreCallStep, and so a Redactor, on every request.
   url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/app/inference/pre_call.rs#L100-L117
 - why: PreCallStep::new and standalone, the Redactor::new every builder with a pre-call step pays.
-  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server/src/pre_call_step/step.rs#L36-L69
+  url: https://github.com/betterlite-ai/betterlite/blob/b27b4a344457b123618d0300332dedb20ae4a936/crates/betterlite-server-ops/src/pre_call_step/step.rs#L36-L69
 - why: regex-automata's Regex clone at the locked 0.4.18, an Arc clone of the compiled program and a new empty cache pool.
   url: https://docs.rs/regex-automata/0.4.18/src/regex_automata/meta/regex.rs.html#1916-1928
 - why: The scheduled run whose server shard took 117 of its 120 minutes.
@@ -203,13 +203,13 @@ checks:
     run: grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server/src/state.rs && grep -q 'Redactor::clone(&executor.redactor)' crates/betterlite-server/src/state.rs && test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/state.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::tests::/)'
   - id: pre-call-step
     why: A pre-call step still compiles its own Redactor, ignores the one it was given, or one of its callers broke.
-    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/pre_call_step.rs crates/betterlite-server/src/pre_call_step/step.rs crates/betterlite-server/src/pre_call_step/call_logging.rs crates/betterlite-server/src/pre_call_step/guardrail_phase.rs crates/betterlite-server/src/app/inference/pre_call.rs crates/betterlite-server/src/api/responses_read_routes/state.rs crates/betterlite-server/src/api/vector_search_routes.rs crates/betterlite-server/src/routes/responses_input_tokens.rs crates/betterlite-server/src/routes/file_content.rs crates/betterlite-server/src/api/image_routes.rs crates/betterlite-server/src/routes/image.rs crates/betterlite-server/src/api/file_read_route/production.rs crates/betterlite-server/src/routes/file_read.rs)" && test -z "$(grep -n 'fn new(' crates/betterlite-server/src/pre_call_step/step.rs)" && grep -qE 'redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server/src/pre_call_step.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pre_call_step::tests::redaction::step_logs_through_the_redactor_it_is_given$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pre_call_step::/) | test(/^app::inference::pre_call::/) | test(/^api::responses_read_routes::/) | test(/^api::vector_search_routes::/) | test(/^routes::responses_input_tokens::/) | test(/^api::file_content_route::/) | test(/^api::image_routes::/) | test(/^api::file_read_route::/) | test(/^api::eval_mutation_routes::/) | test(/^api::eval_read_create_routes::/) | test(/^api::eval_run_create_list_routes::/)'
+    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server-ops/src/pre_call_step.rs crates/betterlite-server-ops/src/pre_call_step/step.rs crates/betterlite-server-ops/src/pre_call_step/call_logging.rs crates/betterlite-server-ops/src/pre_call_step/guardrail_phase.rs crates/betterlite-server/src/app/inference/pre_call.rs crates/betterlite-server/src/api/responses_read_routes/state.rs crates/betterlite-server/src/api/vector_search_routes.rs crates/betterlite-server/src/routes/responses_input_tokens.rs crates/betterlite-server/src/routes/file_content.rs crates/betterlite-server/src/api/image_routes.rs crates/betterlite-server/src/routes/image.rs crates/betterlite-server/src/api/file_read_route/production.rs crates/betterlite-server/src/routes/file_read.rs)" && test -z "$(grep -n 'fn new(' crates/betterlite-server-ops/src/pre_call_step/step.rs)" && grep -qE 'redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pre_call_step.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^pre_call_step::tests::redaction::step_logs_through_the_redactor_it_is_given$/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^pre_call_step::/) | test(/^app::inference::pre_call::/) | test(/^api::responses_read_routes::/) | test(/^api::vector_search_routes::/) | test(/^routes::responses_input_tokens::/) | test(/^api::file_content_route::/) | test(/^api::image_routes::/) | test(/^api::file_read_route::/) | test(/^api::eval_mutation_routes::/) | test(/^api::eval_read_create_routes::/) | test(/^api::eval_run_create_list_routes::/)'
   - id: route-builders
     why: A route builder still compiles its own Redactor, or a test of a changed builder broke.
     run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/routes/anthropic_messages.rs crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs crates/betterlite-server/src/routes/callback_replay.rs crates/betterlite-server/src/routes/callback_replay/build.rs crates/betterlite-server/src/routes/chat.rs crates/betterlite-server/src/routes/chat/prompt_execution.rs crates/betterlite-server/src/routes/video_content_remix.rs crates/betterlite-server/src/api/eval_run_create_list_routes.rs crates/betterlite-server/src/api/eval_run_create_list_routes/sdk.rs crates/betterlite-server/src/api/eval_run_create_list_routes/reply.rs crates/betterlite-server/src/app/inference/completion_target.rs crates/betterlite-server/src/proxy_logging/translations/registry.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/) | test(/^routes::callback_replay::/) | test(/^routes::chat::/) | test(/^routes::prompt_tools::/) | test(/^routes::video_content_remix::/) | test(/^api::eval_run_create_list_routes::/) | test(/^app::inference::completion_target::/) | test(/^app::admin::usage_chat::/) | test(/^proxy_logging::translations::/) | test(/^server::chat_setup::provider_call::/) | test(/^api::request_intake::/) | test(/^routes::tests::/)'
   - id: request-paths
     why: A request path still compiles a Redactor per request, a deps struct lacks the shared one, or a test of those paths broke.
-    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/api/responses_read_routes/processor.rs crates/betterlite-server/src/api/responses_read_routes/processor/read.rs crates/betterlite-server/src/api/responses_read_routes/processor/write.rs crates/betterlite-server/src/cache_routes/admin.rs crates/betterlite-server/src/cache_routes/live.rs crates/betterlite-server/src/cache_routes/test_write.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/errors.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/flow.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/logging.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/call_log.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/setup.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/success.rs)" && test "$(grep -cE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server/src/cache_routes/live.rs)" -eq 2 && grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs && grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^api::responses_read_routes::/) | test(/^cache_routes::/) | test(/^pass_through_lifecycle::/)'
+    run: test -z "$(grep -n 'Redactor::new' crates/betterlite-server/src/api/responses_read_routes/processor.rs crates/betterlite-server/src/api/responses_read_routes/processor/read.rs crates/betterlite-server/src/api/responses_read_routes/processor/write.rs crates/betterlite-server-ops/src/cache_routes/admin.rs crates/betterlite-server-ops/src/cache_routes/live.rs crates/betterlite-server-ops/src/cache_routes/test_write.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/errors.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/flow.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/logging.rs crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/call_log.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/setup.rs crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/success.rs)" && test "$(grep -cE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/cache_routes/live.rs)" -eq 2 && grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs && grep -qE '^    pub redactor:[[:space:]]Arc<Redactor>,$' crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^api::responses_read_routes::/) | test(/^cache_routes::/) | test(/^pass_through_lifecycle::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

@@ -9,14 +9,6 @@ use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::model_effective_fields::credential::{
-    CredentialSources, check_credential_name,
-};
-use betterlite_server::model_effective_fields::rate_limits::check_rate_limits;
-use betterlite_server::model_effective_fields::stored::StoredDeployment;
-use betterlite_server::model_effective_fields::strategy::{
-    RouterMarker, WriteGrant, check_strategy_router_write, member_router_marker,
-};
 use betterlite_server_management::model_effective_fields::effective::{
     effective_complexity_config, effective_model,
 };
@@ -25,6 +17,14 @@ use betterlite_server_management::model_effective_fields::ptu::{
     merged_ptu_model_info,
 };
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
+use betterlite_server_ops::model_effective_fields::credential::{
+    CredentialSources, check_credential_name,
+};
+use betterlite_server_ops::model_effective_fields::rate_limits::check_rate_limits;
+use betterlite_server_ops::model_effective_fields::stored::StoredDeployment;
+use betterlite_server_ops::model_effective_fields::strategy::{
+    RouterMarker, WriteGrant, check_strategy_router_write, member_router_marker,
+};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};

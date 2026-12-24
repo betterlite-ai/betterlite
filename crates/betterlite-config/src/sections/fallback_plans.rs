@@ -1,8 +1,10 @@
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use self::chains::{FallbackChainEntry, FallbackTarget};
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::resolve::resolve_string;
 use crate::sections::Section;
 
 pub mod chains;
@@ -26,6 +28,7 @@ struct RawRouter {
     content_policy_fallbacks: Option<Vec<FallbackChainEntry>>,
     default_fallbacks: Option<Vec<FallbackTarget>>,
     max_fallbacks: Option<i64>,
+    expose_router_debug_in_errors: Option<RawFlag>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -37,12 +40,21 @@ struct RawLiteLlm {
     max_fallbacks: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawFlag {
+    Boolean(bool),
+    Text(String),
+    Other(IgnoredAny),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub fallbacks: Vec<FallbackChainEntry>,
     pub context_window_fallbacks: Vec<FallbackChainEntry>,
     pub content_policy_fallbacks: Vec<FallbackChainEntry>,
     pub max_fallbacks: i64,
+    pub expose_router_debug_in_errors: bool,
 }
 
 impl Section for Raw {
@@ -54,6 +66,11 @@ impl Section for Raw {
     {
         let router = self.router_settings;
         let litellm = self.litellm_settings;
+        let expose = expose_flag(
+            router.expose_router_debug_in_errors,
+            "router_settings.expose_router_debug_in_errors",
+            lookup,
+        )?;
         let (ordinary, ordinary_path) =
             configured(router.fallbacks, litellm.fallbacks, "fallbacks");
         let mut fallbacks = one_group_entries(ordinary, &ordinary_path)?;
@@ -79,6 +96,7 @@ impl Section for Raw {
             .0,
             content_policy_fallbacks: one_group_entries(policy, &policy_path)?,
             max_fallbacks: max_fallbacks(router.max_fallbacks.or(litellm.max_fallbacks), lookup)?,
+            expose_router_debug_in_errors: expose,
         })
     }
 }
@@ -126,4 +144,31 @@ where
         betterlite_env::number::<i64>(MAX_FALLBACKS_VARIABLE, &environment)?
             .unwrap_or(DEFAULT_MAX_FALLBACKS),
     )
+}
+
+// ProxyConfig resolves os.environ/ strings in router_settings before Router init; the text is then read as a flag.
+fn expose_flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    match value {
+        None => Ok(false),
+        Some(RawFlag::Boolean(flag)) => Ok(flag),
+        Some(RawFlag::Text(text)) => {
+            let reference = text.strip_prefix("os.environ/").map(str::to_owned);
+            let resolved = resolve_string(text, path, lookup)?;
+            let Some(variable) = reference else {
+                return Err(ConfigError::InvalidScalar {
+                    path: path.to_owned(),
+                    value: false,
+                });
+            };
+            let enabled = betterlite_env::flag(&variable, &resolved)?;
+            Ok(matches!(enabled, Some(true)))
+        }
+        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        }),
+    }
 }

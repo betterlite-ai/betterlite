@@ -1,1 +1,87 @@
+mod assemble;
+mod inputs;
+mod settings;
+mod source;
+mod tests;
+mod tool_calls;
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_tokenizer::count::error::CountError;
+use thiserror::Error;
+
+use self::assemble::parts;
+use self::settings::router_settings;
+use crate::app::inference::completion_target::targets::{SdkAsyncTarget, SdkBlockingTarget};
+use crate::app::inference::completion_target::{Client, SetupError};
+use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::routing::router_core::startup::StartupServicesError;
+use crate::routing::routing_timeouts::RoutingTimeoutError;
+use crate::state::ServerState;
+
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct TargetSetupError(SetupError);
+
+#[derive(Debug, Error)]
+pub enum RouterPortError {
+    #[error("state.token_limits holds no routing Runtime")]
+    MissingTokenLimits,
+    #[error("the router services cannot be built: {0}")]
+    Services(#[source] Box<StartupServicesError>),
+    #[error("the token counter cannot be built: {0}")]
+    Counter(#[source] Box<CountError>),
+    #[error("the completion target cannot be built: {0}")]
+    Target(#[source] Box<TargetSetupError>),
+    #[error("a config value that does not convert: {0}")]
+    Timeouts(#[source] Box<RoutingTimeoutError>),
+    #[error("a config value that does not convert: {0}")]
+    Chains(#[source] Box<serde_json::Error>),
+}
+
+pub fn router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError> {
+    let slot = &state.shared.router_completion;
+    if let Some(kept) = slot.get() {
+        return Ok(kept.clone());
+    }
+    let built = build(state)?;
+    Ok(slot.get_or_init(|| built).clone())
+}
+
+fn build(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError> {
+    let runtime = routing_runtime(state)?;
+    let client = Arc::new(
+        Client::from_server(state)
+            .map_err(|source| RouterPortError::Target(Box::new(TargetSetupError(source))))?,
+    );
+    let async_target: Arc<dyn CallTarget> = Arc::new(SdkAsyncTarget {
+        client: Arc::clone(&client),
+    });
+    let sync_target: Arc<dyn CallTarget> = Arc::new(SdkBlockingTarget { client });
+    assemble_with_targets(state, runtime, async_target, sync_target)
+}
+
+fn routing_runtime(state: &ServerState) -> Result<&RoutingRuntime, RouterPortError> {
+    state
+        .token_limits
+        .as_ref()
+        .ok_or(RouterPortError::MissingTokenLimits)
+}
+
+fn assemble_with_targets(
+    state: &Arc<ServerState>,
+    runtime: &RoutingRuntime,
+    async_target: Arc<dyn CallTarget>,
+    sync_target: Arc<dyn CallTarget>,
+) -> Result<RouterCompletion, RouterPortError> {
+    let settings = Arc::new(router_settings(state)?);
+    let built_parts = parts(state, runtime, async_target, sync_target)?;
+    Ok(RouterCompletion {
+        parts: Arc::new(built_parts),
+        settings,
+        counters: Arc::new(Mutex::new(BTreeMap::new())),
+    })
+}

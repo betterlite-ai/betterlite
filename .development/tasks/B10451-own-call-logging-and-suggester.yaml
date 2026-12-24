@@ -119,7 +119,7 @@ checks:
       test ! -e crates/betterlite-server/src/app/inference/shadow_eval/leg_logging.rs
       && test -z "$(grep -rn 'LegLogging' crates/betterlite-server/src)"
       && grep -rq 'OwnCallLogging' crates/betterlite-server/src/app/inference/shadow_eval
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::shadow_eval::/) | test(/^pre_call_step::/)'
+      && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^app::inference::shadow_eval::/) | test(/^pre_call_step::/)'
   - id: suggest-tests
     why: The suggester still calls without a state, logs twice, shares a call id, or carries an identity.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::suggest_model::/)'

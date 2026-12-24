@@ -1,0 +1,68 @@
+use std::collections::BTreeMap;
+
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::routing_baselines::baseline::{BaselineResolver, hardest_tier_models};
+use betterlite_router::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
+use chrono::DateTime;
+use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
+
+use super::fake::{Catalog, model_registry};
+use super::wire::{BaselineView, Input};
+
+const REFERENCE_SECONDS: i64 = 1_700_000_000;
+
+fn tier_set(tiers: &BTreeMap<String, Vec<String>>) -> TierSet {
+    let pools = tiers
+        .iter()
+        .map(|(name, listed)| {
+            let entries = listed
+                .iter()
+                .map(|model| TierModelEntry {
+                    model_name: model.clone(),
+                    params: IndexMap::new(),
+                })
+                .collect();
+            (name.clone(), TierPool::Pool(entries))
+        })
+        .collect();
+    TierSet {
+        definitions: None,
+        pools,
+        labels: BTreeMap::new(),
+        non_reasoning: false,
+        fallback: None,
+    }
+}
+
+pub(super) async fn resolve_baseline(
+    input: &Input,
+    deployments: &[DeploymentSpec],
+    resolution: &ResolutionContext<'_>,
+) -> Result<Option<BaselineView>, String> {
+    if input.tiers.is_empty() {
+        return Ok(None);
+    }
+    let groups = hardest_tier_models(&tier_set(&input.tiers));
+    let names: Vec<&str> = groups.iter().map(String::as_str).collect();
+    let mut registry = model_registry(&input.catalog);
+    let catalog = Catalog {
+        entries: input.catalog.clone(),
+    };
+    let database = TimeZoneDatabase::none();
+    let moment = DateTime::from_timestamp(REFERENCE_SECONDS, 0_u32)
+        .ok_or_else(|| "the reference moment is outside the calendar".to_owned())?;
+    let mut picker = BaselineResolver {
+        deployments,
+        registry: &mut registry,
+        lookup: &catalog,
+        prices: &catalog,
+        database: &database,
+    };
+    let baseline = picker.resolve(&names, resolution, moment).await;
+    Ok(baseline.map(|chosen| BaselineView {
+        model: chosen.model,
+        deployment_id: chosen.deployment_id,
+    }))
+}

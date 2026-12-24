@@ -6,6 +6,7 @@ use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::routing_timeouts::{
     DeploymentTimeouts as ConfigDeployment, RouterTimeouts as ConfigRouter, Settings,
 };
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_router::routing_timeouts::plan::RequestTimeouts;
 use betterlite_router::routing_timeouts::seconds::Seconds;
@@ -24,6 +25,7 @@ fn section(
         },
         router,
         deployments,
+        default_litellm_params: JsonObject::new(),
     }
 }
 

@@ -22,6 +22,8 @@ description: >-
 scope:
   paths:
   - crates/betterlite-python/tests/test_responses_surface.py
+  - crates/betterlite-python/python/betterlite/__init__.py
+  - crates/betterlite-python/python/betterlite/_responses/retries.py
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py
