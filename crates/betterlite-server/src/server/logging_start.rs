@@ -16,12 +16,17 @@ use betterlite_logging::payload::deps::{
     unconverted_responses_usage,
 };
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::routing::routing_budgets::logger::{BudgetLogger, CALLBACK_NAME};
 use crate::state::ServerState;
 
 mod tests;
@@ -113,4 +118,21 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
         clock: Arc::new(SystemPayloadClock),
         responses_converter: Arc::new(unconverted_responses_usage),
     }
+}
+
+// Router.__init__ builds RouterBudgetLimiting after load_config's callbacks and before the proxy hooks, and it adds itself to litellm.callbacks
+pub(super) fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
+    let Some(installed) = state.routing_budgets.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let identity = CallbackIdentity {
+        class_name: CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = BudgetLogger {
+        runtime: Arc::clone(&installed.runtime),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    tracing::debug!(?registration, "router budget limiter registration");
 }

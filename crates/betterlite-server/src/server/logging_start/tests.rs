@@ -11,6 +11,7 @@ use betterlite_logging::cold_storage_key::{ColdStorageLocator, ColdStorageTarget
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::s3_transport::options::PartitionGranularity;
 use betterlite_models::decisions::Json;
 use chrono::DateTime;
@@ -18,7 +19,11 @@ use tokio::time::timeout;
 
 use super::{start_logging, success_inputs};
 use crate::api::anthropic_messages_routes::tests::support::logging_state;
+use crate::app::tests::started_state;
+use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::routes::tests::state_for;
+use crate::routing::routing_budgets::logger::CALLBACK_NAME;
+use crate::state::logging_wiring;
 
 const CONFIG: &str = r#"
 model_list:
@@ -125,4 +130,64 @@ async fn cold_storage_reads_the_slot_catalog() {
     timeout(Duration::from_secs(1), tracker.wait())
         .await
         .expect("the flush loop stops on shutdown");
+}
+
+const BUDGETED_CALLBACKS: &str = "litellm_settings:\n  callbacks: [prometheus]\nrouter_settings:\n  provider_budget_config:\n    openai: {budget_limit: 10, time_period: 1d}\n";
+
+#[tokio::test]
+async fn registry_lists_the_budget_limiter() {
+    let state = started_state(&loaded(BUDGETED_CALLBACKS)).await;
+    let wiring = logging_wiring::Slot::wiring(&state).unwrap();
+    let registry = &wiring.success.registry;
+    let classes: Vec<&str> = registry
+        .list_identities(CallbackList::Callbacks)
+        .iter()
+        .map(|identity| identity.class_name.as_str())
+        .collect();
+    let limiter = logger_identity("success").class_name;
+    let budget = classes
+        .iter()
+        .position(|class| *class == CALLBACK_NAME)
+        .unwrap();
+    let configured = classes
+        .iter()
+        .position(|class| *class == "prometheus")
+        .unwrap();
+    let first_limiter = classes.iter().position(|class| *class == limiter).unwrap();
+    // after the configured callbacks, before the proxy hooks _add_proxy_hooks appends
+    assert!(configured < budget && budget < first_limiter, "{classes:?}");
+    assert_eq!(
+        classes
+            .iter()
+            .filter(|class| **class == CALLBACK_NAME)
+            .count(),
+        1
+    );
+    let held = registry
+        .loggers(CallbackPhase::Success)
+        .iter()
+        .filter(|logger| logger.callback_name() == CALLBACK_NAME)
+        .count();
+    assert_eq!(held, 1);
+    wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn registry_lists_the_budget_limiter_only_with_budgets() {
+    let state = started_state(&loaded("litellm_settings:\n  callbacks: [prometheus]\n")).await;
+    let wiring = logging_wiring::Slot::wiring(&state).unwrap();
+    let registry = &wiring.success.registry;
+    assert!(
+        registry
+            .list_identities(CallbackList::Callbacks)
+            .iter()
+            .all(|identity| identity.class_name != CALLBACK_NAME)
+    );
+    assert!(
+        registry
+            .loggers(CallbackPhase::Success)
+            .iter()
+            .all(|logger| logger.callback_name() != CALLBACK_NAME)
+    );
+    wiring.pipeline.stop().await;
 }
