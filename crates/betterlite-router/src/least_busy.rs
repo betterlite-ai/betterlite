@@ -14,9 +14,7 @@ use crate::routing_value_store::{
 };
 
 use self::error::{LeastBusyError, LeastBusyWarning, UnreadableCounts, UnwrittenCount};
-use self::guard::{
-    InFlightCall, IncrementOutcome, Started, increment_outcome, unwritable, write_shared,
-};
+use self::guard::{InFlightCall, IncrementOutcome, Started, increment_outcome, unwritable};
 use self::identity::{AttemptFacts, deployment_ref, request_count_key, request_count_keys};
 
 // IN_FLIGHT_COUNT_TTL_SECONDS: LiteLLM's one hour, counted from the call that created the counter
@@ -120,6 +118,16 @@ impl LeastBusy {
 
     // _increment and _async_increment: this worker's count first, then the shared floor, and a failed write only warns
     async fn increment(&self, key: &RouteKey, delta: i64) -> Option<LeastBusyWarning> {
+        let warning = self.add_local(key, delta);
+        if warning.is_some() {
+            return warning;
+        }
+        self.add_shared(key, delta).await
+    }
+
+    // _increment's local half: a synchronous logging hook counts on this worker at once, floored at zero
+    #[must_use]
+    pub fn add_local(&self, key: &RouteKey, delta: i64) -> Option<LeastBusyWarning> {
         let ttl = Some(IN_FLIGHT_COUNT_TTL_SECONDS);
         let local = match self
             .local
@@ -129,34 +137,43 @@ impl LeastBusy {
             Err(source) => return Some(unwritable(key, UnwrittenCount::Local(source))),
         };
         match local {
-            IncrementOutcome::Counted => {}
-            IncrementOutcome::NotACount => {
-                return Some(unwritable(key, UnwrittenCount::NotACount));
-            }
-            IncrementOutcome::Negative(_) => {
-                match self.local.set(key, &RouteValue::Counter(0), ttl) {
-                    Ok(()) => {}
-                    Err(source) => {
-                        return Some(unwritable(key, UnwrittenCount::Local(source)));
-                    }
-                }
-            }
+            IncrementOutcome::Counted => None,
+            IncrementOutcome::NotACount => Some(unwritable(key, UnwrittenCount::NotACount)),
+            IncrementOutcome::Negative(_) => self
+                .local
+                .set(key, &RouteValue::Counter(0), ttl)
+                .err()
+                .map(|source| unwritable(key, UnwrittenCount::Local(source))),
         }
-        let Some(shared) = &self.shared else {
-            return None;
-        };
-        write_shared(shared, key, delta, ttl).await
     }
 
-    // a dropped callback cannot await, so the shared count expires with its ttl while this worker's returns at once
-    fn release_locally(&self, key: &RouteKey) {
+    // increment_with_floor: the shared count, whose corrective write clamps a negative value back to zero
+    #[must_use]
+    pub async fn add_shared(&self, key: &RouteKey, delta: i64) -> Option<LeastBusyWarning> {
+        let Some(store) = &self.shared else {
+            return None;
+        };
         let ttl = Some(IN_FLIGHT_COUNT_TTL_SECONDS);
-        let outcome = self.local.increment(key, &RouteIncrement::Counter(-1), ttl);
-        if let Ok(RouteValue::Counter(value)) = outcome
-            && value.is_negative()
+        let landed = match store
+            .increment(key, &RouteIncrement::Counter(delta), ttl)
+            .await
         {
-            let _reset = self.local.set(key, &RouteValue::Counter(0), ttl);
-        }
+            Ok(Observed { value, .. }) => increment_outcome(&value),
+            Err(source) => return Some(unwritable(key, UnwrittenCount::Shared(source))),
+        };
+        let failed = match landed {
+            IncrementOutcome::Negative(count) => {
+                let floor = count.saturating_neg();
+                store
+                    .increment(key, &RouteIncrement::Counter(floor), ttl)
+                    .await
+                    .err()
+                    .map(UnwrittenCount::Shared)
+            }
+            IncrementOutcome::Counted => None,
+            IncrementOutcome::NotACount => Some(UnwrittenCount::NotACount),
+        };
+        failed.map(|cause| unwritable(key, cause))
     }
 
     // the shared tier alone, reported as the store left it so a caller can log or probe it
