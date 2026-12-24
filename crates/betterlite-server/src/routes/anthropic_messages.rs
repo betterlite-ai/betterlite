@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, Weak};
 use async_trait::async_trait;
 use axum::Router;
 use betterlite_config::tls::Verification;
-use betterlite_config::types::Config;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
@@ -11,7 +10,6 @@ use betterlite_core::api::messages_advisor::sub_call::{
 };
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_transform::error::TransformError;
-use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -28,11 +26,11 @@ use crate::api::anthropic_messages_routes::state::{
 };
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
+use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::route_pre_call::MessagesStep;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::standalone::standalone_routing;
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
-use crate::pre_call::rewrites::CliOverrides;
-use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
@@ -60,7 +58,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let generator =
         SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(redactor);
     let parts = MessagesRouteParts {
-        pre_call: pre_call_step(config),
+        pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         generator,
         calls,
         routing,
@@ -237,14 +235,4 @@ fn response_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError>
             Some(500_u16),
         )),
     }
-}
-
-fn pre_call_step(config: &Config) -> Arc<dyn PreCall<MessagesKey>> {
-    Arc::new(PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-        fallback_errors: config.sections.fallback_errors.clone(),
-        pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides::default(),
-        user_model: None,
-        model_defaults: ModelDefaults::default(),
-    }))
 }

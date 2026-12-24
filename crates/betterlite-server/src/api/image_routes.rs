@@ -10,7 +10,6 @@ use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
-use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::Dispatch;
@@ -19,14 +18,12 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
-use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
-use crate::pre_call::rewrites::{CliOverrides, resolve_call_id};
-use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
+use crate::pre_call::rewrites::resolve_call_id;
+use crate::pre_call_step::PreCall;
 
 use self::success::ImageHooks;
 
@@ -162,19 +159,4 @@ async fn method_not_allowed() -> Response {
     let mut response = detail_response(status, "Method Not Allowed");
     response.headers_mut().insert(ALLOW, allow);
     response
-}
-
-// B8804 swaps this standalone step for the production ports; the route holds it as the trait object
-pub(crate) fn standalone_step(
-    config: &Config,
-    model_defaults: ModelDefaults,
-) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
-    let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-        fallback_errors: config.sections.fallback_errors.clone(),
-        pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides::default(),
-        user_model: None,
-        model_defaults,
-    });
-    Arc::new(Admission(Arc::new(step)))
 }

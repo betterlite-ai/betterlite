@@ -23,6 +23,8 @@ pub struct MessagesKey {
     router_settings: Option<JsonValue>,
     pub(crate) is_proxy_admin: bool,
     pub(crate) headers: KeyHeaderView,
+    // the production pre-call step and ProxyLogging take the whole key, as LiteLLM passes user_api_key_dict on
+    pub(crate) auth: UserAPIKeyAuth,
 }
 
 impl MessagesKey {
@@ -46,6 +48,7 @@ impl MessagesKey {
             router_settings,
             is_proxy_admin,
             headers,
+            auth: auth.clone(),
         })
     }
 }

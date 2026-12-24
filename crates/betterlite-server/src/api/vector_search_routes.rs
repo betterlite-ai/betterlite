@@ -15,7 +15,6 @@ use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::ClientSource;
 use betterlite_error::envelope::DetailBody;
@@ -25,21 +24,19 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 
 use self::registry::{RegistryError, Stores};
-use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::fine_tuning_reply::unauthenticated;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
+use crate::app::inference::pre_call::pre_call_step;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
-use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::pre_call_step::PreCall;
 use crate::state::ServerState;
 
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
@@ -48,7 +45,7 @@ const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the p
 pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
     stores: Result<Stores, RegistryError>,
-    pub(super) step: Admission,
+    pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(super) version: Option<String>,
 }
 
@@ -63,35 +60,6 @@ impl ClientSource for sdk::Pending<'_> {
     }
 }
 
-impl Routes {
-    fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
-        let settings = &server.config.sections.moderation_model;
-        let defaults = ModelDefaults {
-            completion_model: settings.completion_model.clone(),
-            image_generation_model: settings.image_generation_model.clone(),
-            moderation_model: settings.moderation_model.clone(),
-        };
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-            fallback_errors: server.config.sections.fallback_errors.clone(),
-            pre_call: server.config.sections.pre_call.clone(),
-            overrides: CliOverrides {
-                temperature: options.user_temperature,
-                request_timeout: options.user_request_timeout,
-                max_tokens: options.user_max_tokens,
-                api_base: options.user_api_base,
-            },
-            user_model: options.user_model,
-            model_defaults: defaults,
-        });
-        Self {
-            stores: Stores::new(&server, cli_writer_store(&server)),
-            server,
-            step: Admission(Arc::new(step)),
-            version: options.version,
-        }
-    }
-}
-
 pub(super) fn timeout_response() -> Response {
     json_error(
         StatusCode::REQUEST_TIMEOUT,
@@ -102,7 +70,12 @@ pub(super) fn timeout_response() -> Response {
 }
 
 pub(crate) fn routes(server: &Arc<ServerState>, options: ProcessorSettings) -> Router {
-    let state = Routes::new(Arc::clone(server), options);
+    let state = Routes {
+        server: Arc::clone(server),
+        stores: Stores::new(server, cli_writer_store(server)),
+        step: pre_call_step(server),
+        version: options.version,
+    };
     let collection = get(handle).post(handle);
     let item = collection.clone().delete(handle);
     Router::new()

@@ -48,6 +48,23 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
+    let moderation = &state.config.sections.moderation_model;
+    step_with_defaults(
+        state,
+        ModelDefaults {
+            completion_model: moderation.completion_model.clone(),
+            image_generation_model: moderation.image_generation_model.clone(),
+            moderation_model: moderation.moderation_model.clone(),
+        },
+    )
+}
+
+// image generation resolves its model with the image_generation kind before the step, so its step passes no defaults
+#[must_use]
+pub fn step_with_defaults(
+    state: &Arc<ServerState>,
+    model_defaults: ModelDefaults,
+) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
         tables: Arc::new(CatalogTables::new(Arc::clone(
             &state.shared.bundled_catalog,
@@ -61,15 +78,14 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");
         }),
-        settings: step_settings(&state.config),
+        settings: step_settings(&state.config, model_defaults),
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
 // the binary has no CLI model or parameter flags, so every override stays unset
-fn step_settings(config: &Config) -> PreCallSettings {
-    let moderation = &config.sections.moderation_model;
+fn step_settings(config: &Config, model_defaults: ModelDefaults) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
@@ -80,11 +96,7 @@ fn step_settings(config: &Config) -> PreCallSettings {
             api_base: None,
         },
         user_model: None,
-        model_defaults: ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        },
+        model_defaults,
     }
 }
 
