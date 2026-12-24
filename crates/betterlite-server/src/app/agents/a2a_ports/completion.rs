@@ -6,6 +6,7 @@ use betterlite_a2a::completion_bridge::completion::{
 use betterlite_a2a::completion_bridge::wire::ModelResponse;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
@@ -13,6 +14,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::iter;
 use secrecy::SecretString;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::error::A2aCompletionError;
 use crate::app::inference::completion_target::{Client, CompletionError};
@@ -59,8 +61,23 @@ fn failure(client: &Client, model: &str, error: CompletionError) -> A2aCompletio
     }
 }
 
+// The bridge asks for one shape, so an answer in another is the SDK breaking its contract
+fn asked_shape(outcome: CallOutcome, stream: bool) -> Result<Json, A2aCompletionError> {
+    match (outcome, stream) {
+        (CallOutcome::Response(answer), false) => Ok(answer),
+        (CallOutcome::ChatStream(streamed), true) => Ok(streamed.model_response),
+        (
+            CallOutcome::Response(_) | CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_),
+            _,
+        ) => Err(A2aCompletionError::Unexpected),
+    }
+}
+
 impl A2aCompletion {
-    async fn run(&self, call: CompletionCall) -> Result<CallOutcome, A2aCompletionError> {
+    async fn run<T>(&self, call: CompletionCall) -> Result<T, A2aCompletionError>
+    where
+        T: DeserializeOwned,
+    {
         let fields = AgentJson::Object(call.extra.clone().into_iter().collect());
         let routing = Routing::deserialize(&fields).map_err(A2aCompletionError::Params)?;
         let args: RequestMap = serde_json::to_value(&call)
@@ -73,9 +90,13 @@ impl A2aCompletion {
             api_key: routing.api_key.as_ref(),
         };
         let calls = Arc::<ChatCalls>::clone(&self.client.calls);
-        Box::pin(self.client.invoke_with(&lookup, args, calls))
+        let outcome = Box::pin(self.client.invoke_with(&lookup, args, calls))
             .await
-            .map_err(|error| failure(&self.client, &call.model, error))
+            .map_err(|error| failure(&self.client, &call.model, error))?;
+        let answer = asked_shape(outcome, call.stream)?;
+        serde_json::to_value(answer)
+            .and_then(serde_json::from_value)
+            .map_err(A2aCompletionError::Decode)
     }
 }
 
@@ -83,30 +104,14 @@ impl CompletionPort for A2aCompletion {
     type Error = A2aCompletionError;
 
     async fn complete(&self, call: CompletionCall) -> Result<ModelResponse, A2aCompletionError> {
-        match self.run(call).await? {
-            CallOutcome::Response(answer) => serde_json::to_value(answer)
-                .and_then(serde_json::from_value::<ModelResponse>)
-                .map_err(A2aCompletionError::Decode),
-            CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_) => {
-                Err(A2aCompletionError::Unexpected)
-            }
-        }
+        self.run(call).await
     }
 
     async fn stream(
         &self,
         call: CompletionCall,
     ) -> Result<StreamedChunks<A2aCompletionError>, A2aCompletionError> {
-        match self.run(call).await? {
-            CallOutcome::ChatStream(answer) => {
-                let chunks = serde_json::to_value(answer.model_response)
-                    .and_then(serde_json::from_value::<Vec<CompletionChunk>>)
-                    .map_err(A2aCompletionError::Decode)?;
-                Ok(iter(chunks.into_iter().map(Ok)).boxed())
-            }
-            CallOutcome::Response(_) | CallOutcome::ResponsesStream(_) => {
-                Err(A2aCompletionError::Unexpected)
-            }
-        }
+        let chunks: Vec<CompletionChunk> = self.run(call).await?;
+        Ok(iter(chunks.into_iter().map(Ok)).boxed())
     }
 }
