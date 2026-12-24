@@ -13,6 +13,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tower::ServiceExt as _;
