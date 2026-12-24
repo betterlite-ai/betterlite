@@ -8,6 +8,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
+pub mod batch;
 pub mod outcome;
 pub mod plan;
 pub mod standalone;
@@ -17,7 +18,7 @@ mod tests;
 
 use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use plan::{MessagesRoute, MessagesRouteInput, RouteFlag, plan_messages_route, team_id_from_data};
-use steps::{CallStepError, mock_params_disallowed, required_param_missing};
+use steps::{CallStepError, shared_steps};
 
 const OVERRIDE_KEYS: [&str; 8] = [
     "fallbacks",
@@ -93,10 +94,7 @@ impl MessagesCallSteps {
         source: &JsonMap,
         is_proxy_admin: bool,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut data = source.clone();
-        required_param_missing(self.route_type, &data)?;
-        mock_params_disallowed(&data, self.mock.allowed)?;
-        data.remove("enable_tag_filtering");
+        let mut data = shared_steps(self.route_type, source, self.mock.allowed)?;
         let input = route_input(&data, is_proxy_admin, self.user_model.as_deref());
         let plan = plan_messages_route(&input, self.routing.as_deref());
         if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
