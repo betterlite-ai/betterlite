@@ -78,6 +78,9 @@ struct FailureBody {
 
 #[derive(Deserialize)]
 struct FailureFields {
+    #[serde(rename = "type")]
+    kind: Json,
+    param: Json,
     code: Json,
 }
 
@@ -276,6 +279,12 @@ async fn session_history_without_a_database_answers_400() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let failure: FailureBody = serde_json::from_slice(&bytes).unwrap();
+    // LiteLLM's BadRequestError carries no type or param, so the proxy answers its status's type and a null param
+    assert_eq!(
+        failure.error.kind,
+        Json::Text(String::from("invalid_request_error"))
+    );
+    assert_eq!(failure.error.param, Json::Null);
     assert_eq!(failure.error.code, Json::Text(String::from("400")));
     let Err(_unanswered) = upstream.finish() else {
         panic!("the bridge called the provider before the session raised");
