@@ -49,8 +49,8 @@ impl RowRegistry for VectorStoreIndexRegistry {
 // _init_vector_stores_in_db and _init_vector_store_indexes_in_db: an empty table leaves the registry as it is, a None registry is created holding the rows, and an existing one merges each row
 pub(super) async fn load_rows<Registry, Read>(read: Read, slot: &RwLock<Option<Registry>>)
 where
-    Registry: RowRegistry,
-    Read: Future<Output = Result<Vec<Registry::Row>, DbObjectStoreError>>,
+    Registry: RowRegistry + Send + Sync,
+    Read: Future<Output = Result<Vec<Registry::Row>, DbObjectStoreError>> + Send,
 {
     let Some(rows) = table_rows(read).await else {
         return;
