@@ -47,31 +47,24 @@ fn take_extra_body(
     };
     Ok((fields, token))
 }
-// embeddings hand kwargs.extra_body straight to the SDK, which merges it into the request body
-fn embedding_extra_body(credentials: &mut Credentials) -> Result<Object, AzureProviderError> {
-    match credentials.extra_body.take() {
-        None | Some(Json::Null) => Ok(Object::new()),
-        Some(Json::Object(fields)) => Ok(fields),
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            Err(AzureProviderError::ExtraBodyNotAnObject)
-        }
-    }
-}
 // the merged body and the token that ranks before AZURE_AD_TOKEN: extra_body's on chat and text, the call's own on an embedding
 fn split_extra_body(
     credentials: &mut Credentials,
     operation: Operation,
 ) -> Result<(Object, Option<SecretString>), AzureProviderError> {
-    match operation {
-        Operation::Embedding => Ok((
-            embedding_extra_body(credentials)?,
-            filled_secret(credentials.azure_ad_token.as_ref()),
-        )),
-        Operation::Chat | Operation::Text => {
-            let (fields, token) = take_extra_body(credentials)?;
-            Ok((fields, token.map(SecretString::from)))
-        }
+    if operation != Operation::Embedding {
+        let (fields, token) = take_extra_body(credentials)?;
+        return Ok((fields, token.map(SecretString::from)));
     }
+    // embeddings hand kwargs.extra_body straight to the SDK, which merges it into the request body
+    let fields = match credentials.extra_body.take() {
+        None | Some(Json::Null) => Object::new(),
+        Some(Json::Object(fields)) => fields,
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(AzureProviderError::ExtraBodyNotAnObject);
+        }
+    };
+    Ok((fields, filled_secret(credentials.azure_ad_token.as_ref())))
 }
 // an explicit value, then the module globals, where an empty one counts as unset
 fn given(explicit: Option<&str>, global: Option<&str>) -> Option<String> {

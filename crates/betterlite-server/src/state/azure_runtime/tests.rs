@@ -105,8 +105,8 @@ fn the_azure_slot_carries_the_startup_environment(#[case] name: &str, #[case] ex
 }
 
 // the slot holds the one reader Shared holds, so a reload of the manager or the live map reaches the next Azure call
-#[test]
-fn the_azure_slot_reads_through_the_shared_live_secrets() {
+#[tokio::test]
+async fn the_azure_slot_reads_through_the_shared_live_secrets() {
     let config = load("", &BTreeMap::new());
     let shared = in_memory(&config);
     let slot = Slot::new(&config, &shared);
