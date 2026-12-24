@@ -58,7 +58,7 @@ impl RecordingJobs {
 }
 
 impl CallbackLogger for RecordingJobs {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "PrometheusLogger"
     }
 
@@ -95,7 +95,7 @@ impl PrometheusJobs for RecordingJobs {
 struct PlainLogger;
 
 impl CallbackLogger for PlainLogger {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "plain"
     }
 }
