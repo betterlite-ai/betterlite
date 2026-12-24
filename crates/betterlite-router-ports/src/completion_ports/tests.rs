@@ -445,7 +445,7 @@ fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap {
 fn scoped_for(model: &str, stored: Option<Json>) -> Option<Group> {
     let request = weighted_request(model, stored);
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection(model, &messages, None, &request, None);
+    let selection = Selection(model, &messages, None, &request, None, None);
     scoped_weights(&aliased_router(), &selection)
 }
 
@@ -479,7 +479,7 @@ fn router_weights_without_an_entry_for_the_group_give_none(#[case] stored: Optio
 
 async fn picked_ids(routing: &RoutingAdapter, request: &RequestMap) -> BTreeSet<String> {
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("smart", &messages, None, request, None);
+    let selection = Selection("smart", &messages, None, request, None, None);
     let mut ids = BTreeSet::new();
     for _pick in 0..40 {
         let picked = routing.select(&selection).await.unwrap();
