@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 use super::{ProjectRef, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
@@ -22,7 +22,7 @@ fn load(yaml: &str) -> Result<Settings, ConfigError> {
 }
 
 fn exposed(secret: Option<&SecretString>) -> Option<&str> {
-    secret.map(|token| token.expose_secret())
+    secret.map(ExposeSecret::expose_secret)
 }
 
 #[rstest]

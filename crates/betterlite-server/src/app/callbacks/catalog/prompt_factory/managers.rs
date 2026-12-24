@@ -47,9 +47,12 @@ pub fn build(factory: &PromptLoggerFactory, arm: PromptArm) -> Result<FactoryMan
         }
         PromptArm::Gitlab => gitlab(factory),
         PromptArm::Bitbucket => bitbucket(factory),
-        PromptArm::Humanloop => humanloop(factory),
+        PromptArm::Humanloop => Ok(Arc::new(HumanloopPrompts {
+            logger: humanloop(factory)?,
+        })),
         PromptArm::Langfuse => {
-            let manager = prompt_management(&factory.logging.inputs).map_err(ArmError::Langfuse)?;
+            let manager =
+                prompt_management(factory.logging.inputs()).map_err(ArmError::Langfuse)?;
             Ok(Arc::new(LangfusePrompts { manager }))
         }
         PromptArm::AnthropicCacheControlHook => {
@@ -66,14 +69,13 @@ pub fn build(factory: &PromptLoggerFactory, arm: PromptArm) -> Result<FactoryMan
 
 // LiteLLM raises before it builds a manager when litellm.global_gitlab_config is unset
 fn gitlab(factory: &PromptLoggerFactory) -> Result<FactoryManager, ArmError> {
-    let Some(repository) = &factory.repositories.gitlab else {
-        return Err(ArmError::GitLabConfig);
-    };
+    let repository = factory.repositories.gitlab.as_ref();
+    let config = gitlab_config(repository.ok_or(ArmError::GitLabConfig)?);
     let transport = SharedGitLabTransport {
         client: factory.http.clone(),
     };
     // with no prompt id the build loads no prompt, so it finishes without waiting
-    let built = GitLabPromptManager::new(gitlab_config(repository), None, None, None, transport)
+    let built = GitLabPromptManager::new(config, None, None, None, transport)
         .now_or_never()
         .ok_or(ArmError::GitLabPending)?;
     let manager = built.map_err(ArmError::GitLab)?;
@@ -99,11 +101,9 @@ fn gitlab_config(repository: &GitLabRepository) -> GitLabConfig {
 
 // LiteLLM raises before it builds a manager when litellm.global_bitbucket_config is unset
 fn bitbucket(factory: &PromptLoggerFactory) -> Result<FactoryManager, ArmError> {
-    let Some(repository) = &factory.repositories.bitbucket else {
-        return Err(ArmError::BitBucketConfig);
-    };
+    let repository = factory.repositories.bitbucket.as_ref();
     let manager = BitBucketPromptManager {
-        bitbucket_config: bitbucket_config(repository),
+        bitbucket_config: bitbucket_config(repository.ok_or(ArmError::BitBucketConfig)?),
         prompt_id: None,
         transport: factory.http.clone(),
         template_manager: OnceCell::const_new(),
@@ -132,12 +132,12 @@ fn bitbucket_config(repository: &BitBucketRepository) -> BitBucketConfig {
     }
 }
 
-fn humanloop(factory: &PromptLoggerFactory) -> Result<FactoryManager, ArmError> {
+fn humanloop(
+    factory: &PromptLoggerFactory,
+) -> Result<HumanloopLogger<HttpPromptTransport, SystemClock>, ArmError> {
     let settings = HumanloopSettings::from_environment(&factory.environment)
         .map_err(ArmError::HumanloopSettings)?;
     let transport =
         HttpPromptTransport::new(&factory.http.policy).map_err(ArmError::HumanloopTransport)?;
-    Ok(Arc::new(HumanloopPrompts {
-        logger: HumanloopLogger::new(settings, transport, SystemClock),
-    }))
+    Ok(HumanloopLogger::new(settings, transport, SystemClock))
 }

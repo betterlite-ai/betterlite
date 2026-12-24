@@ -365,11 +365,7 @@ fn registry_for(
 fn execute(scenario: &Scenario) -> Outcome {
     let runs = Arc::new(Mutex::new(Vec::new()));
     let received_costs = Arc::new(Mutex::new(Vec::new()));
-    let registry = RwLock::new(registry_for(
-        &scenario.global_success,
-        &runs,
-        &received_costs,
-    ));
+    let registry = registry_for(&scenario.global_success, &runs, &received_costs);
     let mut logging = state(&scenario.dynamic_success);
     logging.model_call_details.insert(
         "original_response".to_owned(),
@@ -386,7 +382,7 @@ fn execute(scenario: &Scenario) -> Outcome {
     let result = with_default(subscriber, || {
         runtime.block_on(async_post_mcp_tool_call_hook(
             &mut logging,
-            &registry,
+            &RwLock::new(registry),
             scenario.result.clone(),
             start_time(),
             end_time(),

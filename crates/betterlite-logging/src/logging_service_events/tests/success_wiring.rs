@@ -93,6 +93,12 @@ fn payload(privacy: Settings) -> PayloadBuilderConfig {
     }
 }
 
+// both privacy switches on, so the handler shows it got the payload config it was handed
+const PRIVACY: Settings = Settings {
+    turn_off_message_logging: true,
+    redact_user_api_key_info: true,
+};
+
 #[tokio::test]
 async fn wiring_builds_one_success_handler_over_its_parts() {
     let logger: Arc<dyn CallbackLogger> = Arc::new(NamedLogger {
@@ -103,10 +109,6 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     ));
     let clock: Arc<dyn SuccessClock> = Arc::new(FixedClock);
     let stream_assembler: Arc<dyn StreamAssembler> = Arc::new(ChatStreamAssembler);
-    let privacy = Settings {
-        turn_off_message_logging: true,
-        redact_user_api_key_info: true,
-    };
     let known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync> =
         Arc::new(|name: &str| name == "langfuse");
     let settings = wiring_settings();
@@ -117,7 +119,7 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
         registry,
         stream_assembler: Arc::clone(&stream_assembler),
         success: SuccessInputs {
-            payload: payload(privacy),
+            payload: payload(PRIVACY),
             excluded_fields: vec!["messages".to_owned()],
             known_callback: Arc::clone(&known_callback),
             cost: None,
@@ -133,7 +135,7 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     assert_eq!(service[0].class_name, "datadog");
     drop(registered);
     assert_eq!(success.excluded_fields, ["messages".to_owned()]);
-    assert_eq!(success.privacy, privacy);
+    assert_eq!(success.privacy, PRIVACY);
     let known = success.known_callback.as_ref();
     assert!(known("langfuse"));
     assert!(!known("custom_callback"));

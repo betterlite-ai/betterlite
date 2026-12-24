@@ -33,6 +33,7 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::startup::register_first;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser;
 use indexmap::IndexMap;
@@ -197,7 +198,8 @@ impl BudgetServices {
     // LiteLLM adds the limiter at import, so it goes first even after start registered entries; a second call keeps the list
     #[must_use]
     pub fn register(&self, registry: &mut CallbackRegistry) -> Registration {
-        registry.register_first(
+        register_first(
+            registry,
             self.identity.clone(),
             CallbackSink::Logger(Arc::clone(&self.callback)),
             CallbackList::Callbacks,

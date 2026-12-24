@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::fs;
-use std::sync::Arc;
 
 use betterlite_logging::registry::phases::CallbackList;
 
@@ -13,7 +12,7 @@ use crate::lifespan::tests::position;
 
 const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  TARGET_VALUE: os.environ/SOURCE_VALUE\n";
 
-const PROMPT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nprompts:\n  - prompt_id: greeting\n    litellm_params:\n      prompt_integration: dotprompt\n";
+pub(crate) const PROMPT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nprompts:\n  - prompt_id: greeting\n    litellm_params:\n      prompt_integration: dotprompt\n";
 
 #[tokio::test]
 async fn handoff_serves_between_halves() {
@@ -143,27 +142,6 @@ async fn handoff_prompts_reach_started() {
     let manager = "CustomPromptManagement";
     assert!(listed.iter().any(|identity| identity.class_name == manager));
     drop(callbacks);
-    handoff.stop().await;
-}
-
-#[tokio::test]
-async fn handoff_callbacks_are_shared() {
-    let handoff = start_handoff(HandoffSetup {
-        config: PROMPT_CONFIG,
-        ..PLAIN
-    })
-    .await;
-    let started = handoff.started();
-    let handed = started.outputs().callbacks;
-    assert!(Arc::ptr_eq(&handed, &started.callbacks));
-    let has_prompt_entry = handed
-        .read()
-        .unwrap()
-        .list_identities(CallbackList::Callbacks)
-        .iter()
-        .any(|identity| identity.class_name == "CustomPromptManagement");
-    assert!(has_prompt_entry);
-    drop(handed);
     handoff.stop().await;
 }
 

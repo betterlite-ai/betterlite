@@ -15,6 +15,7 @@ use betterlite_logging::logging_success::ports::{StreamAssembler, SuccessClock};
 use betterlite_logging::payload::builder::PayloadBuilderConfig;
 use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources, TagConfig};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::startup::set_resolver;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
@@ -70,7 +71,7 @@ pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), 
         .callbacks
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    registry.set_resolver(state.callback_loggers.resolver());
+    set_resolver(&mut registry, state.callback_loggers.resolver());
     let registration = state.shared.budget.register(&mut registry);
     tracing::debug!(?registration, "model max budget limiter registration");
     register_callback_loggers(&mut registry, &config.sections.callback_settings)?;

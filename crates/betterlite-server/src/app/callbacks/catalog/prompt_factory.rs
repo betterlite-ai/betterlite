@@ -64,12 +64,12 @@ impl PromptArm {
 // LiteLLM's _in_memory_loggers for the prompt names: an arm builds once and every later init returns that instance
 pub struct PromptLoggerFactory {
     // B8655's one resolver, the instance CallbackLoggers answers litellm_agent with
-    pub agent: Arc<LitellmAgentResolver>,
+    agent: Arc<LitellmAgentResolver>,
     // the Langfuse arm builds from the logger catalog's inputs, as the catalog's own langfuse arm does
-    pub logging: Arc<LoggerCatalog>,
-    pub repositories: prompt_repositories::Settings,
-    pub http: ProxiedClient,
-    pub environment: BTreeMap<String, String>,
+    logging: Arc<LoggerCatalog>,
+    repositories: prompt_repositories::Settings,
+    http: ProxiedClient,
+    environment: BTreeMap<String, String>,
     built: Mutex<BTreeMap<PromptArm, FactoryManager>>,
 }
 

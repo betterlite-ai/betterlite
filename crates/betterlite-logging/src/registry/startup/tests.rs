@@ -7,6 +7,7 @@ use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::resolver::LoggerResolver;
 use crate::registry::phases::{CallbackList, CallbackPhase};
 use crate::registry::sink::CallbackSink;
+use crate::registry::startup::{register_first, set_resolver};
 use crate::registry::tests::{NamedLogger, NamedResolver, keys, named};
 use crate::registry::{CallbackRegistry, Registration};
 
@@ -53,7 +54,8 @@ fn configure(registry: &mut CallbackRegistry, name: &str) -> Registration {
 #[test]
 fn register_first_goes_ahead_of_earlier_entries() {
     let mut registry = registry_with(100, &["prompt", "prometheus"]);
-    let registration = registry.register_first(
+    let registration = register_first(
+        &mut registry,
         named("limiter"),
         CallbackSink::Logger(logger("limiter")),
         CallbackList::Callbacks,
@@ -69,19 +71,22 @@ fn register_first_goes_ahead_of_earlier_entries() {
 #[test]
 fn register_first_twice_keeps_the_order() {
     let mut registry = registry_with(100, &["prompt"]);
-    let first = registry.register_first(
+    let first = register_first(
+        &mut registry,
         named("limiter"),
         CallbackSink::Logger(logger("limiter")),
         CallbackList::Callbacks,
     );
     assert_eq!(first, Registration::Registered);
-    let second = registry.register_first(
+    let second = register_first(
+        &mut registry,
         named("prompt"),
         CallbackSink::Logger(logger("prompt")),
         CallbackList::Callbacks,
     );
     assert_eq!(second, Registration::AlreadyRegistered);
-    let again = registry.register_first(
+    let again = register_first(
+        &mut registry,
         named("limiter"),
         CallbackSink::Logger(logger("limiter")),
         CallbackList::Callbacks,
@@ -97,7 +102,8 @@ fn register_first_twice_keeps_the_order() {
 #[test]
 fn register_first_on_a_full_list_drops_the_last() {
     let mut registry = registry_with(2, &["prompt", "prometheus"]);
-    let registration = registry.register_first(
+    let registration = register_first(
+        &mut registry,
         named("limiter"),
         CallbackSink::Logger(logger("limiter")),
         CallbackList::Callbacks,
@@ -113,7 +119,8 @@ fn register_first_on_a_full_list_drops_the_last() {
 #[test]
 fn register_first_below_capacity_drops_nothing() {
     let mut registry = registry_with(3, &["prompt", "prometheus"]);
-    let registration = registry.register_first(
+    let registration = register_first(
+        &mut registry,
         named("limiter"),
         CallbackSink::Logger(logger("limiter")),
         CallbackList::Callbacks,
@@ -131,7 +138,7 @@ fn set_resolver_lets_register_configured_build() {
     let pagerduty: Arc<dyn LoggerResolver> = Arc::new(NamedResolver {
         logger: logger("pagerduty"),
     });
-    registry.set_resolver(pagerduty);
+    set_resolver(&mut registry, pagerduty);
     assert_eq!(
         configure(&mut registry, "pagerduty"),
         Registration::Registered
@@ -139,7 +146,7 @@ fn set_resolver_lets_register_configured_build() {
     let langsmith: Arc<dyn LoggerResolver> = Arc::new(NamedResolver {
         logger: logger("langsmith"),
     });
-    registry.set_resolver(langsmith);
+    set_resolver(&mut registry, langsmith);
     assert_eq!(
         configure(&mut registry, "pagerduty"),
         Registration::NotBuilt
