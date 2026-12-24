@@ -14,6 +14,7 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_passthrough::pass_through_credentials::{
     CredentialError, PassThroughSecrets, ProviderResolver,
 };
@@ -26,6 +27,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::error::ConfigLoadError;
 use super::super::non_llm::{NonLlmInputs, load_non_llm};
+use crate::boot_registries::test_support::mcp_registry;
 use crate::config_boot::error::ConfigBootError;
 use crate::lifespan::router_boot::tests::support::{
     boolean, config_from, environment, inject, list, number, object, text,
@@ -87,6 +89,8 @@ fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInput
         executor,
         resolve_provider: resolver,
         secrets,
+        mcp: mcp_registry(config),
+        python_hooks: Arc::new(PythonHooks::new(None)),
     }
 }
 

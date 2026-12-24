@@ -7,6 +7,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rust_decimal::Decimal;
 
 use super::first::First;
@@ -40,6 +41,7 @@ pub(super) struct Assembled {
     pub(super) shared: Shared,
     pub(super) loaded: Loaded,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
 }
@@ -54,15 +56,7 @@ impl Booting<'_, '_> {
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
-        let port = self.runner.inputs.semantic_filter.as_ref();
-        let sources = BlockSources {
-            secrets: Arc::clone(&shared.secrets),
-            environment: self.runner.inputs.environment.clone(),
-        };
-        if let Some(slot) = port.and_then(|filter| filter.handoff(sources)) {
-            install_semantic_filter(&shared.proxy_logging, slot)
-                .map_err(|error| StepError::new("semantic_filter", error))?;
-        }
+        filter_handoff(self.runner, &shared)?;
         boot::run(self.runner, config_path.as_deref()).await?;
         let startup = StartupConfig {
             path: config_path.as_deref(),
@@ -71,9 +65,15 @@ impl Booting<'_, '_> {
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let config = &self.runner.inputs.config;
-        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
-        let agents = &non_llm.agents;
-        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let pending = non_llm::load(
+            config,
+            config_path.as_deref(),
+            &resolved,
+            &shared.python_hooks,
+            &first.tasks,
+        );
+        let non_llm = pending.await?;
+        database::open(self.runner, first, &shared, &non_llm, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
         let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
         let assembled = Assembled {
@@ -81,6 +81,7 @@ impl Booting<'_, '_> {
             shared,
             loaded,
             agents: non_llm.agents,
+            mcp: non_llm.mcp,
             config_sync,
             chat: resolved.chat,
         };
@@ -99,6 +100,7 @@ impl Booting<'_, '_> {
             shared,
             loaded,
             agents,
+            mcp,
             config_sync,
             chat,
         } = assembled;
@@ -112,6 +114,7 @@ impl Booting<'_, '_> {
             database,
             stop,
             agents,
+            mcp,
             config_sync,
             model_sync,
         };
@@ -240,4 +243,18 @@ async fn runtime(
         startup.roi_scheduled_sync(handle, config).await?;
     }
     Ok((model_info, scheduler))
+}
+
+// the semantic filter's block sources read the boot secrets, so its handoff runs once they resolve
+fn filter_handoff(runner: &Runner<'_>, shared: &Shared) -> Result<(), StepError> {
+    let port = runner.inputs.semantic_filter.as_ref();
+    let sources = BlockSources {
+        secrets: Arc::clone(&shared.secrets),
+        environment: runner.inputs.environment.clone(),
+    };
+    if let Some(slot) = port.and_then(|filter| filter.handoff(sources)) {
+        install_semantic_filter(&shared.proxy_logging, slot)
+            .map_err(|error| StepError::new("semantic_filter", error))?;
+    }
+    Ok(())
 }

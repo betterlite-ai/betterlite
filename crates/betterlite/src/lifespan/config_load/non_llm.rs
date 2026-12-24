@@ -7,7 +7,9 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
@@ -30,11 +32,14 @@ pub struct NonLlmInputs<'config> {
     pub executor: Arc<dyn CredentialExecutor>,
     pub resolve_provider: ProviderResolver,
     pub secrets: PassThroughSecrets,
+    pub mcp: Arc<McpRegistry>,
+    pub python_hooks: Arc<PythonHooks>,
 }
 
 pub struct LoadedNonLlm {
     pub agents: Arc<AgentRegistry>,
     pub pass_through: Arc<PassThroughState>,
+    pub mcp: Arc<McpRegistry>,
 }
 
 fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError> {
@@ -94,12 +99,28 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .set_default_vertex_config(record);
-    let registries = BootRegistries::new(Arc::clone(&agents));
+    let registries = boot_registries(&inputs.mcp, &inputs.python_hooks, inputs.config, &agents);
     load_non_llm_configs(&raw, inputs.config_file_path, &registries)
         .await
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     Ok(LoadedNonLlm {
         agents,
         pass_through: state,
+        mcp: inputs.mcp,
     })
+}
+
+// one McpRegistry and the one PythonHooks reach the boot, so a config tool or server lands where every reader looks
+fn boot_registries(
+    mcp: &Arc<McpRegistry>,
+    python_hooks: &Arc<PythonHooks>,
+    config: &Config,
+    agents: &Arc<AgentRegistry>,
+) -> BootRegistries {
+    BootRegistries::new(
+        Arc::clone(agents),
+        config.sections.mcp_tools.entries.clone(),
+        Arc::clone(mcp),
+        Arc::clone(python_hooks),
+    )
 }
