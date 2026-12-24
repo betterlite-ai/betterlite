@@ -48,13 +48,13 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
-    let moderation = &state.config.sections.moderation_model;
-    let defaults = ModelDefaults {
-        completion_model: moderation.completion_model.clone(),
-        image_generation_model: moderation.image_generation_model.clone(),
-        moderation_model: moderation.moderation_model.clone(),
-    };
-    step_over(state, step_settings(&state.config, defaults))
+    step_over(
+        state,
+        step_settings(
+            &state.config,
+            ModelDefaults::from(&state.config.sections.moderation_model),
+        ),
+    )
 }
 
 // the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags

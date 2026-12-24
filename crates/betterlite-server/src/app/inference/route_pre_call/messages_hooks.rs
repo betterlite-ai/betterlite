@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
+use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
@@ -40,11 +41,9 @@ pub(crate) struct ProxyMessagesHooks {
 #[async_trait]
 impl MessagesHooks for ProxyMessagesHooks {
     async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError> {
-        let mut data = call.data.clone();
         let call_type = HookCallType::Known(CallType::AnthropicMessages);
-        during_call_hook(&self.logging, &mut data, &call.key.auth, call_type)
-            .await
-            .map_err(|error| hook_error(error, call.data))
+        let hooked = during_call_hook(&self.logging, call.data, &call.key.auth, call_type).await;
+        hooked.map_err(|error| hook_error(error, call.data))
     }
 
     fn update_request_status(&self, call_id: &str, status: &str) {
@@ -64,11 +63,10 @@ impl MessagesHooks for ProxyMessagesHooks {
     }
 
     async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError> {
-        let mut data = call.data.clone();
         let response = JsonValue::Object(call.body);
-        let answered = post_call_success_hook(&self.logging, &mut data, &call.key.auth, response)
-            .await
-            .map_err(|error| hook_error(error, call.data))?;
+        let hooked =
+            post_call_success_hook(&self.logging, call.data, &call.key.auth, response).await;
+        let answered = hooked.map_err(|error| hook_error(error, call.data))?;
         let JsonValue::Object(body) = answered else {
             return Err(HookError::Other {
                 message: NOT_AN_OBJECT.to_owned(),
@@ -107,11 +105,12 @@ impl MessagesHooks for ProxyMessagesHooks {
             error: &error,
             auth: &key.auth,
             key: FailureKey {
-                request_route: None,
-                team_id: None,
+                request_route: key.request_route.clone(),
+                team_id: team_id(&key.auth).map(str::to_owned),
                 logged_key_metadata: JsonMap::new(),
             },
             error_type: None,
+            // anthropic_endpoints passes no route, so the proxy-only failure log names IGNORE_THIS as LiteLLM's does
             route: None,
             traceback: None,
             logging: None,

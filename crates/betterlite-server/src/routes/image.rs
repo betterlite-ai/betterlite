@@ -36,12 +36,6 @@ impl EnvironmentLookup for ImageEnvironment<'_> {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
-    let moderation = &config.sections.moderation_model;
-    let model_defaults = ModelDefaults {
-        completion_model: moderation.completion_model.clone(),
-        image_generation_model: moderation.image_generation_model.clone(),
-        moderation_model: moderation.moderation_model.clone(),
-    };
     let images = vertex_images(state);
     let image_state = ImageState {
         calls: Arc::new(ImageCalls {
@@ -58,7 +52,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
         pre_call_generation: step_over(state, step_settings(config, ModelDefaults::default())),
         pre_call_edit: pre_call_step(state),
-        model_defaults,
+        model_defaults: ModelDefaults::from(&config.sections.moderation_model),
         hooks: Arc::new(PassthroughHooks),
         include_call_id: config
             .sections

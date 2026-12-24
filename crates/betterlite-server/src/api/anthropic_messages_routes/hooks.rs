@@ -38,13 +38,14 @@ pub enum HookError {
 
 pub struct DuringCall<'call> {
     pub key: &'call MessagesKey,
-    pub data: &'call JsonMap,
+    // LiteLLM hands its hooks self.data, so what a hook writes there reaches the headers and the answer
+    pub data: &'call mut JsonMap,
     pub route_type: &'call str,
 }
 
 pub struct SuccessfulCall<'call> {
     pub key: &'call MessagesKey,
-    pub data: &'call JsonMap,
+    pub data: &'call mut JsonMap,
     pub route_type: &'call str,
     pub body: JsonMap,
 }

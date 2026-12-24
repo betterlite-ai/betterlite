@@ -64,12 +64,6 @@ impl ClientSource for sdk::Pending<'_> {
 
 impl Routes {
     fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
-        let moderation = &server.config.sections.moderation_model;
-        let defaults = ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        };
         let settings = PreCallSettings {
             fallback_errors: server.config.sections.fallback_errors.clone(),
             pre_call: server.config.sections.pre_call.clone(),
@@ -80,7 +74,7 @@ impl Routes {
                 api_base: options.user_api_base,
             },
             user_model: options.user_model,
-            model_defaults: defaults,
+            model_defaults: ModelDefaults::from(&server.config.sections.moderation_model),
         };
         Self {
             stores: Stores::new(&server, routed_stores(&server)),

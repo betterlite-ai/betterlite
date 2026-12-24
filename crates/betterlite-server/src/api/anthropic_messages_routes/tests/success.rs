@@ -333,12 +333,12 @@ async fn success_hook_body_is_processed() {
 #[tokio::test]
 async fn pass_through_hooks_keep_the_body_and_add_no_headers() {
     let key = key();
-    let data = messages_body(None);
+    let mut data = messages_body(None);
     let body = message_body("gpt-4o");
     let returned = PassThroughHooks
         .post_call_success_hook(SuccessfulCall {
             key: &key,
-            data: &data,
+            data: &mut data,
             route_type: ROUTE_TYPE,
             body: body.clone(),
         })

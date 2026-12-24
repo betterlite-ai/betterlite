@@ -28,9 +28,10 @@ use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
 use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_routing::router_routing;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::standalone::standalone_routing;
-use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
+use crate::messages_call::{MessagesCallError, MessagesCallParts};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
@@ -40,20 +41,16 @@ use self::gateway::GatewayMessagesDispatch;
 pub(crate) mod gateway;
 mod tests;
 
-// B10246 swaps the unbuilt dispatch, the routing and the pre-call step for their production ports here
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
     let (dispatch, routing) = dispatch_and_routing(state);
-    let calls = MessagesCallSteps::new(
-        "anthropic_messages",
-        MessagesCallParts {
-            dispatch,
-            routing: routing.clone(),
-            read_through: state.model_read_through.read_through.clone(),
-            mock: config.sections.mock_testing_params,
-            user_model: None,
-        },
-    );
+    let calls = MessagesCallParts {
+        dispatch,
+        routing,
+        read_through: state.model_read_through.read_through.clone(),
+        mock: config.sections.mock_testing_params,
+        user_model: None,
+    };
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
     let generator =
         SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(redactor);
@@ -61,7 +58,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         generator,
         calls,
-        routing,
+        router_slot: Some(Arc::clone(&state.shared.router_views)),
         hooks: Arc::new(ProxyMessagesHooks {
             logging: Arc::clone(&state.shared.proxy_logging),
             tasks: state.shared.http.tracker.clone(),
@@ -101,19 +98,26 @@ fn dispatch_and_routing(
     let dispatch: Arc<dyn MessagesDispatch> =
         Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
     install(&dispatch_slot, Arc::downgrade(&dispatch));
-    let routing = if state.config.model_list.is_empty() {
-        None
-    } else {
-        Some(standalone_routing(
-            "anthropic_messages",
-            Arc::clone(&state.executor),
-            Arc::clone(&dispatch),
-        ))
-    };
+    let routing = messages_routing(state);
     if let Some(active) = &routing {
         install(&routing_slot, Arc::downgrade(active));
     }
     (dispatch, routing)
+}
+
+// B6021 sends the router's anthropic_messages call to B312's entry, which refreshes the headers of an adopted fallback
+fn messages_routing(state: &Arc<ServerState>) -> Option<Arc<dyn MessagesRouting>> {
+    match router_calls(state) {
+        Ok(calls) => Some(router_routing(
+            "anthropic_messages",
+            Arc::clone(&state.shared.router),
+            calls.generic,
+        )),
+        Err(error) => {
+            tracing::warn!(%error, "the router calls did not build, so /v1/messages has no router");
+            None
+        }
+    }
 }
 
 type DispatchSlot = Arc<Mutex<Option<Weak<dyn MessagesDispatch>>>>;

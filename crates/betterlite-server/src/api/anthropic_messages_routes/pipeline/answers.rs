@@ -104,10 +104,10 @@ pub(super) async fn message_answer(
     pipeline: Arc<MessagesPipeline>,
     key: MessagesKey,
     body: JsonMap,
-    inputs: AnswerInputs,
+    mut inputs: AnswerInputs,
     parts: Parts,
 ) -> ProducedResponse {
-    match prepare_message(&pipeline, &key, body, &inputs).await {
+    match prepare_message(&pipeline, &key, body, &mut inputs).await {
         Ok(answer) => finish_message(pipeline, key, inputs.data, answer, parts).await,
         Err(error) => {
             let failure = MessagesFailure {
@@ -123,13 +123,13 @@ async fn prepare_message(
     pipeline: &MessagesPipeline,
     key: &MessagesKey,
     body: JsonMap,
-    inputs: &AnswerInputs,
+    inputs: &mut AnswerInputs,
 ) -> Result<MessageAnswer, HookError> {
     let mut updated = pipeline
         .hooks
         .post_call_success_hook(SuccessfulCall {
             key,
-            data: &inputs.data,
+            data: &mut inputs.data,
             route_type: ROUTE_TYPE,
             body,
         })
