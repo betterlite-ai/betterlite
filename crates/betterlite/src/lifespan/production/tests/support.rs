@@ -170,9 +170,10 @@ pub(super) fn empty_resources() -> StartupResources {
 }
 
 pub(super) fn empty_handle() -> DatabaseHandle {
+    let store = Arc::new(PostgresStore { pool: None });
     DatabaseHandle {
-        store: Arc::new(PostgresStore { pool: None }),
-        reader: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::clone(&store),
+        store,
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
