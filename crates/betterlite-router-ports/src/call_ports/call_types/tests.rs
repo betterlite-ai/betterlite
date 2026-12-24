@@ -772,6 +772,14 @@ fn search_adapter() -> SearchAdapter {
     }
 }
 
+fn assert_search_attempt(attempt: &GenericRequest, provider: &str) {
+    assert_eq!(attempt.call_type, "asearch");
+    assert_eq!(attempt.args["search_provider"], text(provider));
+    assert!(!attempt.args.contains_key("model"));
+    assert_eq!(attempt.args["api_key"], text("tool-key"));
+    assert_eq!(attempt.args["api_base"], text("https://search.example"));
+}
+
 #[rstest]
 #[case::retry(r#"{"model":"web"}"#, Some("primary"))]
 #[case::fallback(
@@ -797,22 +805,16 @@ async fn search_without_model_deployments(#[case] args: &str, #[case] provider: 
     let executor = Arc::clone(&tool);
     let outcome = adapter.search(request, executor).await;
     let attempts = tool.0.lock().unwrap();
-    let mut expected_providers = vec![text("primary")];
-    expected_providers.extend(provider.map(text));
-    assert_eq!(attempts.len(), expected_providers.len());
-    for (attempt, selected) in attempts.iter().zip(expected_providers) {
-        assert_eq!(attempt.call_type, "asearch");
-        assert_eq!(attempt.args["search_provider"], selected);
-        assert!(!attempt.args.contains_key("model"));
-        assert_eq!(attempt.args["api_key"], text("tool-key"));
-        assert_eq!(attempt.args["api_base"], text("https://search.example"));
-    }
+    assert_search_attempt(&attempts[0], "primary");
     if let Some(expected) = provider {
+        assert_eq!(attempts.len(), 2);
+        assert_search_attempt(&attempts[1], expected);
         let GenericOutcome::Json(Json::Object(answer)) = outcome.unwrap() else {
             panic!("no search result")
         };
         assert_eq!(answer["search_provider"], text(expected));
     } else {
+        assert_eq!(attempts.len(), 1);
         let Err(error) = outcome else {
             panic!("fallback ran")
         };
