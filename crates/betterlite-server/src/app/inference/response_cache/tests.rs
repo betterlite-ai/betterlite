@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::cache_key::request::CacheKeyRequest;
 use betterlite_cache::cache_key::value::KeyValue;
 use betterlite_cache::configuration::cache::{Backend, Cache};
+use betterlite_cache::disk::DiskError;
 use betterlite_cache::embedding_merge::response::{CachedEmbeddingResponse, Embedding};
 use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::envelope::request::EnvelopeRequest;
@@ -28,12 +30,13 @@ use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redis::cache_primitives::decode::CachedValue;
 use chrono::Utc;
 use rstest::rstest;
 use serde_json::Number;
 
 use super::embedding::{client_answer, merged_answer};
-use super::facade::slot_facade;
+use super::facade::{disk_result, redis_read, slot_facade};
 use super::kwargs::call_kwargs;
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::stored_chat;
@@ -325,18 +328,34 @@ fn embed_partial_hit_fills_the_gaps_in_input_order() {
     assert_eq!(merged.usage.prompt_tokens, 3);
 }
 
-fn memory_cache() -> Arc<Cache> {
+fn memory_backend() -> Backend {
     let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
+    Backend::Memory(Box::new(MemoryCache { operations }))
+}
+
+fn cache_with_backend(
+    backend: Backend,
+    cache_type: LiteLlmCacheType,
+    redis_flush_size: Option<usize>,
+) -> Arc<Cache> {
     Arc::new(Cache {
-        backend: Backend::Memory(Box::new(MemoryCache { operations })),
-        cache_type: LiteLlmCacheType::Local,
+        backend,
+        cache_type,
         namespace: None,
-        redis_flush_size: None,
+        redis_flush_size,
         ttl: None,
         mode: CacheMode::DefaultOn,
         supported_call_types: vec![CachingSupportedCallType::Acompletion],
         semantic_cache_scope: SemanticCacheScope::Key,
     })
+}
+
+fn memory_cache() -> Arc<Cache> {
+    cache_with_backend(memory_backend(), LiteLlmCacheType::Local, None)
+}
+
+fn flushing_cache() -> Arc<Cache> {
+    cache_with_backend(memory_backend(), LiteLlmCacheType::Redis, Some(1_usize))
 }
 
 fn keyed(key: &str) -> EnvelopeRequest {
@@ -373,4 +392,51 @@ async fn slot_facade_misses_a_key_it_never_wrote() {
             .await,
         None
     );
+}
+
+#[test]
+fn slot_facade_sync_writes_and_reads_through_the_held_cache() {
+    let facade = slot_facade(&memory_cache()).unwrap();
+    let stored = chat_dict("sync-cached");
+    facade.add_cache(&mut keyed("sync-slot-key"), &stored);
+    let read = facade.get_cache(None, &mut keyed("sync-slot-key"));
+    assert_eq!(read, Some(stored));
+}
+
+#[tokio::test]
+async fn slot_facade_batches_writes_when_the_slot_flushes_to_redis() {
+    let facade = slot_facade(&flushing_cache()).unwrap();
+    let stored = chat_dict("batched-cached");
+    facade
+        .async_add_cache(None, &mut keyed("batch-slot-key"), &stored)
+        .await;
+    let read = facade
+        .async_get_cache(None, &mut keyed("batch-slot-key"))
+        .await;
+    assert_eq!(read, Some(stored));
+}
+
+#[test]
+fn redis_read_converts_cached_values_and_adapts_errors() {
+    let found = redis_read::<Error>(
+        Ok(Some(CachedValue::Text("cached".to_owned()))),
+        "get_cache",
+    )
+    .unwrap();
+    assert_eq!(found, Some(CacheValue::Text("cached".to_owned())));
+    let missed = redis_read::<Error>(Ok(None), "get_cache").unwrap();
+    assert_eq!(missed, None);
+    let error = redis_read(Err(Error::other("redis down")), "async_get_cache")
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "failed to async_get_cache");
+}
+
+#[test]
+fn disk_result_passes_values_and_adapts_disk_errors() {
+    assert_eq!(disk_result(Ok(5_i32), "get_cache").ok(), Some(5));
+    let error = disk_result::<i32>(Err(DiskError::InvalidClock), "set_cache")
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "failed to set_cache");
 }
