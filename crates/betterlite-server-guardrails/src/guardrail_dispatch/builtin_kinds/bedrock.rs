@@ -66,17 +66,18 @@ impl BedrockVendor {
         }
     }
 
-    fn scan<'call>(
-        &'call self,
-        body: &'call mut Object,
-        route_kind: &'call str,
+    async fn scan(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        body: &mut Object,
+        route_kind: &str,
         which: InputHook,
-    ) -> BoxFuture<'call, Result<(), GuardrailFailure>> {
-        Box::pin(async move {
-            Box::pin(scan_input(&self.runtime, body, route_kind, which))
-                .await
-                .map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, body))
-        })
+    ) -> Result<(), GuardrailFailure> {
+        let mut runtime = self.runtime.clone();
+        runtime.tool_cache = runtime.tool_calls.for_key(key);
+        Box::pin(scan_input(&runtime, body, route_kind, which))
+            .await
+            .map_err(|failure| hook_to_guardrail(failure, &runtime.base, body))
     }
 
     async fn stream_hook<'call>(
@@ -144,23 +145,23 @@ impl VendorHook for BedrockVendor {
     }
     fn pre_call<'call>(
         &'call self,
-        _: &'call UserAPIKeyAuth,
+        key: &'call UserAPIKeyAuth,
         data: &'call mut Object,
         call_type: &'call str,
     ) -> BoxFuture<'call, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
-            self.scan(data, call_type, InputHook::PreCall)
-                .await
-                .map(|()| PreCallOutcome::Data(data.clone()))
+            self.scan(Some(key), data, call_type, InputHook::PreCall)
+                .await?;
+            Ok(PreCallOutcome::Data(data.clone()))
         })
     }
     fn moderation<'call>(
         &'call self,
-        _key: Option<&'call UserAPIKeyAuth>,
+        key: Option<&'call UserAPIKeyAuth>,
         payload: &'call mut Object,
         kind: &'call str,
     ) -> HookFuture<'call, ()> {
-        self.scan(payload, kind, InputHook::Moderation)
+        Box::pin(self.scan(key, payload, kind, InputHook::Moderation))
     }
     fn post_call_success<'call>(
         &'call self,
@@ -241,7 +242,8 @@ pub(in crate::guardrail_dispatch) fn build(
         client: ports.client.clone(),
         aws: ports.aws.clone(),
         catalog: Arc::clone(&ports.catalog),
-        tool_cache: Arc::clone(&ports.tool_cache),
+        tool_calls: Arc::clone(&ports.tool_calls),
+        tool_cache: ports.tool_calls.for_key(None),
         usage_cache: Arc::clone(&ports.usage_cache),
         routes: Arc::clone(&ports.routes),
         clock: Arc::clone(&ports.clock),
