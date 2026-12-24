@@ -127,6 +127,7 @@ impl Case {
     pub(super) fn handle(&self) -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::clone(&self.store),
+            reader: Arc::clone(&self.store),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         }
@@ -144,6 +145,7 @@ impl Case {
 pub(super) fn handle_without_database() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }

@@ -1,0 +1,15 @@
+kind: helper
+name: chat-params-azure
+call:
+  b10542:
+    calls:
+      - {model: gpt-4o, custom_llm_provider: azure, base_model: null}
+      - {model: azure/gpt-4o, custom_llm_provider: null, base_model: null}
+      - {model: o3-mini, custom_llm_provider: azure, base_model: null}
+      - {model: gpt-5, custom_llm_provider: azure, base_model: null}
+      - {model: my-gpt5-deployment, custom_llm_provider: azure, base_model: gpt-5}
+      - {model: my-o-deployment, custom_llm_provider: azure, base_model: o3-mini}
+      - {model: my-deployment, custom_llm_provider: azure, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: azure/eu, base_model: null}
+env: {}
+compare: {ignore: []}

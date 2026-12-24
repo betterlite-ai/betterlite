@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "start makes the store slot empty, and the database open fills it once"
+    reason = "start makes the store and reader slots empty, and the database open fills each once"
 )]
 
 use std::sync::{Arc, OnceLock};
@@ -28,6 +28,7 @@ pub(super) struct First {
     pub(super) tasks: TaskTracker,
     pub(super) health_cancel: CancellationToken,
     pub(super) store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    pub(super) reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub(super) availability: Arc<Availability>,
     pub(super) failure_alerts: Arc<DbFailureAlerts>,
     pub(super) proxy_state: Arc<ProxyState>,
@@ -59,6 +60,7 @@ pub(super) fn made_first(spend_runtime: SpendRuntimeSlot) -> Result<First, Lifes
         tasks: TaskTracker::new(),
         health_cancel: CancellationToken::new(),
         store_slot: Arc::new(OnceLock::new()),
+        reader_slot: Arc::new(OnceLock::new()),
         availability: Arc::new(Availability::default()),
         failure_alerts: Arc::new(DbFailureAlerts::default()),
         proxy_state: Arc::new(ProxyState::default()),

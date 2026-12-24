@@ -1,0 +1,43 @@
+name: regional-native-qwen-platform-embedding
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: domestic-embed
+      litellm_params:
+        model: qwen_ai_platform/text-embedding-v4
+      model_info: {id: domestic-embed-deployment}
+env:
+  QWEN_AI_PLATFORM_API_BASE: "{{upstream}}/compatible-mode/v1"
+  DASHSCOPE_API_KEY: dashscope-platform-fallback-key
+request:
+  method: POST
+  path: /embeddings
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-qwen-platform-embedding
+  body:
+    model: domestic-embed
+    input: Tea terraces above the river.
+    dimensions: 2
+    encoding_format: float
+    user: oracle-platform-user
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      model: text-embedding-v4
+      data:
+        - {object: embedding, embedding: [0.375, 0.625], index: 0}
+      # total_tokens is absent so the reply's prompt_tokens stands in for it
+      usage: {prompt_tokens: 6}
+compare:
+  # LiteLLM drops every empty response header, so a base that only QWEN_AI_PLATFORM_API_BASE sets stays out of the comparison.
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

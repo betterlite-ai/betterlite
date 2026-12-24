@@ -138,6 +138,7 @@ impl Database {
         );
         let handle = DatabaseHandle {
             store: Arc::new(pool.store()),
+            reader: Arc::new(pool.store()),
             availability,
             reconnect: Some(Arc::new(reconnect)),
         };
@@ -279,6 +280,7 @@ impl Harness {
         let handle = self.database.as_deref().map_or_else(
             || DatabaseHandle {
                 store: Arc::new(PostgresStore { pool: None }),
+                reader: Arc::new(PostgresStore { pool: None }),
                 availability: Arc::new(Availability::default()),
                 reconnect: None,
             },
