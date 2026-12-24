@@ -29,6 +29,7 @@ use tower::ServiceExt as _;
 use super::validation::without_input;
 use super::{mount, states};
 use crate::app::guardrails::routes::GuardrailRouteState;
+use crate::auth::route_match::admit;
 use crate::auth_context::testing::master_caller;
 use crate::routes::router;
 use crate::routes::tests::state_for;
@@ -146,6 +147,15 @@ async fn mount_requires_key(#[case] method: Method, #[case] path: &str) {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn mount_admits_only_its_catalog_paths() {
+    admit("/guardrails/ui/category_yaml/bias_gender", "GET").unwrap();
+    admit("/guardrails/ui/major_airlines", "GET").unwrap();
+    admit("/apply_guardrail", "POST").unwrap();
+    admit("/guardrails/ui/category_yaml/bias_gender/extra", "GET").unwrap_err();
+    admit("/apply_guardrail/extra", "POST").unwrap_err();
 }
 
 #[derive(Deserialize)]
