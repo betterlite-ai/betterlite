@@ -1,0 +1,116 @@
+# The Budgets page opens on page=1&page_size=50&sort=-created_at, then folds its search box and column filters into the same request.
+# Later rows get earlier budget ids, so -created_at and the budget_id tiebreaker agree even when two rows share a millisecond.
+name: ui-budget-defaults-filter-combinations
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-budget-defaults-filter-combinations}
+upstream: []
+database:
+  seed:
+    users: [{user_id: budget-admin}]
+    keys: [{token: sk-budget-admin, user_id: budget-admin, role: proxy_admin}]
+    budgets:
+      - {budget_id: z-seed-open, user_id: budget-admin}
+      - {budget_id: y-seed-capped, user_id: budget-admin, max_budget: 40}
+steps:
+  # the create modal with its optional panel open; 12.345 typed into Max Budget leaves budgetPrecision as 12.35
+  - request:
+      method: POST
+      path: /budget/new
+      headers: &admin {authorization: Bearer sk-budget-admin, content-type: application/json}
+      body: {budget_id: c-weekly-team, tpm_limit: 1000, rpm_limit: 10, tpd_limit: 50000, max_budget: 12.35, budget_duration: 7d}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /budget_reset_at, why: &reset the first reset comes from each server's own clock}
+  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: b-monthly-team, max_budget: 75, budget_duration: 30d}}
+    compare: *created
+  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: a-daily-team, rpm_limit: 5, max_budget: 2.5, budget_duration: 24h}}
+    compare: *created
+  # the first page request, before any search, sort or filter
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/1/budget_reset_at, why: *reset}
+        - {pointer: /data/2/created_at, why: *clock}
+        - {pointer: /data/2/updated_at, why: *clock}
+        - {pointer: /data/2/budget_reset_at, why: *reset}
+        - {pointer: /data/3/created_at, why: *clock}
+        - {pointer: /data/3/updated_at, why: *clock}
+        - {pointer: /data/4/created_at, why: *clock}
+        - {pointer: /data/4/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 5, rust: 5, why: The three created rows and the two seeded rows, link: &list "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/budgets.py#L125-L136"}
+        - {pointer: /data/0/budget_id, reference: a-daily-team, rust: a-daily-team, why: The newest row leads under -created_at, link: *list}
+        - {pointer: /data/4/budget_id, reference: z-seed-open, rust: z-seed-open, why: The seeded rows come last, link: *list}
+  # Reset Budget filter with weekly and monthly ticked
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at&filter%5Bbudget_duration%5D%5Bin%5D=7d%2C30d", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/1/budget_reset_at, why: *reset}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 2, rust: 2, why: Only the weekly and monthly rows match, link: *list}
+        - {pointer: /data/0/budget_id, reference: b-monthly-team, rust: b-monthly-team, why: The monthly row is the newer match, link: *list}
+  # Max Budget filter with a min and a max typed
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at&filter%5Bmax_budget%5D%5Bgte%5D=10&filter%5Bmax_budget%5D%5Blte%5D=50", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 2, rust: 2, why: 12.35 and the seeded 40 sit inside the range, link: *list}
+        - {pointer: /data/1/budget_id, reference: y-seed-capped, rust: y-seed-capped, why: The seeded row with a cap matches, link: *list}
+  # search, both filters and a created-at range from 2020-01-01 to 2099-12-31 as the UI sends a UTC viewer's local days, on a 25-row page
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=25&sort=-created_at&q=team&filter%5Bbudget_duration%5D%5Bin%5D=7d%2C30d&filter%5Bmax_budget%5D%5Bgte%5D=10&filter%5Bmax_budget%5D%5Blte%5D=100&filter%5Bcreated_at%5D%5Bgte%5D=2020-01-01T00%3A00%3A00.000Z&filter%5Bcreated_at%5D%5Blte%5D=2099-12-31T23%3A59%3A59.999Z", headers: *admin, body: null}
+    compare: &two_matches
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/1/budget_reset_at, why: *reset}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 2, rust: 2, why: Every condition holds for the monthly and weekly rows only, link: *list}
+        - {pointer: /meta/page_size, reference: 25, rust: 25, why: The selected page size comes back in the meta block, link: *list}
+  # clicking the Max Budget header sorts ascending and keeps every filter
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=25&sort=max_budget&q=team&filter%5Bbudget_duration%5D%5Bin%5D=7d%2C30d&filter%5Bmax_budget%5D%5Bgte%5D=10&filter%5Bmax_budget%5D%5Blte%5D=100&filter%5Bcreated_at%5D%5Bgte%5D=2020-01-01T00%3A00%3A00.000Z&filter%5Bcreated_at%5D%5Blte%5D=2099-12-31T23%3A59%3A59.999Z", headers: *admin, body: null}
+    compare: *two_matches
+  # a single past day matches no row
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at&filter%5Bcreated_at%5D%5Bgte%5D=2020-01-01T00%3A00%3A00.000Z&filter%5Bcreated_at%5D%5Blte%5D=2020-01-01T23%3A59%3A59.999Z", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 0, rust: 0, why: Every row was created after that day, link: *list}

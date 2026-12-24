@@ -1,0 +1,149 @@
+# The Tag Management page: /tag/list is a bare array, /tag/info a map keyed by name, and every mutation reloads the unfiltered list.
+# Create sends the create modal's fields; the edit form sends no rate limits, and its second save empties models and clears the budget controls.
+name: ui-tag-create-info-edit-delete
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: alpha-chat
+      litellm_params: {model: openai/alpha-backend, api_key: oracle-key}
+      model_info: {id: id-alpha}
+    - model_name: beta-chat
+      litellm_params: {model: openai/beta-backend, api_key: oracle-key}
+      model_info: {id: id-beta}
+env: {ORACLE_CASE_GROUP: ui-tag-create-info-edit-delete}
+upstream: []
+database:
+  seed:
+    users: [{user_id: tag-admin}]
+    keys: [{token: sk-tag-admin, user_id: tag-admin, role: proxy_admin}]
+steps:
+  - request: &list {method: GET, path: /tag/list, headers: {authorization: Bearer sk-tag-admin}, body: null}
+    compare: &bare
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # budget panel open, no model picked: allowed_llms stays undefined and models is left out
+  - request:
+      method: POST
+      path: /tag/new
+      headers: &admin {authorization: Bearer sk-tag-admin, content-type: application/json}
+      body: {name: finance, description: Finance traffic, max_budget: 25.5, budget_duration: 30d}
+    compare: &config
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /tag/created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /tag/updated_at, why: *clock}
+  - request: *list
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &finance_row
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /0/litellm_budget_table/budget_id, why: &budget_id each database generates the tag budget's id}
+        - {pointer: /0/litellm_budget_table/created_at, why: *clock}
+        - {pointer: /0/litellm_budget_table/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /0/name, reference: finance, rust: finance, why: The list is an array of tag rows, link: &list_source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L636-L681"}
+        - {pointer: /0/litellm_budget_table/max_budget, reference: 25.5, rust: 25.5, why: The create made a budget row for the tag, link: *list_source}
+  # a model picked by its model_info.id; the configured deployment has no database row to tag, so the call fails after the tag row exists
+  - request: {method: POST, path: /tag/new, headers: *admin, body: {name: routing, models: [id-alpha]}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail, why: &message betterlite writes its own error message}]
+  # the refresh button shows both rows; routing has no budget, so its row has no litellm_budget_table
+  - request: *list
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /0/litellm_budget_table/budget_id, why: *budget_id}
+        - {pointer: /0/litellm_budget_table/created_at, why: *clock}
+        - {pointer: /0/litellm_budget_table/updated_at, why: *clock}
+        - {pointer: /1/created_at, why: *clock}
+        - {pointer: /1/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /1/models, reference: [id-alpha], rust: [id-alpha], why: The failed create still stored the model id, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L302-L331"}
+  - request: {method: POST, path: /tag/delete, headers: *admin, body: {name: routing}}
+    compare: *bare
+  - request: *list
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *finance_row
+  # opening the tag reads one name-keyed entry, and its budget id is captured to find the row on the Budgets page
+  - request: &info {method: POST, path: /tag/info, headers: *admin, body: {names: [finance]}}
+    captures: [{name: tag_budget, source: {body: {pointer: /finance/litellm_budget_table/budget_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &finance_info
+        - {pointer: /finance/created_at, why: *clock}
+        - {pointer: /finance/updated_at, why: *clock}
+        - {pointer: /finance/litellm_budget_table/budget_id, why: *budget_id}
+        - {pointer: /finance/litellm_budget_table/created_at, why: *clock}
+        - {pointer: /finance/litellm_budget_table/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /finance/description, reference: Finance traffic, rust: Finance traffic, why: The info map is keyed by the tag name, link: &info_source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L486-L548"}
+  # the tag's budget is an ordinary budget row, so the paged Budgets list finds it by its generated id
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=50&sort=-created_at&q={{capture:tag_budget:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/budget_id, why: *budget_id}
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /links/self, why: &link_id the page links repeat the generated id from q}
+        - {pointer: /links/first, why: *link_id}
+        - {pointer: /links/last, why: *link_id}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 1, rust: 1, why: One budget row carries the generated id, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/budgets.py#L125-L136"}
+        - {pointer: /data/0/budget_duration, reference: 30d, rust: 30d, why: The tag create passed its window to the budget row, link: *list_source}
+  # edit with the budget section open: model names from the edit form's picker, tpm_limit and rpm_limit are not sent
+  - request: {method: POST, path: /tag/update, headers: *admin, body: {name: finance, description: Finance and audit traffic, models: [alpha-chat, beta-chat], max_budget: 40, budget_duration: 7d}}
+    compare: *config
+  - request: *info
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /finance/created_at, why: *clock}
+        - {pointer: /finance/updated_at, why: *clock}
+        - {pointer: /finance/litellm_budget_table/budget_id, why: *budget_id}
+        - {pointer: /finance/litellm_budget_table/created_at, why: *clock}
+        - {pointer: /finance/litellm_budget_table/updated_at, why: *clock}
+        - {pointer: /finance/litellm_budget_table/budget_reset_at, why: the new window's reset comes from each server's own clock}
+      expected_difference:
+        - {pointer: /finance/models, reference: [alpha-chat, beta-chat], rust: [alpha-chat, beta-chat], why: The edit replaced the model list, link: &update_source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L428-L462"}
+        - {pointer: /finance/litellm_budget_table/max_budget, reference: 40, rust: 40, why: The edit updated the linked budget, link: *update_source}
+  # second save: description and models emptied, Max Budget and Reset Budget cleared
+  - request: {method: POST, path: /tag/update, headers: *admin, body: {name: finance, description: "", models: [], max_budget: null, budget_duration: null}}
+    compare: *config
+  # the info read shows what the cleared controls did, rather than assuming it
+  - request: *info
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *finance_info
+      expected_difference:
+        - {pointer: /finance/models, reference: [], rust: [], why: An emptied model list is stored as empty, link: *update_source}
+        - {pointer: /finance/litellm_budget_table/budget_duration, reference: null, rust: null, why: A cleared window clears the budget's window, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L214-L222"}
+  - request: {method: POST, path: /tag/delete, headers: *admin, body: {name: finance}}
+    compare: *bare
+  - request: *list
+    compare: *bare

@@ -1,0 +1,196 @@
+# The "Not set" duration option and the Unlimited-only budget switch send their is_null filters on their own, and the pager sends the selected page and size.
+name: ui-budget-null-filters-and-pagination
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-budget-null-filters-and-pagination}
+upstream: []
+database:
+  seed:
+    users: [{user_id: budget-admin}]
+    keys: [{token: sk-budget-admin, user_id: budget-admin, role: proxy_admin}]
+    budgets:
+      - {budget_id: row-01, user_id: budget-admin, max_budget: 1}
+      - {budget_id: row-02, user_id: budget-admin, max_budget: 2}
+      - {budget_id: row-03, user_id: budget-admin, max_budget: 3}
+      - {budget_id: row-04, user_id: budget-admin, max_budget: 4}
+      - {budget_id: row-05, user_id: budget-admin, max_budget: 5}
+      - {budget_id: row-06, user_id: budget-admin, max_budget: 6}
+      - {budget_id: row-07, user_id: budget-admin, max_budget: 7}
+      - {budget_id: row-08, user_id: budget-admin, max_budget: 8}
+      - {budget_id: row-09, user_id: budget-admin, max_budget: 9}
+      - {budget_id: row-10, user_id: budget-admin, max_budget: 10}
+      - {budget_id: row-11, user_id: budget-admin, max_budget: 11}
+      - {budget_id: row-12, user_id: budget-admin, max_budget: 12}
+      - {budget_id: row-13, user_id: budget-admin, max_budget: 13}
+      - {budget_id: row-14, user_id: budget-admin, max_budget: 14}
+      - {budget_id: row-15, user_id: budget-admin, max_budget: 15}
+      - {budget_id: row-16, user_id: budget-admin, max_budget: 16}
+      - {budget_id: row-17, user_id: budget-admin, max_budget: 17}
+      - {budget_id: row-18, user_id: budget-admin, max_budget: 18}
+      - {budget_id: row-19, user_id: budget-admin, max_budget: 19}
+      - {budget_id: row-20, user_id: budget-admin, max_budget: 20}
+      - {budget_id: row-21, user_id: budget-admin, max_budget: 21}
+      - {budget_id: row-22, user_id: budget-admin, max_budget: 22}
+      - {budget_id: row-23, user_id: budget-admin, max_budget: 23}
+      - {budget_id: row-24, user_id: budget-admin, max_budget: 24}
+      - {budget_id: row-25, user_id: budget-admin}
+      - {budget_id: row-26, user_id: budget-admin}
+      - {budget_id: row-27, user_id: budget-admin}
+steps:
+  # weekly picked, then a typed Max Budget cleared again, so the control sends null
+  - request:
+      method: POST
+      path: /budget/new
+      headers: &admin {authorization: Bearer sk-budget-admin, content-type: application/json}
+      body: {budget_id: dur-open, budget_duration: 7d, max_budget: null}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /budget_reset_at, why: &reset the first reset comes from each server's own clock}
+  - request: {method: POST, path: /budget/new, headers: *admin, body: {budget_id: dur-capped, tpm_limit: 900, max_budget: 9, budget_duration: 30d}}
+    compare: *created
+  # Budget ID sorted ascending with 25 rows a page: the first page is full
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=25&sort=budget_id", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/1/budget_reset_at, why: *reset}
+        - {pointer: /data/2/created_at, why: *clock}
+        - {pointer: /data/2/updated_at, why: *clock}
+        - {pointer: /data/3/created_at, why: *clock}
+        - {pointer: /data/3/updated_at, why: *clock}
+        - {pointer: /data/4/created_at, why: *clock}
+        - {pointer: /data/4/updated_at, why: *clock}
+        - {pointer: /data/5/created_at, why: *clock}
+        - {pointer: /data/5/updated_at, why: *clock}
+        - {pointer: /data/6/created_at, why: *clock}
+        - {pointer: /data/6/updated_at, why: *clock}
+        - {pointer: /data/7/created_at, why: *clock}
+        - {pointer: /data/7/updated_at, why: *clock}
+        - {pointer: /data/8/created_at, why: *clock}
+        - {pointer: /data/8/updated_at, why: *clock}
+        - {pointer: /data/9/created_at, why: *clock}
+        - {pointer: /data/9/updated_at, why: *clock}
+        - {pointer: /data/10/created_at, why: *clock}
+        - {pointer: /data/10/updated_at, why: *clock}
+        - {pointer: /data/11/created_at, why: *clock}
+        - {pointer: /data/11/updated_at, why: *clock}
+        - {pointer: /data/12/created_at, why: *clock}
+        - {pointer: /data/12/updated_at, why: *clock}
+        - {pointer: /data/13/created_at, why: *clock}
+        - {pointer: /data/13/updated_at, why: *clock}
+        - {pointer: /data/14/created_at, why: *clock}
+        - {pointer: /data/14/updated_at, why: *clock}
+        - {pointer: /data/15/created_at, why: *clock}
+        - {pointer: /data/15/updated_at, why: *clock}
+        - {pointer: /data/16/created_at, why: *clock}
+        - {pointer: /data/16/updated_at, why: *clock}
+        - {pointer: /data/17/created_at, why: *clock}
+        - {pointer: /data/17/updated_at, why: *clock}
+        - {pointer: /data/18/created_at, why: *clock}
+        - {pointer: /data/18/updated_at, why: *clock}
+        - {pointer: /data/19/created_at, why: *clock}
+        - {pointer: /data/19/updated_at, why: *clock}
+        - {pointer: /data/20/created_at, why: *clock}
+        - {pointer: /data/20/updated_at, why: *clock}
+        - {pointer: /data/21/created_at, why: *clock}
+        - {pointer: /data/21/updated_at, why: *clock}
+        - {pointer: /data/22/created_at, why: *clock}
+        - {pointer: /data/22/updated_at, why: *clock}
+        - {pointer: /data/23/created_at, why: *clock}
+        - {pointer: /data/23/updated_at, why: *clock}
+        - {pointer: /data/24/created_at, why: *clock}
+        - {pointer: /data/24/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 29, rust: 29, why: Two created rows and 27 seeded rows, link: &list "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/budgets.py#L125-L136"}
+        - {pointer: /meta/total_pages, reference: 2, rust: 2, why: 29 rows at 25 a page, link: *list}
+        - {pointer: /data/0/budget_id, reference: dur-capped, rust: dur-capped, why: Budget ID ascending puts the created rows first, link: *list}
+        - {pointer: /data/24/budget_id, reference: row-23, rust: row-23, why: The page ends at its 25th row, link: *list}
+  # the pager's next button keeps the size and the sort
+  - request: {method: GET, path: "/management/v1/budgets?page=2&page_size=25&sort=budget_id", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/2/created_at, why: *clock}
+        - {pointer: /data/2/updated_at, why: *clock}
+        - {pointer: /data/3/created_at, why: *clock}
+        - {pointer: /data/3/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/page, reference: 2, rust: 2, why: The second page is served, link: *list}
+        - {pointer: /data/0/budget_id, reference: row-24, rust: row-24, why: The second page starts after row-23, link: *list}
+        - {pointer: /data/3/budget_id, reference: row-27, rust: row-27, why: The last seeded row closes the list, link: *list}
+  # search text plus Reset Budget set to "Not set"
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=25&sort=budget_id&q=row-2&filter%5Bbudget_duration%5D%5Bis_null%5D=true", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/2/created_at, why: *clock}
+        - {pointer: /data/2/updated_at, why: *clock}
+        - {pointer: /data/3/created_at, why: *clock}
+        - {pointer: /data/3/updated_at, why: *clock}
+        - {pointer: /data/4/created_at, why: *clock}
+        - {pointer: /data/4/updated_at, why: *clock}
+        - {pointer: /data/5/created_at, why: *clock}
+        - {pointer: /data/5/updated_at, why: *clock}
+        - {pointer: /data/6/created_at, why: *clock}
+        - {pointer: /data/6/updated_at, why: *clock}
+        - {pointer: /data/7/created_at, why: *clock}
+        - {pointer: /data/7/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 8, rust: 8, why: row-20 to row-27 hold the text and have no duration, link: *list}
+        - {pointer: /data/0/budget_id, reference: row-20, rust: row-20, why: The search is a substring match on budget_id, link: *list}
+  # the Unlimited-only switch, with Max Budget sorted descending
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=25&sort=-max_budget&filter%5Bmax_budget%5D%5Bis_null%5D=true", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+        - {pointer: /data/1/created_at, why: *clock}
+        - {pointer: /data/1/updated_at, why: *clock}
+        - {pointer: /data/2/created_at, why: *clock}
+        - {pointer: /data/2/updated_at, why: *clock}
+        - {pointer: /data/3/created_at, why: *clock}
+        - {pointer: /data/3/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 4, rust: 4, why: The cleared create and the three seeded rows have no cap, link: *list}
+        - {pointer: /data/0/budget_id, reference: dur-open, rust: dur-open, why: Equal nulls fall back to the budget_id tiebreaker, link: *list}
+  # weekly ticked next to the Unlimited-only switch: the two columns combine
+  - request: {method: GET, path: "/management/v1/budgets?page=1&page_size=25&sort=-max_budget&filter%5Bbudget_duration%5D%5Bin%5D=7d&filter%5Bmax_budget%5D%5Bis_null%5D=true", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: *clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/budget_reset_at, why: *reset}
+      expected_difference:
+        - {pointer: /meta/total_count, reference: 1, rust: 1, why: Only the weekly row without a cap matches both, link: *list}
+        - {pointer: /data/0/max_budget, reference: null, rust: null, why: The cleared control stored no cap, link: *list}
