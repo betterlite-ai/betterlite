@@ -34,6 +34,12 @@ impl InterpreterSource for MissingInterpreter {
 
 struct UnusedHttp;
 
+fn no_http_call() -> TransportFailure {
+    TransportFailure::Failed {
+        message: "the sandbox host test makes no HTTP call".to_owned(),
+    }
+}
+
 impl OutboundHttp for UnusedHttp {
     fn user_url_validation(&self) -> bool {
         false
@@ -43,27 +49,21 @@ impl OutboundHttp for UnusedHttp {
         &self,
         _url: &str,
     ) -> impl Future<Output = Result<ValidatedDestination, TransportFailure>> + Send {
-        ready(Err(TransportFailure::Failed {
-            message: "the sandbox host test makes no HTTP call".to_owned(),
-        }))
+        ready(Err(no_http_call()))
     }
 
     fn safe_get(
         &self,
         _request: OutboundRequest,
     ) -> impl Future<Output = Result<HttpReply, TransportFailure>> + Send {
-        ready(Err(TransportFailure::Failed {
-            message: "the sandbox host test makes no HTTP call".to_owned(),
-        }))
+        ready(Err(no_http_call()))
     }
 
     fn send(
         &self,
         _request: OutboundRequest,
     ) -> impl Future<Output = Result<HttpReply, TransportFailure>> + Send {
-        ready(Err(TransportFailure::Failed {
-            message: "the sandbox host test makes no HTTP call".to_owned(),
-        }))
+        ready(Err(no_http_call()))
     }
 }
 
