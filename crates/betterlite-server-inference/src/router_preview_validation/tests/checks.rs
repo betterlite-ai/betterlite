@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::preview::{
-    Access, authorize, availability,
+    Access, Request, authorize, availability,
     calls::scoped_actor,
     error::PreviewError,
     fixtures::{Teams, call, catalog},
@@ -17,7 +17,7 @@ use betterlite_server_management::model_write_fields::error::Detail;
 use rstest::rstest;
 use std::collections::BTreeMap;
 
-fn caller(role: UserRole, key_team: Option<&str>) -> TeamCaller {
+fn caller(role: UserRole, key_team: Option<&str>) -> (UserAPIKeyAuth, TeamCaller) {
     let mut fields = BTreeMap::from([
         ("user_id".to_owned(), JsonData::String("me".to_owned())),
         ("user_role".to_owned(), JsonData::String(role.to_string())),
@@ -26,7 +26,8 @@ fn caller(role: UserRole, key_team: Option<&str>) -> TeamCaller {
         fields.insert("team_id".to_owned(), JsonData::String(id.to_owned()));
     }
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
-    TeamCaller::try_from(&key).unwrap()
+    let actor = TeamCaller::try_from(&key).unwrap();
+    (key, actor)
 }
 
 #[rstest]
@@ -49,7 +50,7 @@ async fn router_preview_validation_behaviors(
     #[case] id: Option<&str>,
     #[case] status: u16,
 ) {
-    let actor = caller(role, key);
+    let (auth, actor) = caller(role, key);
     let access = authorize(&actor, id, Some(&Teams)).await;
     assert_eq!(
         access
@@ -57,17 +58,24 @@ async fn router_preview_validation_behaviors(
             .map_or_else(|error| error.rejection().status.as_u16(), |_| 200),
         status
     );
-    if id == Some("admin") {
-        assert!(matches!(access, Ok(Access::TeamAdmin)));
+    if status != 200 {
+        return;
     }
-    if let Ok(Access::Member(team)) = &access {
-        let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-        let (_, kwargs) = scoped_actor(&auth, team).unwrap();
-        assert!(
-            serde_json::to_string(&kwargs)
-                .unwrap()
-                .contains(r#""team_id":"t""#)
-        );
+    if role == UserRole::ProxyAdmin {
+        assert!(matches!(access, Ok(Access::Proxy)));
+    } else if id == Some("admin") {
+        assert!(matches!(access, Ok(Access::TeamAdmin)));
+    } else {
+        let Access::Member(team) = access.unwrap() else {
+            panic!("expected scoped member access")
+        };
+        let (scoped, kwargs) = scoped_actor(&auth, &team).unwrap();
+        let identity = TeamCaller::try_from(&scoped).unwrap();
+        assert_eq!(identity.user_id, actor.user_id);
+        assert_eq!(identity.user_role, actor.user_role);
+        assert_eq!(identity.team_id.as_deref(), id);
+        let encoded = serde_json::to_string(&kwargs).unwrap();
+        assert!(encoded.contains(r#""team_id":"t""#));
     }
     assert!(validate(serde_json::from_str("{}").unwrap()).valid);
     let invalid = validate(serde_json::from_str(r#"{"semantic_keyword_matching":true}"#).unwrap());
@@ -83,7 +91,7 @@ async fn router_preview_validation_behaviors(
 #[case::custom("heuristic", 3)]
 #[tokio::test]
 async fn router_preview_validation_boundaries(#[case] classifier: &str, #[case] index: usize) {
-    let actor = caller(UserRole::InternalUser, Some("t"));
+    let (_, actor) = caller(UserRole::InternalUser, Some("t"));
     let access = authorize(&actor, Some("t"), Some(&Teams)).await.unwrap();
     let config = format!(r#"{{"classifier_type":"{classifier}","tier_definitions":[]}}"#);
     let mut rows = catalog(&config).unwrap().unwrap();
@@ -117,7 +125,9 @@ async fn router_preview_validation_boundaries(#[case] classifier: &str, #[case] 
         rejected(&Access::TeamAdmin, Some(&rows)),
         StatusCode::FORBIDDEN
     );
-    availability(&actor, &Access::Proxy, &request, Some(&rows), None).unwrap();
+    let (_, proxy) = caller(UserRole::ProxyAdmin, None);
+    let grant = authorize(&proxy, None, None).await.unwrap();
+    availability(&proxy, &grant, &request, Some(&rows), None).unwrap();
 }
 #[path = "checks/calls.rs"]
 mod calls;

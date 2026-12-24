@@ -5,6 +5,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::json_body::{BodyError, decode_body};
 use betterlite_server_base::router_dependencies::config_write::validate_config_write;
 use betterlite_server_base::router_dependencies::error::ComplexityConfigWriteError;
 use betterlite_server_base::router_dependencies::predicates::replaces_tiers_or_prompt;
@@ -14,7 +15,10 @@ use betterlite_server_base::team_access::roster::member_has_permission;
 use betterlite_server_management::member_router_writes::body::text;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_write_fields::teams::TeamRows;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 
 use self::catalog::AutoRouterCatalogEntry;
 use self::error::PreviewError;
@@ -35,11 +39,19 @@ pub struct Request {
     pub saved_model_id: Option<String>,
     pub complexity_router_config: Option<JsonObject>,
 }
-pub fn parse(bytes: &[u8]) -> Result<Request, PreviewError> {
+pub fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PreviewError> {
     if bytes.len() > MAX_BYTES {
         return Err(PreviewError::TooLarge);
     }
-    Ok(serde_json::from_slice(bytes)?)
+    // Serde can otherwise populate struct fields positionally from an array.
+    if bytes.trim_ascii_start().starts_with(b"[") {
+        decode_body::<IgnoredAny>(bytes)?;
+        return Err(PreviewError::Body(BodyError::value_error(
+            &["body"],
+            "Input should be an object".to_owned(),
+        )));
+    }
+    Ok(decode_body(bytes)?)
 }
 
 #[derive(Debug)]

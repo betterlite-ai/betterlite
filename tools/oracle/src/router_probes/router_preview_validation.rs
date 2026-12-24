@@ -3,7 +3,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_inference::router_preview_validation::{
-    Availability, Verdict, authorize, availability,
+    Availability, Request, Verdict, authorize, availability,
     fixtures::{Teams, catalog},
     parse, validate,
 };
@@ -41,7 +41,7 @@ pub(crate) fn run(
     if input.pad {
         body.resize(body.len().max(0x0010_0001), b' ');
     }
-    match (parse(&body), &input.user) {
+    match (parse::<Request>(&body), &input.user) {
         (Err(error), _) => output.status = error.rejection().status.as_u16(),
         (Ok(request), None) => {
             let Some(config) = request.complexity_router_config else {

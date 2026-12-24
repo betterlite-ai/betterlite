@@ -1,20 +1,39 @@
 #![cfg(test)]
 
-use super::{AVAILABILITY, Access, handle, validation};
+use super::{AVAILABILITY, Access, routes, validation};
 use crate::{
-    auth::route_match::admit,
-    auth_context::testing::master_caller,
+    auth::{auth_identity::AuthContext, route_match::admit},
+    auth_context::testing::{caller_through_key_stage, master_caller},
     routes::tests::{empty_config, state_for},
+    state::ServerState,
 };
 use axum::{
     body::{Body, to_bytes},
-    extract::{Extension, State},
-    http::{StatusCode, Uri},
+    http::{Request, StatusCode, header},
+    response::Response,
 };
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::member_router_writes::fixtures::{TeamSpec, team};
 use rstest::rstest;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+async fn post(
+    state: &Arc<ServerState>,
+    caller: Option<AuthContext>,
+    path: &str,
+    body: Body,
+) -> Response {
+    let mut request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    if let Some(actor) = caller {
+        request = request.extension(actor);
+    }
+    routes(state)
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+}
 
 #[rstest]
 #[case::unavailable(
@@ -22,11 +41,7 @@ use rstest::rstest;
     503,
     r#"{"detail":"Auto-router availability is unavailable"}"#
 )]
-#[case::validate(
-    "/auto_router/validate_complexity_router_config",
-    200,
-    r#"{"valid":true,"error":null}"#
-)]
+#[case::validate(VALIDATION, 200, r#"{"valid":true,"error":null}"#)]
 #[tokio::test]
 async fn router_preview_validation_behaviors(
     #[case] path: &'static str,
@@ -36,10 +51,10 @@ async fn router_preview_validation_behaviors(
     admit(path, "POST").unwrap();
     let server = state_for(&empty_config());
     let caller = master_caller();
-    let response = handle(
-        State(server),
-        Some(Extension(caller)),
-        Uri::from_static(path),
+    let response = post(
+        &server,
+        Some(caller),
+        path,
         Body::from(r#"{"complexity_router_config":{}}"#),
     )
     .await;
@@ -54,14 +69,12 @@ async fn router_preview_validation_boundaries() {
     let key = caller.principal.source_key.0.as_ref().unwrap();
     let member = team(&TeamSpec::default()).unwrap();
     let access = || Access::Member(Box::new(member.clone()));
-    let missing = validation(&server, key, access(), None).await.unwrap_err();
-    assert_eq!(missing.rejection().status, StatusCode::UNPROCESSABLE_ENTITY);
     let invalid = serde_json::from_str(r#"{"semantic_keyword_matching":true}"#).unwrap();
-    let response = validation(&server, key, access(), Some(invalid))
+    let response = Box::pin(validation(&server, key, access(), invalid))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let offline = validation(&server, key, access(), Some(JsonObject::new()))
+    let offline = Box::pin(validation(&server, key, access(), JsonObject::new()))
         .await
         .unwrap_err();
     assert_eq!(offline.rejection().status, StatusCode::SERVICE_UNAVAILABLE);
@@ -70,7 +83,7 @@ async fn router_preview_validation_boundaries() {
         .router
         .install_from_config(&server.config, false, RouterConstruction::default())
         .unwrap();
-    let no_database = validation(&server, key, access(), Some(JsonObject::new()))
+    let no_database = Box::pin(validation(&server, key, access(), JsonObject::new()))
         .await
         .unwrap_err();
     assert_eq!(
@@ -78,3 +91,9 @@ async fn router_preview_validation_boundaries() {
         StatusCode::SERVICE_UNAVAILABLE
     );
 }
+
+const VALIDATION: &str = "/auto_router/validate_complexity_router_config";
+
+mod anonymous;
+mod members;
+mod requests;

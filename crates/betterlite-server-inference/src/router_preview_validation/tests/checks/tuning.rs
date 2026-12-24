@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 #[case::explicit(r#"{"classifier_type":"heuristic","code_keywords":["d"]}"#, true)]
 #[case::other(r#"{"classifier_type":"capability"}"#, false)]
 #[case::invalid(r#"{"semantic_keyword_matching":true}"#, false)]
+#[case::null_rules(r#"{"keyword_tier_rules":null}"#, false)]
 fn router_preview_validation_behaviors(#[case] config: &str, #[case] used: bool) {
-    let actor = caller(UserRole::ProxyAdmin, None);
+    let (_, actor) = caller(UserRole::ProxyAdmin, None);
     let rows = catalog(config).unwrap();
     let request = parse(br#"{"saved_model_id":"saved"}"#).unwrap();
     let digest = hash_token(r#"{"code_keywords":["a, b","c"]}"#);

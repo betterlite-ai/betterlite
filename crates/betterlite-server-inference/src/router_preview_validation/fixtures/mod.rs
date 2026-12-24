@@ -53,7 +53,7 @@ impl TeamRows for Teams {
     }
 }
 
-pub async fn call(text: &str, throttle: bool) -> Result<(), PreviewError> {
+pub async fn call(text: &str, spend: u32, throttle: bool) -> Result<(), PreviewError> {
     let config: JsonObject = serde_json::from_str(text)?;
     let key = r#"{"models":["allowed"],"max_budget":1,"tpm_limit":10,
                    "metadata":{"throttle_on_budget_exceeded":true}}"#;
@@ -69,7 +69,7 @@ pub async fn call(text: &str, throttle: bool) -> Result<(), PreviewError> {
     };
     let budget = Admission {
         reader: &NoSpend {
-            spend: Decimal::ONE,
+            spend: Decimal::from(spend),
         },
         alerts: None,
         durations: &NoDurations,

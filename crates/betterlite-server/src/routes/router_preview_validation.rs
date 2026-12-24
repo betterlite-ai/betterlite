@@ -26,8 +26,8 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_inference::{
     auto_router_access::AutoRouterServices,
     router_preview_validation::{
-        Access, MAX_BYTES, authorize, availability, calls::authorize_member, error::PreviewError,
-        parse, validate,
+        Access, MAX_BYTES, Request, authorize, availability, calls::authorize_member,
+        error::PreviewError, parse, validate,
     },
 };
 use betterlite_server_management::{
@@ -37,10 +37,11 @@ use betterlite_server_management::{
         teams::{TeamRows, WriterTeamRows},
     },
 };
+use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
 
 const AVAILABILITY: &str = "/auto_router/availability";
-#[cfg_attr(test, mutants::skip)]
+
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
         .route(AVAILABILITY, post(handle))
@@ -62,6 +63,7 @@ async fn handle(
     };
     match run(&state, &key, &uri, body).await {
         Ok(response) => response,
+        Err(PreviewError::Body(issue)) => issue.typed(&[]).into_response(),
         Err(error) => {
             let refusal = error.rejection();
             match refusal.detail {
@@ -81,6 +83,12 @@ async fn handle(
     }
 }
 
+#[derive(Deserialize)]
+struct Validation {
+    team_id: Option<String>,
+    complexity_router_config: JsonObject,
+}
+
 async fn run(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
@@ -90,51 +98,62 @@ async fn run(
     let bytes = to_bytes(body, MAX_BYTES)
         .await
         .map_err(|_source| PreviewError::TooLarge)?;
-    let request = parse(&bytes)?;
     let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
     let shared = &state.shared;
     let teams = shared.db.clone().map(|writer| WriterTeamRows { writer });
     let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
-    let access = authorize(&caller, request.team_id.as_deref(), rows).await?;
     if uri.path() == AVAILABILITY {
-        let catalog = shared
-            .router
-            .get()
-            .and_then(|_router| shared.model_sync.auto_router_catalog.catalog());
-        let mut baseline = None;
-        if let (Some(_), Some(writer)) = (&request.saved_model_id, shared.db.as_deref()) {
-            let client = PrismaClient {
-                writer,
-                reader: writer,
-                availability: &Availability::default(),
-            };
-            match ConfigRepository::new(Some(client), true)
-                .get_param("auto_router_tuning_baseline_v3")
-                .await
-            {
-                Ok(row) => baseline = row,
-                Err(source) => tracing::warn!("Heuristic-v1 tuning baseline unavailable: {source}"),
-            }
-        }
-        let view = availability(
-            &caller,
-            &access,
-            &request,
-            catalog.as_deref().map(Vec::as_slice),
-            baseline.as_ref().map(|row| &row.param_value),
-        )?;
-        return Ok(Json(view).into_response());
+        let request: Request = parse(&bytes)?;
+        let access = authorize(&caller, request.team_id.as_deref(), rows).await?;
+        return available(state, &caller, &access, &request).await;
     }
-    validation(state, key, access, request.complexity_router_config).await
+    let input: Validation = parse(&bytes)?;
+    let access = authorize(&caller, input.team_id.as_deref(), rows).await?;
+    validation(state, key, access, input.complexity_router_config).await
+}
+
+async fn available(
+    state: &ServerState,
+    caller: &TeamCaller,
+    access: &Access,
+    request: &Request,
+) -> Result<Response, PreviewError> {
+    let shared = &state.shared;
+    let catalog = shared
+        .router
+        .get()
+        .and_then(|_router| shared.model_sync.auto_router_catalog.catalog());
+    let mut baseline = None;
+    if let (Some(_), Some(writer)) = (&request.saved_model_id, shared.db.as_deref()) {
+        let client = PrismaClient {
+            writer,
+            reader: writer,
+            availability: &Availability::default(),
+        };
+        match ConfigRepository::new(Some(client), true)
+            .get_param("auto_router_tuning_baseline_v3")
+            .await
+        {
+            Ok(row) => baseline = row,
+            Err(source) => tracing::warn!("Heuristic-v1 tuning baseline unavailable: {source}"),
+        }
+    }
+    let view = availability(
+        caller,
+        access,
+        request,
+        catalog.as_deref().map(Vec::as_slice),
+        baseline.as_ref().map(|row| &row.param_value),
+    )?;
+    Ok(Json(view).into_response())
 }
 
 async fn validation(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
     access: Access,
-    input: Option<JsonObject>,
+    config: JsonObject,
 ) -> Result<Response, PreviewError> {
-    let config = input.ok_or(PreviewError::MissingConfig)?;
     let verdict = validate(config.clone());
     if verdict.valid
         && let Access::Member(team) = access
@@ -179,7 +198,7 @@ async fn check(
         dependencies: &dependencies,
         now: now(),
     };
-    authorize_member(config, None, key, team, &services).await?;
+    Box::pin(authorize_member(config, None, key, team, &services)).await?;
     Ok(())
 }
 mod tests;

@@ -1,17 +1,24 @@
 #![cfg(test)]
 
-use super::{PreviewError, StatusCode, Teams, UserRole, authorize, caller, parse};
+use super::{PreviewError, Request, StatusCode, Teams, UserRole, authorize, caller, parse};
 use tokio::time::{Duration, timeout};
 
 #[tokio::test(start_paused = true)]
 async fn router_preview_validation_boundaries() {
     let mut bytes = b"{}".to_vec();
     bytes.resize(0x0010_0000, b' ');
-    parse(&bytes).unwrap();
+    parse::<Request>(&bytes).unwrap();
     bytes.push(b' ');
-    assert!(matches!(parse(&bytes), Err(PreviewError::TooLarge)));
-    assert!(matches!(parse(b"{"), Err(PreviewError::Json(_))));
-    let actor = caller(UserRole::Team, None);
+    assert!(matches!(
+        parse::<Request>(&bytes),
+        Err(PreviewError::TooLarge)
+    ));
+    assert!(matches!(parse::<Request>(b"{"), Err(PreviewError::Body(_))));
+    assert!(matches!(
+        parse::<Request>(b"[null,null,{}]"),
+        Err(PreviewError::Body(_))
+    ));
+    let (_, actor) = caller(UserRole::Team, None);
     let missing = authorize(&actor, Some("t"), None).await.unwrap_err();
     assert_eq!(
         missing.rejection().status,

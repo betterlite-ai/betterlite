@@ -5,6 +5,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_server_base::json_body::BodyError;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_create::error::CreateFailure;
 use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
@@ -13,8 +14,8 @@ use betterlite_server_management::model_write_fields::error::{Detail, Rejection}
 pub enum PreviewError {
     #[error("{0} is not settable over HTTP")]
     Plugin(&'static str),
-    #[error("complexity_router_config is required")]
-    MissingConfig,
+    #[error(transparent)]
+    Body(#[from] BodyError),
     #[error("request exceeds 1 MiB")]
     TooLarge,
     #[error("invalid request: {0}")]
@@ -68,7 +69,7 @@ impl PreviewError {
             Self::Unavailable | Self::NoAccess => {
                 (StatusCode::SERVICE_UNAVAILABLE, Detail::Message(message))
             }
-            Self::TooLarge | Self::Json(_) | Self::Plugin(_) | Self::MissingConfig => {
+            Self::TooLarge | Self::Json(_) | Self::Plugin(_) | Self::Body(_) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, Detail::Message(message))
             }
             Self::Budget(KeyBudgetError::Denied(_)) | Self::Throttled => {
