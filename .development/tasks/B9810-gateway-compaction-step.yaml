@@ -28,7 +28,10 @@ description: >-
   it to compact_to_fit with the executor, so a Responses history is compacted with that caller's stored calls only. Building it also creates the request's compaction state, a B10153 `SharedCompactionState`, with
   B10153's `initialize_compaction_state` and the surface, before the first attempt and before B021's pre-routing hook runs, since
   LiteLLM creates that state in async_function_with_fallbacks (router.py L7547-L7552) and `arm_compaction` only fills a
-  state that exists. `initialize_compaction_state` keeps a state that is already there, so a fallback hop that runs it
+  state that exists. B021's hook arms through its `CompactionArm` trait, so implement that trait over this state and
+  hand it to the hook: look the selected name up in B10553's arming table
+  (crates/betterlite-router/src/router_compaction/armings.rs) and call the arm code B10553 wrote in
+  betterlite-router-ports completion_ports/compaction/, never a copy of it. `initialize_compaction_state` keeps a state that is already there, so a fallback hop that runs it
   again shares the same one. For each attempt, `compact` takes the router, the picked deployment and the attempt's request
   after it was merged with the deployment's params, calls B336's `compact_to_fit` with the surface and the held executor,
   and returns the request the attempt sends. B336's errors pass through unchanged, so a "Context compaction: ..." error
