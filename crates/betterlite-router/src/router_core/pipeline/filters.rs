@@ -4,6 +4,7 @@ use crate::static_eligibility::environment::active_in_environment;
 use crate::static_eligibility::error::EligibilityError;
 use crate::static_eligibility::params::filter_supported_params;
 use crate::static_eligibility::region::filter_region;
+use crate::static_eligibility::rpm::{RateLimited, filter_rpm};
 use crate::static_eligibility::tokens::{ContextWindowExceeded, filter_context_window};
 use crate::static_eligibility::web_search::filter_web_search;
 
@@ -26,7 +27,7 @@ pub(super) fn static_pool(
     )?)
 }
 
-// Router._pre_call_checks over the pool the callbacks kept: the context window, then the region, then the supported response_format.
+// Router._pre_call_checks over the pool the callbacks kept: the context window, the rpm, the region, then the supported response_format.
 pub(super) fn pre_call_pool(
     context: &RouteContext<'_>,
     group: &str,
@@ -53,7 +54,12 @@ pub(super) fn pre_call_pool(
         pool = window.deployments;
         rejected = window.rejected;
     }
-    pool = filter_region(pool, facts, &mut causes);
+    let rpm = filter_rpm(
+        pool,
+        |model_id| context.services.rpm_counts(model_id, group),
+        &mut causes,
+    );
+    pool = filter_region(rpm.deployments, facts, &mut causes);
     let supported = filter_supported_params(
         pool,
         facts,
@@ -61,7 +67,25 @@ pub(super) fn pre_call_pool(
         context.params,
         &mut causes,
     );
-    if supported.is_empty() && !rejected.is_empty() {
+    raise_when_emptied(supported, group, rpm.limited, rejected)
+}
+
+// Every deployment invalid: the rate limit error comes first, since those deployments passed the context window.
+fn raise_when_emptied(
+    supported: Vec<DeploymentSpec>,
+    group: &str,
+    limited: bool,
+    rejected: String,
+) -> Result<Vec<DeploymentSpec>, EligibilityError> {
+    if !supported.is_empty() {
+        return Ok(supported);
+    }
+    if limited {
+        return Err(EligibilityError::RateLimited(RateLimited {
+            model: group.to_owned(),
+        }));
+    }
+    if !rejected.is_empty() {
         return Err(EligibilityError::ContextWindow(ContextWindowExceeded {
             causes: rejected,
         }));
