@@ -9,6 +9,7 @@ use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
@@ -128,10 +129,12 @@ pub(super) fn database_environment(fixture: &PostgresFixture) -> Env {
 }
 
 pub(super) fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
-    let lookup = pairs
+    let mut lookup = pairs
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<String, String>>();
+    // ProductionStartup seeds the cost map at start, so a case reads the bundled map instead of reaching GitHub
+    lookup.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
     ConfigLoader { lookup }.load(source).unwrap()
 }
 

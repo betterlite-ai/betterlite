@@ -92,7 +92,7 @@ pub fn token_attempt(state: &ServerState, counter: Arc<Counter>) -> Option<Attem
     let reservations = IoTokenReservations {
         counter: io,
         estimator: Arc::new(TokenizerInputCounter { counter, pool }),
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
         clock: Arc::new(SystemTime::now),
     };
     let stores = ModelRateLimitStores {

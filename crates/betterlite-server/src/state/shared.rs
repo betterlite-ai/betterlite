@@ -45,12 +45,13 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::reload::CatalogService;
+use betterlite_models::source::CatalogStore;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
@@ -119,7 +120,8 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
-    pub bundled_catalog: Arc<ModelCatalog>,
+    // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
+    pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
     pub http: ProxiedClient,
     pub aws_credentials: AwsCredentialChain,
@@ -141,6 +143,7 @@ pub struct Shared {
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
+    pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,

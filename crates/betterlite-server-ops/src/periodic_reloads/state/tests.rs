@@ -74,6 +74,7 @@ fn swap_in_model_cost_map_counts_adopted_models_and_moves_loaded_at() {
     assert_eq!(catalog.entries.len(), 1);
     let snapshot = CatalogSnapshot {
         catalog: Arc::new(catalog),
+        cost_map: Arc::default(),
         provenance: provenance(None),
     };
     let loaded_before = moment(5);

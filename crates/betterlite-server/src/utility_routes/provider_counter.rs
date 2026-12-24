@@ -5,8 +5,6 @@ mod gemini;
 mod openai;
 mod vertex;
 
-use std::sync::Arc;
-
 use betterlite_anthropic::count_tokens::counter::AnthropicTokenCounter;
 use betterlite_anthropic::count_tokens::handler::AnthropicCountTokensHandler;
 use betterlite_bedrock::count_call::factory::BedrockModelInfo;
@@ -72,11 +70,7 @@ pub(super) fn provider_token_counter(
 ) -> ProviderChoice {
     let params = &deployment.litellm_params;
     let full = params.model.as_deref().unwrap_or_default();
-    let Ok(metadata) =
-        MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
-    else {
-        return anthropic_fallback(state, full, None);
-    };
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
     let custom = state
         .config
         .sections

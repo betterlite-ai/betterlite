@@ -865,7 +865,7 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             environment.clone(),
         )

@@ -69,10 +69,11 @@ impl ModelResolver for Provider {
         request: &ResolutionRequest<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
         let names = BTreeSet::new();
+        let snapshot = self.server.shared.model_cost.load();
         resolve(
             request,
             &ResolutionContext {
-                catalog: &self.server.shared.bundled_catalog,
+                catalog: &snapshot.catalog,
                 known_model_names: &names,
                 custom_providers: &names,
                 environment: &self.server.shared.environment,

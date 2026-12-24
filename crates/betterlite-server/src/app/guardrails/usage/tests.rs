@@ -281,7 +281,7 @@ async fn database(seed: &str) -> (PostgresFixture, Pool, Router) {
     let loaded = config();
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

@@ -12,6 +12,7 @@ use ports::{AzureOidcTokens, OidcClock, OidcHttp, OidcTokenCache};
 
 pub mod error;
 pub mod github_response;
+pub mod live;
 pub mod manager;
 mod no_oidc;
 mod oidc;

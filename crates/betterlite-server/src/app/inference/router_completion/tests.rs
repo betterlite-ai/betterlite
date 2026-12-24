@@ -113,7 +113,7 @@ fn server_state(source: &str, variables: &BTreeMap<String, String>) -> ServerSta
     .unwrap();
     let executor = chat_executor(&config, variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables.clone(),
     )

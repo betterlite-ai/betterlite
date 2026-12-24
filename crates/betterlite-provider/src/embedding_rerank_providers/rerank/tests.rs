@@ -10,6 +10,7 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::deepinfra::rerank::RerankError;
+use secrecy::SecretString;
 
 use super::config::map_family_params;
 use super::{FamilyRerankConfig, deepinfra_response};
@@ -33,12 +34,11 @@ fn deepinfra_rerank_failure_keeps_its_typed_source() {
 fn deepinfra_endpoint_keeps_the_model_and_leaf_error() {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
-    let environment = BTreeMap::new();
     let family = FamilyRerankConfig {
         config: RerankConfig::Deepinfra,
         cohere: &cohere,
         host: &host,
-        environment: &environment,
+        environment_key: None,
     };
     assert_eq!(
         family
@@ -85,13 +85,11 @@ fn deepinfra_response_projects_scores_and_request_identity() {
 fn deepinfra_family_config_resolves_keys_and_errors() {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
-    let environment =
-        BTreeMap::from([(String::from("DEEPINFRA_API_KEY"), String::from("env-key"))]);
     let family = FamilyRerankConfig {
         config: RerankConfig::Deepinfra,
         cohere: &cohere,
         host: &host,
-        environment: &environment,
+        environment_key: Some(SecretString::from("env-key")),
     };
     let empty_headers: Headers = BTreeMap::new();
     let headers = family
@@ -123,12 +121,11 @@ fn deepinfra_family_config_resolves_keys_and_errors() {
 fn deepinfra_family_config_lists_supported_parameters() {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
-    let environment = BTreeMap::new();
     let family = FamilyRerankConfig {
         config: RerankConfig::Deepinfra,
         cohere: &cohere,
         host: &host,
-        environment: &environment,
+        environment_key: None,
     };
     assert_eq!(
         family.supported_rerank_params("reranker"),

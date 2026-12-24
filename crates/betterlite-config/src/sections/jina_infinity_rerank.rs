@@ -1,4 +1,4 @@
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -18,23 +18,7 @@ struct Params {
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    pub infinity_api_key: Option<SecretString>,
     pub infinity_key: Option<SecretString>,
-}
-
-impl Settings {
-    // an empty environment value falls through to litellm_settings.infinity_key, which is kept even when empty
-    #[must_use]
-    pub fn resolve_api_key(&self, explicit: Option<&SecretString>) -> Option<SecretString> {
-        let environment = self
-            .infinity_api_key
-            .as_ref()
-            .filter(|key| !key.expose_secret().is_empty());
-        explicit
-            .or(environment)
-            .or(self.infinity_key.as_ref())
-            .cloned()
-    }
 }
 
 impl Section for Raw {
@@ -44,11 +28,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let environment = lookup
-            .lookup("INFINITY_API_KEY")
-            .filter(|key| !key.is_empty());
         Ok(Settings {
-            infinity_api_key: environment.map(SecretString::from),
             infinity_key: resolve_secret(
                 self.litellm_settings.infinity_key,
                 "litellm_settings.infinity_key",

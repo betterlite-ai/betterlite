@@ -8,7 +8,7 @@ use std::sync::Arc;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_passthrough::pass_through_credentials::PassThroughSecrets;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -58,9 +58,9 @@ impl CredentialExecutor for NoCredentials {
 // the state of a proxy with no pass-through config: no deployments, no routes, no provider for any model and no Vertex credentials
 #[must_use]
 pub fn pass_through_state() -> PassThroughState {
-    let secrets = PassThroughSecrets {
-        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     };
     PassThroughState::new(
         Arc::new(SystemClock),

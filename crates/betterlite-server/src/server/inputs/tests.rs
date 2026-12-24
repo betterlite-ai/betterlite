@@ -87,7 +87,7 @@ async fn unreachable_redis(outputs: &StartupOutputs) -> Arc<RedisCache> {
 
 #[tokio::test]
 async fn inputs_shared_holds_the_startup_instances() {
-    let mut outputs = StartupOutputs::in_memory().unwrap();
+    let mut outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let store = Arc::new(PostgresStore { pool: None });
     outputs.db = Some(Arc::clone(&store));
     let auth_cache = Arc::clone(&outputs.auth_cache);
@@ -128,7 +128,7 @@ async fn inputs_shared_holds_the_startup_instances() {
 
 #[tokio::test]
 async fn inputs_environment_is_a_snapshot_at_handoff() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let overlay = Arc::clone(&outputs.environment);
     overlay
         .lock()
@@ -148,7 +148,7 @@ async fn inputs_environment_is_a_snapshot_at_handoff() {
 async fn inputs_central_alerts_are_the_failure_slot() {
     let config = empty_config();
     let chat = executor(&config);
-    let shared = shared_over(StartupOutputs::in_memory().unwrap()).await;
+    let shared = shared_over(StartupOutputs::in_memory(&Arc::default()).unwrap()).await;
     let state = ServerState::new(&config, Arc::new(chat), Arc::clone(&shared));
     let central = &state.virtual_key_auth.central_ports.alerts;
     assert!(Arc::ptr_eq(central, &shared.failure_alerts.alerts));
@@ -156,7 +156,7 @@ async fn inputs_central_alerts_are_the_failure_slot() {
 
 #[tokio::test]
 async fn inputs_router_views_read_the_given_handle() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let router = Arc::clone(&outputs.router);
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.router_views.handle, &router));
@@ -171,7 +171,7 @@ async fn inputs_router_views_read_the_given_handle() {
 
 #[tokio::test]
 async fn inputs_cache_uses_the_usage_redis() {
-    let mut outputs = StartupOutputs::in_memory().unwrap();
+    let mut outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let usage = unreachable_redis(&outputs).await;
     outputs.redis.usage = Some(Arc::clone(&usage));
     let shared = shared_over(outputs).await;
@@ -183,20 +183,20 @@ async fn inputs_cache_uses_the_usage_redis() {
 
 #[tokio::test]
 async fn inputs_cache_is_memory_only_without_redis() {
-    let shared = shared_over(StartupOutputs::in_memory().unwrap()).await;
+    let shared = shared_over(StartupOutputs::in_memory(&Arc::default()).unwrap()).await;
     assert!(shared.cache.redis_cache.read().unwrap().is_none());
     assert!(!Arc::ptr_eq(&shared.cache, &shared.spend_counter_cache));
 }
 
 #[tokio::test]
 async fn inputs_budget_is_built_once() {
-    let shared = shared_over(StartupOutputs::in_memory().unwrap()).await;
+    let shared = shared_over(StartupOutputs::in_memory(&Arc::default()).unwrap()).await;
     assert_eq!(Arc::strong_count(&shared.budget), 1_usize);
 }
 
 #[tokio::test]
 async fn inputs_spend_producer_is_the_given_empty_slot() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let producer = Arc::clone(&outputs.spend_producer);
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.spend_producer, &producer));
@@ -209,7 +209,7 @@ async fn inputs_spend_producer_is_the_given_empty_slot() {
 async fn inputs_application_registers_the_limiter_first() {
     let config = empty_config();
     let chat = executor(&config);
-    let shared = shared_over(StartupOutputs::in_memory().unwrap()).await;
+    let shared = shared_over(StartupOutputs::in_memory(&Arc::default()).unwrap()).await;
     let tasks = TaskTracker::new();
     let (app, state) = application(&config, chat, shared, &tasks).await.unwrap();
     let health = Request::get("/health/liveliness")
@@ -238,12 +238,13 @@ async fn inputs_application_registers_the_limiter_first() {
 
 fn database_less_inputs(config: Config, port: u16) -> ServerInputs {
     let chat = executor(&config);
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port,
-        startup: StartupOutputs::in_memory().unwrap(),
+        startup,
     }
 }
 
@@ -306,7 +307,7 @@ async fn inputs_disabled_reservations_serve_without_a_database() {
 
 #[tokio::test]
 async fn inputs_model_sync_is_the_outputs_group() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let group = outputs.model_sync.clone();
     let shared = shared_over(outputs).await;
     let held = &shared.model_sync;
@@ -323,7 +324,7 @@ async fn inputs_model_sync_is_the_outputs_group() {
 
 #[tokio::test]
 async fn inputs_model_sync_keeps_the_given_read_through() {
-    let mut outputs = StartupOutputs::in_memory().unwrap();
+    let mut outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let given: Arc<dyn ModelReadThrough> = Arc::new(NeverFound);
     outputs.model_sync.model_read_through = Some(Arc::clone(&given));
     let shared = shared_over(outputs).await;
@@ -333,7 +334,7 @@ async fn inputs_model_sync_keeps_the_given_read_through() {
 
 #[tokio::test]
 async fn inputs_model_sync_in_memory_group_is_offline() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let group = &outputs.model_sync;
     assert!(group.auto_router_catalog.catalog().is_none());
     assert!(group.model_read_through.is_none());
@@ -343,7 +344,7 @@ async fn inputs_model_sync_in_memory_group_is_offline() {
 
 #[tokio::test]
 async fn inputs_config_sync_is_the_outputs_group() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let group = outputs.config_sync.clone();
     let shared = shared_over(outputs).await;
     let held = &shared.config_sync;
@@ -357,7 +358,7 @@ async fn inputs_config_sync_is_the_outputs_group() {
 
 #[tokio::test]
 async fn inputs_config_sync_in_memory_group_is_empty() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let group = &outputs.config_sync;
     let pass_through = group.pass_through.routes.lock().unwrap();
     assert!(pass_through.table.order().is_empty());
@@ -375,4 +376,17 @@ async fn inputs_config_sync_in_memory_group_is_empty() {
         .serve_pass_through_endpoints(&[])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn inputs_model_cost_is_the_executor_store() {
+    let chat = executor(&empty_config());
+    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
+    let shared = shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&shared.model_cost, &chat.model_cost));
+    let current = &shared.model_sync.cost_map.current;
+    assert!(Arc::ptr_eq(current, &chat.model_cost));
+    assert!(!chat.model_cost.load().catalog.entries.is_empty());
 }
