@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::copilot_responses::stream::StreamItemIds;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -23,35 +24,25 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::response_events::{RawResponse, ResponsesReply};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::databricks::DatabricksProvider;
+use super::volcengine::VolcengineProvider;
 
 pub(super) struct RouteConfigs<'env> {
     pub(super) core: ResponsesConfigs<'env>,
-    environment: &'env BTreeMap<String, String>,
-    client: ProxiedClient,
-    secrets: SecretLookup,
-}
-
-impl<'env> RouteConfigs<'env> {
-    pub(super) const fn new(
-        core: ResponsesConfigs<'env>,
-        environment: &'env BTreeMap<String, String>,
-        client: ProxiedClient,
-        secrets: SecretLookup,
-    ) -> Self {
-        Self {
-            core,
-            environment,
-            client,
-            secrets,
-        }
-    }
+    pub(super) environment: &'env BTreeMap<String, String>,
+    pub(super) client: ProxiedClient,
+    pub(super) secrets: SecretLookup,
+    // the Volcengine arm reads its environment names at the call, through the server's live reader
+    pub(super) live_secrets: LiveSecrets,
+    pub(super) regional: &'env RegionalKeys,
 }
 
 pub(super) enum RouteProvider<'env> {
     Core(ResponsesProviderConfig<'env>),
     Databricks(Box<DatabricksProvider<'env>>),
+    Volcengine(VolcengineProvider<'env>),
 }
 
 impl<'env> CreateConfigFactory for RouteConfigs<'env> {
@@ -72,6 +63,14 @@ impl<'env> CreateConfigFactory for RouteConfigs<'env> {
                 ),
             )));
         }
+        // LiteLLM answers VolcEngineResponsesAPIConfig for every volcengine model
+        if request.provider == "volcengine" {
+            return Some(RouteProvider::Volcengine(VolcengineProvider {
+                secrets: self.live_secrets.clone(),
+                globals: self.regional,
+                normalize: self.core.normalize,
+            }));
+        }
         self.core.create_config(request).map(RouteProvider::Core)
     }
 }
@@ -91,25 +90,35 @@ impl ConfigLookup for RouteConfigs<'_> {
                     encrypted_agent_messages: false,
                 });
         }
+        if provider == "volcengine" {
+            return Some(NativeConfig {
+                encrypted_agent_messages: false,
+            });
+        }
         self.core.responses_api_config(model, provider, api_base)
     }
+}
+
+// each arm holds a config with the same traits, so a plain method forwards to the one the arm holds
+macro_rules! forward {
+    ($provider:expr, $config:ident => $call:expr) => {
+        match $provider {
+            RouteProvider::Core($config) => $call,
+            RouteProvider::Databricks($config) => $call,
+            RouteProvider::Volcengine($config) => $call,
+        }
+    };
 }
 
 impl ResponsesParamProvider for RouteProvider<'_> {
     type Error = ResponsesParametersError;
 
     fn name(&self) -> &str {
-        match self {
-            Self::Core(config) => config.name(),
-            Self::Databricks(config) => config.name(),
-        }
+        forward!(self, config => config.name())
     }
 
     fn supported_params(&self, model: &str) -> Result<Option<Vec<String>>, Self::Error> {
-        match self {
-            Self::Core(config) => config.supported_params(model),
-            Self::Databricks(config) => config.supported_params(model),
-        }
+        forward!(self, config => config.supported_params(model))
     }
 
     fn map_params(
@@ -118,24 +127,18 @@ impl ResponsesParamProvider for RouteProvider<'_> {
         model: &str,
         drop_params: bool,
     ) -> Result<Params, Self::Error> {
-        match self {
-            Self::Core(config) => config.map_params(params, model, drop_params),
-            Self::Databricks(config) => config.map_params(params, model, drop_params),
-        }
+        forward!(self, config => config.map_params(params, model, drop_params))
     }
 }
 
 impl CreateCapabilities for RouteProvider<'_> {
-    // both wrapped configs answer true, so the constant replacement is equivalent
+    // every wrapped config answers true, so the constant replacement is equivalent
     #[cfg_attr(test, mutants::skip)]
     fn supports_native_file_search(&self) -> bool {
-        match self {
-            Self::Core(config) => config.supports_native_file_search(),
-            Self::Databricks(config) => config.supports_native_file_search(),
-        }
+        forward!(self, config => config.supports_native_file_search())
     }
 
-    // both wrapped configs answer false, so the constant replacement is equivalent
+    // every wrapped config answers false, so the constant replacement is equivalent
     #[cfg_attr(test, mutants::skip)]
     fn should_fake_stream(
         &self,
@@ -143,12 +146,7 @@ impl CreateCapabilities for RouteProvider<'_> {
         stream: Option<bool>,
         custom_llm_provider: &str,
     ) -> bool {
-        match self {
-            Self::Core(config) => config.should_fake_stream(model, stream, custom_llm_provider),
-            Self::Databricks(config) => {
-                config.should_fake_stream(model, stream, custom_llm_provider)
-            }
-        }
+        forward!(self, config => config.should_fake_stream(model, stream, custom_llm_provider))
     }
 }
 
@@ -159,34 +157,22 @@ impl CreateConfig for RouteProvider<'_> {
         model: &str,
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.validate_environment(headers, model, params).await,
-            Self::Databricks(config) => config.validate_environment(headers, model, params).await,
-        }
+        forward!(self, config => config.validate_environment(headers, model, params).await)
     }
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.complete_url(params).await,
-            Self::Databricks(config) => config.complete_url(params).await,
-        }
+        forward!(self, config => config.complete_url(params).await)
     }
 
     fn transform_request(
         &self,
         request: &CreateTransformRequest<'_>,
     ) -> Result<Object, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.transform_request(request),
-            Self::Databricks(config) => config.transform_request(request),
-        }
+        forward!(self, config => config.transform_request(request))
     }
 
     fn normalize_request(&self, data: Object) -> Result<Object, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.normalize_request(data),
-            Self::Databricks(config) => config.normalize_request(data),
-        }
+        forward!(self, config => config.normalize_request(data))
     }
 
     fn transform_extra_body(
@@ -200,10 +186,7 @@ impl CreateConfig for RouteProvider<'_> {
     }
 
     fn sign_request(&self, request: &CreateSignRequest<'_>) -> Result<Signed, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.sign_request(request),
-            Self::Databricks(config) => config.sign_request(request),
-        }
+        forward!(self, config => config.sign_request(request))
     }
 
     fn transform_response(
@@ -212,24 +195,18 @@ impl CreateConfig for RouteProvider<'_> {
         state: &mut LoggingState,
         env: &PrePostEnv<'_>,
     ) -> Result<ResponsesReply, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.transform_response(reply, state, env),
-            Self::Databricks(config) => config.transform_response(reply, state, env),
-        }
+        forward!(self, config => config.transform_response(reply, state, env))
     }
 
     fn stream_item_ids(&self) -> Option<StreamItemIds> {
         match self {
             Self::Core(config) => config.stream_item_ids(),
-            Self::Databricks(_) => None,
+            Self::Databricks(_) | Self::Volcengine(_) => None,
         }
     }
 
     fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException {
-        match self {
-            Self::Core(config) => config.error_class(message, status_code, headers),
-            Self::Databricks(config) => config.error_class(message, status_code, headers),
-        }
+        forward!(self, config => config.error_class(message, status_code, headers))
     }
 }
 
