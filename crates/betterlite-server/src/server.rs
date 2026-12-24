@@ -1,7 +1,7 @@
 pub mod chat_setup;
 
 use crate::app;
-use crate::app::inference::{google, router_calls::router_calls};
+use crate::app::inference::router_calls::router_calls;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::routes::chat::headers::failure_headers;
@@ -167,10 +167,9 @@ pub(crate) async fn application(
     let error_body = &config.sections.error_body_call_id;
     let include_call_id = error_body.include_call_id_in_error_body;
     let llm_router = router_calls(&state)?;
-    let chat_endpoints = chat_routes_with_call_id(calls, include_call_id)?;
-    let endpoints = google::mount(chat_endpoints, &state, &llm_router);
+    let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
-    let routed = routes::router(Arc::clone(&state), endpoints, embeddings)
+    let routed = routes::router(Arc::clone(&state), endpoints, embeddings, &llm_router)
         .layer(Extension(counter))
         .layer(Extension(tasks.clone()))
         .layer(Extension(Arc::clone(&shared.python_hooks)));

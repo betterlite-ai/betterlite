@@ -12,10 +12,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::mount;
-use crate::app::inference::router_calls::router_calls;
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 const CONFIG: &str = "general_settings:
@@ -45,13 +42,6 @@ fn server() -> Arc<ServerState> {
     state_for(&loader.load(CONFIG).unwrap())
 }
 
-// application() hands the mounted routes to routes::router beside the chat routes, under the key check and the model info routes
-fn application(state: &Arc<ServerState>) -> Router {
-    let calls = router_calls(state).unwrap();
-    let google = mount(Router::new(), state, &calls);
-    router(Arc::clone(state), google, Router::new())
-}
-
 #[rstest]
 #[case::v1beta_generate("/v1beta/models/gemini-2.0-flash:generateContent")]
 #[case::v1beta_stream("/v1beta/models/gemini-2.0-flash:streamGenerateContent")]
@@ -64,7 +54,10 @@ async fn a_genai_route_without_a_key_is_the_auth_401(#[case] path: &str) {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"contents":[]}"#))
         .unwrap();
-    let response = application(&server()).oneshot(request).await.unwrap();
+    let response = router(server(), Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -74,7 +67,10 @@ async fn the_model_info_route_still_answers_beside_the_unversioned_prefix() {
         .header(AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
         .unwrap();
-    let response = application(&server()).oneshot(request).await.unwrap();
+    let response = router(server(), Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let model: ModelObject = serde_json::from_slice(&body).unwrap();
@@ -96,7 +92,10 @@ async fn another_method_on_the_model_info_path_is_its_405(#[case] method: Method
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from("{}"))
         .unwrap();
-    let response = application(&server()).oneshot(request).await.unwrap();
+    let response = router(server(), Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(
         response.headers().get(ALLOW),

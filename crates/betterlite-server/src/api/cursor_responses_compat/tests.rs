@@ -7,7 +7,7 @@ use crate::proxy_router::tests::{
 };
 use crate::router_views::RouterViews;
 use crate::routes::key_auth::with_key_auth;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::routing::post as post_route;

@@ -33,7 +33,7 @@ use std::time::Duration;
 use super::input::{InputError, prepare};
 use super::{Routes, mount};
 use crate::request_form::RequestFormError;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use axum::body::{Body, to_bytes};
 use axum::http::HeaderValue;
 use axum::http::{Request, StatusCode};
