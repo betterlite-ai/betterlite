@@ -7,21 +7,22 @@ use betterlite_context::media_optional_params::transcription::{
 };
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::filters::{Endpoint, non_default_kwargs};
-use betterlite_context::non_default_params::mapper::DropPolicy;
+use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::resolution::{
-    ProviderIdentity, ResolutionContext, ResolutionRequest, resolve,
+    ProviderIdentity, ResolutionContext, ResolutionRequest, ResolvedModel, resolve,
 };
-use secrecy::{ExposeSecret as _, SecretString};
+use betterlite_openai::groq_stt::GroqSttMapper;
+use secrecy::SecretString;
 use serde_json::Number;
-
-use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 use super::call::TranscriptionCall;
 use super::dispatch::TranscriptionDispatch;
 use super::error::TranscriptionError;
 use super::is_openai_audio_provider;
+
+pub(super) mod key_chains;
 
 // has_native_transcription_endpoint is true for exactly these two provider configs
 const NATIVE_ENDPOINT_CONFIGS: [AudioTranscriptionConfigTag; 2] = [
@@ -61,22 +62,20 @@ where
     };
     let resolved = resolve(&request, resolution)?;
     let slug = resolved.provider.slug().to_owned();
-    let config = match &resolved.provider {
-        ProviderIdentity::Known(provider) => {
-            select_transcription_config(&resolved.model, *provider, resolution.catalog, bundled)
-        }
-        ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => None,
-    };
+    let config = provider_config(&resolved, resolution, bundled);
     let openai_transport = is_openai_audio_provider(&slug)
         && !config.is_some_and(|tag| NATIVE_ENDPOINT_CONFIGS.contains(&tag));
     let kwargs = popped_kwargs(call);
     let passed = passed_params(&kwargs, call);
+    let groq = GroqSttMapper {
+        global_drop_params: settings.drop_params.unwrap_or(false),
+    };
     let optional_params = transcription_optional_params(&TranscriptionRequest {
         model: &resolved.model,
         custom_llm_provider: &slug,
         params: &passed,
         drop_policy: drop_policy(settings, call),
-        mapper: dispatch.mapper(&slug, config),
+        mapper: param_mapper(dispatch, &groq, &slug, config),
     })?;
     Ok(Plan {
         model: resolved.model,
@@ -156,124 +155,32 @@ pub(super) const fn bool_value(value: &JsonValue) -> Option<bool> {
     }
 }
 
-// the request scope both credential chains read; only these three fields ever come from the caller
-fn sdk_options(plan: &Plan, api_version: Option<String>) -> ResourceSdkRequestOptions {
-    ResourceSdkRequestOptions {
-        api_base: plan.api_base.clone(),
-        api_version,
-        api_key: plan.api_key.clone(),
-        organization: None,
-        vertex_project: None,
-        vertex_location: None,
-        vertex_credentials: None,
+// get_provider_audio_transcription_config, which only a known provider has
+fn provider_config(
+    resolved: &ResolvedModel,
+    resolution: &ResolutionContext<'_>,
+    bundled: &ModelCatalog,
+) -> Option<AudioTranscriptionConfigTag> {
+    match &resolved.provider {
+        ProviderIdentity::Known(provider) => {
+            select_transcription_config(&resolved.model, *provider, resolution.catalog, bundled)
+        }
+        ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => None,
     }
 }
 
-// the two branches main selects before any provider config: which one, and the credentials it carries
-#[derive(Clone, Copy)]
-pub(super) enum CredentialScheme {
-    Azure,
-    OpenAi,
-}
-
-pub(super) enum BranchCredentials {
-    Azure(AzureCredentials),
-    OpenAi(OpenAiCredentials),
-}
-
-pub(super) struct OpenAiCredentials {
-    pub api_base: String,
-    pub api_key: Option<SecretString>,
-    pub organization: Option<String>,
-}
-
-// the azure key chain never reads AZURE_OPENAI_API_KEY, unlike speech's
-pub(super) struct AzureCredentials {
-    pub api_base: Option<String>,
-    pub api_version: Option<String>,
-    pub api_key: Option<SecretString>,
-    pub azure_ad_token: Option<SecretString>,
-}
-
-pub(super) fn credentials(
-    scheme: CredentialScheme,
-    plan: &Plan,
-    call: &TranscriptionCall,
-    settings: &Settings,
-) -> BranchCredentials {
-    let resolved = ResourceSdkSettings::from(settings);
-    match scheme {
-        CredentialScheme::Azure => {
-            let options = sdk_options(plan, call.api_version.clone());
-            BranchCredentials::Azure(AzureCredentials {
-                api_base: resolved.azure_base(&options).map(str::to_owned),
-                api_version: resolved.azure_version(&options).map(str::to_owned),
-                api_key: first_secret([
-                    options.api_key.as_ref(),
-                    resolved.api_key.as_ref(),
-                    resolved.azure_key.as_ref(),
-                    resolved.azure_api_key.as_ref(),
-                ]),
-                azure_ad_token: first_secret([
-                    call.azure_ad_token.as_ref(),
-                    resolved.azure_ad_token.as_ref(),
-                ]),
-            })
-        }
-        // the openai branch: api_base, key and organization, each through its own fallback chain
-        CredentialScheme::OpenAi => {
-            let options = sdk_options(plan, None);
-            BranchCredentials::OpenAi(OpenAiCredentials {
-                api_base: resolved.openai_base(&options),
-                api_key: resolved.openai_api_key(&options).cloned(),
-                organization: first_text([
-                    resolved.organization.as_deref(),
-                    resolved.openai_organization.as_deref(),
-                ]),
-            })
-        }
+// get_optional_params_transcription runs its hard-wired groq branch before any provider config
+fn param_mapper<'mapper, Dispatch>(
+    dispatch: &'mapper Dispatch,
+    groq: &'mapper GroqSttMapper,
+    slug: &str,
+    config: Option<AudioTranscriptionConfigTag>,
+) -> Option<&'mapper dyn OptionalParamsMapper>
+where
+    Dispatch: TranscriptionDispatch,
+{
+    if slug == "groq" {
+        return Some(groq);
     }
-}
-
-fn first_text<const N: usize>(candidates: [Option<&str>; N]) -> Option<String> {
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-fn first_secret<const N: usize>(candidates: [Option<&SecretString>; N]) -> Option<SecretString> {
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|value| !value.expose_secret().is_empty())
-        .cloned()
-}
-
-impl From<&Settings> for ResourceSdkSettings {
-    fn from(settings: &Settings) -> Self {
-        Self {
-            api_base: settings.api_base.clone(),
-            api_version: settings.api_version.clone(),
-            api_key: settings.api_key.clone(),
-            openai_key: settings.openai_key.clone(),
-            azure_key: settings.azure_key.clone(),
-            azure_ad_token: settings.azure_ad_token.clone(),
-            organization: settings.organization.clone(),
-            vertex_project: None,
-            vertex_location: None,
-            openai_base_url: settings.openai_base_url.clone(),
-            openai_api_base: settings.openai_api_base.clone(),
-            openai_api_key: settings.openai_api_key.clone(),
-            openai_organization: settings.openai_organization.clone(),
-            azure_api_base: settings.azure_api_base.clone(),
-            azure_api_version: settings.azure_api_version.clone(),
-            azure_openai_api_key: settings.azure_openai_api_key.clone(),
-            azure_api_key: settings.azure_api_key.clone(),
-            vertexai_project: None,
-            vertexai_location: None,
-            vertexai_credentials: None,
-        }
-    }
+    dispatch.mapper(slug, config)
 }
