@@ -68,6 +68,8 @@ pub(super) struct Shared {
 pub(super) struct Resolved {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // the one get_secret reader over the two Arcs above; the Redis credential choice and the startup Shared read through it
+    pub(super) live_secrets: LiveSecrets,
     pub(super) chat: ChatExecutor,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
@@ -99,12 +101,18 @@ pub(super) async fn resolve(
         Arc::clone(&secrets),
     )
     .map_err(|error| StepError::new("aws_credentials", error))?;
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&environment),
+    };
+    let client = chat.client.clone();
     let redis_auth =
-        production_cloud_redis_auth(&inputs.config, &inputs.environment, chat.client.clone())
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, &live_secrets, client)
             .await?;
     Ok(Resolved {
         secrets,
         environment,
+        live_secrets,
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,
@@ -152,10 +160,7 @@ pub(super) fn shared(
         reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),
-        live_secrets: LiveSecrets {
-            lookup: Arc::clone(&resolved.secrets),
-            environment: Arc::clone(&resolved.environment),
-        },
+        live_secrets: resolved.live_secrets.clone(),
         redis_factory: Arc::clone(&resolved.redis_factory),
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),

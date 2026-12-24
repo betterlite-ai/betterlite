@@ -749,3 +749,57 @@ fn shared_env_redis_credential_flag_names_reference() {
     assert!(error.contains("CACHE_AUTH_FLAG"), "{error}");
     assert!(!error.contains("maybe"));
 }
+
+fn pairs_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn exposed(secret: Option<&SecretString>) -> Option<String> {
+    secret.map(|value| value.expose_secret().to_owned())
+}
+
+#[test]
+fn resolve_with_picks_gcp_from_a_lookup_the_load_had_not() {
+    let settings = load("{}", BTreeMap::new());
+    assert!(settings.provider.is_none());
+    let lookup = pairs_map(&[(
+        "REDIS_GCP_SERVICE_ACCOUNT",
+        "projects/-/serviceAccounts/redis",
+    )]);
+    let resolved = settings.resolve_with(&lookup).unwrap();
+    assert!(matches!(resolved.provider, Some(Provider::Gcp(_))));
+    assert!(!resolved.environment_snapshot["REDIS_GCP_SERVICE_ACCOUNT"]);
+}
+
+#[rstest]
+#[case::gcp_over_azure(&[
+    ("REDIS_GCP_SERVICE_ACCOUNT", "projects/-/serviceAccounts/redis"),
+    ("REDIS_AZURE_AD_TOKEN", "true"),
+])]
+#[case::azure(&[("REDIS_AZURE_AD_TOKEN", "true"), ("AZURE_CLIENT_ID", "client")])]
+#[case::plain(&[("REDIS_USERNAME", "cache-user"), ("REDIS_PASSWORD", "cache-pass")])]
+fn resolve_with_over_the_load_map_answers_what_the_load_answered(#[case] pairs: &[(&str, &str)]) {
+    let environment = pairs_map(pairs);
+    let source =
+        "litellm_settings:\n  cache_params:\n    url: redis://user:pw@cache.internal:6380\n";
+    let settings = load(source, environment.clone());
+    let resolved = settings.resolve_with(&environment).unwrap();
+    assert_eq!(
+        format!("{:?}", resolved.provider),
+        format!("{:?}", settings.provider)
+    );
+    assert_eq!(resolved.warnings, settings.warnings);
+    assert_eq!(
+        exposed(resolved.url.as_ref()),
+        exposed(settings.url.as_ref())
+    );
+    assert_eq!(resolved.username, settings.username);
+    assert_eq!(
+        exposed(resolved.password.as_ref()),
+        exposed(settings.password.as_ref())
+    );
+    assert_eq!(resolved.environment_snapshot, settings.environment_snapshot);
+}

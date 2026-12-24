@@ -13,6 +13,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
@@ -55,9 +56,15 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), client, Arc::clone(&secrets))
             .unwrap();
+    let live_environment = Arc::new(AsyncMutex::new(environment));
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&live_environment),
+    };
     Resolved {
         secrets,
-        environment: Arc::new(AsyncMutex::new(environment)),
+        environment: live_environment,
+        live_secrets,
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,

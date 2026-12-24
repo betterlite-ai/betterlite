@@ -8,7 +8,6 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 use crate::cache_routes::live::{LiveResponseCache, SlotCache};
 use crate::cache_routes::{CacheRoutesState, router as cache_admin_router};
-use crate::cache_settings_read::overlay::ProcessEnvironment;
 use crate::cache_settings_read::route::{
     CacheSettingsReadState, router as settings_read_router, stored_cipher,
 };
@@ -86,7 +85,7 @@ pub fn routes_over(
     let read = CacheSettingsReadState::new(
         config_store,
         state.config.general_settings.cipher.clone(),
-        Arc::new(ProcessEnvironment),
+        state.shared.live_secrets.clone(),
     );
     let connection_test = CacheTestState {
         saved: state

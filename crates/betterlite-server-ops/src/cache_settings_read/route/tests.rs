@@ -1,15 +1,16 @@
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::http::StatusCode;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use serde_json::Value;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::{CacheSettingsReadState, router};
 use crate::cache_settings::REDACTED_VALUE;
 use crate::cache_settings_read::test_support::{
-    FakeCacheConfigStore, StoreReply, SwitchableEnvironment, caller, cipher_settings, get, lookup,
-    parse,
+    FakeCacheConfigStore, StoreReply, caller, cipher_settings, environment, get, parse, secrets,
 };
 use betterlite_server_base::auth_context::testing::master_caller;
 
@@ -37,7 +38,7 @@ fn current_values(body: &Value) -> Value {
 
 #[tokio::test]
 async fn the_response_carries_the_fields_without_values() {
-    let state = CacheSettingsReadState::new(None, cipher_settings(None), lookup(&[]));
+    let state = CacheSettingsReadState::new(None, cipher_settings(None), secrets(&[]));
     let (status, text) = get(router(state), Some(master_caller())).await;
     assert_eq!(status, StatusCode::OK);
     let body = parse(&text);
@@ -75,7 +76,7 @@ async fn the_response_carries_the_fields_without_values() {
 
 #[tokio::test]
 async fn the_response_carries_the_redis_type_descriptions() {
-    let state = CacheSettingsReadState::new(None, cipher_settings(None), lookup(&[]));
+    let state = CacheSettingsReadState::new(None, cipher_settings(None), secrets(&[]));
     let (status, text) = get(router(state), Some(master_caller())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -92,7 +93,7 @@ async fn the_response_carries_the_redis_type_descriptions() {
 
 #[tokio::test]
 async fn without_a_caller_the_route_answers_401() {
-    let state = CacheSettingsReadState::new(None, cipher_settings(None), lookup(&[]));
+    let state = CacheSettingsReadState::new(None, cipher_settings(None), secrets(&[]));
     let (status, text) = get(router(state), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(
@@ -106,7 +107,7 @@ async fn without_a_caller_the_route_answers_401() {
 // LiteLLM refuses a non-admin key in the auth dependency's route check, so the handler itself must not repeat it.
 #[tokio::test]
 async fn the_route_adds_no_role_check_of_its_own() {
-    let state = CacheSettingsReadState::new(None, cipher_settings(None), lookup(&[]));
+    let state = CacheSettingsReadState::new(None, cipher_settings(None), secrets(&[]));
     let user = caller("key-user", Vec::new());
     let (status, text) = get(router(state), Some(user)).await;
     assert_eq!(status, StatusCode::OK);
@@ -115,12 +116,8 @@ async fn the_route_adds_no_role_check_of_its_own() {
 
 #[tokio::test]
 async fn the_environment_is_read_on_every_request() {
-    let environment = Arc::new(SwitchableEnvironment::new(&[("REDIS_HOST", "first-host")]));
-    let state = CacheSettingsReadState::new(
-        None,
-        cipher_settings(None),
-        Arc::<SwitchableEnvironment>::clone(&environment),
-    );
+    let live = secrets(&[("REDIS_HOST", "first-host")]);
+    let state = CacheSettingsReadState::new(None, cipher_settings(None), live.clone());
     let application = router(state);
     let (first_status, first_text) = get(application.clone(), Some(master_caller())).await;
     assert_eq!(first_status, StatusCode::OK);
@@ -128,7 +125,10 @@ async fn the_environment_is_read_on_every_request() {
         current_values(&parse(&first_text)),
         parse(r#"{"host": "first-host", "type": "redis", "redis_type": "node"}"#)
     );
-    environment.replace(&[("REDIS_HOST", "second-host")]);
+    live.environment
+        .lock()
+        .await
+        .insert("REDIS_HOST".to_owned(), "second-host".to_owned());
     let (second_status, second_text) = get(application, Some(master_caller())).await;
     assert_eq!(second_status, StatusCode::OK);
     assert_eq!(
@@ -147,7 +147,7 @@ async fn stored_values_reach_the_fields_redacted() {
             stored,
         )))),
         cipher_settings(None),
-        lookup(&[]),
+        secrets(&[]),
     );
     let (status, text) = get(router(state), Some(master_caller())).await;
     assert_eq!(status, StatusCode::OK);
@@ -177,4 +177,33 @@ async fn stored_values_reach_the_fields_redacted() {
         Value::String("stored-host".to_owned())
     );
     assert_eq!(field_value(&body, "url"), Value::Null);
+}
+
+#[tokio::test]
+async fn live_overlay_route_reads_the_manager() {
+    let reader = RecordingReader::default();
+    reader
+        .answers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert("REDIS_HOST".to_owned(), "vault-host".to_owned());
+    let reader = Arc::new(reader);
+    let live = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["REDIS_HOST".to_owned()]),
+        Arc::new(AsyncMutex::new(environment(&[("REDIS_PORT", "6399")]))),
+    );
+    let state = CacheSettingsReadState::new(None, cipher_settings(None), live);
+    let (status, text) = get(router(state), Some(master_caller())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        current_values(&parse(&text)),
+        parse(r#"{"host": "vault-host", "port": "6399", "type": "redis", "redis_type": "node"}"#)
+    );
+    let reads = reader
+        .reads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(reads, vec!["REDIS_HOST".to_owned()]);
 }
