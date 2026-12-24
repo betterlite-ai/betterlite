@@ -1,6 +1,6 @@
 use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::super::TRANSFORMS;
 use super::super::catalog::{CompletionRoute, route_for};
@@ -85,38 +85,28 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
 #[case::together_prompt(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello"}"#,
-    json!({"model": "meta-llama/Llama-3.3-70B-Instruct-Turbo", "prompt": "hello"})
+    r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello"}"#
 )]
 #[case::together_keeps_guided_json(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello","guided_json":{"type":"object"}}"#,
-    json!({
-        "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        "prompt": "hello",
-        "extra_body": {"guided_json": {"type": "object"}},
-    })
+    r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello","extra_body":{"guided_json":{"type":"object"}}}"#
 )]
 #[case::together_drops_a_null_guided_param(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello","guided_choice":null}"#,
-    json!({"model": "meta-llama/Llama-3.3-70B-Instruct-Turbo", "prompt": "hello"})
+    r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello"}"#
 )]
 #[case::fireworks_translates_guided_json(
     FIREWORKS_MODEL,
     r#"{"model":"hosted","prompt":"hello","guided_json":{"type":"object"}}"#,
-    json!({
-        "model": "accounts/fireworks/models/llama-v3p1-8b-instruct",
-        "prompt": "hello",
-        "extra_body": {"response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "response", "schema": {"type": "object"}},
-        }},
-    })
+    r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object"}}}}}"#
 )]
 #[tokio::test]
-async fn hosted_text_bodies(#[case] model: &str, #[case] body: &str, #[case] expected: Value) {
+async fn hosted_text_bodies(#[case] model: &str, #[case] body: &str, #[case] expected: &str) {
     let sent = hosted_body(model, body).await.expect("provider body");
-    assert_eq!(Value::Object(sent), expected);
+    let expected_body: Value = serde_json::from_str(expected).expect("expected body");
+    assert_eq!(Value::Object(sent), expected_body);
 }
 
 #[tokio::test]

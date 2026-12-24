@@ -9,7 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use tokio_util::task::TaskTracker;
 
 use super::assembly::assembled_chunks;
-use crate::app::inference::success_logging::dispatch::spawn_success_dispatch;
+use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
 use crate::guardrails::proxy_stream_wrapper::serve_log::{ParkedStreamLogging, fire};
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
@@ -133,7 +133,8 @@ impl RequestLogging for ChatRequestLogging {
             guardrail_snapshot: None,
         };
         let state = Arc::clone(&logged.state);
-        let spawned = spawn_success_dispatch(&logged.success, &self.tracker, state, request);
+        let entry = SuccessEntry::Dispatch;
+        let spawned = spawn_success_dispatch(&logged.success, &self.tracker, state, request, entry);
         Box::pin(async move {
             let task = spawned.map_err(|error| CleanupError::Port(error.to_string()))?;
             task.await
