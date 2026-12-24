@@ -1,0 +1,40 @@
+# a request without an Authorization header gets 401 before a default_on guardrail scans anything
+name: guardrails-cloud-http-no-auth
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: bedrock-check
+      litellm_params:
+        guardrail: bedrock
+        mode: pre_call
+        guardrailIdentifier: gr-oracle
+        guardrailVersion: "1"
+        aws_region_name: us-east-1
+        aws_access_key_id: oracle-access-key
+        aws_secret_access_key: oracle-secret-key
+        aws_bedrock_runtime_endpoint: "{{upstream}}"
+        default_on: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+  body:
+    model: chat
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
