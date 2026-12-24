@@ -47,7 +47,10 @@ pub(super) async fn names(lookup: &Lookup<'_>, model: &str) -> Option<Vec<String
         Family::AzureOpenAi => AZURE_PARAMS.to_vec(),
         Family::AzureOSeries => o_series::supported_params(&mut reasoning, model, catalog).await,
         Family::AzureGpt5 => gpt5::supported_params(&mut reasoning, model, catalog).await,
-        Family::Catalog(family) => return catalog_names(family, lookup, model).await,
+        Family::Catalog(family) => match catalog_params(family, lookup, model).await? {
+            ConfigParams::Dynamic(dynamic) => return Some(dynamic),
+            ConfigParams::Fixed(fixed) => fixed,
+        },
         Family::Google(family) => google_names(family, lookup, model).await,
         Family::Unported => return None,
     };
@@ -55,11 +58,11 @@ pub(super) async fn names(lookup: &Lookup<'_>, model: &str) -> Option<Vec<String
 }
 
 // The Anthropic and Bedrock lists read the capability catalog, here the cost map the caller gave.
-async fn catalog_names(
+async fn catalog_params(
     family: CatalogFamily,
     lookup: &Lookup<'_>,
     model: &str,
-) -> Option<Vec<String>> {
+) -> Option<ConfigParams> {
     let entries = &lookup.sources.cost_map.entries;
     let runtime: RawCatalog = entries
         .iter()
@@ -74,13 +77,9 @@ async fn catalog_names(
     };
     let mut keys = ModelCostKeys::default();
     let mut environment = lookup.sources.environment(&mut keys);
-    let listed = match family {
-        CatalogFamily::Anthropic => {
-            get_supported_openai_params(model, Some("anthropic"), &mut environment, &catalogs).await
-        }
-        CatalogFamily::VertexAnthropic => {
-            get_supported_openai_params(model, Some("vertex_ai"), &mut environment, &catalogs).await
-        }
+    let provider = match family {
+        CatalogFamily::Anthropic => "anthropic",
+        CatalogFamily::VertexAnthropic => "vertex_ai",
         CatalogFamily::Bedrock(tag) => {
             let config = MantleChatConfig::new(None).openai;
             let parent = WireParams {
@@ -88,13 +87,12 @@ async fn catalog_names(
                 catalog: lookup.catalog,
                 replace_max_completion_tokens: false,
             };
-            match config_params(tag, model, &parent, &mut environment, &catalogs).await {
-                ConfigParams::Dynamic(dynamic) => return Some(dynamic),
-                ConfigParams::Fixed(fixed) => fixed,
-            }
+            return Some(config_params(tag, model, &parent, &mut environment, &catalogs).await);
         }
     };
-    Some(listed.into_iter().map(str::to_owned).collect())
+    let listed =
+        get_supported_openai_params(model, Some(provider), &mut environment, &catalogs).await;
+    Some(ConfigParams::Fixed(listed))
 }
 
 async fn google_names(family: GoogleFamily, lookup: &Lookup<'_>, model: &str) -> Vec<&'static str> {
