@@ -101,7 +101,7 @@ async fn send(app: &Router, path: &str, body: &str, auth: Option<&str>) -> (Stat
     let request = builder.body(Body::from(body.to_owned())).unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
