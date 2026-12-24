@@ -3,4 +3,10 @@ deviations:
   - what: "Managed-file ownership and executed-batch retrieval stay unavailable: with require_managed_files on, a unified batch id answers 500 internal_server_error/null/\"500\", and with it off an executed-batch id answers 404 invalid_request_error/null/\"404\"."
     why: "Open-source LiteLLM behaves this way without the enterprise managed_files hook, and betterlite builds no managed files (decision 2026-10-31)."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L1324-L1351
+  - what: "A retrieve that resolves to azure, vertex_ai or anthropic answers 400 \"retrieving a batch from provider `<name>` is not available in this build\" and sends no provider request. LiteLLM's retrieve_batch calls that provider's batches handler. Every way in reaches it: the /{provider}/ alias, the provider or custom_llm_provider query, the custom-llm-provider header, a model-encoded id of such a deployment and the router's deployment call."
+    why: "The provider batch services are built (B541 Azure, B587 Anthropic, B1373 Vertex), but the one batch read transport the route and the Python session share, betterlite-core api/batch_provider_read/http.rs, wires only the OpenAI-compatible and xAI executors, and no task owns wiring the rest. Until one does, the route refuses the call with a 400 rather than send it to an endpoint that cannot answer it."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L475-L544
+  - what: "A bedrock batch ARN, and a model whose provider has a batches config (bedrock, mistral), answer the same 400 with no provider request, where LiteLLM reads the async-invoke or model-invocation-job status or calls base_llm_http_handler.retrieve_batch with the provider config."
+    why: "The same transport has no provider-config or Bedrock status executor wired (B650 and B651 built the Bedrock status calls), and no task owns the wiring."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L623-L682
 kept_bugs: []

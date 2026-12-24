@@ -1,0 +1,6 @@
+task: B1050
+deviations:
+  - what: "A create that resolves to azure or vertex_ai, or a model whose provider has a batches config (bedrock, mistral), answers 400 \"custom_llm_provider=<name> is not supported for create_batch\" and sends no provider request. LiteLLM's create_batch calls that provider's batches handler or base_llm_http_handler.create_batch with the provider config."
+    why: "The provider batch services are built (B541 Azure, B1372 Vertex, B649 Bedrock create requests), but the shared batch create transport, betterlite-core api/batch_provider_create/http.rs, wires only the OpenAI-compatible and xAI executors, and no task owns wiring the rest. Until one does, the route refuses the call with a 400 rather than send it to an endpoint that cannot answer it."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L250-L366
+kept_bugs: []
