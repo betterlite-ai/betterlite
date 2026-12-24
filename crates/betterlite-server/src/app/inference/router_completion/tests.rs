@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod cooldown_selection;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

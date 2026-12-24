@@ -37,7 +37,7 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 
 use super::chains::{parse_chain, resolve};
-use super::error_classes::{pre_call_error, routing_error};
+use super::error_classes::{pre_call_error, selection_error};
 use super::errors::{deployment_spec, sdk_deployment, text};
 use super::fallback_support::NameTables;
 use super::routing_helpers::{self, RoutingView};
@@ -118,7 +118,7 @@ impl RoutingAdapter {
             },
         };
         let resolved =
-            pipeline::prepare(&catalog, &context, &mut strategy_route).map_err(routing_error)?;
+            pipeline::prepare(&catalog, &context, &mut strategy_route).map_err(selection_error)?;
         Ok((dispatch, resolved))
     }
 
@@ -145,7 +145,7 @@ impl RoutingAdapter {
         })?;
         pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
-            .map_err(routing_error)
+            .map_err(selection_error)
     }
 
     async fn route_facts(
