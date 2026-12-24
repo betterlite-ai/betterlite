@@ -16,6 +16,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_reporting::bug_report::notice::{NOTICE_PREFIX, strip_bug_report_notice};
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use bytes::Bytes;
 use rstest::rstest;
 use tempfile::NamedTempFile;
@@ -584,6 +585,7 @@ fn a_call_failure_carries_its_fields_and_cooldown() {
             headers: pairs(&[("x-own", "1")]),
             timeout: Some(3.0_f64),
             cooldown: Some(12.5_f64),
+            provider_headers: None,
         })),
     });
     let LlmApiFailure::Other(plain) = failure else {
@@ -596,6 +598,58 @@ fn a_call_failure_carries_its_fields_and_cooldown() {
     assert_eq!(plain.headers, pairs(&[("x-own", "1")]));
     assert_eq!(plain.timeout, Some(3.0_f64));
     assert_eq!(plain.cooldown_seconds, Some(12.5_f64));
+}
+
+// the names the two cases tell apart, beside the x-litellm- headers every answer carries
+const WATCHED_HEADERS: [&str; 4] = [
+    "x-own",
+    "llm_provider-x-request-id",
+    "llm_provider-x-ratelimit-remaining-requests",
+    "x-ratelimit-remaining-requests",
+];
+
+// a CallFailure built from a router failure: its own headers, else the provider's through get_response_headers
+#[rstest]
+#[case::projected(
+    &[],
+    &[
+        ("llm_provider-x-request-id", "r-9"),
+        ("llm_provider-x-ratelimit-remaining-requests", "7"),
+        ("x-ratelimit-remaining-requests", "7"),
+    ]
+)]
+#[case::own_headers_win(&[("x-own", "1")], &[("x-own", "1")])]
+#[tokio::test]
+async fn provider_headers_answer_unless_the_call_failure_has_its_own(
+    #[case] own: &[(&str, &str)],
+    #[case] expected: &[(&str, &str)],
+) {
+    let setting = setting(true);
+    let provider: ResponseHeaders = [
+        ("x-request-id", "r-9"),
+        ("x-ratelimit-remaining-requests", "7"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect();
+    let failure = LlmApiFailure::from(RouteCallError {
+        route_type: "acompletion",
+        error: MessagesCallError::Call(Box::new(CallFailure {
+            status: Some(429),
+            message: "rate limited".to_owned(),
+            error_type: Some("rate_limit_error".to_owned()),
+            param: None,
+            headers: pairs(own),
+            timeout: None,
+            cooldown: None,
+            provider_headers: Some(Box::new(provider)),
+        })),
+    });
+    let mut answered = proxied(handled(&setting, failure, JsonMap::new()).await);
+    answered
+        .headers
+        .retain(|name, _| WATCHED_HEADERS.contains(&name.as_str()));
+    assert_eq!(answered.headers, pairs(expected));
 }
 
 #[rstest]
