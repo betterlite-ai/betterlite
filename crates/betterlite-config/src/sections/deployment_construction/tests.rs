@@ -3,21 +3,145 @@
 use std::collections::BTreeMap;
 
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use chrono::{DateTime, Utc};
 use rstest::rstest;
+use rust_decimal::Decimal;
 
-use super::{RouterConstruction, Settings};
-use crate::loader::ConfigLoader;
+use super::{PtuDeclaration, RouterConstruction, Settings};
+use crate::loader::{ConfigError, ConfigLoader};
 
-fn load(environment: &[(&str, &str)]) -> Settings {
-    let lookup: BTreeMap<String, String> = environment
+fn lookup_of(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
+    environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    ConfigLoader { lookup }
-        .load("{}")
-        .expect("an empty config should load")
-        .sections
-        .deployment_construction
+        .collect()
+}
+
+fn load(environment: &[(&str, &str)]) -> Settings {
+    ConfigLoader {
+        lookup: lookup_of(environment),
+    }
+    .load("{}")
+    .expect("an empty config should load")
+    .sections
+    .deployment_construction
+}
+
+fn declared(
+    model_info: &str,
+    environment: &[(&str, &str)],
+) -> Result<Vec<PtuDeclaration>, ConfigError> {
+    let source = format!(
+        "model_list:\n  - model_name: reserved-model\n    litellm_params:\n      model: openai/gpt-4o\n    model_info: {model_info}\n"
+    );
+    let loaded = ConfigLoader {
+        lookup: lookup_of(environment),
+    }
+    .load(&source)?;
+    Ok(loaded.sections.deployment_construction.deployments)
+}
+
+fn instant(text: &str) -> DateTime<Utc> {
+    text.parse().expect("the test instant parses")
+}
+
+fn reservation() -> PtuDeclaration {
+    PtuDeclaration {
+        ptu_count: Some(2),
+        cost_per_ptu_per_hour: Some(Decimal::new(35, 1)),
+        ptu_effective_from: Some(instant("2026-01-01T00:00:00Z")),
+        ptu_effective_to: Some(instant("2026-02-01T00:00:00Z")),
+        db_model: Some(true),
+    }
+}
+
+#[test]
+fn declared_ptu_values_load_from_literals() {
+    let model_info = "{ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: \"2026-01-01T00:00:00Z\", ptu_effective_to: \"2026-02-01T00:00:00+00:00\", db_model: true}";
+    assert_eq!(declared(model_info, &[]).unwrap(), vec![reservation()]);
+}
+
+#[test]
+fn declared_ptu_values_load_from_references() {
+    let model_info = "{ptu_count: os.environ/PTU_COUNT, cost_per_ptu_per_hour: os.environ/PTU_RATE, ptu_effective_from: os.environ/PTU_FROM, ptu_effective_to: os.environ/PTU_TO, db_model: os.environ/DB_MODEL}";
+    let environment = [
+        ("PTU_COUNT", "2"),
+        ("PTU_RATE", "3.5"),
+        ("PTU_FROM", "2026-01-01T00:00:00Z"),
+        ("PTU_TO", "2026-02-01T00:00:00Z"),
+        ("DB_MODEL", "True"),
+    ];
+    assert_eq!(
+        declared(model_info, &environment).unwrap(),
+        vec![reservation()]
+    );
+}
+
+#[test]
+fn declared_ptu_values_absent_load_as_unset() {
+    assert_eq!(
+        declared("{team_id: team-a}", &[]).unwrap(),
+        vec![PtuDeclaration::default()]
+    );
+}
+
+#[rstest]
+#[case::negative("-1", -1)]
+#[case::oversized("1000001", 1_000_001)]
+fn declared_ptu_count_out_of_bounds_still_loads(#[case] count: &str, #[case] expected: i64) {
+    let rows = declared(&format!("{{ptu_count: {count}}}"), &[]).unwrap();
+    assert_eq!(rows[0].ptu_count, Some(expected));
+}
+
+#[rstest]
+#[case::integer("1")]
+#[case::quoted_text("\"true\"")]
+fn declared_ptu_db_model_of_another_type_fails_with_its_path(#[case] value: &str) {
+    let error = declared(&format!("{{db_model: {value}}}"), &[]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ConfigError::InvalidScalar { path, .. } if path == "model_list.0.model_info.db_model"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn declared_ptu_count_written_as_a_word_fails_with_its_path() {
+    let error = declared("{ptu_count: two}", &[]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ConfigError::InvalidInteger { path, .. } if path == "model_list.0.model_info.ptu_count"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn declared_ptu_instant_that_does_not_parse_fails_with_its_path() {
+    let error = declared("{ptu_effective_from: soon}", &[]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ConfigError::InvalidScalar { path, .. }
+                if path == "model_list.0.model_info.ptu_effective_from"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn declared_ptu_count_reference_that_does_not_read_names_the_variable() {
+    let error = declared("{ptu_count: os.environ/PTU_COUNT}", &[("PTU_COUNT", "two")]).unwrap_err();
+    let shown = error.to_string();
+    assert!(
+        matches!(&error, ConfigError::Environment { .. }),
+        "{error:?}"
+    );
+    assert!(shown.contains("PTU_COUNT"), "{shown}");
+    assert!(!shown.contains("two"), "{shown}");
 }
 
 #[rstest]
@@ -60,10 +184,7 @@ fn router_construction_reads_the_flag_and_the_environment_name(
     #[case] expected_environment: Option<&str>,
     #[case] expected_attribution: bool,
 ) {
-    let map: BTreeMap<String, String> = environment
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
+    let map = lookup_of(environment);
     let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map);
     assert_eq!(construction.environment.as_deref(), expected_environment);
     assert_eq!(construction.ptu_cost_attribution, expected_attribution);
