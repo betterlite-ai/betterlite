@@ -6,6 +6,7 @@ use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use crate::auth_pubsub::clock::{BackoffClock as _, TokioClock};
+use crate::auth_pubsub::eviction::{CacheError, LocalEviction};
 use crate::auth_pubsub::message::{Invalidation, encode};
 use crate::auth_pubsub::subscriber::{
     BACKOFF_INITIAL, BACKOFF_MAX, CacheInvalidationSubscriber, POLL_TIMEOUT,
@@ -15,7 +16,7 @@ use crate::auth_pubsub::subscriber::{
 use super::support::{
     CapturedEvent, CloseMode, Entry, FaultingMemory, Fixture, HEX_KEY, Probe, PublishMode,
     ScriptedClock, ScriptedEndpoint, Session as ScriptedSession, Step, capture, expiry, fixture,
-    memory, runtime, store, stored,
+    lock, memory, runtime, store, stored,
 };
 
 type TestedSubscriber =
@@ -34,12 +35,14 @@ fn subscriber(
     probe: &Arc<Probe>,
     fixture: &Fixture,
     additional: Vec<Arc<FaultingMemory>>,
+    evictions: Vec<Arc<dyn LocalEviction>>,
 ) -> Arc<TestedSubscriber> {
     Arc::new(CacheInvalidationSubscriber {
         endpoint,
         clock: ScriptedClock::new(Arc::clone(probe)),
         user_cache: Arc::clone(&fixture.cache),
         additional,
+        evictions,
         session: Mutex::new(SubscriberSession::default()),
     })
 }
@@ -91,7 +94,13 @@ fn start_idempotent_stop_restart() {
         ScriptedSession::Serving(vec![Step::Block]),
         ScriptedSession::Serving(vec![Step::Block]),
     ];
-    let subscriber = subscriber(endpoint(&probe, sessions), &probe, &fixture(), Vec::new());
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture(),
+        Vec::new(),
+        Vec::new(),
+    );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.stop().await;
@@ -127,7 +136,13 @@ fn shutdown_closes_pubsub() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = vec![ScriptedSession::Serving(vec![Step::Block])];
-    let subscriber = subscriber(endpoint(&probe, sessions), &probe, &fixture(), Vec::new());
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture(),
+        Vec::new(),
+        Vec::new(),
+    );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -165,6 +180,7 @@ fn poll_timeout_and_empty() {
         &probe,
         &fixture,
         vec![Arc::clone(&additional)],
+        Vec::new(),
     );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
@@ -202,7 +218,13 @@ fn reconnect_backoff_cap_reset() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = reconnect_sessions();
-    let subscriber = subscriber(endpoint(&probe, sessions), &probe, &fixture(), Vec::new());
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture(),
+        Vec::new(),
+        Vec::new(),
+    );
     runtime.block_on(async {
         subscriber.start();
         wait_until(|| probe.count(&Entry::Subscribe) == 8).await;
@@ -233,7 +255,13 @@ fn reconnect_warning_backoff_seconds() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = reconnect_sessions();
-    let subscriber = subscriber(endpoint(&probe, sessions), &probe, &fixture(), Vec::new());
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture(),
+        Vec::new(),
+        Vec::new(),
+    );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -266,7 +294,13 @@ fn cancellation_no_backoff() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = vec![ScriptedSession::Serving(vec![Step::Block])];
-    let subscriber = subscriber(endpoint(&probe, sessions), &probe, &fixture(), Vec::new());
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture(),
+        Vec::new(),
+        Vec::new(),
+    );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -294,7 +328,7 @@ fn close_failure_debug() {
         ScriptedEndpoint::new(Arc::clone(&probe), sessions, PublishMode::Accept)
             .with_close(CloseMode::Fail),
     );
-    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new());
+    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new(), Vec::new());
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -342,6 +376,7 @@ fn set_additional_only() {
         &probe,
         &fixture,
         vec![Arc::clone(&extra_one), Arc::clone(&extra_two)],
+        Vec::new(),
     );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
@@ -383,6 +418,7 @@ fn delete_all_local_only() {
         &probe,
         &fixture,
         vec![Arc::clone(&extra)],
+        Vec::new(),
     );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
@@ -425,6 +461,7 @@ fn nonfinite_counter_dropped() {
         &probe,
         &fixture,
         vec![Arc::clone(&extra)],
+        Vec::new(),
     );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
@@ -457,4 +494,174 @@ fn tokio_clock_sleeps() {
         started.elapsed() >= Duration::from_millis(20),
         "the tokio clock really waits"
     );
+}
+
+#[derive(Debug, PartialEq)]
+struct Seen {
+    cache_key: String,
+    new_value: Option<f64>,
+    user_entry: Option<f64>,
+    additional_entry: Option<f64>,
+}
+
+// what the user cache and the additional cache held for the key when the eviction ran
+struct RecordingEviction {
+    user: Arc<FaultingMemory>,
+    additional: Arc<FaultingMemory>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl LocalEviction for RecordingEviction {
+    fn apply(&self, invalidation: Invalidation) -> Result<(), CacheError> {
+        let user_entry = stored(&self.user, &invalidation.cache_key);
+        let additional_entry = stored(&self.additional, &invalidation.cache_key);
+        lock(&self.seen).push(Seen {
+            cache_key: invalidation.cache_key,
+            new_value: invalidation.new_value,
+            user_entry,
+            additional_entry,
+        });
+        Ok(())
+    }
+}
+
+fn recording(
+    user: &Arc<FaultingMemory>,
+    additional: &Arc<FaultingMemory>,
+    seen: &Arc<Mutex<Vec<Seen>>>,
+) -> Arc<dyn LocalEviction> {
+    Arc::new(RecordingEviction {
+        user: Arc::clone(user),
+        additional: Arc::clone(additional),
+        seen: Arc::clone(seen),
+    })
+}
+
+#[test]
+fn evictions_run_after_the_additional_caches_on_a_delete() {
+    let runtime = runtime();
+    let probe = Probe::new();
+    let message = encode(&invalidation(HEX_KEY, None, None));
+    let sessions = vec![ScriptedSession::Serving(vec![
+        Step::Message(message.into_bytes()),
+        Step::Block,
+    ])];
+    let fixture = fixture();
+    let extra = FaultingMemory::new(memory());
+    store(&*fixture.key_objects, HEX_KEY, 2.0_f64);
+    store(&*extra, HEX_KEY, 4.0_f64);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture,
+        vec![Arc::clone(&extra)],
+        vec![recording(&fixture.key_objects, &extra, &seen)],
+    );
+    let ((), captured) = capture(|| {
+        runtime.block_on(async {
+            subscriber.start();
+            wait_until(|| !lock(&seen).is_empty()).await;
+            subscriber.stop().await;
+        });
+    });
+    assert_eq!(
+        *lock(&seen),
+        [Seen {
+            cache_key: HEX_KEY.to_owned(),
+            new_value: None,
+            user_entry: None,
+            additional_entry: None,
+        }],
+        "the eviction runs once, after the user cache and every additional cache dropped the key"
+    );
+    assert!(captured.is_empty());
+}
+
+#[test]
+fn evictions_run_on_a_value_message() {
+    let runtime = runtime();
+    let probe = Probe::new();
+    let key = "spend:team:1";
+    let message = encode(&invalidation(key, Some(7.5_f64), Some(30.0_f64)));
+    let sessions = vec![ScriptedSession::Serving(vec![
+        Step::Message(message.into_bytes()),
+        Step::Block,
+    ])];
+    let fixture = fixture();
+    let extra = FaultingMemory::new(memory());
+    store(&*fixture.ordinary, key, 1.0_f64);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture,
+        vec![Arc::clone(&extra)],
+        vec![
+            recording(&fixture.ordinary, &extra, &seen),
+            recording(&fixture.ordinary, &extra, &seen),
+        ],
+    );
+    let ((), captured) = capture(|| {
+        runtime.block_on(async {
+            subscriber.start();
+            wait_until(|| lock(&seen).len() == 2).await;
+            subscriber.stop().await;
+        });
+    });
+    let expected = Seen {
+        cache_key: key.to_owned(),
+        new_value: Some(7.5_f64),
+        user_entry: Some(1.0_f64),
+        additional_entry: Some(7.5_f64),
+    };
+    assert_eq!(
+        lock(&seen).first(),
+        Some(&expected),
+        "each eviction runs after the additional caches took the value"
+    );
+    assert_eq!(lock(&seen).get(1), Some(&expected));
+    assert!(captured.is_empty());
+}
+
+// LiteLLM writes even a nonfinite number over the BYOK entry, so the eviction still runs
+#[test]
+fn evictions_run_on_a_nonfinite_value() {
+    let runtime = runtime();
+    let probe = Probe::new();
+    let key = "mcp_byok_credential:user-1:server-1";
+    let message = encode(&invalidation(key, Some(f64::INFINITY), None));
+    let sessions = vec![ScriptedSession::Serving(vec![
+        Step::Message(message.into_bytes()),
+        Step::Block,
+    ])];
+    let fixture = fixture();
+    let extra = FaultingMemory::new(memory());
+    store(&*extra, key, 4.0_f64);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = subscriber(
+        endpoint(&probe, sessions),
+        &probe,
+        &fixture,
+        vec![Arc::clone(&extra)],
+        vec![recording(&fixture.ordinary, &extra, &seen)],
+    );
+    let ((), captured) = capture(|| {
+        runtime.block_on(async {
+            subscriber.start();
+            wait_until(|| !lock(&seen).is_empty()).await;
+            subscriber.stop().await;
+        });
+    });
+    assert_eq!(
+        *lock(&seen),
+        [Seen {
+            cache_key: key.to_owned(),
+            new_value: Some(f64::INFINITY),
+            user_entry: None,
+            additional_entry: Some(4.0_f64),
+        }],
+        "the counter keeps its entry while the eviction still drops its own"
+    );
+    assert_eq!(captured, [warning(key, None)]);
 }
