@@ -24,10 +24,13 @@ use betterlite_auth::budget_counter::{BudgetCounter, CounterEntityType};
 use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::reservation_admission::engine::{Admission, AdmissionRequest};
 use betterlite_auth::reservation_admission::error::AdmissionError;
+use betterlite_auth::reservation_cost::EstimateRequest;
+use betterlite_auth::reservation_cost::error::ReservationCostError;
 use betterlite_auth::reservation_counters::CounterInput;
 use betterlite_auth::reservation_counters::error::ReservationCounterError;
 use betterlite_auth::reservation_request::ports::{
-    ReservationAdmission, ReservationCounterSource, ReservationLeases, ReservationSettlement,
+    ReservationAdmission, ReservationCostSource, ReservationCounterSource, ReservationLeases,
+    ReservationSettlement,
 };
 use betterlite_auth::reservation_settlement::counters::ScopeHold;
 use betterlite_auth::reservation_settlement::entry::{
@@ -43,7 +46,7 @@ use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
-use betterlite_tokenizer::reservation::schedule::BoundedPool;
+use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
@@ -54,9 +57,6 @@ use crate::auth::auth_common_checks::rule::CommonChecksRule;
 use crate::auth::auth_tenant_budgets::TenantBudgetRule;
 use crate::auth::model_grant_intersection::GrantRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
-use crate::budget_services::reservation_ports::{RequestCounters, ReservationBackend};
-use crate::proxy_router::handle::RouterHandle;
-use crate::router_views::RouterViews;
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -73,7 +73,7 @@ fn config() -> Config {
     .expect("the test config loads")
 }
 
-pub(crate) fn token(text: &str) -> UserAPIKeyAuth {
+fn token(text: &str) -> UserAPIKeyAuth {
     let JsonData::Object(fields) = serde_json::from_str(text).expect("the token fixture decodes")
     else {
         panic!("the token fixture is an object");
@@ -113,7 +113,6 @@ fn rule_with_catalog(
         team_org: None,
         resources: None,
         registry: Arc::new(AgentRegistry::default()),
-        reservation_counters: Some(Arc::new(BillableCounters)),
     })
 }
 
@@ -251,16 +250,14 @@ enum Verdict {
     Overflow,
 }
 
-// the counter list the central ports would hand the rule: one key counter with room for any estimate
-struct BillableCounters;
+// a reservation whose admission answers the configured verdict, its counters, estimate and settlement all in place
+struct ScriptedReservation {
+    verdict: Verdict,
+}
 
-#[async_trait]
-impl ReservationCounterSource for BillableCounters {
-    async fn counters(
-        &self,
-        _input: &CounterInput<'_>,
-    ) -> Result<Vec<BudgetCounter>, ReservationCounterError> {
-        Ok(vec![BudgetCounter {
+impl ScriptedReservation {
+    fn billable_counter() -> BudgetCounter {
+        BudgetCounter {
             counter_key: "spend:key:sk-plain".to_owned(),
             max_budget: Decimal::from(100_i32),
             fallback_spend: Decimal::ZERO,
@@ -270,13 +267,44 @@ impl ReservationCounterSource for BillableCounters {
             spend_log_entity_id: None,
             window_duration: None,
             window_start: None,
-        }])
+        }
     }
 }
 
-// one request's counters whose admission answers the configured verdict; the estimate is the production one
-struct ScriptedReservation {
-    verdict: Verdict,
+#[async_trait]
+impl ReservationCounterSource for ScriptedReservation {
+    async fn counters(
+        &self,
+        _input: &CounterInput<'_>,
+    ) -> Result<Vec<BudgetCounter>, ReservationCounterError> {
+        Ok(vec![Self::billable_counter()])
+    }
+}
+
+#[async_trait]
+impl ReservationCostSource for ScriptedReservation {
+    async fn input_tokens(
+        &self,
+        _request: &EstimateRequest<'_>,
+    ) -> Result<IndexMap<String, usize>, ReservationCostError> {
+        Ok(IndexMap::from([("input".to_owned(), 3_usize)]))
+    }
+
+    async fn max_cost(
+        &self,
+        _request: &EstimateRequest<'_>,
+        _input_token_counts: Option<&IndexMap<String, usize>>,
+    ) -> Result<Option<Decimal>, ReservationCostError> {
+        Ok(Some(Decimal::from(10_i32)))
+    }
+
+    async fn input_cost(
+        &self,
+        _request: &EstimateRequest<'_>,
+        _input_token_counts: Option<&IndexMap<String, usize>>,
+    ) -> Result<Option<Decimal>, ReservationCostError> {
+        Ok(Some(Decimal::from(2_i32)))
+    }
 }
 
 #[async_trait]
@@ -336,39 +364,19 @@ impl ReservationSettlement for ScriptedReservation {
     }
 }
 
-impl RequestCounters for ScriptedReservation {
-    fn redis_default_ttl(&self) -> Option<i64> {
-        None
-    }
-}
-
-// the counter engine's stand-in: every request opens the scripted counters
-struct ScriptedBackend {
-    verdict: Verdict,
-}
-
-impl ReservationBackend for ScriptedBackend {
-    fn open(&self) -> Box<dyn RequestCounters> {
-        Box::new(ScriptedReservation {
-            verdict: self.verdict,
-        })
-    }
-}
-
-#[async_trait]
-impl ReservationLeases for ScriptedBackend {
-    async fn refresh(&self, _counter_key: &str) {}
-}
-
-// no router is installed, so the estimate prices the bundled model from the cost service's public lookup
 fn reservation_parts(verdict: Verdict) -> ReservationParts {
+    let shared = Arc::new(ScriptedReservation { verdict });
+    let counters = Arc::clone(&shared);
+    let costs = Arc::clone(&shared);
+    let admission = Arc::clone(&shared);
     ReservationParts {
-        backend: Arc::new(ScriptedBackend { verdict }),
-        router_views: Arc::new(RouterViews {
-            handle: Arc::new(RouterHandle::new(None)),
-        }),
-        pool: BoundedPool::new(1),
-        tasks: TaskTracker::new(),
+        counters,
+        costs,
+        admission,
+        settlement: shared,
+        leases: None,
+        tasks: None,
+        redis_default_ttl: 0,
         request_timeout: Duration::ZERO,
         budget_exceeded_status: 429,
         throttle_percentage: None,
@@ -663,7 +671,25 @@ async fn reservation_reaches_the_release_slot() {
         .clone();
     assert_eq!(
         released_costs,
-        vec![Decimal::new(49_152_i64, 5)],
-        "the bundled gpt-4 estimate, 8192 input tokens at 0.00003 and 4096 output tokens at 0.00006, reaches the release layer"
+        vec![Decimal::from(10_i32)],
+        "the handoff's reservation reaches the release layer"
     );
+}
+
+// the lease supplier the renewal view reads when both halves are installed
+struct NoLeases;
+
+#[async_trait]
+impl ReservationLeases for NoLeases {
+    async fn refresh(&self, _counter_key: &str) {}
+}
+
+#[test]
+fn renewal_needs_both_lease_halves() {
+    let mut parts = denied_parts();
+    let leases: Option<Arc<dyn ReservationLeases>> = Some(Arc::new(NoLeases));
+    parts.leases = leases;
+    assert!(parts.services().renewal.is_none());
+    parts.tasks = Some(Arc::new(TaskTracker::new()));
+    assert!(parts.services().renewal.is_some());
 }

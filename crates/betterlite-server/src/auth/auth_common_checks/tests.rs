@@ -100,7 +100,6 @@ fn rule(auth: Option<UserAPIKeyAuth>, team: Option<LiteLLMTeamTable>) -> Arc<Com
         team_org: None,
         resources: None,
         registry: Arc::new(AgentRegistry::default()),
-        reservation_counters: None,
     })
 }
 

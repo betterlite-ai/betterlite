@@ -594,7 +594,6 @@ fn policy_for(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> Productio
         ports,
         stage: *common,
         release: None,
-        counter: None,
     }
 }
 

@@ -26,7 +26,6 @@ use betterlite_auth::source_auth::source_identity;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
-use betterlite_tokenizer::count::Counter;
 
 use crate::auth::auth_common_checks::prefetch;
 use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageInput};
@@ -43,7 +42,6 @@ pub(crate) struct ProductionPolicy {
     pub(crate) ports: Arc<CentralPorts>,
     pub(crate) stage: CommonChecksStageInput,
     pub(crate) release: Option<ReservationSlot<ReservationHandle>>,
-    pub(crate) counter: Option<Arc<Counter>>,
 }
 
 #[async_trait]
@@ -114,8 +112,6 @@ impl CentralPolicyChecks for ProductionPolicy {
             query: &query,
             catalog: Some(self.ports.collaborators.pricing.as_ref()),
             release: self.release.as_ref(),
-            reservation_counters: Some(self.ports.reservation_counters.as_ref()),
-            counter: self.counter.as_ref(),
         };
         let targets = ReserveTargets {
             team: request.team,
@@ -157,7 +153,6 @@ impl ProductionPolicy {
             team_org: Some(Arc::clone(&collaborators.team_org)),
             resources: Some(Arc::clone(&collaborators.resources)),
             registry: Arc::new(AgentRegistry::default()),
-            reservation_counters: Some(Arc::clone(&self.ports.reservation_counters)),
         })
     }
 
@@ -207,8 +202,6 @@ impl SkipBudgetChecks for ProductionPolicy {
             query: &self.stage.query,
             catalog: Some(self.ports.collaborators.pricing.as_ref()),
             release: self.release.as_ref(),
-            reservation_counters: Some(self.ports.reservation_counters.as_ref()),
-            counter: self.counter.as_ref(),
         };
         skip_checks(&facts, request.token).map_err(CentralChecksError::Proxy)
     }
