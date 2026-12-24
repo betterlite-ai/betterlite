@@ -64,6 +64,29 @@ pub(super) fn start(state: &Arc<ServerState>, judge: Arc<JudgeLookup>) {
     }
 }
 
+// litellm.adecisions' arguments; it takes num_retries through its **kwargs
+fn sdk_arguments(
+    call: &DecisionCall<'_>,
+    timeout: Option<Duration>,
+) -> Result<DecisionsArgs, DecideFault> {
+    let questions: Json = serde_json::to_value(call.questions)
+        .and_then(serde_json::from_value)
+        .map_err(DecideFault::Arguments)?;
+    let retries = Json::Number(Number::from(call.num_retries));
+    Ok(DecisionsArgs {
+        model: call.model.to_owned(),
+        input: Some(Json::Text(call.input.to_owned())),
+        questions: Some(questions),
+        safety_identifier: None,
+        api_key: None,
+        api_base: None,
+        timeout,
+        custom_llm_provider: None,
+        extra_headers: None,
+        kwargs: Extra::from([(String::from(NUM_RETRIES), retries)]),
+    })
+}
+
 impl RouterGuardDecisions {
     async fn send(&self, call: &DecisionCall<'_>) -> Result<DecisionsOutput, DecideFault> {
         let timeout = call
@@ -73,7 +96,13 @@ impl RouterGuardDecisions {
             .map_err(DecideFault::Timeout)?;
         match call.route {
             Route::Router { fallbacks: [] } => self.through_router(call, timeout).await,
-            Route::Sdk => self.through_sdk(call, timeout).await,
+            Route::Sdk => Box::pin(
+                self.calls
+                    .decisions
+                    .send(sdk_arguments(call, timeout)?, None),
+            )
+            .await
+            .map_err(DecideFault::Sdk),
         }
     }
 
@@ -104,33 +133,6 @@ impl RouterGuardDecisions {
         .map_err(DecideFault::Router)?;
         let response = openai_decision(outcome).map_err(DecideFault::Router)?;
         Ok(DecisionsOutput::OpenAi(response))
-    }
-
-    async fn through_sdk(
-        &self,
-        call: &DecisionCall<'_>,
-        timeout: Option<Duration>,
-    ) -> Result<DecisionsOutput, DecideFault> {
-        let questions: Json = serde_json::to_value(call.questions)
-            .and_then(serde_json::from_value)
-            .map_err(DecideFault::Arguments)?;
-        let retries = Json::Number(Number::from(call.num_retries));
-        let args = DecisionsArgs {
-            model: call.model.to_owned(),
-            input: Some(Json::Text(call.input.to_owned())),
-            questions: Some(questions),
-            safety_identifier: None,
-            api_key: None,
-            api_base: None,
-            timeout,
-            custom_llm_provider: None,
-            extra_headers: None,
-            // litellm.adecisions takes num_retries through its **kwargs
-            kwargs: Extra::from([(String::from(NUM_RETRIES), retries)]),
-        };
-        Box::pin(self.calls.decisions.send(args, None))
-            .await
-            .map_err(DecideFault::Sdk)
     }
 }
 
