@@ -31,7 +31,7 @@ use crate::api::file_storage_service::projection::{
 };
 use crate::api::file_storage_service::service::{StorageUpload, upload_file_to_storage_backend};
 
-mod support;
+pub(crate) mod support;
 
 use support::{
     Captured, FixedClock, FixedIds, HexIds, Recorded, Recorder, backend_deps, capture_logs,
@@ -215,7 +215,7 @@ fn migrations() -> Vec<String> {
     vec![content_sql.to_owned(), managed_sql.to_owned()]
 }
 
-fn publisher() -> PublishChange<TableError> {
+pub(crate) fn publisher() -> PublishChange<TableError> {
     Arc::new(|_object: &str| {
         let future: PublishFuture<TableError> = Box::pin(async { Ok::<(), TableError>(()) });
         future

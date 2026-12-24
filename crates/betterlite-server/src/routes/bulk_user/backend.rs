@@ -157,7 +157,7 @@ impl BulkUsers for Backend {
         let invalidation = self.invalidation().await?;
         let audits = build(&self.server);
         let jwt = DatabaseJwtMappings {
-            reader: self.store.as_ref().clone(),
+            stores: self.stores.clone(),
             default_deadline_seconds: self
                 .server
                 .config

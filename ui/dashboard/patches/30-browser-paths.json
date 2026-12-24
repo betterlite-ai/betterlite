@@ -1,0 +1,19 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/app/layout.tsx",
+      "preimage": "e3ee5f19ea86a57e45af014f623767a555172ef27ea3ad19974fc5c20026c91d",
+      "postimage": "1a7d5a96efbcccc872e3121d2cc4f9cad4e77fecfcb76572bba3dbfea3353737"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/app/login/LoginPage.tsx",
+      "preimage": "f181e528a6ae2c6b03c20544ed3552f68aa46ec1ab09b9dec1b0c6100a1e1ee7",
+      "postimage": "01d2b91a1a13fd5cef13ed904946d1c6a2cc8a0e3f4d227c21a8e50cf8fc6f9e"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/contexts/AuthContext.tsx",
+      "preimage": "5627b7a9da5c201cd6c2c620b72b4a174603c09ae97e12287dc7f1c8997b5233",
+      "postimage": "9147f518fab879421def0ba0cf71a23aa49aae66bd2507f84613e75452aa6a2a"
+    }
+  ]
+}

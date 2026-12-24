@@ -116,6 +116,7 @@ async fn stepped_caller(
         server,
         parts,
         client_model,
+        cache,
         ..
     } = step;
     hooks.stream_headers(&data, headers).await;
@@ -131,5 +132,6 @@ async fn stepped_caller(
         data: converted,
         parts,
         logging: Some(logging),
+        cache,
     })
 }
