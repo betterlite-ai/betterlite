@@ -39,6 +39,7 @@ fn no_guardrails() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
     let rows = DatabaseGuardrailRows::new(
         Arc::default(),
         Arc::default(),
+        Arc::default(),
         redis_config_change_publisher(None),
     );
     Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)))

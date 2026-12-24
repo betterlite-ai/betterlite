@@ -52,10 +52,12 @@ async fn deliver(
         team_id: base.team_id.flatten(),
         key_alias: base.key_alias.flatten(),
     };
-    let (Some(store), Some(sink)) = (&engine.store, &engine.audit) else {
+    let (Some(stores), Some(sink)) = (&engine.stores, &engine.audit) else {
         return Ok(());
     };
-    let directory = PostgresCreatedUserDirectory { store };
+    let directory = PostgresCreatedUserDirectory {
+        store: stores.writer.as_ref(),
+    };
     let parts = audit_sink::Slot::parts_with_tracker(&engine.server, tasks);
     let audit = SinkUserAudit {
         sink: Arc::clone(sink),
@@ -66,7 +68,7 @@ async fn deliver(
         alerting: &engine.server.config.sections.user_delete.alerting,
         mailer: Arc::new(InviteMailer {
             server: Arc::clone(&engine.server),
-            store: engine.store.clone(),
+            store: Some(Arc::clone(&stores.writer)),
         }),
         directory: Some(&directory),
         audit: &audit,

@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
+use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::deployment_model_info::deployment_info::get_deployment_model_info;
 use betterlite_router::deployment_model_info::discovery::{
@@ -17,7 +18,6 @@ use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router_ports::proxy_router::model_info::{
     InstalledRouter, RouterModelInfoLookup as _,
 };
-use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
 use futures_util::FutureExt as _;
 
 use crate::model_info_search::enrich::{ModelInfoCatalog, RouterSource};
@@ -76,7 +76,7 @@ where
     Source: ModelMetadataSource,
 {
     let providers = ContextProviderResolver { resolution };
-    let parameters = OpenAiParameters {
+    let parameters = ChatParams {
         resolution,
         cost_map: &router.cost_map,
     };

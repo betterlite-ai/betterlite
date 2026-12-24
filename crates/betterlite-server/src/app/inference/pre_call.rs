@@ -25,7 +25,6 @@ use self::router_view::ProxyRouterView;
 use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
 use crate::pre_call::rewrites::CliOverrides;
@@ -33,6 +32,7 @@ use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::ServingRouter;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 // the request-independent ports and settings; the hook ports share one request's arming state, so each call binds its own
 struct ProductionStep {
@@ -56,7 +56,7 @@ pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth
             state: Arc::clone(state),
         }),
         vector_stores: Arc::new(ManagedStores {
-            stores: Stores::new(state, cli_writer_store(state)),
+            stores: Stores::new(state, routed_stores(state)),
         }),
         router: ServingRouter::configured(state, |error| {
             tracing::warn!(%error, "the config router did not build");

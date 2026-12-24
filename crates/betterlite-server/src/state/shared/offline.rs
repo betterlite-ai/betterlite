@@ -190,7 +190,7 @@ pub(crate) fn guardrails(
         .with_classes(Arc::<ClassStore>::clone(&store));
     let handler = InMemoryGuardrailHandler::new(factories, live_secrets, settings);
     let publish = redis_config_change_publisher(None);
-    let rows = DatabaseGuardrailRows::new(Arc::default(), Arc::default(), publish);
+    let rows = DatabaseGuardrailRows::new(Arc::default(), Arc::default(), Arc::default(), publish);
     let runtime = Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)));
     let classes = Arc::new(GuardrailClasses::new(Arc::clone(&runtime), store));
     add_guardrail_callbacks(logging, classes.callbacks());

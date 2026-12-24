@@ -155,6 +155,7 @@ pub(super) fn configured_values_are_applied() {
     )]));
     let settings = RuntimeSettings {
         output_parse_pii: true,
+        presidio_logging_only: None,
     };
     let guard = guard_with(&args, settings);
     let analyzer = &guard.analyzer.settings;
