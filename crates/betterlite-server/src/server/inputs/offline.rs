@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::server_registries::offline::pass_through_state;
 
 use crate::state::shared::SharedConfigSync;
 
@@ -32,7 +32,7 @@ impl SharedConfigSync {
     #[must_use]
     pub fn offline() -> Self {
         Self {
-            pass_through: Arc::new(PassThroughState::offline()),
+            pass_through: Arc::new(pass_through_state()),
             config_overlay: Arc::new(NoStoredConfig),
             runtime_overrides: Arc::default(),
         }

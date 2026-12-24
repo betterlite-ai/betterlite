@@ -55,20 +55,18 @@ impl CredentialExecutor for NoCredentials {
     }
 }
 
-impl PassThroughState {
-    // the state of a proxy with no pass-through config: no deployments, no routes, no provider for any model and no Vertex credentials
-    #[must_use]
-    pub fn offline() -> Self {
-        let secrets = PassThroughSecrets {
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-            lookup: Arc::new(SecretLookup::environment_only()),
-        };
-        Self::new(
-            Arc::new(SystemClock),
-            Arc::new(NoCredentials),
-            Arc::new(|_model: &str, _provider: Option<&str>| None),
-            CredentialSnapshot::default(),
-            secrets,
-        )
-    }
+// the state of a proxy with no pass-through config: no deployments, no routes, no provider for any model and no Vertex credentials
+#[must_use]
+pub fn pass_through_state() -> PassThroughState {
+    let secrets = PassThroughSecrets {
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        lookup: Arc::new(SecretLookup::environment_only()),
+    };
+    PassThroughState::new(
+        Arc::new(SystemClock),
+        Arc::new(NoCredentials),
+        Arc::new(|_model: &str, _provider: Option<&str>| None),
+        CredentialSnapshot::default(),
+        secrets,
+    )
 }

@@ -10,7 +10,7 @@ use betterlite_vertex::token_cache::record::{
 };
 use secrecy::SecretString;
 
-use super::PassThroughState;
+use super::offline::pass_through_state;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassthroughParams, RouteSpec, add_exact_path_route,
@@ -18,7 +18,7 @@ use betterlite_server_passthrough::passthrough::route_registration::{
 
 #[test]
 fn pass_new_state_starts_empty() {
-    let state = PassThroughState::offline();
+    let state = pass_through_state();
     let router = state
         .credentials
         .read()
@@ -40,7 +40,7 @@ fn pass_new_state_starts_empty() {
 
 #[test]
 fn pass_route_written_through_one_clone_is_seen_through_another() {
-    let state = PassThroughState::offline();
+    let state = pass_through_state();
     let writer = Arc::clone(&state.routes);
     let reader = Arc::clone(&state.routes);
     let methods = vec![String::from("POST")];
@@ -75,7 +75,7 @@ fn pass_route_written_through_one_clone_is_seen_through_another() {
 
 #[test]
 fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another() {
-    let state = PassThroughState::offline();
+    let state = pass_through_state();
     let writer = Arc::clone(&state.credentials);
     let reader = Arc::clone(&state.credentials);
     let record = vertex_config_from(None, &BTreeMap::new(), &SecretLookup::environment_only())
@@ -91,7 +91,7 @@ fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another(
 
 #[test]
 fn pass_vertex_tokens_written_through_one_clone_are_seen_through_another() {
-    let state = PassThroughState::offline();
+    let state = pass_through_state();
     let key = CredentialKey::new(None, None);
     let cached = Arc::new(VertexCredentialSnapshot {
         token: Some(SecretString::from("token")),

@@ -359,10 +359,10 @@ async fn inputs_config_sync_is_the_outputs_group() {
 async fn inputs_config_sync_in_memory_group_is_empty() {
     let outputs = StartupOutputs::in_memory().unwrap();
     let group = &outputs.config_sync;
-    let routes = group.pass_through.routes.lock().unwrap();
-    assert!(routes.table.order().is_empty());
-    assert!(routes.endpoints.is_empty());
-    drop(routes);
+    let pass_through = group.pass_through.routes.lock().unwrap();
+    assert!(pass_through.table.order().is_empty());
+    assert!(pass_through.endpoints.is_empty());
+    drop(pass_through);
     let router = group.pass_through.credentials.read().unwrap();
     assert!(router.deployments.is_empty());
     assert!(router.vertex_by_deployment_key.is_empty());
