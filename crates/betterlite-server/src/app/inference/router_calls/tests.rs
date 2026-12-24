@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::assistants::stream_outcome;
+use super::assistants::{dispatch_error, stream_outcome};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -26,10 +26,11 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::thread_runs::error::ThreadRunsError;
 use betterlite_openai::thread_runs::records::RunEvent;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
@@ -879,4 +880,68 @@ async fn call_types_assistants_stream() {
             .contains("api_key")
     );
     assert!(answer.next_chunk().await.unwrap().is_none());
+}
+
+use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFailure};
+use betterlite_error::envelope::WireField;
+use betterlite_sdk::call_wrapper::error::class_name;
+
+#[rstest]
+#[case::authentication(401, "AuthenticationError", None, None, None)]
+#[case::forbidden(403, "PermissionDeniedError", None, None, None)]
+#[case::missing(404, "NotFoundError", None, None, None)]
+#[case::rate_limit(429, "RateLimitError", Some("throttling_error"), None, Some("429"))]
+#[case::body(
+    400,
+    "BadRequestError",
+    Some("invalid_request"),
+    Some("model"),
+    Some("missing")
+)]
+#[case::custom(401, "APIError", Some("auth"), Some("token"), Some("invalid"))]
+fn call_types_assistants_failure_fields(
+    #[case] status: u16,
+    #[case] class: &str,
+    #[case] kind: Option<&str>,
+    #[case] param: Option<&str>,
+    #[case] code: Option<&str>,
+) {
+    let field =
+        |value: Option<&str>| value.map_or(WireField::Null, |s| WireField::Text(s.to_owned()));
+    let failure = AssistantFailure {
+        status: Some(status),
+        class: class.to_owned(),
+        kind: field(kind),
+        param: field(param),
+        code: field(code),
+        message: String::from("provider failed"),
+    };
+    let error = AssistantDispatchError::Failure {
+        failure: Box::new(failure),
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let mapped = dispatch_error(error, &redactor);
+    let metadata = mapped.metadata();
+    assert_eq!(class_name(&mapped), class);
+    assert_eq!(metadata.status_code, status);
+    assert_eq!(metadata.error_type, field(kind));
+    assert_eq!(metadata.param, field(param));
+    assert_eq!(metadata.openai_code.as_deref(), code);
+}
+
+#[tokio::test]
+async fn call_types_assistants_rejected_provider() {
+    let state = installed(EMBED_CONFIG);
+    let calls = router_calls(&state).unwrap();
+    let args = json_request(
+        r#"{"operation":"create_assistant","custom_llm_provider":"anthropic","model":"gpt-4o","api_key":"test-key"}"#,
+    );
+    let Err(GenericError::Failed(error)) = calls.call_types.call("assistants", args).await else {
+        panic!("no dispatch failure")
+    };
+    let FailureCause::Class(class) = error.cause else {
+        panic!("missing assistant error class")
+    };
+    assert_eq!(class_name(&class), "BadRequestError");
+    assert_eq!(class.metadata().status_code, 400);
 }
