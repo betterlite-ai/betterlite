@@ -138,6 +138,10 @@ async fn executed_batch_unavailable() {
     "/v1/batches/batch_a?custom_llm_provider=azure",
     Some(("custom-llm-provider", "openai"))
 )]
+#[case::provider_query_beats_header(
+    "/v1/batches/batch_a?provider=openai",
+    Some(("custom-llm-provider", "azure"))
+)]
 #[case::query_alone("/v1/batches/batch_a?custom_llm_provider=openai", None)]
 #[case::nothing_requested("/v1/batches/batch_a", None)]
 #[tokio::test]

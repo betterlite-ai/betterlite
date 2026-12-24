@@ -71,7 +71,7 @@ impl BatchReadRouteState {
     }
 }
 
-// the trailing batch_id capture keeps its slashes; only the provider alias names a provider
+// the trailing batch_id capture keeps its slashes; only the provider alias has a provider segment
 #[derive(Debug, Deserialize)]
 pub(crate) struct ReadPath {
     provider: Option<String>,

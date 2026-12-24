@@ -1,5 +1,5 @@
 name: batch-read-batch-provider-fallback
-# the path provider beats the custom-llm-provider header, the header beats the query, and a GET body never names the provider
+# the path provider (or the provider query on the routes without one) beats the custom-llm-provider header, the header beats the query, and a GET body never names the provider
 config: |
   general_settings:
     master_key: oracle-master
@@ -20,6 +20,9 @@ upstream:
   - status: 200
     headers: {content-type: application/json}
     body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: in_progress, created_at: 1700000003}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: in_progress, created_at: 1700000004}
 steps:
   - request:
       method: GET
@@ -44,4 +47,10 @@ steps:
       path: /v1/batches/batch_a
       body: null
       headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: GET
+      path: /v1/batches/batch_a?provider=openai
+      body: null
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: azure}
     compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}

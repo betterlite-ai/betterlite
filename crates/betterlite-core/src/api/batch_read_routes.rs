@@ -78,13 +78,16 @@ pub fn plan(
         header,
         query,
     } = providers;
-    let requested = [path, header, query]
+    // `provider or header or query` answers the query as given when no source is truthy, so an empty query still requests
+    let requested = [path, header]
         .into_iter()
         .flatten()
-        .find(|name| !name.is_empty());
+        .find(|name| !name.is_empty())
+        .or(query);
     BatchReadPlan::Provider {
         provider: requested
             .clone()
+            .filter(|name| !name.is_empty())
             .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
         requested,
     }

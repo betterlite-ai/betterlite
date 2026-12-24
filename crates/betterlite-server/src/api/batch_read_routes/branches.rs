@@ -39,10 +39,15 @@ pub(super) async fn execute(
     data: &mut JsonObject,
 ) -> Result<BatchRead, TuningError> {
     let sections = &call.route.server.config.sections;
+    let query = call.parts.uri.query();
     let providers = BatchReadProviders {
-        path: call.provider.clone(),
+        // FastAPI reads retrieve_batch's provider parameter from the query on the two routes without a provider segment
+        path: call
+            .provider
+            .clone()
+            .or_else(|| last_query_value(query, "provider")),
         header: header_text(&call.parts.headers, "custom-llm-provider"),
-        query: last_query_value(call.parts.uri.query(), PROVIDER),
+        query: last_query_value(query, PROVIDER),
     };
     match plan(ids, sections.batch_read_routes.loadbalancing, providers) {
         BatchReadPlan::Model { model } => Box::pin(by_model(call, data, &model)).await,

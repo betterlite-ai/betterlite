@@ -80,6 +80,32 @@ fn plan_provider_order(
     );
 }
 
+// LiteLLM's `provider or header or query` yields the last operand, so only an empty query survives as a request
+#[rstest]
+#[case::empty_query(None, None, Some(""), Some(""))]
+#[case::empty_header_then_empty_query(None, Some(""), Some(""), Some(""))]
+#[case::empty_path_alone(Some(""), None, None, None)]
+#[case::empty_header_alone(None, Some(""), None, None)]
+fn plan_keeps_an_empty_query_as_given(
+    #[case] path: Option<&str>,
+    #[case] header: Option<&str>,
+    #[case] query: Option<&str>,
+    #[case] requested: Option<&str>,
+) {
+    let chosen = plan(
+        &BatchReadIds::default(),
+        None,
+        providers(path, header, query),
+    );
+    assert_eq!(
+        chosen,
+        BatchReadPlan::Provider {
+            requested: requested.map(str::to_owned),
+            provider: String::from("openai"),
+        }
+    );
+}
+
 #[test]
 fn plan_defaults_to_openai_with_nothing_requested() {
     let chosen = plan(
