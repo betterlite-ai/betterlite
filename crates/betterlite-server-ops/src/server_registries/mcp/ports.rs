@@ -145,7 +145,7 @@ impl OpenApiToolSink for RegistryToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let transport: Arc<dyn OpenApiTransport> = Arc::clone(&self.transport);
+        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
         let handler = OpenApiToolHandler {
             tool: OpenApiTool::new(config),
             transport,

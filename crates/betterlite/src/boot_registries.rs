@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::future::ready;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -55,27 +56,19 @@ impl NonLlmRegistries for BootRegistries {
         _tools: &'config JsonValue,
         config_file_path: Option<&'config Path>,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async move {
-            load_configured_tools(
-                &self.mcp.tools,
-                &self.python_hooks,
-                Some(self.tool_entries.as_slice()),
-                config_file_path,
-            )
-            .await
-            .map_err(|source| step("mcp_tools", source))
-        })
+        let entries = Some(self.tool_entries.as_slice());
+        let hooks = &self.python_hooks;
+        let load = load_configured_tools(&self.mcp.tools, hooks, entries, config_file_path);
+        boxed_step("mcp_tools", load)
     }
 
     fn agents<'config>(
         &'config self,
         agents: &'config JsonValue,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async move {
+        boxed_step("agents", async move {
             let entries = agent_entries(agents)?;
-            self.agents
-                .load_agents_from_config(Some(&entries))
-                .map_err(|source| step("agents", source))
+            self.agents.load_agents_from_config(Some(&entries))
         })
     }
 
@@ -84,12 +77,8 @@ impl NonLlmRegistries for BootRegistries {
         servers: &'config JsonValue,
         mcp_aliases: Option<&'config JsonValue>,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
-        Box::pin(async move {
-            self.mcp
-                .load_servers_from_config(servers, mcp_aliases)
-                .await
-                .map_err(|source| step("mcp_servers", source))
-        })
+        let load = self.mcp.load_servers_from_config(servers, mcp_aliases);
+        boxed_step("mcp_servers", load)
     }
 
     fn vector_stores<'config>(
@@ -97,23 +86,30 @@ impl NonLlmRegistries for BootRegistries {
         _registry: &'config JsonValue,
     ) -> BoxFuture<'config, Result<(), ConfigBootError>> {
         let key = "vector_store_registry";
-        Box::pin(async move { Err(step(key, BootRegistryError::NotBuilt { key })) })
+        boxed_step(key, ready(Err(BootRegistryError::NotBuilt { key })))
     }
 }
 
-fn step<E>(key: &'static str, source: E) -> ConfigBootError
+// a loader future becomes one boot step whose failure names the config key
+fn boxed_step<'config, E, Load>(
+    key: &'static str,
+    load: Load,
+) -> BoxFuture<'config, Result<(), ConfigBootError>>
 where
+    Load: Future<Output = Result<(), E>> + Send + 'config,
     E: StdError + Send + Sync + 'static,
 {
-    ConfigBootError::Step {
-        step: key,
-        source: Box::new(source),
-    }
+    Box::pin(async move {
+        load.await.map_err(|source| ConfigBootError::Step {
+            step: key,
+            source: Box::new(source),
+        })
+    })
 }
 
-fn agent_entries(config: &JsonValue) -> Result<Vec<Json>, ConfigBootError> {
+fn agent_entries(config: &JsonValue) -> Result<Vec<Json>, AgentRegistryError> {
     let JsonValue::Array(items) = config else {
-        return Err(step("agents", AgentRegistryError::NotAListOfDictionaries));
+        return Err(AgentRegistryError::NotAListOfDictionaries);
     };
     Ok(items.iter().map(json_value).collect())
 }

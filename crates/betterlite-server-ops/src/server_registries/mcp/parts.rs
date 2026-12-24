@@ -24,10 +24,8 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_server_management::sso_identity_bridge::provider::{
-    // ast-grep-ignore: no-long-names
-    id_jag_assertion_capture_gap_at_startup as id_jag_gap,
-};
+// ast-grep-ignore: no-long-names
+use betterlite_server_management::sso_identity_bridge::provider::id_jag_assertion_capture_gap_at_startup as id_jag_gap;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use tokio::sync::{OnceCell, RwLock as AsyncRwLock};
 use tokio_util::task::TaskTracker;
