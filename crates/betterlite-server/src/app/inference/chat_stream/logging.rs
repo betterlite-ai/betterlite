@@ -120,22 +120,22 @@ impl RequestLogging for ChatRequestLogging {
         _request_data: &'call JsonObject,
         response: JsonObject,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
+        let Some(logged) = self.logged.as_ref() else {
+            return Box::pin(async { Ok(()) });
+        };
+        let request = SuccessRequest {
+            result: SuccessResult::Chat(Json::Object(response)),
+            start_time: None,
+            end_time: None,
+            cache_hit: Some(false),
+            prefer_async_handlers: true,
+            standard_logging_object: None,
+            guardrail_snapshot: None,
+        };
+        let state = Arc::clone(&logged.state);
+        let spawned = spawn_success_dispatch(&logged.success, &self.tracker, state, request);
         Box::pin(async move {
-            let Some(logged) = self.logged.as_ref() else {
-                return Ok(());
-            };
-            let request = SuccessRequest {
-                result: SuccessResult::Chat(Json::Object(response)),
-                start_time: None,
-                end_time: None,
-                cache_hit: Some(false),
-                prefer_async_handlers: true,
-                standard_logging_object: None,
-                guardrail_snapshot: None,
-            };
-            let state = Arc::clone(&logged.state);
-            let task = spawn_success_dispatch(&logged.success, &self.tracker, state, request)
-                .map_err(|error| CleanupError::Port(error.to_string()))?;
+            let task = spawned.map_err(|error| CleanupError::Port(error.to_string()))?;
             task.await
                 .map_err(|error| CleanupError::Port(error.to_string()))
         })
