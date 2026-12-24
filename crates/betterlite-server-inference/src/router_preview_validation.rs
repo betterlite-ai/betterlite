@@ -39,7 +39,11 @@ pub struct Request {
     pub saved_model_id: Option<String>,
     pub complexity_router_config: Option<JsonObject>,
 }
-pub fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PreviewError> {
+
+pub fn parse<T>(bytes: &[u8]) -> Result<T, PreviewError>
+where
+    T: DeserializeOwned,
+{
     if bytes.len() > MAX_BYTES {
         return Err(PreviewError::TooLarge);
     }
