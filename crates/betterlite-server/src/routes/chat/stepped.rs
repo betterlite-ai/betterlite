@@ -15,6 +15,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
 use crate::state::ServerState;
@@ -112,8 +113,11 @@ fn stepped_prepared(
         replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
+    let exit = SuccessExit::for_server(&server)
+        .map_err(|error| Box::new(internal_failure(&error.to_string(), call, None)))?;
     let stepped = Stepped {
         hooked,
+        exit,
         server,
         parts,
         client_model,

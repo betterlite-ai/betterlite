@@ -39,8 +39,8 @@ use super::service::{Dependencies, patch_stored_model};
 use super::store::StoredRow;
 use support::{
     CredentialRefusal, FakeAudit, FakeCache, FakePatchStore, FakePolicy, FakeReload, FakeRename,
-    FakeTeamRows, FakeTeamStore, Flag, NoCatalog, NoLive, StoreFailure, TestRouter, access, cipher,
-    object, plain_user, proxy_admin, row_of, sealed, text,
+    FakeTeamRows, FakeTeamStore, Flag, NoLive, NoLoadedCatalog, StoreFailure, TestRouter, access,
+    cipher, object, plain_user, proxy_admin, row_of, sealed, text,
 };
 
 struct Harness {
@@ -114,7 +114,7 @@ impl Harness {
         let sources = PatchSources {
             cipher: &codec,
             live: &NoLive,
-            loaded: &NoCatalog,
+            loaded: &NoLoadedCatalog,
             attribution: &attribution,
         };
         let dependencies = Dependencies {
