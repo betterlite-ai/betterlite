@@ -1,9 +1,13 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use serde::de::DeserializeOwned;
+use serde::Deserialize as _;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::de::{DeserializeOwned, IntoDeserializer as _};
 
 use super::error::BatchCreateRouteError;
-use crate::api::batch_provider_create::{BatchOptionalParams, BatchProviderCreateInput};
+use crate::api::batch_provider_create::{
+    BatchOptionalParams, BatchProvider, BatchProviderCreateInput,
+};
 
 const MISSING_WINDOW: BatchCreateRouteError = BatchCreateRouteError::FieldMissing {
     name: "completion_window",
@@ -19,10 +23,12 @@ pub fn create_input(
     data: &JsonObject,
     provider: &str,
 ) -> Result<BatchProviderCreateInput, BatchCreateRouteError> {
-    let custom_llm_provider = typed(&Json::Text(provider.to_owned()), "custom_llm_provider")
-        .map_err(|_error| BatchCreateRouteError::UnknownProvider {
+    let named: StrDeserializer<'_, ValueError> = provider.into_deserializer();
+    let custom_llm_provider = BatchProvider::deserialize(named).map_err(|_error| {
+        BatchCreateRouteError::UnknownProvider {
             name: provider.to_owned(),
-        })?;
+        }
+    })?;
     Ok(BatchProviderCreateInput {
         completion_window: field(data, "completion_window")?.ok_or(MISSING_WINDOW)?,
         endpoint: field(data, "endpoint")?.ok_or(MISSING_ENDPOINT)?,
@@ -60,17 +66,12 @@ fn field<T>(data: &JsonObject, name: &'static str) -> Result<Option<T>, BatchCre
 where
     T: DeserializeOwned,
 {
-    match data.get(name) {
-        None | Some(Json::Null) => Ok(None),
-        Some(value) => typed(value, name).map(Some),
-    }
-}
-
-fn typed<T>(value: &Json, name: &'static str) -> Result<T, BatchCreateRouteError>
-where
-    T: DeserializeOwned,
-{
+    let value = match data.get(name) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(value) => value,
+    };
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
+        .map(Some)
         .map_err(|_error| BatchCreateRouteError::FieldType { name })
 }

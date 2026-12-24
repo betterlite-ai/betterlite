@@ -700,14 +700,9 @@ async fn batch_list_body_projection_reads_model() {
     let configuration = load_batch_config("general_settings:\n  master_key: batch-list-test-key\n");
     let server = state_for(&configuration);
     let state = super::BatchListRouteState::new(&server);
-    let body = super::request::request_body(
-        &state,
-        Request::post("/v1/batches")
-            .body(Body::from(r#"{"model":"body-model"}"#))
-            .expect("the request builds"),
-    )
-    .await
-    .expect("the body decodes");
+    let body = super::request::request_body(&state.limits, Body::from(r#"{"model":"body-model"}"#))
+        .await
+        .expect("the body decodes");
     assert_eq!(
         body.get("model"),
         Some(&ProjectedJson::Text(String::from("body-model")))

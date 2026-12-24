@@ -44,6 +44,7 @@ fn openai_connection(call: &ProviderBatchCall) -> Connection<HttpBatchesClient> 
 }
 
 // The four provider entry points create_batch calls, over the executors this build has; the SDK and the proxy share it
+#[derive(Clone)]
 pub struct BatchTransport {
     pub client: ProxiedClient,
     pub xai: xai_identity::Settings,
