@@ -15,6 +15,7 @@ use super::{ProviderApiBaseHooks, VertexClaudeTarget};
 
 const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 const COPILOT_VARIABLE: &str = "GITHUB_COPILOT_API_BASE";
+const BUILDER_REFUSAL: &str = "the url builder refused the target";
 
 struct FixedLogin;
 
@@ -32,8 +33,13 @@ impl Authenticator for FixedLogin {
     }
 }
 
-// every target field in order, so a test sees what the hook handed B1304's builder
+// every target field in order, so a test sees what the hook handed B1304's builder; an empty project is its refusal
 fn spelled_url(target: &VertexClaudeTarget<'_>) -> Result<String, ApiBaseError> {
+    if target.project.is_empty() {
+        return Err(ApiBaseError::InvalidVertexLocation {
+            message: BUILDER_REFUSAL.to_owned(),
+        });
+    }
     Ok(format!(
         "{}|{}|{}|{}",
         target.location, target.project, target.model, target.stream
@@ -117,6 +123,20 @@ fn vertex_url_refuses_a_bad_location_before_building(#[case] location: &str) {
         error,
         ApiBaseError::InvalidVertexLocation {
             message: "invalid vertex_location format".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn vertex_url_passes_the_builder_refusal_through() {
+    let error = hooks(None, None)
+        .vertex_claude_url("us-east5", "", "claude-sonnet-4", false)
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        ApiBaseError::InvalidVertexLocation {
+            message: BUILDER_REFUSAL.to_owned(),
         }
     );
 }

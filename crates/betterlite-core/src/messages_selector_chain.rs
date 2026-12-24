@@ -41,9 +41,10 @@ pub struct ChainLinks<Config> {
 
 // LiteLLM's elif order; the claude-only arms let any other model reach the JSON tail
 #[must_use]
-pub fn messages_selector_chain<Config: 'static>(
-    links: ChainLinks<Config>,
-) -> MessagesSelectorChain<Config> {
+pub fn messages_selector_chain<Config>(links: ChainLinks<Config>) -> MessagesSelectorChain<Config>
+where
+    Config: 'static,
+{
     let claude_only =
         |link: ChainLink<Config>| -> ChainLink<Config> { Box::new(ClaudeOnly { link }) };
     let host: ChainLink<Config> = Box::new(Lifted {
