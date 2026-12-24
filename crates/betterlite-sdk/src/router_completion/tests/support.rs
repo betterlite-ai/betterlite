@@ -548,6 +548,7 @@ pub(super) struct TakeoverRecord {
     pub run: FallbackRun,
     pub has_slot: bool,
     pub chunks: Vec<Json>,
+    pub attempt: Arc<dyn AsyncAttempt>,
 }
 
 pub(super) struct FakeStreams {
@@ -573,6 +574,7 @@ impl StreamWrappers for FakeStreams {
             run: taken.run.clone(),
             has_slot: taken.slot.is_some(),
             chunks: chunks.clone(),
+            attempt: Arc::clone(&taken.attempt),
         });
         Box::new(FakeRouterStream {
             hidden: taken.hidden,

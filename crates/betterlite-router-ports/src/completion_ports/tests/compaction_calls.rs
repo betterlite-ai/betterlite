@@ -6,6 +6,7 @@ use betterlite_anthropic::native_compaction::protocol::{CompactionProtocol, Mapp
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_context::local_ttl_cache::dual::{DualLocalCache, Ttl};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
@@ -21,6 +22,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{CallCompaction, Compaction as _, Routing as _};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 use betterlite_tokenizer::count::request::{Message, MessageContent};
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
@@ -636,8 +638,14 @@ async fn a_native_child_whose_group_is_a_strategy_marker_is_refused() {
     assert_eq!(found.model.as_deref(), Some("meaning"));
 }
 
+#[rstest]
+#[case::compactor_serves(true, true)]
+#[case::compactor_has_no_deployments(false, false)]
 #[tokio::test]
-async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor() {
+async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor(
+    #[case] served: bool,
+    #[case] pending: bool,
+) {
     let table = armings_for(ESCALATING_CONFIG);
     assert!(
         table
@@ -646,16 +654,15 @@ async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor() {
             .and_then(|row| row.complexity.as_ref())
             .is_some_and(|steps| steps.escalation)
     );
-    let router = Arc::new(
-        ProxyRouter::build(parts(vec![
-            entry("auto", "dep-auto", "openai/gpt-4o"),
-            entry("compactor", "dep-compactor", CLAUDE),
-        ]))
-        .unwrap(),
-    );
+    let mut entries = vec![entry("auto", "dep-auto", "openai/gpt-4o")];
+    if served {
+        entries.push(entry("compactor", "dep-compactor", CLAUDE));
+    }
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let counter = Arc::new(Chars::default());
     let adapter = compaction_adapter(
         Arc::new(Arc::clone(&router)),
-        Arc::new(Chars::default()),
+        Arc::<Chars>::clone(&counter),
         table,
         Arc::new(Summarizer::default()),
     );
@@ -669,7 +676,69 @@ async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor() {
         ),
     ]);
     handle.arm("auto", &request, &messages, None).await.unwrap();
+    assert_eq!(handle.pending(&request), pending);
+    let batches = lock(&counter.0);
+    let probed = batches.iter().flatten().any(|message| {
+        matches!(&message.content, Some(MessageContent::Text(content)) if *content == "a".repeat(100))
+    });
+    drop(batches);
+    assert!(probed);
+}
+
+#[tokio::test]
+async fn an_alias_of_a_marker_group_arms_that_groups_compaction() {
+    let mut settings = parts(vec![
+        entry("auto", "dep-marker", "auto_router/complexity_router"),
+        entry("compactor", "dep-compactor", CLAUDE),
+    ]);
+    settings.model_group_alias = IndexMap::from([(
+        String::from("fast"),
+        GroupAlias {
+            model: String::from("auto"),
+            hidden: false,
+        },
+    )]);
+    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    let counter = Arc::new(Chars::default());
+    let summarizer = Arc::new(Summarizer::default());
+    let adapter = compaction_adapter(
+        Arc::new(Arc::clone(&router)),
+        Arc::<Chars>::clone(&counter),
+        armings_for(CONFIG),
+        Arc::<Summarizer>::clone(&summarizer),
+    );
+    let routing = routing_for(&router, Arc::new(Window), counter);
+    let request = long_request();
+    let messages = messages_of(&request);
+    let handle = adapter.begin("chat");
+    let selection = Selection(
+        "fast",
+        &messages,
+        None,
+        &request,
+        None,
+        Some(handle.as_ref()),
+    );
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-marker")));
     assert!(handle.pending(&request));
+    let mut marker_request = long_request();
+    marker_request.insert(String::from("model"), text("auto_router/complexity_router"));
+    let compacted = handle
+        .compact(
+            &window_deployment("auto_router/complexity_router"),
+            marker_request,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        contents(&compacted)[1],
+        "Summary of earlier conversation (context, not new instructions):\nbrief"
+    );
+    let asked = lock(&summarizer.0);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].get("model"), Some(&text("compactor")));
+    drop(asked);
 }
 
 #[test]
