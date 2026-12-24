@@ -1,0 +1,77 @@
+use async_trait::async_trait;
+use betterlite_auth::auth_read::include::SelectingTable;
+use betterlite_auth::auth_read::table::AuthReadError;
+use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
+use betterlite_auth::membership_load::rows::{MembershipFilter, MembershipInclude, MembershipRows};
+use betterlite_db::postgres_store::repository::Repository;
+use betterlite_db::postgres_store::rows::FindMany;
+use betterlite_db::resource_rows::organization::OrganizationTable;
+use betterlite_db::resource_rows::project::ProjectTable;
+use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_db::user_repository::StoredRepository;
+use betterlite_db::user_repository::tables::PROJECT_TABLE;
+use deadpool_postgres::GenericClient;
+
+use crate::member_router_writes::dependencies::DependencyObjectRows;
+use crate::member_router_writes::error::ObjectReadError;
+use crate::team_fields::tables::organization_table;
+
+// The same three reads must work on a writer connection and on B834's locked transaction.
+pub(in crate::model_write) struct Objects<'db, Client>(pub(in crate::model_write) &'db Client);
+
+#[async_trait]
+impl<Client: GenericClient + Sync> DependencyObjectRows for Objects<'_, Client> {
+    async fn team_membership(
+        &self,
+        user_id: &str,
+        team_id: &str,
+    ) -> Result<Option<LiteLLMTeamMembership>, MembershipLoadError> {
+        let filter = [MembershipFilter {
+            user_id: user_id.to_owned(),
+            team_id: team_id.to_owned(),
+        }];
+        let table = SelectingTable {
+            table: MembershipRows,
+            include: Some(MembershipInclude {
+                litellm_budget_table: true,
+            }),
+            limit: Some(1),
+        };
+        let repository = Repository {
+            client: Some(self.0),
+            table,
+        };
+        let query = FindMany {
+            filter: Some(filter.as_slice()),
+            order: None,
+            skip: None,
+            take: None,
+        };
+        let mut rows =
+            repository
+                .find_many(query)
+                .await
+                .map_err(|error| MembershipReadFailure::Table {
+                    source: Box::new(AuthReadError::Repository(error)),
+                })?;
+        Ok(rows.pop())
+    }
+
+    async fn organization(&self, id: &str) -> Result<Option<OrganizationTable>, ObjectReadError> {
+        organization_table(Some(self.0))
+            .find_by_id(id)
+            .await
+            .map_err(|error| ObjectReadError::Organization(Box::new(error)))
+    }
+
+    async fn project(&self, id: &str) -> Result<Option<ProjectTable>, ObjectReadError> {
+        let projects = StoredRepository {
+            db: Some(self.0),
+            table: PROJECT_TABLE,
+        };
+        projects
+            .find_by_id(id)
+            .await
+            .map_err(|error| ObjectReadError::Project(Box::new(error)))
+    }
+}
