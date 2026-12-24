@@ -1,18 +1,15 @@
 #![cfg(test)]
 
 use super::{
-    Body, RouterConstruction, VALIDATION, caller_through_key_stage, post, rstest, to_bytes,
+    Body, RouterConstruction, VALIDATION, caller_through_key_stage, post, rstest, server_with,
+    to_bytes,
 };
-use crate::{
-    server::{chat_setup::chat_executor, shared_state::shared},
-    state::ServerState,
-};
+use crate::state::ServerState;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use rand::{SeedableRng as _, rngs::StdRng};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::NoTls;
@@ -53,20 +50,14 @@ async fn database() -> (PostgresFixture, Arc<ServerState>) {
         "general_settings:\n  database_url: \"{address}\"\n{MODELS}"
     ))
     .unwrap();
-    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
-    let mut services = shared(
-        Arc::clone(&chat.bundled_catalog),
-        chat.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    services.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
-    services
-        .router
-        .install_from_config(&config, false, RouterConstruction::default())
-        .unwrap();
-    let state = ServerState::new(&config, Arc::new(chat), Arc::new(services));
-    (fixture, Arc::new(state))
+    let state = server_with(&config, |services| {
+        services.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
+        services
+            .router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap();
+    });
+    (fixture, state)
 }
 
 const DENIED: &str = r#"{"tiers":{"SIMPLE":["allowed"]},"classifier_type":"llm","classifier_llm_config":{"model":"restricted"}}"#;

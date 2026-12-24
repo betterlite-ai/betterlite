@@ -37,23 +37,56 @@ use betterlite_server_management::{
         teams::{TeamRows, WriterTeamRows},
     },
 };
+use futures_util::{
+    FutureExt as _,
+    future::{BoxFuture, Shared},
+};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
 
 const AVAILABILITY: &str = "/auto_router/availability";
 
+#[derive(Clone)]
+struct Preview {
+    server: Arc<ServerState>,
+    initial_sync: Option<Shared<BoxFuture<'static, ()>>>,
+}
+
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    // When scheduled jobs haven't loaded the catalog, start the configured deployment
+    // sync at assembly. No preview request registers a deployment or retries a failed load.
+    let shared = &state.shared;
+    let mut initial_sync = None;
+    if state.config.sections.model_patch.store_model_in_db
+        && shared.db.is_some()
+        && shared.router.get().is_some()
+        && shared.model_sync.auto_router_catalog.catalog().is_none()
+    {
+        let sync = Arc::clone(&shared.model_sync.deployment_sync);
+        let load = shared.client.tracker.spawn(async move {
+            sync.add_deployment().await;
+        });
+        let ready = load.map(|outcome| {
+            if let Err(error) = outcome {
+                tracing::warn!(%error, "Initial deployment sync stopped");
+            }
+        });
+        initial_sync = Some(ready.boxed().shared());
+    }
     Router::new()
         .route(AVAILABILITY, post(handle))
         .route(
             "/auto_router/validate_complexity_router_config",
             post(handle),
         )
-        .with_state(Arc::clone(state))
+        .with_state(Preview {
+            server: Arc::clone(state),
+            initial_sync,
+        })
 }
 
 async fn handle(
-    State(state): State<Arc<ServerState>>,
+    State(preview): State<Preview>,
     auth: Option<Extension<AuthContext>>,
     uri: Uri,
     body: Body,
@@ -61,7 +94,7 @@ async fn handle(
     let Some(key) = auth.and_then(|Extension(context)| context.principal.source_key.0) else {
         return unauthenticated();
     };
-    match run(&state, &key, &uri, body).await {
+    match run(preview, &key, &uri, body).await {
         Ok(response) => response,
         Err(PreviewError::Body(issue)) => issue.typed(&[]).into_response(),
         Err(error) => {
@@ -90,7 +123,7 @@ struct Validation {
 }
 
 async fn run(
-    state: &Arc<ServerState>,
+    preview: Preview,
     key: &UserAPIKeyAuth,
     uri: &Uri,
     body: Body,
@@ -99,12 +132,16 @@ async fn run(
         .await
         .map_err(|_source| PreviewError::TooLarge)?;
     let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
+    let state = &preview.server;
     let shared = &state.shared;
     let teams = shared.db.clone().map(|writer| WriterTeamRows { writer });
     let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
     if uri.path() == AVAILABILITY {
         let request: Request = parse(&bytes)?;
         let access = authorize(&caller, request.team_id.as_deref(), rows).await?;
+        if let Some(ready) = preview.initial_sync {
+            ready.await;
+        }
         return available(state, &caller, &access, &request).await;
     }
     let input: Validation = parse(&bytes)?;

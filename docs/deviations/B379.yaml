@@ -18,4 +18,7 @@ deviations:
   - what: A saved heuristic router with an explicit null keyword_tier_rules leaves heuristic_tuning.used_by_this_router false. LiteLLM fingerprints the supplied null and can mark the router as tuned.
     why: B8373's startup snapshot requires a list for supplied keyword rules. Availability uses the same normalization so a saved router is compared with its startup baseline consistently.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/auto_router_tuning_baseline.py#L43-L66
+  - what: When database model loading is enabled and startup has not populated the catalog, assembling the routes starts the initial deployment sync. Availability waits for that single load and returns 503 if the catalog is still unavailable.
+    why: The proxy normally runs this sync when registering background jobs. Until B10387 wires that registration, the server starts the same operation once for an installed router with a database. Preview requests never initiate a reload.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10745-L10765
 kept_bugs: []

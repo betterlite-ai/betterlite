@@ -5,19 +5,37 @@ use crate::{
     auth::{auth_identity::AuthContext, route_match::admit},
     auth_context::testing::{caller_through_key_stage, master_caller},
     routes::tests::{empty_config, state_for},
-    state::ServerState,
+    server::{chat_setup::chat_executor, shared_state::shared},
+    state::{ServerState, shared::Shared},
 };
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
     response::Response,
 };
-use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::{sections::deployment_construction::RouterConstruction, types::Config};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::member_router_writes::fixtures::{TeamSpec, team};
+use rand::{SeedableRng as _, rngs::StdRng};
 use rstest::rstest;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
+
+fn server_with<Setup>(config: &Config, setup: Setup) -> Arc<ServerState>
+where
+    Setup: FnOnce(&mut Shared),
+{
+    let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
+    let mut services = shared(
+        Arc::clone(&chat.bundled_catalog),
+        chat.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    setup(&mut services);
+    Arc::new(ServerState::new(config, Arc::new(chat), Arc::new(services)))
+}
 
 async fn post(
     state: &Arc<ServerState>,
@@ -95,5 +113,6 @@ async fn router_preview_validation_boundaries() {
 const VALIDATION: &str = "/auto_router/validate_complexity_router_config";
 
 mod anonymous;
+mod catalog;
 mod members;
 mod requests;
