@@ -14,7 +14,11 @@ pub(crate) fn decode_corpus_case(folder: &str, file: &str) -> Result<HttpCase, O
         .join("fuzz/corpus")
         .join(folder)
         .join(format!("{file}.yaml"));
-    decode_case(&path, &fs::read(&path).unwrap())
+    let bytes = fs::read(&path).map_err(|source| OracleError::Filesystem {
+        path: path.clone(),
+        source,
+    })?;
+    decode_case(&path, &bytes)
 }
 
 // every committed seed stays inside the fuzz target's byte bound and decodes without a panic
