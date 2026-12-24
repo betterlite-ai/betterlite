@@ -1,8 +1,6 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::bindings::ConfigOverrides;
@@ -24,7 +22,6 @@ use std::convert::Infallible;
 
 use super::DatabaseSettingsReloads;
 use super::beta_headers::{SILENT_FAILURES, config_client};
-use crate::deployment_sync::ports::DatabaseHandle;
 
 const LITELLM_SETTINGS_PARAM: &str = "litellm_settings";
 
@@ -141,12 +138,5 @@ pub(super) fn availability_snapshot(availability: &Availability) -> Availability
     Availability {
         reader_unavailable: AtomicBool::new(availability.reader_unavailable.load(Ordering::SeqCst)),
         writer_unavailable: AtomicBool::new(availability.writer_unavailable.load(Ordering::SeqCst)),
-    }
-}
-
-pub(super) fn sso_settings(handle: &DatabaseHandle) -> DatabaseSsoSettings {
-    DatabaseSsoSettings {
-        store: Arc::clone(&handle.store),
-        availability: availability_snapshot(&handle.availability),
     }
 }
