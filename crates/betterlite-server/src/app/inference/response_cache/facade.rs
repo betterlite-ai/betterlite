@@ -28,42 +28,21 @@ struct SlotBackend {
     cache: Arc<Cache>,
 }
 
-// the Redis cache behind the storage contract, its replies read back as CacheValues
-struct RedisSlot<'cache> {
-    redis: &'cache RedisCache,
+// the Redis cache answers its decoder's values and its own errors, so the contract reads it through this
+struct RedisSlot<'slot> {
+    redis: &'slot RedisCache,
 }
 
-// the disk cache behind the storage contract, its own failures carried as adapter errors
-struct DiskSlot<'cache> {
-    disk: &'cache DiskCache,
+// the disk cache answers its own errors, so the contract reads it through this
+struct DiskSlot<'slot> {
+    disk: &'slot DiskCache,
 }
 
-// the memory and injected caches speak the storage contract themselves; Redis and disk go through their adapters
-enum Contract<'cache> {
-    Own(&'cache dyn CacheBackend),
-    Redis(RedisSlot<'cache>),
-    Disk(DiskSlot<'cache>),
-}
-
-impl SlotBackend {
-    fn contract(&self) -> Contract<'_> {
-        match &self.cache.backend {
-            Backend::Memory(memory) => Contract::Own(&**memory),
-            Backend::Injected(injected) => Contract::Own(&**injected),
-            Backend::Redis(redis) => Contract::Redis(RedisSlot { redis }),
-            Backend::Disk(disk) => Contract::Disk(DiskSlot { disk }),
-        }
-    }
-}
-
-impl Contract<'_> {
-    fn backend(&self) -> &dyn CacheBackend {
-        match self {
-            Self::Own(backend) => *backend,
-            Self::Redis(redis) => redis,
-            Self::Disk(disk) => disk,
-        }
-    }
+// the slot's backend for one call; memory and injected stores already speak the contract
+enum Store<'slot> {
+    Contract(&'slot dyn CacheBackend),
+    Redis(RedisSlot<'slot>),
+    Disk(DiskSlot<'slot>),
 }
 
 // the envelope over the cache the slot holds right now, read through its own backend
@@ -115,27 +94,60 @@ fn stored_value(value: CachedValue) -> CacheValue {
     }
 }
 
+fn redis_read<Failure>(
+    operation: &'static str,
+    found: Result<Option<CachedValue>, Failure>,
+) -> CacheResult<Option<CacheValue>>
+where
+    Failure: Error + Send + Sync + 'static,
+{
+    found
+        .map(|value| value.map(stored_value))
+        .map_err(|source| adapter(operation, source))
+}
+
+impl SlotBackend {
+    fn store(&self) -> Store<'_> {
+        match &self.cache.backend {
+            Backend::Memory(memory) => Store::Contract(&**memory),
+            Backend::Injected(injected) => Store::Contract(&**injected),
+            Backend::Redis(redis) => Store::Redis(RedisSlot { redis }),
+            Backend::Disk(disk) => Store::Disk(DiskSlot { disk }),
+        }
+    }
+}
+
+impl Store<'_> {
+    fn contract(&self) -> &dyn CacheBackend {
+        match self {
+            Store::Contract(store) => *store,
+            Store::Redis(redis) => redis,
+            Store::Disk(disk) => disk,
+        }
+    }
+}
+
 #[async_trait]
 impl CacheBackend for SlotBackend {
     fn default_ttl(&self) -> i64 {
-        self.contract().backend().default_ttl()
+        self.store().contract().default_ttl()
     }
 
     fn get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
-        self.contract().backend().get_cache(key)
+        self.store().contract().get_cache(key)
     }
 
     fn set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        self.contract().backend().set_cache(key, value, ttl)
+        self.store().contract().set_cache(key, value, ttl)
     }
 
     async fn async_get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
-        self.contract().backend().async_get_cache(key).await
+        self.store().contract().async_get_cache(key).await
     }
 
     async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        self.contract()
-            .backend()
+        self.store()
+            .contract()
             .async_set_cache(key, value, ttl)
             .await
     }
@@ -156,12 +168,12 @@ impl CacheBackend for SlotBackend {
     }
 
     async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        // the in-memory cache has no batch writer, so its entry takes the plain async write
+        // MemoryCache leaves batch_cache_write unsupported, so a batched write to memory is its plain write
         if let Backend::Memory(memory) = &self.cache.backend {
             return memory.async_set_cache(key, value, ttl).await;
         }
-        self.contract()
-            .backend()
+        self.store()
+            .contract()
             .batch_cache_write(key, value, ttl)
             .await
     }
@@ -174,11 +186,7 @@ impl CacheBackend for RedisSlot<'_> {
     }
 
     fn get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
-        self.redis
-            .values
-            .get_cache(key)
-            .map(|found| found.map(stored_value))
-            .map_err(|source| adapter("get_cache", source))
+        redis_read("get_cache", self.redis.values.get_cache(key))
     }
 
     fn set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
@@ -187,11 +195,7 @@ impl CacheBackend for RedisSlot<'_> {
     }
 
     async fn async_get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
-        self.redis
-            .async_get_cache(key)
-            .await
-            .map(|found| found.map(stored_value))
-            .map_err(|source| adapter("async_get_cache", source))
+        redis_read("async_get_cache", self.redis.async_get_cache(key).await)
     }
 
     async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {

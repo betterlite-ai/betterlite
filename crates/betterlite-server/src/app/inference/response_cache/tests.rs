@@ -191,25 +191,21 @@ fn chat_store_leaves_the_hidden_params_out() {
     assert!(kept.contains_key("id"));
 }
 
-fn first_choice(chunk: &JsonObject) -> Option<&JsonObject> {
+fn first_choice(chunk: &JsonObject) -> &JsonObject {
     let Some(Json::List(choices)) = chunk.get("choices") else {
-        return None;
+        panic!("a replayed chunk carries its choices");
     };
     let Some(Json::Object(choice)) = choices.first() else {
-        return None;
+        panic!("a replayed chunk's first choice is an object");
     };
-    Some(choice)
+    choice
 }
 
 fn chunk_content(chunk: &JsonObject) -> Option<&Json> {
-    let Some(Json::Object(delta)) = first_choice(chunk)?.get("delta") else {
+    let Some(Json::Object(delta)) = first_choice(chunk).get("delta") else {
         return None;
     };
     delta.get("content")
-}
-
-fn chunk_finish(chunk: &JsonObject) -> Option<Json> {
-    first_choice(chunk)?.get("finish_reason").cloned()
 }
 
 fn stream_chunks(content: &str) -> Vec<JsonObject> {
@@ -242,8 +238,9 @@ fn stream_hit_finishes_and_counts_on_the_last_chunk_only() {
     let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
         panic!("two words replay as two chunks");
     };
-    assert_eq!(chunk_finish(first), Some(Json::Null));
-    assert_eq!(chunk_finish(last), Some(Json::Text("stop".to_owned())));
+    assert_eq!(first_choice(first).get("finish_reason"), Some(&Json::Null));
+    let stop = Json::Text("stop".to_owned());
+    assert_eq!(first_choice(last).get("finish_reason"), Some(&stop));
     assert!(!first.contains_key("usage"));
     assert!(last.contains_key("usage"));
     assert_eq!(
