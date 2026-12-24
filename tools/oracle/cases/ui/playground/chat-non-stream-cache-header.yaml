@@ -1,0 +1,69 @@
+# The playground's chat with streaming off sends stream false and reads x-litellm-cache-key, which a cache miss leaves out.
+name: ui-playground-chat-non-stream-cache-header
+config: |
+  model_list:
+    - model_name: playground-model
+      litellm_params:
+        model: openai/playground-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        default_on: false
+        blocked_words:
+          - keyword: forbidden
+            action: MASK
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  router_settings:
+    num_retries: 0
+env: {}
+database: {seed: {}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-playground-plain
+      object: chat.completion
+      created: 1700000000
+      model: playground-upstream
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: A fig., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 9
+        completion_tokens: 3
+        total_tokens: 12
+        completion_tokens_details: {reasoning_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+        x-litellm-tags: playground,demo
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-plain
+        messages:
+          - {role: user, content: "What is the forbidden fruit?"}
+        guardrails: [word-filter]
+        temperature: 0.4
+        max_tokens: 64
+        stream: false
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the page never reads the completion id}
+        - {pointer: /created, why: the page never reads the completion timestamp}
