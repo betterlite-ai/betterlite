@@ -1,0 +1,24 @@
+task: B10178
+deviations:
+  - what: A request whose data carries user_config gets a 400 with "user_config is not supported on agenerate_content", where LiteLLM builds a Router from it and runs the call.
+    why: B9800 does not build per-request routers; /v1/messages answers the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+  - what: A model starting with a2a/ that no deployment serves gets the error naming A2A agent routing as not built, where LiteLLM looks the agent up and calls agenerate_content with its URL.
+    why: B10196's router routing answers a2a/ models that way until B4788 adds agent routing to it; /v1/messages answers the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_routing.py#L17-L80
+  - what: An httpx.HTTPStatusError whose body is not UTF-8 answers a 500 with the detail "the provider's error body is not UTF-8" and the safe headers, where LiteLLM's decode raises UnicodeDecodeError out of the handler and FastAPI answers a bare 500.
+    why: The caller gets a 500 either way; the handler answers it instead of failing, and keeps the call id header.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3714
+  - what: The streaming branch's post_call_response_headers_hook reads the response as null, where LiteLLM hands it the stream object.
+    why: The provider stream is no JSON document a callback can read here; the request data, the key and the request headers are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2670-L2675
+  - what: With a router the pipeline does not write data["deployment"] = llm_router.get_deployment(model_id) after the call, so the success, headers and failure hooks read no deployment entry.
+    why: The router views expose no deployment object by id to this route yet; the model id still reaches the headers through the hidden params.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2657-L2658
+  - what: The failure headers' model id reads the logging state's litellm_params (model_info, then metadata.model_info) and then the data's litellm_metadata, but not the logging object's kwargs, which LiteLLM tries between them.
+    why: betterlite's LoggingState keeps no kwargs after it is built, so there is nothing to read there.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4295-L4308
+  - what: The pipeline does not defer the logging object's success logging while post-call guardrails are active, does not record the served output texts after the success hook, and does not rebuild the stream headers for a fallback deployment.
+    why: Those steps belong to the post-call guardrail logging and stream fallback paths, which no Google route part on main exposes yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2595-L2598
+kept_bugs: []

@@ -1,0 +1,12 @@
+model_list:
+  - model_name: gemini-2.0-flash
+    model_info:
+      id: gemini-deployment
+    litellm_params:
+      model: gemini/gemini-2.0-flash
+      api_base: http://GEMINI_HOST
+      api_key: studio-key
+      vertex_project: deployment-project
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0
