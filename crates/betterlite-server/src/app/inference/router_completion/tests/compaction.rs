@@ -1,0 +1,328 @@
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_completion::RouterCompletion;
+use serde_json::Number;
+
+use super::{
+    ANSWER_JSON, assemble_with_targets, environment, install_router, json, json_request, model_of,
+    response_body, state_from,
+};
+use crate::state::ServerState;
+
+const COMPACTOR: &str = "anthropic/claude-sonnet-4-6";
+const PARENT: &str = "openai/gpt-4o-mini";
+const SUMMARY_ANSWER: &str = r#"{"id":"summary","model":"claude-sonnet-4-6","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"","provider_specific_fields":{"compaction_blocks":[{"type":"compaction","signature":"sig","content":"the summary"}]}},"finish_reason":"stop"}]}"#;
+const SUMMARY_TEXT: &str =
+    "Summary of earlier conversation (context, not new instructions):\nthe summary";
+const CONFIG: &str = "model_list:
+  - model_name: auto-compact
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers: {SIMPLE: tier-model, MEDIUM: tier-model, COMPLEX: tier-model, REASONING: tier-model}
+        context_compaction: {model: compactor-model, trigger_ratio: 0.5, max_tokens: 512}
+    model_info:
+      max_input_tokens: 1200
+      max_output_tokens: 200
+  - model_name: tier-model
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: deployment-key
+    model_info:
+      max_input_tokens: 1200
+      max_output_tokens: 200
+  - model_name: compactor-model
+    litellm_params:
+      model: anthropic/claude-sonnet-4-6
+      api_key: deployment-key
+router_settings:
+  routing_strategy: simple-shuffle
+";
+
+// answers the compactor with one compaction block; the parent fails `parent_failures` times first
+struct Compacting {
+    requests: Mutex<Vec<RequestMap>>,
+    parent_failures: Mutex<usize>,
+    reject_compactor: bool,
+}
+
+fn compacting(parent_failures: usize, reject_compactor: bool) -> Arc<Compacting> {
+    Arc::new(Compacting {
+        requests: Mutex::new(Vec::new()),
+        parent_failures: Mutex::new(parent_failures),
+        reject_compactor,
+    })
+}
+
+impl Compacting {
+    fn seen(&self) -> Vec<RequestMap> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn seen_models(&self) -> Vec<String> {
+        self.seen().iter().map(model_of).collect()
+    }
+
+    fn parents(&self) -> Vec<RequestMap> {
+        let all = self.seen();
+        all.into_iter()
+            .filter(|request| model_of(request) == PARENT)
+            .collect()
+    }
+}
+
+#[async_trait]
+impl CallTarget for Compacting {
+    fn name(&self) -> &'static str {
+        "acompletion"
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        let model = model_of(&request);
+        self.requests.lock().unwrap().push(request);
+        if model == COMPACTOR {
+            if self.reject_compactor {
+                let details: ResponseDetails<400> = ResponseDetails::for_provider(
+                    String::from("compactor rejected"),
+                    Some(model),
+                    "anthropic",
+                );
+                return Err(CallError::from(ErrorClass::BadRequest(Box::new(details))));
+            }
+            return Ok(CallOutcome::Response(json(SUMMARY_ANSWER)));
+        }
+        {
+            let mut left = self.parent_failures.lock().unwrap();
+            if *left > 0 {
+                *left = left.saturating_sub(1);
+                return Err(CallError::from(ErrorClass::InternalServer(Box::new(
+                    ErrorContext {
+                        message: String::from("parent failed"),
+                        model: Some(model),
+                        provider: Some(String::from("openai")),
+                        max_retries: None,
+                        num_retries: None,
+                        body_type: None,
+                        body_param: None,
+                        body_code: None,
+                    },
+                ))));
+            }
+        }
+        Ok(CallOutcome::Response(json(ANSWER_JSON)))
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        self.call(request, logging).await
+    }
+}
+
+fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterCompletion {
+    let runtime = state.token_limits.as_ref().unwrap();
+    let async_stand_in = Arc::clone(target);
+    let sync_stand_in = Arc::clone(target);
+    let async_target: Arc<dyn CallTarget> = async_stand_in;
+    let sync_target: Arc<dyn CallTarget> = sync_stand_in;
+    assemble_with_targets(state, runtime, async_target, sync_target).unwrap()
+}
+
+fn router_state(settings: &str) -> Arc<ServerState> {
+    let state = state_from(&format!("{CONFIG}{settings}"), &environment());
+    assert!(install_router(&state, false));
+    state
+}
+
+// five turns of about 400 tokens each against a 1200 token window, with a short latest turn
+fn long_request(model: &str) -> RequestMap {
+    let filler = "alpha ".repeat(400);
+    json_request(&format!(
+        r#"{{"model":"{model}","messages":[{{"role":"system","content":"be brief"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"{filler}"}},{{"role":"assistant","content":"{filler}"}},{{"role":"user","content":"latest question"}}]}}"#
+    ))
+}
+
+fn short_request(model: &str) -> RequestMap {
+    json_request(&format!(
+        r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]}}"#
+    ))
+}
+
+fn text_of(value: Option<&Json>) -> String {
+    match value {
+        Some(Json::Text(text)) => text.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            String::new()
+        }
+    }
+}
+
+// (role, content) of every message the target was sent
+fn turns(request: &RequestMap) -> Vec<(String, String)> {
+    let Some(Json::List(messages)) = request.get("messages") else {
+        panic!("the request carries no messages");
+    };
+    messages
+        .iter()
+        .map(|message| {
+            let Json::Object(fields) = message else {
+                panic!("a message is no object");
+            };
+            (text_of(fields.get("role")), text_of(fields.get("content")))
+        })
+        .collect()
+}
+
+fn assert_compacted(request: &RequestMap) {
+    assert_eq!(
+        turns(request),
+        vec![
+            (String::from("system"), String::from("be brief")),
+            (String::from("assistant"), String::from(SUMMARY_TEXT)),
+            (String::from("user"), String::from("latest question")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn compaction_summarizes_a_long_request() {
+    let state = router_state("");
+    let target = compacting(0, false);
+    let completion = assembled(&state, &target);
+    response_body(
+        completion
+            .acompletion(long_request("auto-compact"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        target.seen_models(),
+        vec![String::from(COMPACTOR), String::from(PARENT)]
+    );
+    let seen = target.seen();
+    let child = &seen[0];
+    let Some(Json::Object(compaction)) = child.get("compaction") else {
+        panic!("the compactor child carries no compaction option");
+    };
+    assert_eq!(text_of(compaction.get("type")), "summarize");
+    assert_eq!(child.get("stream"), Some(&Json::Bool(false)));
+    assert_eq!(child.get("disable_fallbacks"), Some(&Json::Bool(true)));
+    assert_eq!(
+        child.get("num_retries"),
+        Some(&Json::Number(Number::from(0_u8)))
+    );
+    assert!(
+        turns(child)
+            .iter()
+            .any(|(_, content)| content.starts_with("alpha")),
+        "the compactor reads the older turns"
+    );
+    assert_compacted(&seen[1]);
+}
+
+#[tokio::test]
+async fn compaction_passes_a_short_request() {
+    let state = router_state("");
+    let target = compacting(0, false);
+    let completion = assembled(&state, &target);
+    response_body(
+        completion
+            .acompletion(short_request("auto-compact"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(target.seen_models(), vec![String::from(PARENT)]);
+    assert_eq!(
+        turns(&target.parents()[0]),
+        vec![(String::from("user"), String::from("hi"))]
+    );
+}
+
+#[tokio::test]
+async fn compaction_passes_an_unarmed_group() {
+    let state = router_state("");
+    let target = compacting(0, false);
+    let completion = assembled(&state, &target);
+    response_body(
+        completion
+            .acompletion(long_request("tier-model"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(target.seen_models(), vec![String::from(PARENT)]);
+    assert_eq!(
+        turns(&target.parents()[0]),
+        turns(&long_request("tier-model"))
+    );
+}
+
+#[tokio::test]
+async fn compaction_summarizes_once_per_call() {
+    let state = router_state("  num_retries: 1\n");
+    let target = compacting(1, false);
+    let completion = assembled(&state, &target);
+    response_body(
+        completion
+            .acompletion(long_request("auto-compact"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        target.seen_models(),
+        vec![
+            String::from(COMPACTOR),
+            String::from(PARENT),
+            String::from(PARENT)
+        ]
+    );
+    for parent in target.parents() {
+        assert_compacted(&parent);
+    }
+}
+
+#[tokio::test]
+async fn compaction_keeps_a_pending_request_eligible() {
+    let state = router_state("  enable_pre_call_checks: true\n");
+    let target = compacting(0, false);
+    let completion = assembled(&state, &target);
+    response_body(
+        completion
+            .acompletion(long_request("auto-compact"))
+            .await
+            .unwrap(),
+    );
+    assert_compacted(&target.parents()[0]);
+    let Err(error) = completion.acompletion(long_request("tier-model")).await else {
+        panic!("a plain group answered a request over its window");
+    };
+    assert!(matches!(error.class, ErrorClass::ContextWindowExceeded(_)));
+    assert_eq!(target.parents().len(), 1);
+}
+
+#[tokio::test]
+async fn compaction_answers_the_summary_error() {
+    let state = router_state("");
+    let target = compacting(0, true);
+    let completion = assembled(&state, &target);
+    let Err(error) = completion.acompletion(long_request("auto-compact")).await else {
+        panic!("the call answered although the compactor failed");
+    };
+    assert!(matches!(error.class, ErrorClass::BadRequest(_)));
+    assert_eq!(target.seen_models(), vec![String::from(COMPACTOR)]);
+}

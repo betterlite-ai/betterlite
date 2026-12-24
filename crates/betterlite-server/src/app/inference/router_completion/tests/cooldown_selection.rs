@@ -84,7 +84,7 @@ async fn picked_ids(state: &Arc<ServerState>, picks: usize) -> Vec<String> {
     let messages = request.get("messages").cloned().unwrap();
     let mut ids = Vec::new();
     for _pick in 0..picks {
-        let selection = Selection("chat", &messages, None, &request, None);
+        let selection = Selection("chat", &messages, None, &request, None, None);
         let deployment = adapter.select(&selection).await.unwrap();
         let Some(Json::Text(id)) = deployment.model_info.get("id") else {
             panic!("the picked deployment has no id");

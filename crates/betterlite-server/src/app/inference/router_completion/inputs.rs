@@ -7,11 +7,14 @@ use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_clients::clients::{CachedClients, ClientClock};
 use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
 use betterlite_router::request_scheduler::service::RequestScheduler;
+use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
+use betterlite_router_ports::completion_ports::compaction::CompactionAdapter;
+use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::completion_ports::routing::{RoutingConfig, ToolCallViews};
 use betterlite_router_ports::completion_ports::scheduler::SchedulerConfig;
@@ -41,6 +44,9 @@ pub(super) struct Inputs {
     pub(super) tokens: Arc<dyn TokenCounter + Send + Sync>,
     pub(super) tool_calls: Arc<dyn ToolCallViews>,
     pub(super) timeouts: RouterTimeouts,
+    pub(super) armings: Arc<Armings>,
+    pub(super) turn_off_message_logging: bool,
+    pub(super) enable_pre_call_checks: bool,
 }
 
 impl Inputs {
@@ -69,7 +75,13 @@ impl Inputs {
         let timeouts = timeouts::resolve(&state.config.sections.routing_timeouts)
             .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?
             .router;
+        let armings = Armings::from_config(&state.config)
+            .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
+        let sections = &state.config.sections;
         Ok(Self {
+            armings: Arc::new(armings),
+            turn_off_message_logging: sections.logging_privacy.turn_off_message_logging,
+            enable_pre_call_checks: sections.static_eligibility.enable_pre_call_checks,
             services: route_services,
             scheduler,
             limits,
@@ -78,6 +90,24 @@ impl Inputs {
             tool_calls,
             timeouts,
         })
+    }
+
+    // B336's adapter over the arming table, with the summary router the assembly binds once the router exists
+    #[must_use]
+    pub(super) fn compaction(
+        &self,
+        source: Arc<dyn RouterSource>,
+        summary: Arc<RouterSummary>,
+    ) -> CompactionAdapter {
+        CompactionAdapter {
+            source,
+            tool_calls: Arc::clone(&self.tool_calls),
+            tokens: Arc::clone(&self.tokens),
+            armings: Arc::clone(&self.armings),
+            turn_off_message_logging: self.turn_off_message_logging,
+            enable_pre_call_checks: self.enable_pre_call_checks,
+            summary,
+        }
     }
 
     pub(super) fn routing_config(
