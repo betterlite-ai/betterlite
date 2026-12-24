@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_batch_calls::DeploymentCredentials as _;
+use betterlite_sdk::router_completion::types::RouterError;
 
 use super::BatchCredentialsAdapter;
 use crate::completion_ports::tests::support::{Absent, entry, parts, text};
@@ -43,13 +44,13 @@ fn the_deployment_provider_wins_over_the_inferred_one() {
 
 #[test]
 fn without_a_declared_provider_the_model_prefix_names_it() {
-    let credentials = adapter("openai/gpt-4o", &[])
+    let credentials = adapter("anthropic/claude-3-haiku-20240307", &[])
         .credentials_with_provider("dep-a")
         .unwrap()
         .unwrap();
     assert_eq!(
         credentials.get("custom_llm_provider"),
-        Some(&text("openai"))
+        Some(&text("anthropic"))
     );
 }
 
@@ -82,5 +83,5 @@ fn a_missing_router_answers_the_no_router_error() {
         stored: BTreeMap::new(),
     };
     let error = lookup.credentials_with_provider("dep-a").unwrap_err();
-    assert_eq!(error.to_string(), NoRouter.to_string());
+    assert_eq!(error, RouterError::from(NoRouter));
 }
