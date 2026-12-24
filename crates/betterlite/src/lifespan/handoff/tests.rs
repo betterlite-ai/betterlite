@@ -101,6 +101,23 @@ async fn handoff_outputs_share_the_request_services() {
 }
 
 #[tokio::test]
+async fn handoff_live_secrets_share_the_lookup() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let live = &outputs.live_secrets;
+    assert!(Arc::ptr_eq(&live.lookup, &outputs.secrets));
+    assert!(Arc::ptr_eq(&live.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(&live.environment, &started.environment));
+    let router = started.config_sync.pass_through.credentials.read().unwrap();
+    assert!(Arc::ptr_eq(&router.secrets.lookup, &live.lookup));
+    assert!(Arc::ptr_eq(&router.secrets.environment, &live.environment));
+    drop(router);
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_share_the_process_runtime() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
