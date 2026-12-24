@@ -46,7 +46,7 @@ impl HealthStateWriter for RouterHealthWriter {
         // one catalog snapshot for the whole write, taken before the await so no catalog lock is held across it
         let snapshot = router.catalog_snapshot();
         // the health check write sets the cooldown with the router's cooldown_time as update_settings left it
-        let settings = cooldown_settings(&self.state, self.cooldowns.cooldown_time().0);
+        let settings = cooldown_settings(&self.state, self.cooldowns.applied.cooldown_time().0);
         let state = RouterState {
             settings: &settings,
             health_states: &self.health,

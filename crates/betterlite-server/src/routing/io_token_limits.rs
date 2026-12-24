@@ -38,7 +38,7 @@ pub struct Runtime {
     pub counters: Arc<RouterCounters<RoutingStateStore>>,
     pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
     // Router.health_state_cache: the one snapshot the health loop writes and the routes and listings read
-    pub(crate) health: Arc<DeploymentHealthCache>,
+    pub health: Arc<DeploymentHealthCache>,
     pub local: Arc<RoutingValueStore>,
     pub io: Arc<DualIoCounter>,
     pub pool: Arc<BoundedPool>,
@@ -72,7 +72,7 @@ impl Runtime {
             counters,
             cooldowns,
         } = RouterCaches::new(config, remote.clone(), wall_clock())?;
-        cooldowns.attach_applied(Arc::new(RouterApplied { router }));
+        cooldowns.applied.attach(Arc::new(RouterApplied { router }));
         let health = DeploymentHealthCache::new(
             config.sections.cooldown_state.staleness_threshold,
             Arc::new(StoreHealth {

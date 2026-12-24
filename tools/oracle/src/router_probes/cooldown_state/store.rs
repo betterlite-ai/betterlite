@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_router::cooldown_state::health::HealthSnapshot;
@@ -62,8 +63,8 @@ impl SharedHealth for FakeHealth {
         snapshot: &'store HealthSnapshot,
         _ttl_seconds: f64,
     ) -> HealthWriteFuture<'store> {
-        Box::pin(async move {
-            *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
-        })
+        // the fake stores at the call, since nothing in the probe runs between the call and its await
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
+        Box::pin(ready(()))
     }
 }
