@@ -33,6 +33,7 @@ fn row(name: &str, model: &str, router_config: &str) -> String {
 
 fn complexity_of(table: &Armings, name: &str) -> ComplexityArming {
     table
+        .rows
         .get(name)
         .and_then(|arming| arming.complexity.clone())
         .unwrap()
@@ -118,20 +119,28 @@ fn the_first_of_two_rows_with_one_model_name_wins() {
 
 const CUSTOM_TIERS: &str = "        tier_definitions:
           - name: ECO
-        tier_models: {ECO: eco-mini}
+            description: cheap
+          - name: DEEP
+            description: hard
+        tier_models: {ECO: eco-mini, DEEP: deep-mini}
 ";
 
 #[test]
-fn custom_tiers_arm_their_pool_with_a_classifier_that_emits_them() {
-    let config = format!("{CUSTOM_TIERS}        classifier_type: llm\n");
-    let table = armings(&row("auto", COMPLEXITY, &config));
-    assert_eq!(complexity_of(&table, "auto").candidates, ["eco-mini"]);
+fn custom_tiers_without_a_fallback_tier_are_refused() {
+    let config = format!(
+        "{CUSTOM_TIERS}        classifier_type: llm\n        classifier_llm_config: {{model: judge}}\n"
+    );
+    let outcome = built(&row("auto", COMPLEXITY, &config));
+    assert!(matches!(
+        outcome,
+        Err(ArmingsError::Tiers { model, .. }) if model == "auto"
+    ));
 }
 
 #[rstest]
 #[case::heuristic_classifier("")]
 #[case::default_model_fallback(
-    "        classifier_type: llm\n        classifier_fallback: default_model\n"
+    "        classifier_type: llm\n        classifier_llm_config: {model: judge}\n        classifier_fallback: default_model\n"
 )]
 fn custom_tiers_the_classifier_settings_forbid_are_refused(#[case] classifier: &str) {
     let config = format!("{CUSTOM_TIERS}{classifier}");

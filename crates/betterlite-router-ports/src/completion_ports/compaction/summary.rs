@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::future::{Future, ready};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use betterlite_anthropic::native_compaction::dispatch::error::DispatchError;
@@ -12,6 +13,7 @@ use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, CallCounts, RouterError};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
+use tokio::sync::OnceCell;
 
 use super::error::CompactionPortError;
 
@@ -24,7 +26,7 @@ struct Bound {
 // llms/compaction.py's dispatch with no executor: the summary goes back through the router that holds the adapter
 #[derive(Default)]
 pub struct RouterSummary {
-    bound: OnceLock<Bound>,
+    bound: OnceCell<Bound>,
 }
 
 impl RouterSummary {
@@ -60,13 +62,19 @@ impl CompactionRouter for ChildRouter {
     type Error = RouterError;
 
     // RouterCompletion's handles only speak chat, and RouterGeneric's stay unarmed
-    async fn aanthropic_messages(&self, _payload: &Mapping) -> Result<Mapping, RouterError> {
-        Err(RouterError::from(
+    fn aanthropic_messages(
+        &self,
+        _payload: &Mapping,
+    ) -> impl Future<Output = Result<Mapping, RouterError>> + Send {
+        ready(Err(RouterError::from(
             "RouterCompletion compacts through its chat completion only",
-        ))
+        )))
     }
 
-    async fn acompletion(&self, call: &ChatCall<'_>) -> Result<Mapping, RouterError> {
+    fn acompletion(
+        &self,
+        call: &ChatCall<'_>,
+    ) -> impl Future<Output = Result<Mapping, RouterError>> + Send {
         let mut request = RequestMap::new();
         request.insert(String::from("model"), Json::Text(call.model.to_owned()));
         request.insert(String::from("messages"), Json::List(call.messages.to_vec()));
@@ -74,14 +82,18 @@ impl CompactionRouter for ChildRouter {
         for (key, value) in &call.options {
             request.insert((*key).to_owned(), (*value).clone());
         }
-        let AsyncAnswer::Response(body) = self.0.acompletion(request).await? else {
-            return Err(RouterError::from("the compaction summary call streamed"));
-        };
-        match *body {
-            Json::Object(fields) => Ok(fields),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => Err(
-                RouterError::from("the compaction summary answer is not an object"),
-            ),
+        async move {
+            let AsyncAnswer::Response(body) = self.0.acompletion(request).await? else {
+                return Err(RouterError::from("the compaction summary call streamed"));
+            };
+            match *body {
+                Json::Object(fields) => Ok(fields),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+                    Err(RouterError::from(
+                        "the compaction summary answer is not an object",
+                    ))
+                }
+            }
         }
     }
 }

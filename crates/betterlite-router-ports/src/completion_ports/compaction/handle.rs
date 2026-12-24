@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -20,6 +20,7 @@ use betterlite_router::router_compaction::summary::Summary;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::CallCompaction;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
+use tokio::sync::OnceCell;
 
 use super::error::{CompactionPortError, router_error};
 use super::{CompactionAdapter, RouterFlags, RouterPort, deployment_limits};
@@ -32,7 +33,7 @@ pub(super) struct CallHandle {
     pub(super) surface: Option<Surface>,
     pub(super) state: Option<SharedCompactionState<Summary<CompactionPortError>>>,
     // the view of the caller the first selection carried, for every later count and prefix
-    pub(super) view: OnceLock<Arc<DualLocalCache>>,
+    pub(super) view: OnceCell<Arc<DualLocalCache>>,
 }
 
 impl CallHandle {
@@ -62,8 +63,10 @@ impl CallCompaction for CallHandle {
         messages: &Json,
         caller: Option<&UserAPIKeyAuth>,
     ) -> Result<(), RouterError> {
-        self.view
-            .get_or_init(|| self.adapter.tool_calls.view(caller));
+        if self.view.get().is_none() {
+            let found = self.adapter.tool_calls.view(caller);
+            drop(self.view.set(found));
+        }
         let router = self.adapter.source.current()?;
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let registered = aliases.get(group).map_or(group, String::as_str);

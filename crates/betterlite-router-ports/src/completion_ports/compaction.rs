@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_anthropic::native_compaction::anthropic::ModelInfoLookup;
@@ -25,6 +25,7 @@ use betterlite_router::static_eligibility::tokens::{
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{CallCompaction, Compaction};
 use futures_util::FutureExt as _;
+use tokio::sync::OnceCell;
 
 use self::error::CompactionPortError;
 use self::handle::CallHandle;
@@ -184,7 +185,7 @@ impl Compaction for CompactionAdapter {
             adapter: self.clone(),
             surface: known,
             state: known.map(|found| initialize_compaction_state(None, found)),
-            view: OnceLock::new(),
+            view: OnceCell::new(),
         })
     }
 }
