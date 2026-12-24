@@ -276,6 +276,8 @@ fn stream_check_needs_router() {
         router: Some(Arc::new(built)),
     };
     assert!(configured.supports("openai/up-first"));
+    assert!(configured.supports("github_copilot/gpt-4o"));
+    assert!(configured.supports("chatgpt/gpt-5"));
     let empty = StreamOptions { router: None };
     assert!(!empty.supports("openai/up-first"));
 }

@@ -200,40 +200,36 @@ fn openai_backed(mut entry: Deployment) -> Deployment {
 fn stream_options_follow_the_base() {
     let openai = openai_backed(deployment());
     let experimental = openai_backed(experimental_deployment());
-    let cases = [
-        (
-            &openai,
-            STREAM_GIVEN,
-            true,
-            r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#,
-        ),
-        (
+    let wanted =
+        |expected: &str| -> JsonValue { serde_json::from_str(expected).expect("expected") };
+    assert_eq!(
+        prepared_body(&chat_prepared(&openai, STREAM_GIVEN, true)),
+        wanted(
+            r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#
+        )
+    );
+    assert_eq!(
+        prepared_body(&chat_prepared(
             &openai,
             r#"{"model":"g","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
             true,
-            r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
-        ),
-        (
+        )),
+        wanted(
+            r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#
+        )
+    );
+    assert_eq!(
+        prepared_body(&chat_prepared(
             &openai,
             r#"{"model":"g","messages":[]}"#,
             false,
-            r#"{"model":"up","messages":[]}"#,
-        ),
-        (
-            &experimental,
-            STREAM_GIVEN,
-            true,
-            r#"{"model":"up","messages":[],"stream":true}"#,
-        ),
-    ];
-    for (entry, given, stream, expected) in cases {
-        let wanted: JsonValue = serde_json::from_str(expected).expect("expected");
-        assert_eq!(
-            prepared_body(&chat_prepared(entry, given, stream)),
-            wanted,
-            "{given}"
-        );
-    }
+        )),
+        wanted(r#"{"model":"up","messages":[]}"#)
+    );
+    assert_eq!(
+        prepared_body(&chat_prepared(&experimental, STREAM_GIVEN, true)),
+        wanted(r#"{"model":"up","messages":[],"stream":true}"#)
+    );
 }
 
 fn experimental_buffered_chat_sends_the_stream_flag() {
