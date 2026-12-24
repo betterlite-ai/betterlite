@@ -1,0 +1,134 @@
+# AddGuardrailForm posts the content filter's combined payload inside the create route's guardrail wrapper: a
+# prebuilt and a custom pattern, a blocked word and a category, with the form defaults mode pre_call and
+# default_on false and the skip-system choice "yes". The page ignores the create body and reads the v2 list,
+# and the detail page reads /guardrails/<id>/info. The detail editor PATCHes only what changed: the new name
+# and guardrail_info at the top level, default_on inside litellm_params, null for the "inherit" skip choice,
+# the kept patterns, empty arrays for the cleared word and category lists and a null competitor intent. The
+# info read after it shows the clears.
+name: ui-guardrail-forms-create-content-and-patch-clears
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-create-content-and-patch-clears}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        guardrail:
+          guardrail_name: content-form
+          litellm_params:
+            guardrail: litellm_content_filter
+            mode: pre_call
+            default_on: false
+            skip_system_message_in_guardrail: true
+            patterns: &patterns
+              - {pattern_type: prebuilt, pattern_name: us_ssn, name: us_ssn, action: BLOCK}
+              - {pattern_type: regex, pattern: "TICKET-[0-9]{4}", name: ticket_id, action: MASK}
+            blocked_words: [{keyword: projectx, action: BLOCK, description: Internal code name}]
+            categories: [{category: bias_gender, enabled: true, action: BLOCK, severity_threshold: medium}]
+          guardrail_info: {}
+    captures: [{name: content, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: &id each database generates the guardrail id}]
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *id}
+        - {pointer: /guardrails/0/created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /guardrails/0/guardrail_definition_location
+          reference: db
+          rust: db
+          why: a guardrail created through the form is listed from the database
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L254-L280
+        - pointer: /guardrails/0/litellm_params/default_on
+          reference: false
+          rust: false
+          why: the form's default_on default is stored as given
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails/_components/add_guardrail_form.tsx#L478-L734
+  - request:
+      method: GET
+      path: &info "/guardrails/{{capture:content:query}}/info"
+      headers: *admin
+      body: null
+    compare: &detail
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: *id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: PATCH
+      path: "/guardrails/{{capture:content:query}}"
+      headers: *admin
+      body:
+        litellm_params:
+          default_on: true
+          skip_system_message_in_guardrail: null
+          patterns: *patterns
+          blocked_words: []
+          categories: []
+          competitor_intent_config: null
+        guardrail_name: content-form-edited
+        guardrail_info: {description: Blocks SSNs and ticket ids}
+    compare: *detail
+  - request:
+      method: GET
+      path: *info
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: *id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /guardrail_name
+          reference: content-form-edited
+          rust: content-form-edited
+          why: a changed name is sent at the top level of the PATCH
+          link: &patch https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails/_components/guardrail_info.tsx#L280-L470
+        - pointer: /litellm_params/default_on
+          reference: true
+          rust: true
+          why: default_on travels inside litellm_params and merges over the stored params
+          link: &merge https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L1129-L1293
+        - pointer: /litellm_params/skip_system_message_in_guardrail
+          reference: null
+          rust: null
+          why: the "inherit" choice sends null, which clears the stored true
+          link: *patch
+        - pointer: /litellm_params/blocked_words
+          reference: []
+          rust: []
+          why: clearing a filter collection sends an empty array, not an omission
+          link: *merge
+        - pointer: /guardrail_info/description
+          reference: Blocks SSNs and ticket ids
+          rust: Blocks SSNs and ticket ids
+          why: a changed guardrail_info replaces the stored one
+          link: *merge
