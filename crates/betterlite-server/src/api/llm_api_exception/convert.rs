@@ -30,29 +30,43 @@ pub struct Raised {
     pub message: String,
 }
 
-impl From<Raised> for LlmApiFailure {
+impl From<Raised> for PlainFailure {
     fn from(raised: Raised) -> Self {
-        Self::Other(Box::new(PlainFailure {
+        Self {
             status: raised.status,
             message: raised.message,
-            ..PlainFailure::default()
-        }))
+            error_type: None,
+            param: None,
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            response_headers: BTreeMap::new(),
+            timeout: None,
+            attribute_error: false,
+            cooldown_seconds: None,
+        }
+    }
+}
+
+impl From<Raised> for LlmApiFailure {
+    fn from(raised: Raised) -> Self {
+        Self::Other(Box::new(PlainFailure::from(raised)))
     }
 }
 
 impl From<CallFailure> for LlmApiFailure {
     fn from(failure: CallFailure) -> Self {
-        Self::Other(Box::new(PlainFailure {
+        let mut plain = PlainFailure::from(Raised {
             status: failure.status,
             message: failure.message,
-            error_type: failure.error_type,
-            param: failure.param,
-            // the class's own headers, already through allowed_response_headers
-            headers: failure.headers,
-            timeout: failure.timeout,
-            cooldown_seconds: failure.cooldown,
-            ..PlainFailure::default()
-        }))
+        });
+        plain.error_type = failure.error_type;
+        plain.param = failure.param;
+        // the class's own headers, already through allowed_response_headers
+        plain.headers = failure.headers;
+        plain.timeout = failure.timeout;
+        plain.cooldown_seconds = failure.cooldown;
+        Self::Other(Box::new(plain))
     }
 }
 
@@ -60,14 +74,25 @@ impl From<PreCallFailure> for LlmApiFailure {
     fn from(failure: PreCallFailure) -> Self {
         match failure {
             PreCallFailure::Proxy(exception) => Self::Proxy(exception),
-            PreCallFailure::RateLimited(limited) => {
-                Self::Proxy(Box::new(rate_limited_exception(&limited)))
-            }
-            PreCallFailure::Http { status, detail } => Self::Http {
-                status,
-                detail,
-                headers: BTreeMap::new(),
-            },
+            PreCallFailure::RateLimited(limited) => Self::from(rate_limited_exception(&limited)),
+            PreCallFailure::Http { status, detail } => Self::from((status, detail)),
+        }
+    }
+}
+
+impl From<ProxyException> for LlmApiFailure {
+    fn from(exception: ProxyException) -> Self {
+        Self::Proxy(Box::new(exception))
+    }
+}
+
+// An HTTPException's status and detail, with no headers of its own
+impl From<(u16, JsonValue)> for LlmApiFailure {
+    fn from((status, detail): (u16, JsonValue)) -> Self {
+        Self::Http {
+            status,
+            detail,
+            headers: BTreeMap::new(),
         }
     }
 }
@@ -77,11 +102,7 @@ impl From<RouteCallError> for LlmApiFailure {
         let RouteCallError { route_type, error } = failed;
         // the mock gate and the unknown model raise HTTPExceptions with a {"error": ...} detail
         if let Some(detail) = error.http_detail() {
-            return Self::Http {
-                status: error.status(),
-                detail,
-                headers: BTreeMap::new(),
-            };
+            return Self::from((error.status(), detail));
         }
         let message = error.to_string();
         let status = match error {
@@ -119,11 +140,7 @@ impl From<ProxyHookError> for LlmApiFailure {
         let message = error.to_string();
         let status = match error {
             ProxyHookError::Http { status, detail } => {
-                return Self::Http {
-                    status,
-                    detail: JsonValue::String(detail),
-                    headers: BTreeMap::new(),
-                };
+                return Self::from((status, JsonValue::String(detail)));
             }
             ProxyHookError::Proxy(exception) => return Self::Proxy(exception),
             ProxyHookError::GuardrailRaised { status, .. } => Some(status),

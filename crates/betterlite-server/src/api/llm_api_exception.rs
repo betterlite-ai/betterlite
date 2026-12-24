@@ -60,7 +60,7 @@ pub enum LlmApiFailure {
 }
 
 // Any other exception: the attributes _handle_llm_api_exception reads off it with getattr
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlainFailure {
     // None when the exception carries no status_code, which is what lets the bug report notice fire
     pub status: Option<u16>,
