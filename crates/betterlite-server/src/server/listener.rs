@@ -21,6 +21,9 @@ use self::gate::Gate;
 use super::connections::configure_connection_builder;
 use crate::admission_control::in_flight::InFlightRequests;
 
+// hyper adds the keep-alive to the current Instant, which panics on overflow; u32::MAX seconds outlasts any run
+const KEEP_ALIVE_CEILING: Duration = Duration::from_secs(4_294_967_295);
+
 // uvicorn's listener settings as LiteLLM's run_server hands them over
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListenerOptions {
@@ -114,7 +117,7 @@ impl Listening {
         let keep_alive = u64::try_from(options.keep_alive_seconds)
             .ok()
             .filter(|seconds| *seconds > 0)
-            .map(Duration::from_secs);
+            .map(|seconds| Duration::from_secs(seconds).min(KEEP_ALIVE_CEILING));
         // uvicorn draws the jitter once per process, so the limit never moves while responses are counted
         let max_requests = match &options.max_requests {
             Some(requests) => {

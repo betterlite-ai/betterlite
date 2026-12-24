@@ -11,7 +11,9 @@ use std::time::Duration;
 use axum::Extension;
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::http::Request;
+use axum::response::Response;
 use axum::routing::get;
 use betterlite_config::sections::admission_control::Settings as AdmissionSettings;
 use rcgen::{CertificateParams, KeyPair};
@@ -26,6 +28,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsConnector;
+use tokio_tungstenite::connect_async;
 use tower::ServiceExt as _;
 
 use super::{ListenerOptions, Listening, RequestLimit, RequestScheme, TlsFiles};
@@ -141,6 +144,23 @@ fn application(entered: &Arc<Notify>) -> Router {
         .route("/slow", get(move || slow(Arc::clone(&reached))))
 }
 
+async fn hold(upgrade: WebSocketUpgrade, released: Arc<Notify>) -> Response {
+    upgrade.on_upgrade(|mut socket| async move {
+        while matches!(socket.recv().await, Some(Ok(_))) {}
+        drop(socket);
+        released.notify_one();
+    })
+}
+
+// GET /socket keeps its WebSocket until the client closes it, then says the socket is gone
+fn socket_router(released: &Arc<Notify>) -> Router {
+    let notified = Arc::clone(released);
+    Router::new().route("/", get(|| async { "ok" })).route(
+        "/socket",
+        get(move |upgrade: WebSocketUpgrade| hold(upgrade, Arc::clone(&notified))),
+    )
+}
+
 // one response off a kept-alive connection: the head, then content-length bytes of body
 async fn read_response<Reader>(reader: &mut Reader) -> String
 where
@@ -241,6 +261,21 @@ async fn a_keep_alive_of_zero_or_less_closes_after_each_response(#[case] seconds
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     assert!(answer.contains("\r\nconnection: close\r\n"), "{answer}");
     assert!(closed_within(&mut client, WAIT).await);
+}
+
+// hyper adds the keep-alive to the clock on a connection's first read, so the largest value must not overflow it
+#[tokio::test]
+async fn the_largest_keep_alive_serves_and_keeps_the_connection() {
+    let served = serve(
+        &keep_alive(i64::MAX),
+        application(&Arc::default()),
+        in_flight(),
+    )
+    .await;
+    let mut client = TcpStream::connect(served.address).await.unwrap();
+    let answer = exchange(&mut client, PLAIN).await;
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(!closed_within(&mut client, Duration::from_millis(300)).await);
 }
 
 #[tokio::test]
@@ -354,6 +389,24 @@ async fn a_websocket_upgrade_is_not_limited() {
     let raw = read_to_close(&mut client).await;
     assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
     assert!(raw.contains("\r\nconnection: close\r\n"), "{raw}");
+}
+
+// uvicorn's websocket protocol stays in the connections set while open, so the socket fills one slot of two
+#[tokio::test]
+async fn an_open_websocket_holds_a_concurrency_slot_until_it_closes() {
+    let released = Arc::new(Notify::new());
+    let served = serve(&limited(2), socket_router(&released), in_flight()).await;
+    let url = format!("ws://{}/socket", served.address);
+    let (mut socket, _) = connect_async(url).await.unwrap();
+    let mut refused = TcpStream::connect(served.address).await.unwrap();
+    refused.write_all(PLAIN).await.unwrap();
+    let raw = read_to_close(&mut refused).await;
+    assert!(raw.starts_with(UNAVAILABLE), "{raw}");
+    socket.close(None).await.unwrap();
+    timeout(WAIT, released.notified()).await.unwrap();
+    let mut admitted = TcpStream::connect(served.address).await.unwrap();
+    let answer = exchange(&mut admitted, PLAIN).await;
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
 }
 
 #[tokio::test]

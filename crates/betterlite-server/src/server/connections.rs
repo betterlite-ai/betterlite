@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use axum::Extension;
 use axum::Router;
+use axum::body::Body;
 use axum::extract::ConnectInfo;
+use axum::http::Request;
 use axum::middleware::from_fn_with_state;
 use betterlite_http::proxy::ProxiedClient;
 use futures_util::future::{Either, select};
+use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -19,6 +22,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::Layer as _;
+use tower::ServiceExt as _;
 
 use super::listener::gate::{Opened, admit};
 use super::listener::{Listening, RequestScheme};
@@ -114,13 +118,13 @@ pub(crate) async fn serve_connection(
     stream: TcpStream,
     remote_address: SocketAddr,
 ) {
-    let _open = Opened::count(Arc::clone(&listening.gate));
+    let counted = Opened::count(Arc::clone(&listening.gate), stream);
     let Some(acceptor) = &listening.tls else {
         let scheme = RequestScheme::Http;
-        serve_transport(&listening, application, stream, remote_address, scheme).await;
+        serve_transport(&listening, application, counted, remote_address, scheme).await;
         return;
     };
-    match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+    match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(counted)).await {
         Ok(Ok(secured)) => {
             let scheme = RequestScheme::Https;
             serve_transport(&listening, application, secured, remote_address, scheme).await;
@@ -147,7 +151,9 @@ async fn serve_transport<Transport>(
     let tagged = Extension(scheme).layer(application);
     let with_peer = Extension(ConnectInfo(remote_address)).layer(tagged);
     let gated = from_fn_with_state(Arc::clone(&listening.gate), admit).layer(with_peer);
-    let service = TowerToHyperService::new(gated);
+    // axum's middleware takes only its own body type, so hyper's body is wrapped before the gate
+    let converted = gated.map_request(|request: Request<Incoming>| request.map(Body::new));
+    let service = TowerToHyperService::new(converted);
     let mut connection = pin!(
         listening
             .builder
