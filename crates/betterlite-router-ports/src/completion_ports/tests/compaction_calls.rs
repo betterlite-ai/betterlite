@@ -434,7 +434,7 @@ async fn a_pending_marker_only_group_selects_its_marker() {
         armings_for(CONFIG),
         Arc::new(Summarizer::default()),
     );
-    let tokens: Arc<dyn TokenCounter + Send + Sync> = counter.clone();
+    let tokens: Arc<dyn TokenCounter + Send + Sync> = Arc::<Chars>::clone(&counter);
     let routing = routing_for(&router, Arc::new(Window), tokens);
     let request = long_request();
     let messages = messages_of(&request);

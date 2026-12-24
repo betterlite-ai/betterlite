@@ -120,7 +120,16 @@ pub(crate) fn selection_error(error: RoutingError, model: Option<&str>) -> Route
         RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) => {
             context_window_error(&exceeded, model)
         }
-        other => routing_error(other),
+        other @ (RoutingError::Catalog(_)
+        | RoutingError::Eligibility(_)
+        | RoutingError::NotBuilt { .. }
+        | RoutingError::Cancelled
+        | RoutingError::PromptAffinity(_)
+        | RoutingError::DeploymentAffinity(_)
+        | RoutingError::Shuffle { .. }
+        | RoutingError::Metric { .. }
+        | RoutingError::LeastBusy(_)
+        | RoutingError::TagRouting(_)) => routing_error(other),
     }
 }
 

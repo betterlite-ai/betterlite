@@ -113,11 +113,9 @@ pub(super) fn deployment_limits(
     };
     // a deployment the cost map does not map still declares its own window, as LiteLLM's deployment registration keeps it
     let source = info.as_ref().unwrap_or(model_info);
-    let field = |key: &str| {
-        source.get(key).and_then(|value| match value {
-            Json::Number(number) => number.as_i64(),
-            Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
-        })
+    let field = |key: &str| match source.get(key)? {
+        Json::Number(number) => number.as_i64(),
+        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     };
     ModelLimits {
         max_input_tokens: field("max_input_tokens"),
