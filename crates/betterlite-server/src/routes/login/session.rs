@@ -53,32 +53,30 @@ async fn generate_session(
     state: &LoginState,
     input: &GenerateKeyInput,
 ) -> Result<BTreeMap<String, JsonData>, LoginError> {
-    let jitter = SystemJitter::try_new()
-        .map_err(|_error| rejection(500, "None", "Session randomness is unavailable."))?;
     let membership = PostgresKeyMembership {
         client: state.database.as_ref().map(RoutedStores::client),
     };
-    let settings = KeyPersistenceSettings::from_config(&state.server.config);
-    persist(state, input, &membership, &settings, &jitter).await
+    persist(state, input, &membership).await
 }
 
 async fn persist(
     state: &LoginState,
     input: &GenerateKeyInput,
     membership: &PostgresKeyMembership<'_>,
-    settings: &KeyPersistenceSettings,
-    jitter: &SystemJitter,
 ) -> Result<BTreeMap<String, JsonData>, LoginError> {
+    let jitter = SystemJitter::try_new()
+        .map_err(|_error| rejection(500, "None", "Session randomness is unavailable."))?;
+    let settings = KeyPersistenceSettings::from_config(&state.server.config);
     let persistence = KeyPersistenceState {
         database: state.database.as_ref().map(|stores| stores.writer.as_ref()),
         models: None,
         configured: None,
         membership,
         cache: &NoGroups,
-        settings,
+        settings: &settings,
         ports: WritePorts {
             clock: &SystemWriteClock,
-            jitter,
+            jitter: &jitter,
             pause: &TokioPause,
             sink: &WriteFailures,
         },
