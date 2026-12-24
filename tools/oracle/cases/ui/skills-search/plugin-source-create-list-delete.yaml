@@ -1,0 +1,99 @@
+name: ui-skills-search-plugin-source-create-list-delete
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # AddPluginForm: a github.com repo URL parses to the github shorthand, every optional field filled
+  - request: {method: POST, path: /claude-code/plugins,
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json},
+      body: {name: lint-rules, source: {source: github, repo: acme/lint-rules}, version: "1.2.0",
+        description: Shared lint rules, author: {name: Ada Lovelace, email: ada@example.com},
+        category: Development, keywords: [lint, style], domain: Engineering, namespace: quality}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # a github.com tree URL parses to git-subdir on the bare repo URL; only name and source are sent
+  - request: {method: POST, path: /claude-code/plugins, headers: *admin,
+      body: {name: review-helper, source: {source: git-subdir, url: "https://github.com/acme/skills", path: plugins/review-helper}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # any other https host is a plain url source; an author without email sends only the name
+  - request: {method: POST, path: /claude-code/plugins, headers: *admin,
+      body: {name: notes-skill, source: {source: url, url: "https://git.example.com/team/notes-skill"},
+        description: Meeting notes, author: {name: Grace Hopper}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # the same host with a subfolder becomes git-subdir
+  - request: {method: POST, path: /claude-code/plugins, headers: *admin,
+      body: {name: triage, source: {source: git-subdir, url: "https://git.example.com/team/monorepo", path: skills/triage},
+        keywords: [triage]}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # a .zip path is an archive; the form lowercases the typed digest before sending it
+  - request: {method: POST, path: /claude-code/plugins, headers: *admin,
+      body: {name: report-skill, source: {source: archive, url: "https://bucket.example.com/skills/report-skill.zip",
+          sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+        version: "0.3.1"}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # an archive without a digest carries no sha256 key
+  - request: {method: POST, path: /claude-code/plugins, headers: *admin,
+      body: {name: export-skill, source: {source: archive, url: "https://files.example.com/bundles/export-skill.zip"},
+        category: "Data & Analytics"}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # an scp-style ssh clone stays a url source with the URL exactly as typed
+  - request: {method: POST, path: /claude-code/plugins, headers: *admin,
+      body: {name: ssh-skill, source: {source: url, url: "git@git.example.com:team/ssh-skill.git"}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: each peer generates its own plugin id}]}
+  # ClaudeCodePluginsPanel reloads the list with enabled_only=false after each write, newest first
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=false", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugins/0/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/0/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/0/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/1/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/1/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/1/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/2/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/2/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/2/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/3/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/3/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/3/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/4/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/4/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/4/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/5/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/5/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/5/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/6/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/6/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/6/updated_at, why: each peer stamps the row with its own clock}]}
+  # deletion sends no body; the panel then reloads the same list
+  - request: {method: DELETE, path: /claude-code/plugins/review-helper, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=false", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugins/0/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/0/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/0/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/1/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/1/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/1/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/2/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/2/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/2/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/3/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/3/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/3/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/4/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/4/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/4/updated_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/5/id, why: each peer generates its own plugin id},
+      {pointer: /plugins/5/created_at, why: each peer stamps the row with its own clock},
+      {pointer: /plugins/5/updated_at, why: each peer stamps the row with its own clock}]}
