@@ -33,11 +33,13 @@ use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvide
 use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::static_eligibility::request::RequestFacts;
+use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
+use betterlite_router::usage_routing::window::{Counts, UsageWindows, WindowError};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
@@ -556,4 +558,47 @@ async fn a_cooldown_read_error_filters_nothing_and_answers_the_router_default() 
         services.min_cooldown(&ids).to_bits(),
         DEFAULT_MIN_COOLDOWN.to_bits()
     );
+}
+
+// the whole rpm check sits under `routing_strategy != "usage-based-routing-v2"`, so the services answer none there
+#[test]
+fn the_router_services_skip_the_rpm_check_under_usage_based_routing_v2() {
+    let source = "model_list: []\nrouter_settings:\n  routing_strategy: usage-based-routing-v2\n";
+    let skipped = RouterServices::from_config(&config(source), prompt_inputs()).unwrap();
+    assert_eq!(skipped.rpm_counts("dep-1", "g"), RpmUsage::Skipped);
+    assert_eq!(
+        router_services(&[]).rpm_counts("dep-1", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+// the group window is read from the router cache for the model group and the deployment id
+#[test]
+fn the_router_services_read_the_installed_usage_windows() {
+    let windows = Arc::new(AnyMinute(Counts::from([(String::from("dep-1"), 8)])));
+    let services = router_services(&[]).with_usage_windows(windows);
+    assert_eq!(
+        services.rpm_counts("dep-1", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 8
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-2", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+// a window store that holds the same counts whatever minute the clock is in
+struct AnyMinute(Counts);
+
+impl UsageWindows for AnyMinute {
+    fn read(&self, _key: &str) -> Result<Option<Counts>, WindowError> {
+        Ok(Some(self.0.clone()))
+    }
+
+    fn write(&self, _key: &str, _counts: &Counts, _ttl_seconds: i64) -> Result<(), WindowError> {
+        Ok(())
+    }
 }
