@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_for;
+use crate::server::inputs::StartupOutputs;
+use crate::server::shared_state::{shared_for, shared_from_startup};
 use crate::state::ServerState;
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -14,6 +15,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::router;
@@ -46,6 +48,15 @@ pub(crate) fn state_over(config: &Config, db: Option<Arc<PostgresStore>>) -> Arc
         )
         .unwrap(),
     );
+    Arc::new(ServerState::new(config, Arc::new(executor), shared))
+}
+
+// a state over outputs a test filled first (its hooks, database or audit service), built as the server's start builds it
+pub(crate) async fn state_from(config: &Config, startup: StartupOutputs) -> Arc<ServerState> {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_startup(config, &executor, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
     Arc::new(ServerState::new(config, Arc::new(executor), shared))
 }
 

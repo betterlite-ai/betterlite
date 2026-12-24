@@ -136,6 +136,7 @@ fn audit_and_settings(
     let audit = Arc::new(Parts::build(
         &values.audit_events,
         values.startup.db.as_ref(),
+        &values.startup.audit,
         values.tasks.clone(),
     ));
     let settings = settings_ports(

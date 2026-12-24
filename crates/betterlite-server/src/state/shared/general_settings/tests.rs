@@ -146,6 +146,6 @@ fn general_settings_ports_publish_into_the_runtime_overrides() {
         .general_settings
         .state
         .runtime
-        .set_ui_litellm_field(field, JsonValue::from(80));
-    assert_eq!(overrides.get(field.name), Some(JsonValue::from(80)));
+        .set_ui_litellm_field(field, JsonValue::from(80_i32));
+    assert_eq!(overrides.get(field.name), Some(JsonValue::from(80_i32)));
 }

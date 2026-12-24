@@ -266,7 +266,7 @@ pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 pub mod startup_error;
-mod steps;
+pub(crate) mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub(crate) mod tests;

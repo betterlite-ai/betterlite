@@ -2,14 +2,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::audit_events::Settings as AuditEventsSettings;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackFuture, AuditCallbackRegistry,
-    AuditLogCallback, AuditTaskSpawner,
+    AuditCallbackDelivery, AuditCallbackFuture, AuditTaskSpawner,
 };
+use betterlite_server_base::audit_events::payload::AuditLogPayload;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
 use betterlite_server_base::audit_events::sink::{
@@ -22,10 +21,11 @@ use betterlite_server_management::key_events::audit::{
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
+use crate::server::inputs::AuditServiceSlot;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
-mod tests;
+pub(crate) mod tests;
 
 // The audit pipeline every management route shares: one sink, one spawner over the server's tracker, and the key-event audit built on both.
 pub struct Parts {
@@ -35,6 +35,8 @@ pub struct Parts {
     pub(crate) spawner: Arc<dyn AuditTaskSpawner>,
     pub(crate) sink: Arc<AuditEventSink>,
     pub(crate) scheduler: Arc<dyn KeyAuditScheduler>,
+    // the AuditService start built; the sink delivers through it, and in-memory outputs leave it empty
+    pub(crate) service: Arc<AuditServiceSlot>,
     // the tracker the spawner reads, so a route test can hand in the tracker it drains
     pub(crate) tasks: Arc<Mutex<TaskTracker>>,
 }
@@ -66,14 +68,17 @@ impl Parts {
         }
     }
 
-    // built once with Shared over the config's audit settings, the database the rows go to and the server's tracker
+    // built once with Shared over the started service (its settings win over the config's), the database the rows go to and the server's tracker
     pub(crate) fn build(
         config: &AuditEventsSettings,
         store: Option<&Arc<PostgresStore>>,
+        service: &Arc<AuditServiceSlot>,
         tasks: TaskTracker,
     ) -> Self {
         let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-            config: config.clone(),
+            config: service
+                .get()
+                .map_or_else(|| config.clone(), |started| started.settings.config.clone()),
             callbacks: Vec::new(),
         });
         let clock: Arc<dyn AuditClock> = Arc::new(SystemAuditClock);
@@ -87,10 +92,9 @@ impl Parts {
         });
         let sink = Arc::new(AuditEventSink {
             settings: Arc::clone(&settings),
-            callbacks: Arc::new(AuditCallbackDispatcher::new(
-                Arc::new(NoCallbacks),
-                Arc::clone(&spawner),
-            )),
+            callbacks: Arc::new(ServiceDelivery {
+                service: Arc::clone(service),
+            }),
             repository,
             clock: Arc::clone(&clock),
             new_id: Arc::clone(&new_id),
@@ -106,6 +110,7 @@ impl Parts {
             spawner,
             sink,
             scheduler,
+            service: Arc::clone(service),
             tasks,
         }
     }
@@ -134,19 +139,16 @@ impl AuditLogRepository for Repository {
     }
 }
 
-// B8872 owns the callback registry startup; until then a configured name resolves to nothing, as an unregistered logger does in LiteLLM.
-struct NoCallbacks;
+// create_audit_log_for_update's callback half: the started service walks litellm.audit_log_callbacks; an empty slot delivers nothing
+struct ServiceDelivery {
+    service: Arc<AuditServiceSlot>,
+}
 
-impl AuditCallbackRegistry for NoCallbacks {
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
+impl AuditCallbackDelivery for ServiceDelivery {
+    fn deliver(&self, settings: &dyn AuditSettings, payload: &AuditLogPayload) {
+        if let Some(service) = self.service.get() {
+            service.deliver(settings, payload);
+        }
     }
 }
 

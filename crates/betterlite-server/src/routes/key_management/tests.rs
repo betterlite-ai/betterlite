@@ -20,8 +20,6 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::python_hooks::PythonHooks;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 use tempfile::TempDir;
 use tokio_postgres::{Config as PgConfig, NoTls};
@@ -29,9 +27,8 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::routes;
-use crate::server::chat_setup::chat_executor;
+use crate::routes::tests::state_from;
 use crate::server::inputs::StartupOutputs;
-use crate::server::shared_state::shared_from_startup;
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 
@@ -182,17 +179,12 @@ async fn state_with_hooks(
     python: Arc<PythonHooks>,
     pool: &Pool,
 ) -> Arc<ServerState> {
-    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut startup = StartupOutputs::in_memory().unwrap();
     startup.python_hooks = python;
     startup.db = Some(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
     }));
-    let tasks = TaskTracker::new();
-    let shared = shared_from_startup(config, &executor, startup, &tasks, false)
-        .await
-        .unwrap();
-    Arc::new(ServerState::new(config, Arc::new(executor), shared))
+    state_from(config, startup).await
 }
 
 fn admin_context() -> AuthContext {

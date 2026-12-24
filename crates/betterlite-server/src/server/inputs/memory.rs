@@ -141,6 +141,7 @@ impl StartupOutputs {
             environment: Arc::clone(&values.services.live_secrets.environment),
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            audit: Arc::default(),
         })
     }
 }

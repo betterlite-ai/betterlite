@@ -3,7 +3,7 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
+use betterlite_server::server::inputs::{AuditServiceSlot, ServerInputs, StartupOutputs};
 use betterlite_server::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
@@ -84,6 +84,7 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
             tool_calls: Arc::clone(&self.tool_calls),
+            audit: Arc::new(AuditServiceSlot::from(Arc::clone(&self.stop.audit))),
         }
     }
 }

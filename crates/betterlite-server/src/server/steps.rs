@@ -53,7 +53,7 @@ pub(super) async fn build_state(
 
 // the routing budget limiter and the token limit counters run on the tracker the shutdown closes and waits
 #[cfg_attr(test, mutants::skip)]
-async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) {
+pub(crate) async fn start_limits(state: &Arc<ServerState>, tasks: &TaskTracker) {
     let now = i64::try_from((state.executor.clock)())
         .ok()
         .and_then(DateTime::from_timestamp_secs)

@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer slot starts empty and its owner fills it once"
+    reason = "the spend producer and audit service slots start empty and their owners fill each once"
 )]
 
 #[cfg(any(test, feature = "testing"))]
@@ -31,6 +31,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -60,6 +61,9 @@ impl Clone for SharedRedis {
         }
     }
 }
+
+// the AuditService start built and stop drains; in-memory outputs leave it empty, since the service starts workers that need a runtime
+pub type AuditServiceSlot = OnceLock<Arc<AuditService>>;
 
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
@@ -99,6 +103,7 @@ pub struct StartupOutputs {
     pub shutdown: Arc<ShutdownState>,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub tool_calls: Arc<ToolCallStore>,
+    pub audit: Arc<AuditServiceSlot>,
 }
 
 pub struct ServerInputs {
