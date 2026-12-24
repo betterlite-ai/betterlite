@@ -1,0 +1,43 @@
+kind: http_scenario
+name: hosted-transcription
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    # the config appends the full /v1/audio/transcriptions path, so the base stops at the host; a /v1 base would double it
+    - model_name: hosted-transcription
+      litellm_params: {model: hosted_vllm/test-whisper, api_base: "{{upstream}}", api_key: hosted-audio-key}
+      model_info: {id: hosted-transcription-id}
+env: {}
+steps:
+  - name: audio-transcriptions-v1
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: hosted-transcription-v1}
+      body_kind: multipart
+      body: &audio_body
+        parts:
+          - {name: model, text: hosted-transcription}
+          - {name: language, text: en}
+          - {name: prompt, text: a short greeting}
+          - {name: file, filename: audio.wav, content_type: audio/wav, fixture: self-hosted-compatible/audio.wav}
+    upstream: &audio_reply
+      - status: 200
+        headers: {content-type: application/json, x-request-id: upstream-hosted-transcription}
+        body: {text: hello from vllm}
+    compare: &audio_compare
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization]
+      body: whole
+      ignore: []
+  - name: audio-transcriptions-short
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: hosted-transcription-short}
+      body_kind: multipart
+      body: *audio_body
+    upstream: *audio_reply
+    compare: *audio_compare

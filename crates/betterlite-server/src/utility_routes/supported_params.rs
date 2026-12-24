@@ -7,7 +7,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource as _;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
-use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
+use betterlite_provider::api::chat_params::ChatParams;
 use serde::{Deserialize, Serialize};
 
 use super::UtilityRouteError;
@@ -94,7 +94,7 @@ pub(super) fn supported_openai_params(
     provider: Option<&str>,
 ) -> Option<Vec<String>> {
     let resolution = metadata.resolution();
-    let parameters = OpenAiParameters {
+    let parameters = ChatParams {
         resolution: &resolution,
         cost_map: &metadata.cost_map,
     };

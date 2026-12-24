@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use super::chat::BridgedReply;
 use super::continuation::Continuation;
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -50,6 +51,8 @@ pub(super) struct Provider {
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
     pub(super) tool_calls: Arc<DualLocalCache>,
+    // one per dispatched call: what its chat bridge answered, for the success log to carry in place of the Responses body
+    pub(super) bridged: BridgedReply,
 }
 
 impl ClientSource for Provider {

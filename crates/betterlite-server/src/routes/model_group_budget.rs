@@ -9,17 +9,16 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_server_management::model_group_budget::budget::BudgetClock;
 use betterlite_server_management::model_group_budget::errors::BudgetRouteError;
 use betterlite_server_management::model_group_budget::handlers::{
@@ -35,24 +34,19 @@ const BUDGET_PATH: &str = "/access_group/{access_group}/budget";
 const DATABASE_NOT_CONNECTED: &str = "Database not connected.";
 
 struct BudgetRouteState {
-    store: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    stores: Option<RoutedStores>,
     settings: BudgetResetSettings,
     timezones: TimeZoneDatabase,
 }
 
 impl BudgetRouteState {
-    // the writer pool borrowed per request, with the store the PUT path hands to the budget writes
+    // the routed stores borrowed per request, with the writer the PUT path hands to the budget writes
     fn parts(&self) -> Option<(Arc<PostgresStore>, PostgresGroupData<'_>)> {
-        let store = self.store.as_ref()?;
+        let stores = self.stores.as_ref()?;
         let database = PostgresGroupData {
-            client: Some(PrismaClient {
-                writer: store.as_ref(),
-                reader: store.as_ref(),
-                availability: &self.availability,
-            }),
+            client: Some(stores.client()),
         };
-        Some((Arc::clone(store), database))
+        Some((Arc::clone(&stores.writer), database))
     }
 }
 
@@ -66,8 +60,7 @@ impl ModelAccessGroupCache for UnwiredModelAccessGroupCache {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let shared = Arc::new(BudgetRouteState {
-        store: cli_writer_store(state),
-        availability: Availability::default(),
+        stores: routed_stores(state),
         settings: state.config.sections.budget_reset.clone(),
         timezones: TimeZoneDatabase::from_env(),
     });
