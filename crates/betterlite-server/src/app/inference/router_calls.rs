@@ -4,6 +4,7 @@ pub mod embedder;
 pub mod error;
 mod executors;
 mod ports;
+pub mod route_embedder;
 pub(crate) mod stream_facts;
 mod tests;
 

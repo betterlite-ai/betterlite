@@ -19,6 +19,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
+use betterlite_server_ops::periodic_reloads::sources::CatalogSourceError;
 use rstest::rstest;
 use tempfile::NamedTempFile;
 use tracing::subscriber::set_default;
@@ -26,7 +27,6 @@ use tracing::subscriber::set_default;
 use super::build;
 use crate::deployment_sync::ports::ConfigParams as _;
 use crate::lifespan::error::LifespanError;
-use crate::lifespan::sync_wiring::reload_sources::ReloadSourcesError;
 use crate::lifespan::sync_wiring::values::sync_values;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, start_handoff};
 
@@ -111,10 +111,10 @@ fn handoff_model_sync_reloads_reports_the_reload_sources_step() {
         panic!("a broken proxy environment should stop the step");
     };
     assert_eq!(error.step, "reload_sources");
-    let source = error.source.downcast_ref::<ReloadSourcesError>().unwrap();
+    let source = error.source.downcast_ref::<CatalogSourceError>().unwrap();
     assert!(matches!(
         source,
-        ReloadSourcesError::Fetch {
+        CatalogSourceError::Fetch {
             source: FetchError::Proxy { .. }
         }
     ));

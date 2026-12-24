@@ -141,3 +141,54 @@ fn root_redirect_url_is_passed_through(
     env.root_redirect_url = text(configured);
     assert_eq!(env.resolve().root_redirect_url.as_deref(), expected);
 }
+
+#[rstest]
+#[case::default(empty_env(), true, None)]
+#[case::redirect_under_swagger(
+    DocsEnv { root_redirect_url: text(Some("/ui")), ..empty_env() },
+    true,
+    None
+)]
+#[case::no_docs(DocsEnv { no_docs: text(Some("true")), ..empty_env() }, false, None)]
+#[case::no_openapi(DocsEnv { no_openapi: text(Some("true")), ..empty_env() }, false, None)]
+#[case::docs_elsewhere(DocsEnv { docs_url: text(Some("/docs")), ..empty_env() }, false, None)]
+#[case::docs_elsewhere_with_redirect(
+    DocsEnv { docs_url: text(Some("/docs")), root_redirect_url: text(Some("/ui")), ..empty_env() },
+    true,
+    Some("/ui")
+)]
+#[case::no_openapi_with_redirect(
+    DocsEnv {
+        docs_url: text(Some("/docs")),
+        no_openapi: text(Some("true")),
+        root_redirect_url: text(Some("/ui")),
+        ..empty_env()
+    },
+    true,
+    Some("/ui")
+)]
+#[case::redoc_at_root(
+    DocsEnv { docs_url: text(Some("/docs")), redoc_url: text(Some("/")), ..empty_env() },
+    true,
+    None
+)]
+#[case::redoc_at_root_without_openapi(
+    DocsEnv {
+        docs_url: text(Some("/docs")),
+        redoc_url: text(Some("/")),
+        no_openapi: text(Some("true")),
+        ..empty_env()
+    },
+    false,
+    None
+)]
+#[case::openapi_at_root(
+    DocsEnv { no_docs: text(Some("true")), openapi_url: text(Some("/")), ..empty_env() },
+    true,
+    None
+)]
+fn root_owner(#[case] env: DocsEnv, #[case] serves_root: bool, #[case] redirect: Option<&str>) {
+    let urls = env.resolve();
+    assert_eq!(urls.serves_root(), serves_root);
+    assert_eq!(urls.root_redirect(), redirect);
+}
