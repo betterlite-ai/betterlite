@@ -5,15 +5,17 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_auth::oauth_tokens::transport::TOKEN_INFO_TIMEOUT;
-use betterlite_config::types::Config;
 use betterlite_mcp::oauth_identity_binding::jwks::IssuerJwks;
+use betterlite_secrets::secret_codec::OsNonces;
+use betterlite_server_mcp::mcp::active_subjects::ActiveSubjects;
+use betterlite_server_mcp::mcp::outbound_credentials::{SystemWallClock, WallClock};
 use chrono::Utc;
 
 use self::settings::IdentitySettings;
-use self::subjects::StoredCredentials;
+use self::subjects::{ServerSubjects, StoredCredentials, SubjectEmails};
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::oauth_flows::upstream::UpstreamOauthClient;
-use crate::state::shared::Shared;
+use crate::state::ServerState;
 
 // MCPRequestHandler's globals as one value per process, which the OAuth and route wiring borrow
 pub struct McpIdentity {
@@ -21,16 +23,31 @@ pub struct McpIdentity {
     // built once, so its JWKS cache spans every identity binding check
     pub issuer_jwks: Arc<IssuerJwks<UpstreamOauthClient>>,
     pub credentials: Arc<StoredCredentials>,
+    pub subjects: Arc<ActiveSubjects<ServerSubjects>>,
+    pub emails: Arc<SubjectEmails>,
 }
 
 impl McpIdentity {
+    // the auth slots the subject reads install live on the server state, not on Shared
     #[must_use]
-    pub fn build(core: &McpCore, config: &Config, shared: &Shared) -> Self {
+    pub fn build(core: &McpCore, state: &Arc<ServerState>) -> Self {
+        let settings = IdentitySettings::new(&core.settings, &state.config);
+        let clock: Arc<dyn WallClock> = Arc::new(SystemWallClock);
+        let subjects = Arc::new(ActiveSubjects {
+            store: ServerSubjects {
+                state: Arc::downgrade(state),
+                database: state.shared.db.clone(),
+                clock: Arc::clone(&clock),
+            },
+            settings: settings.subjects.clone(),
+            secret: state.config.general_settings.cipher.signing_key.clone(),
+            clock,
+            nonces: Arc::new(OsNonces),
+        });
         Self {
-            settings: IdentitySettings::new(&core.settings, config),
             issuer_jwks: Arc::new(IssuerJwks::new(
                 UpstreamOauthClient {
-                    client: shared.http.clone(),
+                    client: state.shared.http.clone(),
                     // the Oauth2Check client's default timeout
                     deadline: TOKEN_INFO_TIMEOUT,
                 },
@@ -39,6 +56,11 @@ impl McpIdentity {
             credentials: Arc::new(StoredCredentials {
                 table: core.credentials.clone(),
             }),
+            emails: Arc::new(SubjectEmails {
+                subjects: Arc::clone(&subjects),
+            }),
+            subjects,
+            settings,
         }
     }
 }

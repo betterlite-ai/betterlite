@@ -1,20 +1,34 @@
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::mcp_user_credentials::store::get_user_oauth_credential;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_mcp::client::tools::result::http_status_message;
 use betterlite_mcp::oauth_identity_binding::{
-    CredentialReadError, JsonGet, JsonGetError, StoredOAuthCredential, UserCredentialStore,
+    ActiveUserEmail, CredentialReadError, JsonGet, JsonGetError, StoredOAuthCredential,
+    UserCredentialStore,
 };
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
+use betterlite_server_mcp::mcp::active_subjects::live_store::LiveSubjectStore;
+use betterlite_server_mcp::mcp::active_subjects::user_reload::ActiveUserLoad as _;
+use betterlite_server_mcp::mcp::active_subjects::{
+    ActiveSubjects, IdentityLookup, SubjectReadError, SubjectStore, UserRowSource,
+};
+use betterlite_server_mcp::mcp::outbound_credentials::WallClock;
+use chrono::{DateTime, Utc};
 use http::Method;
 use http::header::HeaderMap;
 use url::Url;
 
 use crate::app::mcp::core::credential_table::CredentialTable;
 use crate::app::mcp::oauth_flows::upstream::UpstreamOauthClient;
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot as KeySlot;
 
 // _fetch_issuer_jwks and _discover_jwks_url: an Oauth2Check GET, raise_for_status, then response.json()
 impl JsonGet for UpstreamOauthClient {
@@ -65,5 +79,83 @@ impl UserCredentialStore for StoredCredentials {
             refresh_token: credential.refresh_token,
             identity_binding_proof: credential.identity_binding_proof,
         }))
+    }
+}
+
+// B4658's LiveSubjectStore over the server's auth slots, which install on first use, so each read builds the store from them
+#[derive(Clone)]
+pub struct ServerSubjects {
+    // weak, since the MCP state lives inside the server state it reads
+    pub state: Weak<ServerState>,
+    pub database: Option<Arc<PostgresStore>>,
+    pub clock: Arc<dyn WallClock>,
+}
+
+impl ServerSubjects {
+    // None once the server is gone or its database key lookup did not install
+    async fn live(&self) -> Option<LiveSubjectStore> {
+        let state = self.state.upgrade()?;
+        KeySlot::install(&state).await?;
+        let composed = KeySlot::composed(&state.auth_key_lookup)?;
+        let tasks = &state.auth_key_lookup.tasks;
+        Some(LiveSubjectStore {
+            key_lookups: Arc::clone(&composed.lookups),
+            user_lookup: state.auth_key_validation.user_lookup(&state, Some(tasks))?,
+            identities: state.identity_store.store()?,
+            database: self.database.clone(),
+            clock: Arc::clone(&self.clock),
+        })
+    }
+}
+
+impl SubjectStore for ServerSubjects {
+    fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    fn has_database(&self) -> bool {
+        self.database.is_some()
+    }
+
+    async fn key_by_hash(&self, key_hash: &str) -> Result<UserAPIKeyAuth, SubjectReadError> {
+        let store = self.live().await.ok_or(SubjectReadError::Unavailable)?;
+        store.key_by_hash(key_hash).await
+    }
+
+    async fn user_by_id(
+        &self,
+        user_id: &str,
+        source: UserRowSource,
+    ) -> Result<Option<LiteLLMUserTable>, SubjectReadError> {
+        let store = self.live().await.ok_or(SubjectReadError::Unavailable)?;
+        store.user_by_id(user_id, source).await
+    }
+
+    async fn identity_by_hash(&self, key_hash: &str) -> IdentityLookup {
+        let Some(store) = self.live().await else {
+            return IdentityLookup::Faulted;
+        };
+        store.identity_by_hash(key_hash).await
+    }
+
+    async fn team_details(&self, teams: &[String]) -> Option<Vec<CliSsoTeamDetail>> {
+        let store = self.live().await?;
+        store.team_details(teams).await
+    }
+}
+
+// caller_principal_loader's user_email; the orphan rule keeps this impl off ActiveSubjects itself
+pub struct SubjectEmails {
+    pub subjects: Arc<ActiveSubjects<ServerSubjects>>,
+}
+
+impl ActiveUserEmail for SubjectEmails {
+    async fn active_user_email(&self, user_id: &str) -> Option<String> {
+        let user = self
+            .subjects
+            .load_active_user(user_id, UserRowSource::Cache)
+            .await
+            .ok()?;
+        user.user_email
     }
 }

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::mcp_bearer_credentials::Settings as SigningConfig;
@@ -91,4 +92,10 @@ fn settings_read_the_master_key_issuers_and_jwt_issuer_as_litellm_does() {
 fn the_jwt_client_field_needs_an_allowlist() {
     let source = "general_settings:\n  litellm_jwtauth:\n    mcp_client_id_jwt_field: azp\n";
     assert!(!settings(source, &[]).bridge.jwt_client_field_set);
+}
+
+#[test]
+fn request_admission_and_the_bridge_mint_share_one_derived_key_cache() {
+    let read = settings(CONFIGURED, &[]);
+    assert!(Arc::ptr_eq(&read.derived_keys, &read.bridge.derived_keys));
 }

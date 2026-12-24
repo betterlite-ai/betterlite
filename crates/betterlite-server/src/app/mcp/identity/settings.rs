@@ -20,8 +20,9 @@ pub struct IdentitySettings {
     pub subjects: ActiveSubjectSettings,
     pub live: LiveAdmissionSettings,
     pub request: RequestAdmissionSettings,
-    // request admission clones its derived_keys, so a master-key KDF runs once per generation
     pub bridge: BridgeMintSettings,
+    // request admission and the bridge mint hold this one cache, so a master-key KDF runs once per generation
+    pub derived_keys: Arc<DerivedKeys>,
 }
 
 impl IdentitySettings {
@@ -31,23 +32,9 @@ impl IdentitySettings {
         let master_key = &config.general_settings.master_key;
         let mut general_settings = SettingsStore::from(Section::GeneralSettings);
         general_settings.load_yaml(document_settings(&config.document.general_settings));
-        let jwt = &sections.jwt_settings;
+        let derived_keys = Arc::new(DerivedKeys::default());
         Self {
-            subjects: ActiveSubjectSettings {
-                master_key: master_key.clone(),
-                admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
-                custom_auth: sections.custom_auth.callable.is_some(),
-                oidc_userinfo_enabled: jwt.userinfo.oidc_userinfo_enabled,
-                global_issuer: core.jwt_issuer.clone(),
-                issuers: jwt
-                    .routing
-                    .issuers
-                    .iter()
-                    .flatten()
-                    .map(|entry| entry.issuer.clone())
-                    .collect(),
-                cli_token_hours: sections.session_token_codec.cli_expiration_hours,
-            },
+            subjects: subject_settings(core, config),
             live: LiveAdmissionSettings {
                 master_key: master_key.clone(),
                 admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
@@ -60,8 +47,30 @@ impl IdentitySettings {
             bridge: BridgeMintSettings {
                 master_key: master_key.clone(),
                 jwt_client_field_set: jwt_client_field_set(&general_settings),
-                derived_keys: Arc::new(DerivedKeys::default()),
+                derived_keys: Arc::clone(&derived_keys),
             },
+            derived_keys,
         }
+    }
+}
+
+// B4658's reads: the master key, the custom auth switch, the JWT issuers and the CLI token lifetime
+fn subject_settings(core: &McpSettings, config: &Config) -> ActiveSubjectSettings {
+    let sections = &config.sections;
+    let jwt = &sections.jwt_settings;
+    ActiveSubjectSettings {
+        master_key: config.general_settings.master_key.clone(),
+        admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
+        custom_auth: sections.custom_auth.callable.is_some(),
+        oidc_userinfo_enabled: jwt.userinfo.oidc_userinfo_enabled,
+        global_issuer: core.jwt_issuer.clone(),
+        issuers: jwt
+            .routing
+            .issuers
+            .iter()
+            .flatten()
+            .map(|entry| entry.issuer.clone())
+            .collect(),
+        cli_token_hours: sections.session_token_codec.cli_expiration_hours,
     }
 }

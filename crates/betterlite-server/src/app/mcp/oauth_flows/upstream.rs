@@ -1,4 +1,4 @@
-pub(crate) mod tests;
+mod tests;
 
 use std::fmt::Display;
 use std::time::Duration;

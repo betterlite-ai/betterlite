@@ -32,7 +32,7 @@ impl McpState {
         let core = McpCore::build(&state.config, &state.shared);
         // LiteLLM probes the separator at import time, so an invalid one warns once per process
         check_separator(&core.settings.prefix_separator);
-        let identity = McpIdentity::build(&core, &state.config, &state.shared);
+        let identity = McpIdentity::build(&core, state);
         Self {
             core,
             identity,
