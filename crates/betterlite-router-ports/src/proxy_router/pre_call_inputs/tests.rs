@@ -149,10 +149,11 @@ fn supported_params_list_response_format_by_model() {
         .supported_openai_params("gpt-3.5-turbo-16k", "openai", None)
         .expect("gpt-3.5-turbo-16k is an openai model");
     assert!(!older.iter().any(|name| name == "response_format"));
-    assert_eq!(
-        params.supported_openai_params("gpt-4o", "anthropic", None),
-        None
-    );
+    let anthropic = params
+        .supported_openai_params("claude-sonnet-4-5", "anthropic", None)
+        .expect("the anthropic config has a list");
+    assert!(anthropic.iter().any(|name| name == "cache_control"));
+    assert!(!anthropic.iter().any(|name| name == "logit_bias"));
 }
 
 #[test]

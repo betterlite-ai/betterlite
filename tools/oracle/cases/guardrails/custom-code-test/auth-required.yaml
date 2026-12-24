@@ -1,0 +1,16 @@
+name: guardrails-custom-code-auth-required
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-custom-code-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/test_custom_code
+  headers: {content-type: application/json}
+  body: {custom_code: "apply_guardrail = 5", test_input: {}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

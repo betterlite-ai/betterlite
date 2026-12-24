@@ -7,11 +7,14 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::search_tools::convert::tool::SearchTool as StoredSearchTool;
 use betterlite_models::prompt_contracts::PromptManagementClient;
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
+use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use futures_util::FutureExt as _;
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
 
@@ -63,6 +66,18 @@ impl DbObjectStore for RecordingStore {
 
     async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
         Ok(())
+    }
+
+    async fn vector_stores_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStore>, DbObjectStoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn vector_indexes_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, DbObjectStoreError> {
+        Ok(Vec::new())
     }
 
     async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {
@@ -131,6 +146,7 @@ fn fixture(general: &JsonValue, with_tool: bool) -> Fixture {
         overlay: Arc::new(AsyncMutex::new(overlay_with_general(general))),
         environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
         agents: Arc::new(AgentRegistry::default()),
+        vector_stores: Arc::new(VectorStores::default()),
         prompts: Prompts {
             registry: Arc::new(RwLock::new(InMemoryPromptRegistry::default())),
             callbacks,

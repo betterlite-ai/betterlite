@@ -1,13 +1,13 @@
 use super::readers::{EndUsers, Identity};
 use super::teams::lookup;
 use super::{Members, ServerWrites, Services};
-use crate::app::spend::cli_writer_store;
 use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::central_auth_checks::build::tracker;
 use crate::state::end_user_identity::{production_cache, production_end_users, user_lookup};
+use crate::state::shared::routed_stores;
 use betterlite_auth::agent_store::cache::ManagementObjectCache;
 use betterlite_auth::auth_backend_dispatch::errors;
 use betterlite_auth::auth_cache::AuthCache;
@@ -22,7 +22,7 @@ use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::membership_load::rows::{DatabaseTeamMembership, TeamMembershipRows};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use std::sync::{Arc, PoisonError};
 
@@ -38,7 +38,7 @@ pub(crate) struct Built {
 }
 
 pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>> {
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
     let tasks = &state.auth_key_lookup.tasks;
     let settings = &state.end_user_identity.validation.settings;
     let cache = Slot::composed(&state.auth_key_lookup)
@@ -46,17 +46,17 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         .or_else(|| production_cache(&settings.cache))
         .ok_or_else(|| errors::missing("JWT auth cache could not be built"))?;
     let agent_cache: Arc<dyn ManagementObjectCache> = Arc::<GatewayCache>::clone(&cache);
-    let users = user_lookup(store.as_ref(), &cache, settings, tasks)
+    let users = user_lookup(stores.as_ref(), &cache, settings, tasks)
         .ok_or_else(|| errors::missing("JWT user lookup could not be built"))?;
     let central = state
         .virtual_key_auth
         .central_ports
-        .install(state, || store.clone(), tasks)
+        .install(state, || stores.clone(), tasks)
         .ok_or_else(|| errors::missing("JWT shared lookups could not be built"))?;
     let inflight = MembershipInflight::<MembershipLoad>::default();
     let memberships = Arc::new(MembershipLookup {
         cache: Arc::<GatewayCache>::clone(&cache),
-        rows: membership_rows(state, store.as_ref()),
+        rows: membership_rows(state, stores.as_ref()),
         index: Arc::new(SharedMembershipIndex::new(Arc::new(inflight))),
         tasks: tasks.clone(),
     });
@@ -66,28 +66,28 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Result<Built, Box<AuthFailure>>
         teams: Arc::clone(&teams),
         memberships: Arc::clone(&memberships),
     };
-    let services = services(state, store.as_ref(), cache, identity, &central);
+    let services = services(state, stores.as_ref(), cache, identity, &central);
     Ok(Built {
         services,
         users,
         memberships,
         teams,
         central,
-        store,
+        store: stores.map(|routed| routed.writer),
         cache: Some(agent_cache),
     })
 }
 
 fn membership_rows(
     state: &ServerState,
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
 ) -> Option<Arc<dyn TeamMembershipRows>> {
     let tasks = &state.auth_key_lookup.tasks;
-    store.map(|writer| -> Arc<dyn TeamMembershipRows> {
+    stores.map(|routed| -> Arc<dyn TeamMembershipRows> {
         Arc::new(DatabaseTeamMembership {
-            writer: Arc::clone(writer),
-            reader: Arc::clone(writer),
-            availability: Arc::new(Availability::default()),
+            writer: Arc::clone(&routed.writer),
+            reader: Arc::clone(&routed.reader),
+            availability: Arc::clone(&routed.availability),
             default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
             tracker: Arc::new(tracker()),
             tasks: tasks.clone(),
@@ -97,7 +97,7 @@ fn membership_rows(
 
 fn services(
     state: &Arc<ServerState>,
-    store: Option<&Arc<PostgresStore>>,
+    stores: Option<&RoutedStores>,
     cache: Arc<GatewayCache>,
     identity: Identity,
     central: &CentralPorts,
@@ -109,9 +109,9 @@ fn services(
         orgs,
         identity: Arc::new(identity),
         end_users: Arc::new(EndUsers {
-            rows: store
-                .map(|writer| production_end_users(writer, settings.deadline_seconds, tasks)),
-            store: store.cloned(),
+            rows: stores
+                .map(|routed| production_end_users(routed, settings.deadline_seconds, tasks)),
+            store: stores.map(|routed| Arc::clone(&routed.writer)),
             cache: Arc::clone(&cache),
             registry: EndUserRegistry::new(settings.registry.clone()),
             max_budget: state.auth_end_users.max_end_user_budget_id.clone(),
@@ -121,10 +121,10 @@ fn services(
                 add: team_member_writes::enrollment(state).0,
                 remove: team_member_delete::engine::build(state),
             }),
-            store: store.cloned(),
+            store: stores.map(|routed| Arc::clone(&routed.writer)),
         }),
         cache,
-        database_connected: store.is_some(),
+        database_connected: stores.is_some(),
     });
     let mut installed = state
         .jwt_provisioning

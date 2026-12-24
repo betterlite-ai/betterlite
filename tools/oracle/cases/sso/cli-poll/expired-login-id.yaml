@@ -1,0 +1,16 @@
+# A well-formed login id that no start created reads as expired, with or without a poll secret, since the lookup runs before the secret check.
+name: sso-cli-poll-expired-login-id
+config: |
+  general_settings:
+    master_key: sk-b8771-expired-login-id
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: &poll /sso/cli/poll/cli-expired12345
+      headers: {x-litellm-cli-poll-secret: expired-secret}
+      body: null
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: *poll, headers: {}, body: null}
+    compare: *json

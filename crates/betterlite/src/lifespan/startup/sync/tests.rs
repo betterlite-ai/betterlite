@@ -56,7 +56,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), client, Arc::clone(&secrets))
             .unwrap();
-    let live_environment = Arc::new(AsyncMutex::new(environment));
+    let live_environment = Arc::new(AsyncMutex::new(environment.clone()));
     let live_secrets = LiveSecrets {
         lookup: Arc::clone(&secrets),
         environment: Arc::clone(&live_environment),
@@ -65,6 +65,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         secrets,
         environment: live_environment,
         live_secrets,
+        references: environment,
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
@@ -226,6 +227,7 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };

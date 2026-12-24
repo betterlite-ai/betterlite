@@ -29,11 +29,7 @@ async fn acompletion_attempt_builds_arguments_in_litellm_order() {
         String::from(ATTEMPTED_TARGETS),
         Json::List(vec![text("group")]),
     );
-    harness
-        .router
-        .acompletion_attempt(call)
-        .await
-        .expect("the attempt answers");
+    harness.attempt(call).await.expect("the attempt answers");
     assert_argument_keys(&lock(&harness.async_target.seen));
     assert_reasoning_and_compaction(&harness);
     assert_attempt_hooks(&harness);
@@ -118,8 +114,7 @@ async fn acompletion_attempt_starts_one_mirror_per_silent_target() {
     let harness = Harness::new(settings(), picked);
     *lock(&harness.fallbacks.async_reply) = Some(Json::Null);
     harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .expect("the attempt answers");
     settle().await;
@@ -184,7 +179,7 @@ async fn acompletion_attempt_returns_before_a_gated_mirror_answers() {
     *lock(&harness.fallbacks.run_gate) = Some(receiver);
     timeout(
         Duration::from_secs(5),
-        harness.router.acompletion_attempt(chat_request("group")),
+        harness.attempt(chat_request("group")),
     )
     .await
     .expect("the attempt does not wait for the mirror")
@@ -203,11 +198,7 @@ async fn acompletion_attempt_nulls_a_client_for_a_mismatched_dynamic_key() {
     *lock(&harness.clients.async_client_body) = Json::Object(object(&[("api_key", text("k1"))]));
     let mut call = chat_request("group");
     call.insert(String::from("api_key"), text("k2"));
-    harness
-        .router
-        .acompletion_attempt(call)
-        .await
-        .expect("the attempt answers");
+    harness.attempt(call).await.expect("the attempt answers");
     let seen = lock(&harness.async_target.seen);
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].get("client"), Some(&Json::Null));
@@ -217,8 +208,7 @@ async fn acompletion_attempt_nulls_a_client_for_a_mismatched_dynamic_key() {
 async fn acompletion_attempt_keeps_the_counters() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .expect("the first attempt answers");
     assert_eq!(
@@ -232,8 +222,7 @@ async fn acompletion_attempt_keeps_the_counters() {
     lock(&harness.async_target.queue)
         .push_back(Err(CallError::from(plain_error("the provider is down"))));
     let error = harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the second attempt fails");
