@@ -51,6 +51,7 @@ const GEMINI_STREAM: &str = concat!(
 );
 const CHAT_ANSWER: &str = include_str!("../google_sdk_call/fixtures/chat_answer.json");
 const CHAT: &str = include_str!("fixtures/chat.yaml");
+const CHAT_GENERATED: &str = include_str!("fixtures/chat_generated.yaml");
 const JSON_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
 const COOLDOWN_MESSAGE: &str = "No deployments available for selected model, Try again in 12.5 seconds. Passed model=primary. pre-call-checks=true, cooldown_list=[]";
@@ -225,10 +226,13 @@ async fn agenerate_content_stream_answers_the_frames() {
 }
 
 // a clientside key makes the router stamp a request-scoped id, and the chat call still reaches the configured row with the caller's key
+#[rstest]
+#[case::configured_id(CHAT)]
+#[case::generated_id(CHAT_GENERATED)]
 #[tokio::test]
-async fn a_caller_key_reaches_the_chat_deployment_the_router_copied() {
+async fn a_caller_key_reaches_the_chat_deployment_the_router_copied(#[case] config: &str) {
     let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
-    let state = installed(&CHAT.replace("OPENAI_HOST", &openai.address.to_string()));
+    let state = installed(&config.replace("OPENAI_HOST", &openai.address.to_string()));
     let routing = routing_for("agenerate_content", &state);
     let mut data = request("chat");
     data.insert("api_key".to_owned(), JsonValue::from("caller-key"));

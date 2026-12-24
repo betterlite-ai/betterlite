@@ -142,21 +142,28 @@ impl GoogleSdkCall {
     }
 }
 
-// The router's pick, or the configured row a clientside credential copied it from (router.py's original_model_id)
+// The router's id, the configured row's (original_model_id), else the model: a row without model_info.id hashes apart in the router
 fn routed_deployment(executor: &ChatExecutor, data: &JsonMap) -> Option<ChatDeployment> {
     let info = data
-        .get("litellm_metadata")?
-        .as_object()?
-        .get("model_info")?
-        .as_object()?;
+        .get("litellm_metadata")
+        .and_then(JsonValue::as_object)
+        .and_then(|metadata| metadata.get("model_info"))
+        .and_then(JsonValue::as_object);
+    let model = data.get("model").and_then(JsonValue::as_str);
     ["id", "original_model_id"]
         .into_iter()
-        .filter_map(|key| info.get(key).and_then(JsonValue::as_str))
+        .filter_map(|key| info?.get(key)?.as_str())
         .find_map(|id| {
             executor
                 .deployments
                 .iter()
                 .find(|deployment| deployment.model_id == id)
+        })
+        .or_else(|| {
+            executor
+                .deployments
+                .iter()
+                .find(|deployment| Some(deployment.litellm_model.as_str()) == model)
         })
         .cloned()
 }
