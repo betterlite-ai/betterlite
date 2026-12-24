@@ -15,7 +15,9 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::VideoCallArgs;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
+use betterlite_core::operation::video_generation::Job;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -38,13 +40,14 @@ use crate::routes::key_auth::with_key_auth;
 use crate::routes::{router, tests::state_for};
 use crate::state::ServerState;
 
-const MASTER: &str = "Bearer sk-master";
-const VIDEO: &str = r#"{"id":"video_new","status":"queued","object":"video","seconds":"4"}"#;
+pub(crate) const MASTER: &str = "Bearer sk-master";
+pub(crate) const VIDEO: &str =
+    r#"{"id":"video_new","status":"queued","object":"video","seconds":"4"}"#;
 const CONTENT: &str = "/videos/video_123/content";
 const REMIX: &str = "/videos/video_123/remix";
 const PROMPT: &str = r#"{"prompt":"new"}"#;
 
-fn state(base: &str, defaults: &str) -> Arc<ServerState> {
+pub(crate) fn state(base: &str, defaults: &str) -> Arc<ServerState> {
     let yaml = format!(
         "general_settings:\n  master_key: sk-master\n{defaults}model_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}', timeout: 120}}\n    model_info: {{id: fixed}}\n"
     );
@@ -80,7 +83,7 @@ where
     state
 }
 
-fn fixture(status: &str, body: &str, defaults: &str) -> (Router, Serving) {
+pub(crate) fn fixture(status: &str, body: &str, defaults: &str) -> (Router, Serving) {
     let answer = reply(
         status,
         &[
@@ -98,13 +101,13 @@ fn fixture(status: &str, body: &str, defaults: &str) -> (Router, Serving) {
     (app, server)
 }
 
-async fn captured(server: Serving) -> Result<Captured, FixtureError> {
+pub(crate) async fn captured(server: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap()
 }
 
-fn request(method: Method, path: &str, body: &str) -> Request<Body> {
+pub(crate) fn request(method: Method, path: &str, body: &str) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(path)
@@ -114,7 +117,11 @@ fn request(method: Method, path: &str, body: &str) -> Request<Body> {
         .unwrap()
 }
 
-async fn send(app: Router, input: Request<Body>, status: StatusCode) -> (HeaderMap, Bytes) {
+pub(crate) async fn send(
+    app: Router,
+    input: Request<Body>,
+    status: StatusCode,
+) -> (HeaderMap, Bytes) {
     let response = app.oneshot(input).await.unwrap();
     let (parts, stream) = response.into_parts();
     let bytes = to_bytes(stream, 0x0001_0000).await.unwrap();
@@ -311,7 +318,7 @@ async fn bad_body(#[case] method: Method, #[case] path: &str, #[case] body: &str
     error_fields(&bytes, "invalid_request_error", Some("request_body"), "400");
 }
 
-fn error_fields(bytes: &[u8], kind: &str, param: Option<&str>, code: &str) {
+pub(crate) fn error_fields(bytes: &[u8], kind: &str, param: Option<&str>, code: &str) {
     let document: JsonValue = serde_json::from_slice(bytes).unwrap();
     assert_eq!(document.pointer("/error/type").unwrap(), kind);
     assert_eq!(
@@ -438,6 +445,10 @@ impl Direct for RecordingCalls {
         assert_eq!(fields.get("prompt").unwrap(), "new");
         Ok(fields.get("extra_body").unwrap().clone())
     }
+
+    async fn call(&self, job: Job, _args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
+        panic!("{job:?} is not a content or remix call")
+    }
 }
 
 fn recording_routes(state: &Arc<ServerState>) -> Routes {
@@ -460,6 +471,7 @@ fn recording_routes(state: &Arc<ServerState>) -> Routes {
                 router: None,
                 team_id: None,
                 admin_without_team: false,
+                uploads: Vec::new(),
             })
         }),
     }

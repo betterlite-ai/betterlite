@@ -11,7 +11,11 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
-use betterlite_core::dispatch::{error::DispatchError, video_content, video_remix};
+use betterlite_core::api::video_router_calls::types::VideoUpload;
+use betterlite_core::dispatch::{
+    error::DispatchError, video_content, video_generation, video_list, video_remix, video_status,
+};
+use betterlite_core::operation::video_generation::Job;
 use betterlite_core::operation::video_remix::VideoRemixRequest;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
@@ -32,12 +36,12 @@ use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 
-pub(super) async fn run(
+pub(crate) async fn run(
     routes: &Routes,
     request: &Parts,
     key: &UserAPIKeyAuth,
     data: Object,
-    (route, id): (Endpoint, &str),
+    (route, id, uploads): (Endpoint, &str, Vec<VideoUpload>),
 ) -> Response {
     // Capture the public name before pre-call defaults and deployment routing change it.
     let requested = request
@@ -56,23 +60,30 @@ pub(super) async fn run(
         deadline: None,
         privacy: false,
     });
-    let job = match (routes.bind)(prepared, key) {
+    let mut job = match (routes.bind)(prepared, key) {
         Ok(bound) => bound,
         Err(response) => return *response,
     };
-    let answer = match route {
-        Endpoint::Content => video_content::execute(job, &context)
-            .await
-            .and_then(|bytes| download(id, bytes)),
-        Endpoint::Remix => match remix(job, &context, requested.as_deref()).await {
-            Ok(result) => return (headers, Json(result)).into_response(),
-            Err(error) => Err(error),
-        },
+    job.uploads = uploads;
+    let call = match route {
+        Endpoint::Content => {
+            let answer = video_content::execute(job, &context).await;
+            return answer
+                .and_then(|bytes| download(id, bytes))
+                .unwrap_or_else(|error| failure(routes, request, &headers, error));
+        }
+        Endpoint::Remix => None,
+        Endpoint::Call(call) => Some(call),
     };
-    answer.unwrap_or_else(|error| failure(routes, request, &headers, error))
+    match restamped(call, job, &context, requested.as_deref()).await {
+        Ok(result) => (headers, Json(result)).into_response(),
+        Err(error) => failure(routes, request, &headers, error),
+    }
 }
 
-async fn remix(
+// The remix route has no call of its own; every JSON reply gets the public model name back
+async fn restamped(
+    call: Option<Job>,
     job: VideoRemixRequest,
     context: &CallContext<'_>,
     requested: Option<&str>,
@@ -82,7 +93,12 @@ async fn remix(
         .filter_map(|key| job.fields.get_key_value(key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    let mut result = video_remix::execute(job, context).await?;
+    let mut result = match call {
+        None => video_remix::execute(job, context).await?,
+        Some(Job::Generation) => video_generation::execute(job, context).await?,
+        Some(Job::List) => video_list::execute(job, context).await?,
+        Some(Job::Status) => video_status::execute(job, context).await?,
+    };
     if let Some(body) = result.as_object_mut() {
         restamp::override_model(body, &Object::new(), &metadata, requested);
     }
@@ -103,6 +119,9 @@ async fn prepare_call(
         route_type: match route {
             Endpoint::Content => RouteType::VideoContent,
             Endpoint::Remix => RouteType::VideoRemix,
+            Endpoint::Call(Job::Generation) => RouteType::VideoGeneration,
+            Endpoint::Call(Job::List) => RouteType::VideoList,
+            Endpoint::Call(Job::Status) => RouteType::VideoStatus,
         },
         model: None,
         version: Some(env!("CARGO_PKG_VERSION")),

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, Path, Request};
 use axum::http::{HeaderMap, Method, header::ALLOW, request::Parts};
 use axum::middleware::Next;
@@ -13,6 +13,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{JsonObject, RequestBodyInput};
 use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_core::operation::video_generation::Job;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_router::model_catalog_lookup::error::LookupError;
@@ -20,6 +21,7 @@ use tokio::sync::OnceCell;
 
 use super::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
 use super::vector_file_routes::failure::{detail_response, internal_error};
+use super::video_routes::{V1_VIDEO, V1_VIDEOS, VIDEO, VIDEOS};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{
@@ -36,12 +38,13 @@ const CONTENT: &str = "/videos/{video_id}/content";
 const V1_CONTENT: &str = "/v1/videos/{video_id}/content";
 const REMIX: &str = "/videos/{video_id}/remix";
 const V1_REMIX: &str = "/v1/videos/{video_id}/remix";
-const WRONG_METHOD: &str = "Method Not Allowed";
+pub(crate) const WRONG_METHOD: &str = "Method Not Allowed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Endpoint {
     Content,
     Remix,
+    Call(Job),
 }
 
 pub(crate) type Build = dyn Fn(&Arc<ServerState>) -> Routes + Send + Sync;
@@ -75,25 +78,41 @@ pub(crate) fn endpoint(pattern: &str) -> Option<Endpoint> {
     match pattern {
         CONTENT | V1_CONTENT => Some(Endpoint::Content),
         REMIX | V1_REMIX => Some(Endpoint::Remix),
+        VIDEOS | V1_VIDEOS => Some(Endpoint::Call(Job::Generation)),
+        VIDEO | V1_VIDEO => Some(Endpoint::Call(Job::Status)),
         _ => None,
     }
 }
 
-fn hint(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+pub(crate) fn hint(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
     provider_from_headers(headers)
         .filter(|name| !name.is_empty())
         .or_else(|| provider_from_query(query).filter(|name| !name.is_empty()))
 }
 
+// the body getter's value, used only when it is a non-empty string
+pub(crate) fn body_hint(fields: &JsonObject) -> Option<String> {
+    provider_from_body(fields)
+        .and_then(JsonValue::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
 // Authentication parses the body before the endpoint considers any provider hint.
 pub(crate) async fn admit(route: Endpoint, request: Request, next: Next) -> Response {
-    let method = match route {
-        Endpoint::Content => Method::GET,
-        Endpoint::Remix => Method::POST,
+    let method = request.method();
+    let (allow, accepted) = match route {
+        Endpoint::Content | Endpoint::Call(Job::Status) => (Method::GET, method == Method::GET),
+        Endpoint::Remix => (Method::POST, method == Method::POST),
+        // FastAPI registered POST /videos before GET /videos, so its 405 names POST
+        Endpoint::Call(Job::Generation | Job::List) => (
+            Method::POST,
+            method == Method::POST || method == Method::GET,
+        ),
     };
-    if request.method() != method {
+    if !accepted {
         return (
-            [(ALLOW, method.as_str())],
+            [(ALLOW, allow.as_str())],
             detail_response(405, WRONG_METHOD),
         )
             .into_response();
@@ -132,10 +151,11 @@ async fn handle(
     let Some(key) = parts.extensions.get::<UserAPIKeyAuth>() else {
         return unauthenticated();
     };
-    Box::pin(processing::run(&routes, &parts, key, data, (route, &id))).await
+    let call = (route, id.as_str(), Vec::new());
+    Box::pin(processing::run(&routes, &parts, key, data, call)).await
 }
 
-async fn prepare(
+pub(crate) async fn prepare(
     route: Endpoint,
     id: &str,
     request: Request,
@@ -146,20 +166,16 @@ async fn prepare(
     let (parts, body) = request.into_parts();
     let preferred = hint(&parts.headers, parts.uri.query());
     let mut fields = if route == Endpoint::Remix || preferred.is_none() {
-        read(server, &parts, body, limit).await?
+        decode(server, &parts, &buffer(body, limit).await?)?
     } else {
         JsonObject::new()
     };
     let decoded = decode_video_id_with_provider(id);
     let provider = preferred
-        .or_else(|| {
-            provider_from_body(&fields)
-                .and_then(JsonValue::as_str)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
-        })
-        .or_else(|| decoded.custom_llm_provider.filter(|name| !name.is_empty()));
-    if route == Endpoint::Content {
+        .or_else(|| body_hint(&fields))
+        .or_else(|| decoded.custom_llm_provider.filter(|name| !name.is_empty()))
+        .or_else(|| (route == Endpoint::Call(Job::Status)).then(|| "openai".to_owned()));
+    if route != Endpoint::Remix {
         fields.clear();
     }
     fields.insert("video_id".to_owned(), JsonValue::from(id));
@@ -179,18 +195,21 @@ async fn prepare(
     Ok((parts, fields.into_iter().collect()))
 }
 
-async fn read(
-    server: &ServerState,
-    parts: &Parts,
-    body: Body,
-    limit: usize,
-) -> Result<JsonObject, Box<Response>> {
-    let bytes = read_body(body, limit).await.map_err(|error| {
+pub(crate) async fn buffer(body: Body, limit: usize) -> Result<Bytes, Box<Response>> {
+    read_body(body, limit).await.map_err(|error| {
         Box::new(match error {
             BufferError::TooLarge { observed } => body_too_large_response(observed, limit),
             BufferError::Unreadable(_) => unreadable_body_response(),
         })
-    })?;
+    })
+}
+
+// B1100's reader: a multipart body keeps its text fields and drops every file part
+pub(crate) fn decode(
+    server: &ServerState,
+    parts: &Parts,
+    bytes: &[u8],
+) -> Result<JsonObject, Box<Response>> {
     let input = RequestBodyInput {
         method: parts.method.to_string(),
         route_path: parts.uri.path().to_owned(),
@@ -216,7 +235,7 @@ pub(crate) struct Startup {
     pub(crate) ready: OnceCell<Arc<Routes>>,
 }
 
-struct VideoServices(Arc<Routes>);
+pub(crate) struct VideoServices(pub(crate) Arc<Routes>);
 
 impl FromRequestParts<Arc<Startup>> for VideoServices {
     type Rejection = Response;
@@ -242,5 +261,5 @@ impl FromRequestParts<Arc<Startup>> for VideoServices {
     }
 }
 
-mod processing;
-mod tests;
+pub(crate) mod processing;
+pub(crate) mod tests;

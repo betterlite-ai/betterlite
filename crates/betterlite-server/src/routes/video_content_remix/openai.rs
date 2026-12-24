@@ -4,31 +4,38 @@ use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_remix_call::config::VideoConfigLookup;
 use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
 use betterlite_core::api::video_remix_list_transport::error::{ConfigFailure, ErrorHeaders};
+use betterlite_core::api::video_remix_list_transport::openai::{
+    list as openai_list, remix as openai_remix, text_headers,
+};
 use betterlite_core::api::video_remix_list_transport::records as remix;
+use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
 };
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
-    VideoRequestContext,
+    VideoRequestContext, request_file,
 };
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::error::ProviderError;
-use betterlite_openai::videos::VideoOptions;
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 use betterlite_openai::videos::config::{VideoCredentials, complete_url, validate_environment};
 use betterlite_openai::videos::content::content_request;
+use betterlite_openai::videos::create::{VideoCreate, create_request, create_response};
 use betterlite_openai::videos::error::{VideoError, get_error_class};
-use betterlite_openai::videos::remix::{remix_request, remix_response};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::io::Error as IoError;
 use thiserror::Error;
 
 #[derive(Clone)]
 pub(super) struct OpenAi {
     pub(super) client: ProxiedClient,
     pub(super) key: Option<SecretString>,
+    // the create route's input_reference buffer, which OpenAI's map_openai_params leaves out of the options
+    pub(super) upload: Option<VideoUpload>,
 }
 
 #[derive(Debug, Error)]
@@ -39,6 +46,8 @@ pub(super) enum Failure {
     Shape(#[from] ResponseRewriteError),
     #[error("the route does not support this video operation")]
     Operation,
+    #[error("the video reference could not be read: {0}")]
+    Io(#[from] IoError),
 }
 
 impl From<Failure> for ConfigFailure {
@@ -50,7 +59,11 @@ impl From<Failure> for ConfigFailure {
 }
 
 impl OpenAi {
-    fn headers(&self, api_key: Option<&SecretString>, params: Option<&Params>) -> Headers {
+    pub(super) fn headers(
+        &self,
+        api_key: Option<&SecretString>,
+        params: Option<&Params>,
+    ) -> Headers {
         let credentials = VideoCredentials {
             api_key: api_key.cloned(),
             params_api_key: params
@@ -115,24 +128,40 @@ impl VideoHttpConfig for OpenAi {
 
     openai_environment!(VideoEnvironment<'_>, Failure);
 
+    fn use_multipart_form_data(&self) -> bool {
+        true
+    }
+
     fn transform_video_create_request(
         &self,
-        _model: &str,
-        _prompt: &str,
-        _optional_params: &Params,
-        _context: VideoRequestContext<'_>,
+        model: &str,
+        prompt: &str,
+        optional_params: &Params,
+        context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), Failure> {
-        Err(Failure::Operation)
+        let options: VideoCreate = transcode(optional_params)?;
+        let media = self
+            .upload
+            .as_ref()
+            .map(|upload| MediaBody::Bytes(upload.bytes.as_slice()));
+        let form = create_request(model, prompt, context.api_base, &options, media);
+        // batch_to_bytesio hands over a nameless buffer, so the part keeps B525's input_reference.png
+        let mut files = RequestFiles::new();
+        for part in form.files {
+            files.push(request_file(part, None)?);
+        }
+        Ok((transcode(&form.fields)?, files, form.api_base))
     }
 
     // ast-grep-ignore: no-long-names
     fn transform_video_create_response(
         &self,
-        _model: &str,
-        _reply: VideoReply<'_>,
+        model: &str,
+        reply: VideoReply<'_>,
         _request_data: Option<&Params>,
     ) -> Result<VideoObject, Failure> {
-        Err(Failure::Operation)
+        let video = create_response(model, &reply.raw_response.body, reply.custom_llm_provider)?;
+        Ok(transcode(&video)?)
     }
 
     // ast-grep-ignore: no-long-names
@@ -171,38 +200,29 @@ impl VideoRemixListConfig for OpenAi {
         extra_body: Option<&remix::Params>,
         context: remix::VideoRequestContext<'_>,
     ) -> Result<RequestParts, ConfigFailure> {
-        let body: VideoOptions = extra_body
-            .map(transcode)
-            .transpose()
-            .map_err(Failure::from)?
-            .unwrap_or_default();
-        let (url, data) =
-            remix_request(video_id, prompt, context.api_base, &body).map_err(Failure::from)?;
-        Ok((url, transcode(&data).map_err(Failure::from)?))
+        openai_remix::transformed(video_id, prompt, extra_body, context)
     }
 
     fn transform_video_remix_response(
         &self,
         reply: remix::VideoReply<'_>,
     ) -> Result<VideoObject, ConfigFailure> {
-        let video = remix_response(&reply.raw_response.body, reply.custom_llm_provider)
-            .map_err(Failure::from)?;
-        Ok(transcode(&video).map_err(Failure::from)?)
+        openai_remix::converted(&reply)
     }
 
     fn transform_video_list_request(
         &self,
-        _query: remix::VideoListQuery<'_>,
-        _context: remix::VideoRequestContext<'_>,
+        query: remix::VideoListQuery<'_>,
+        context: remix::VideoRequestContext<'_>,
     ) -> Result<RequestParts, ConfigFailure> {
-        Err(ConfigFailure::from(Failure::Operation))
+        openai_list::transformed(query, context)
     }
 
     fn transform_video_list_response(
         &self,
-        _reply: remix::VideoReply<'_>,
+        reply: remix::VideoReply<'_>,
     ) -> Result<Params, ConfigFailure> {
-        Err(ConfigFailure::from(Failure::Operation))
+        openai_list::converted(&reply)
     }
 
     fn get_error_class(
@@ -211,16 +231,6 @@ impl VideoRemixListConfig for OpenAi {
         status_code: u16,
         headers: ErrorHeaders,
     ) -> ProviderError {
-        let text = headers
-            .into_iter()
-            .filter_map(|(name, value)| {
-                if let Json::Text(value_text) = value {
-                    Some((name, value_text))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        get_error_class(message, status_code, text)
+        get_error_class(message, status_code, text_headers(headers))
     }
 }

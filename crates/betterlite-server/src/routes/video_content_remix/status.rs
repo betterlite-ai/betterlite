@@ -1,0 +1,238 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::video_generation_call::providers::{
+    VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
+};
+// ast-grep-ignore: no-long-names
+use betterlite_core::api::video_records::{VideoCreateOptionalRequestParams, VideoObject};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_selection::{
+    VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
+};
+use betterlite_core::api::video_status_call::error::VideoStatusCallError;
+use betterlite_core::api::video_status_call::providers::VideoStatusProviders;
+use betterlite_core::api::video_status_call::{VideoStatusCaller, VideoStatusRequest};
+use betterlite_core::api::video_status_transport::clients::{
+    AsyncClient, ClientFactories, SyncClient, send_pooled,
+};
+use betterlite_core::api::video_status_transport::config::{
+    StatusConfig, VideoErrorClasses, VideoStatusConfig,
+};
+use betterlite_core::api::video_status_transport::error::{
+    BaseLlmException, ProviderFailure, StatusConverter, provider_failure,
+};
+use betterlite_core::api::video_status_transport::handler::VideoStatusHandler;
+use betterlite_core::api::video_status_transport::openai::{error_class, retrieve_object};
+use betterlite_core::api::video_status_transport::records::{
+    Headers, Params, StatusRequest, VideoEnvironment, VideoReply, VideoRequestContext,
+};
+use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::videos::VideoOptions;
+use betterlite_openai::videos::config::complete_url;
+use betterlite_openai::videos::segment::path_url;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use serde::Deserialize;
+
+use super::openai::OpenAi;
+use super::sdk::{Calls, NoBlockingClient, rejected};
+
+// AsyncHTTPHandler over the gateway's pooled client
+pub(super) struct PooledStatus(ProxiedClient);
+
+impl SyncClient for NoBlockingClient {
+    fn send(&self, _request: &StatusRequest) -> Result<UpstreamResponse, TransportError> {
+        Err(TransportError::Closed)
+    }
+}
+
+#[async_trait]
+impl AsyncClient for PooledStatus {
+    async fn send(&self, request: &StatusRequest) -> Result<UpstreamResponse, TransportError> {
+        send_pooled(&self.0, request).await
+    }
+}
+
+// The route answers from async handlers only, so the blocking client never sends
+impl ClientFactories for OpenAi {
+    type Synchronous = NoBlockingClient;
+    type Asynchronous = PooledStatus;
+
+    fn sync_client(&self, _ssl_verify: Option<bool>) -> Result<NoBlockingClient, PoolError> {
+        Ok(NoBlockingClient)
+    }
+
+    fn async_client(
+        &self,
+        _provider: ProviderId,
+        _ssl_verify: Option<bool>,
+    ) -> Result<PooledStatus, PoolError> {
+        Ok(PooledStatus(self.client.clone()))
+    }
+}
+
+impl VideoStatusProviders for OpenAi {
+    type Factories = Self;
+
+    fn video_config(
+        &self,
+        provider: ProviderId,
+    ) -> Result<Option<&StatusConfig<'_, Self>>, VideoSelectionError> {
+        let tag = get_provider_video_config(None, provider)?;
+        Ok((tag == Some(VideoConfigTag::OpenAi)).then(|| -> &StatusConfig<'_, Self> { self }))
+    }
+}
+
+impl VideoGenerationProviders for OpenAi {
+    type Config = Self;
+    type Source = Self;
+
+    fn video_config(&self, tag: &VideoConfigTag) -> Option<(&Self, &Self)> {
+        matches!(tag, VideoConfigTag::OpenAi).then_some((self, self))
+    }
+}
+
+impl VideoGenerationConfig for OpenAi {
+    fn map_openai_params(
+        &self,
+        // ast-grep-ignore: no-long-names
+        options: &VideoCreateOptionalRequestParams,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Params {
+        openai_video_params(options)
+    }
+}
+
+impl VideoErrorClasses for OpenAi {
+    fn get_error_class(
+        &self,
+        message: &str,
+        status_code: u16,
+        headers: &Headers,
+    ) -> BaseLlmException {
+        error_class(message, status_code, headers)
+    }
+}
+
+#[async_trait]
+impl VideoStatusConfig for OpenAi {
+    type SyncClient = NoBlockingClient;
+    type AsyncClient = PooledStatus;
+
+    fn validate_environment(
+        &self,
+        request: VideoEnvironment<'_>,
+    ) -> Result<Headers, ProviderFailure> {
+        Ok(self.headers(request.api_key, request.litellm_params))
+    }
+
+    fn get_complete_url(
+        &self,
+        _model: &str,
+        api_base: Option<&str>,
+        _litellm_params: &Params,
+    ) -> Result<String, ProviderFailure> {
+        Ok(complete_url(api_base))
+    }
+
+    // ast-grep-ignore: no-long-names
+    fn transform_video_status_retrieve_request(
+        &self,
+        video_id: &str,
+        context: VideoRequestContext<'_>,
+    ) -> Result<(String, Params), ProviderFailure> {
+        Ok((
+            path_url(video_id, context.api_base, "").map_err(provider_failure)?,
+            Params::new(),
+        ))
+    }
+
+    // ast-grep-ignore: no-long-names
+    fn transform_video_status_retrieve_response(
+        &self,
+        reply: VideoReply<'_>,
+        _client: Option<&NoBlockingClient>,
+    ) -> Result<VideoObject, ProviderFailure> {
+        retrieve_object(&reply)
+    }
+
+    // ast-grep-ignore: no-long-names
+    async fn async_transform_video_status_retrieve_response(
+        &self,
+        reply: VideoReply<'_>,
+        _client: Option<&PooledStatus>,
+    ) -> Result<VideoObject, ProviderFailure> {
+        self.transform_video_status_retrieve_response(reply, None)
+    }
+}
+
+// video_status's declared arguments; an unset timeout is the signature's 600 seconds
+#[derive(Deserialize)]
+struct Status {
+    video_id: String,
+    timeout: Option<f64>,
+    custom_llm_provider: Option<String>,
+    extra_headers: Option<Headers>,
+    extra_query: Option<Params>,
+    extra_body: Option<Params>,
+    #[serde(flatten)]
+    kwargs: Params,
+}
+
+impl Calls {
+    pub(super) async fn status(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
+        let (input, mut logging) = self.prepare::<Status>(fields)?;
+        let env = self.env();
+        let (caller, request) = self.status_call(input, &env)?;
+        match Box::pin(caller.avideo_status(request, None, &mut logging)).await {
+            Ok(video) => serde_json::to_value(video).map_err(|error| rejected(error.to_string())),
+            Err(VideoStatusCallError::Mapped { class, message }) => {
+                Err(VideoRouterError::Mapped { class, message })
+            }
+            Err(error) => Err(rejected(error.to_string())),
+        }
+    }
+
+    // B3339's caller over the gateway's OpenAI config, which is also its client factory
+    fn status_call<'call>(
+        &'call self,
+        input: Status,
+        env: &'call PrePostEnv<'call>,
+    ) -> Result<(StatusCaller<'call>, VideoStatusRequest), VideoRouterError> {
+        let request = VideoStatusRequest {
+            video_id: input.video_id,
+            timeout: input
+                .timeout
+                .map(Duration::try_from_secs_f64)
+                .transpose()
+                .map_err(|error| rejected(error.to_string()))?,
+            custom_llm_provider: input.custom_llm_provider,
+            extra_headers: input.extra_headers,
+            extra_query: input.extra_query,
+            extra_body: input.extra_body,
+            kwargs: input.kwargs,
+        };
+        let factories = &self.caller.providers;
+        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+            .map_err(|error| rejected(error.to_string()))?;
+        let caller = VideoStatusCaller {
+            providers: factories.clone(),
+            handler: VideoStatusHandler {
+                factories,
+                logging: env,
+                converter: &StatusConverter,
+            },
+            redactor,
+            request_timeout: self.caller.request_timeout,
+        };
+        Ok((caller, request))
+    }
+}
+
+type StatusCaller<'call> = VideoStatusCaller<OpenAi, VideoStatusHandler<'call, OpenAi>>;
