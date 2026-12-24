@@ -129,11 +129,14 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     let success = &wiring.success;
     assert!(Arc::ptr_eq(&success.stream_assembler, &stream_assembler));
     assert!(Arc::ptr_eq(&success.clock, &clock));
-    let registered = success.registry.read().unwrap();
-    let service = registered.list_identities(CallbackList::Service);
+    let service = success
+        .registry
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Service)
+        .to_vec();
     assert_eq!(service.len(), 1);
     assert_eq!(service[0].class_name, "datadog");
-    drop(registered);
     assert_eq!(success.excluded_fields, ["messages".to_owned()]);
     assert_eq!(success.privacy, PRIVACY);
     let known = success.known_callback.as_ref();

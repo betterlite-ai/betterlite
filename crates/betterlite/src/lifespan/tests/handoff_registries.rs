@@ -26,11 +26,15 @@ async fn handoff_prompts_reach_started() {
     let handed = started.outputs().callbacks;
     assert!(Arc::ptr_eq(&handed, &started.callbacks));
     drop(handed);
-    let callbacks = started.callbacks.read().unwrap();
-    let listed = callbacks.list_identities(CallbackList::Callbacks);
     let manager = "CustomPromptManagement";
-    assert!(listed.iter().any(|identity| identity.class_name == manager));
-    drop(callbacks);
+    let listed = started
+        .callbacks
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .iter()
+        .any(|identity| identity.class_name == manager);
+    assert!(listed);
     handoff.stop().await;
 }
 
