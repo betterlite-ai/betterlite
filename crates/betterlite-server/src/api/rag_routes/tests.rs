@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,10 +11,12 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::request_body_safety::SafetyError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::rag::document::RAGIngestResponse;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_core::rag::upload_security::EICAR_TEST_SIGNATURE;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -23,6 +26,9 @@ use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use rstest::rstest;
 use tower::ServiceExt as _;
+use tracing::Level;
+use tracing_subscriber::fmt;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 use super::services::{Calls, Persistence};
 use super::{RagRoutes, StoreAccess, routes};
@@ -34,7 +40,6 @@ use crate::rag_ingest_store::store::SaveCall;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::state_for;
 use crate::sse_data_generator::types::{CleanupOutcome, StreamCleanup};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 const INGEST: &str = "/rag/ingest";
 const QUERY: &str = "/rag/query";
@@ -55,6 +60,29 @@ struct Script {
     failure: Option<ErrorClass>,
     response: Option<&'static str>,
     delay: Duration,
+}
+
+impl Script {
+    fn new(failure: Option<ErrorClass>, response: Option<&'static str>, delay: Duration) -> Self {
+        Self {
+            inputs: Mutex::default(),
+            queries: Mutex::default(),
+            saves: Mutex::default(),
+            failure,
+            response,
+            delay,
+        }
+    }
+}
+
+fn metadata(data: &JsonObject) {
+    let value = serde_json::to_value(data).unwrap();
+    let version = value
+        .pointer("/metadata/litellm_api_version")
+        .or_else(|| value.pointer("/litellm_metadata/litellm_api_version"));
+    assert_eq!(version.and_then(JsonValue::as_str), Some("v-test"));
+    assert!(!data.contains_key("retrieval_config"));
+    assert!(!data.contains_key("ingest_options"));
 }
 
 struct Saved {
@@ -86,7 +114,7 @@ impl Calls for Script {
         call: IngestCall,
         data: JsonObject,
     ) -> Result<RAGIngestResponse, ErrorClass> {
-        assert!(!data.is_empty());
+        metadata(&data);
         locked(&self.inputs).push(call);
         if let Some(error) = &self.failure {
             return Err(error.clone());
@@ -96,7 +124,7 @@ impl Calls for Script {
 
     async fn query(&self, request: QueryRequest) -> Result<QueryAnswer, ErrorClass> {
         let stream = request.stream;
-        assert!(!request.extras.is_empty());
+        metadata(&request.extras);
         locked(&self.queries).push(request);
         if !self.delay.is_zero() {
             tokio::time::sleep(self.delay).await;
@@ -129,8 +157,10 @@ impl Persistence for Script {
 }
 
 fn app(script: &Arc<Script>, database: bool) -> Router {
-    let config = ConfigLoader {lookup:BTreeMap::<String,String>::new()}
-        .load("general_settings:\n  master_key: sk-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 1").unwrap();
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load("general_settings:\n  master_key: sk-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 1").unwrap();
     let server = state_for(&config);
     let mut registry = VectorStoreRegistry::default();
     registry.add_store(store(REGISTERED));
@@ -170,7 +200,7 @@ async fn send(router: &Router, path: &str, body: &str, role: Option<&str>) -> Re
 
 async fn check(response: Response, status: StatusCode, expected: &str) -> HeaderMap {
     let (parts, body) = response.into_parts();
-    let bytes = to_bytes(body, 65536).await.unwrap();
+    let bytes = to_bytes(body, 65_536).await.unwrap();
     assert_eq!(parts.status, status, "{bytes:?}");
     assert_eq!(
         serde_json::from_slice::<JsonValue>(&bytes).unwrap(),
@@ -192,7 +222,7 @@ async fn error(response: Response, status: StatusCode, message: &str) {
 async fn missing(router: &Router, path: &str, body: &str) {
     let response = send(router, path, body, None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let envelope: JsonValue = serde_json::from_slice(&bytes).unwrap();
     let detail = envelope.get("error").unwrap();
     assert_eq!(detail.get("code").unwrap(), "401");
@@ -295,8 +325,7 @@ async fn ingest_success_and_save() {
     )
     .await;
     let failed = r#"{"id":"job","status":"failed","error":"failed"}"#;
-    let mut failure = Script::default();
-    failure.response = Some(failed);
+    let failure = Script::new(None, Some(failed), Duration::ZERO);
     check(
         send(&app(&Arc::new(failure), false), INGEST, SOURCE, Some(ADMIN)).await,
         StatusCode::OK,
@@ -323,8 +352,7 @@ fn limited() -> ErrorClass {
 
 #[tokio::test]
 async fn ingest_unexpected_error_is_500() {
-    let mut script = Script::default();
-    script.failure = Some(limited());
+    let script = Script::new(Some(limited()), None, Duration::ZERO);
     let calls = Arc::new(script);
     error(
         send(&app(&calls, true), INGEST, SOURCE, Some(ADMIN)).await,
@@ -469,7 +497,7 @@ async fn query_streaming() {
             .unwrap()
             .starts_with("text/event-stream")
     );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(text.contains("delta"));
     assert!(text.ends_with("data: [DONE]\n\n"));
@@ -477,10 +505,9 @@ async fn query_streaming() {
 
 #[tokio::test(start_paused = true)]
 async fn slow_stream_sends_ping() {
-    let mut script = Script::default();
-    script.delay = Duration::from_secs(3);
+    let script = Script::new(None, None, Duration::from_secs(3));
     let response = send(&app(&Arc::new(script), false), QUERY, STREAM, Some(ADMIN)).await;
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     assert!(bytes.starts_with(b": ping\n\n"));
     assert!(bytes.ends_with(b"data: [DONE]\n\n"));
 }
@@ -501,8 +528,7 @@ async fn query_error_status(
     #[case] status: StatusCode,
     #[case] message: &str,
 ) {
-    let mut script = Script::default();
-    script.failure = Some(failure);
+    let script = Script::new(Some(failure), None, Duration::ZERO);
     let router = app(&Arc::new(script), false);
     error(
         send(&router, QUERY, body, Some(ADMIN)).await,
@@ -536,7 +562,7 @@ async fn ingest_upload_metadata() {
     let inputs = locked(&script.inputs);
     let request = inputs.first().unwrap();
     let file = request.file_data.as_ref().unwrap();
-    assert_eq!(file.content, b"hello");
+    assert_eq!(file.content.as_slice(), b"hello");
     assert_ne!(file.filename, "caller.txt");
     let saves = locked(&script.saves);
     let saved = saves.first().unwrap();
@@ -550,4 +576,79 @@ async fn ingest_upload_metadata() {
             content_type: "text/plain".to_owned()
         })
     );
+}
+
+#[derive(Default, Clone)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        locked(&self.0).extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn ingest_log_privacy() {
+    let script = Arc::new(Script::default());
+    let router = app(&script, false);
+    let output = Logs::default();
+    let writer = output.clone();
+    let guard = fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(Level::DEBUG)
+        .set_default();
+    let body = r#"{"file_id":"input","ingest_options":{"name":"visible","vector_store":{"vector_store_id":"docs","custom_llm_provider":"caller","password":"private-value"}}}"#;
+    let response = send(&router, INGEST, body, Some(ADMIN)).await;
+    drop(guard);
+    assert_eq!(response.status(), StatusCode::OK);
+    let logs = String::from_utf8(locked(&output.0).clone()).unwrap();
+    let (_, line) = logs
+        .lines()
+        .find_map(|line| line.split_once("RAG Ingest - options:"))
+        .unwrap();
+    assert!(line.contains("caller"));
+    assert!(line.contains("visible"));
+    assert!(line.contains("custom_llm_provider: openai"));
+    assert!(!line.contains("private-value"));
+    assert!(!line.contains("server"));
+    assert!(logs.contains("Checking database save conditions: prisma_client=false, response=true"));
+    assert!(logs.contains("Skipping database save: prisma_client=false, response=true"));
+}
+
+async fn upload(router: &Router, content: &str) -> Response {
+    let body = format!(
+        "--doc\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{{\"ingest_options\":{{\"vector_store\":{{}}}}}}\r\n--doc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file.txt\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--doc--\r\n"
+    );
+    let request = Request::post("/v1/rag/ingest")
+        .header("content-type", "multipart/form-data; boundary=doc")
+        .header("authorization", "Bearer sk-master")
+        .extension(context(ADMIN))
+        .body(Body::from(body))
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn ingest_multipart_scan() {
+    let script = Arc::new(Script::default());
+    let router = app(&script, true);
+    let signature = std::str::from_utf8(EICAR_TEST_SIGNATURE).unwrap();
+    error(
+        upload(&router, signature).await,
+        StatusCode::BAD_REQUEST,
+        "Uploaded file was flagged by malware scanning (EICAR-STANDARD-ANTIVIRUS-TEST-FILE).",
+    )
+    .await;
+    assert!(locked(&script.inputs).is_empty());
+    check(upload(&router, "hello").await, StatusCode::OK, COMPLETED).await;
+    let saves = locked(&script.saves);
+    let file = saves.first().unwrap().upload.as_ref().unwrap();
+    assert_eq!(file.size, 5);
+    assert_eq!(file.content_type, "text/plain");
 }

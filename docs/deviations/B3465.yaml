@@ -1,0 +1,6 @@
+task: B3465
+deviations:
+  - what: Ingest debug logging masks sensitive fields in the original caller options.
+    why: Caller options can contain secrets even after the explicit credential checks. The provider name still comes from the merged record.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L649-L653
+kept_bugs: []
