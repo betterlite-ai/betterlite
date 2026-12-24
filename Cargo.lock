@@ -4991,6 +4991,7 @@ dependencies = [
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-semantic",
  "betterlite-server-base",
  "betterlite-server-guardrails",
  "betterlite-server-inference",
