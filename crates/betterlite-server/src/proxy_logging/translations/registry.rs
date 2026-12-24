@@ -4,7 +4,6 @@ use std::time::SystemTime;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
 use uuid::Uuid;
@@ -34,7 +33,7 @@ pub fn translation_registry(
         now: SystemTime::now,
     };
     let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
+        redactor: Arc::clone(&state.redactor),
         emit: Arc::new(|_event| {}),
     };
     let settings = &state.config.sections.local_ttl_cache;

@@ -83,12 +83,14 @@ use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_redact::secret::Redactor;
 use std::sync::{Arc, Mutex};
 
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
+    pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
     pub routing_budgets: routing_budgets::Slot,
     pub token_limits: Option<io_token_limits::Runtime>,
@@ -176,10 +178,12 @@ impl ServerState {
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
+        let redactor = Arc::new(Redactor::clone(&executor.redactor));
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
             executor,
+            redactor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),

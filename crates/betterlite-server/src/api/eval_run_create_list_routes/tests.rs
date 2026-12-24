@@ -20,6 +20,7 @@ use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::evals::types::{ListRunsResponse, Run};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::stream;
 use rstest::rstest;
@@ -417,7 +418,8 @@ fn admitted() -> Arc<dyn PreCall<UserAPIKeyAuth>> {
         .pre_call
         .model_alias_map
         .insert("alias".to_owned(), "resolved".to_owned());
-    let step = PreCallStep::<MessagesKey>::standalone(settings);
+    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+    let step = PreCallStep::<MessagesKey>::standalone(settings, redactor);
     Arc::new(Admission(Arc::new(step)))
 }
 

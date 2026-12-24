@@ -44,7 +44,10 @@ impl ResponsesReadState {
         });
         Self {
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(settings)),
+            pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(
+                settings,
+                Arc::clone(&state.redactor),
+            )),
             polling,
             processor: Arc::new(ServerProcessor::new(state)),
             policy,

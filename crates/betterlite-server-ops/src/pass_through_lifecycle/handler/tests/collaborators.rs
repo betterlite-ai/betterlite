@@ -457,9 +457,7 @@ fn stream_logging_object(
         context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
-    let redactor = Redactor::new(16).map_err(|source| PassThroughError::Logging {
-        source: LoggingFailure::Redactor { source },
-    })?;
+    let redactor = Redactor::new(16).unwrap();
     let logging = LoggingState::new(
         logging_init(spec),
         setup,

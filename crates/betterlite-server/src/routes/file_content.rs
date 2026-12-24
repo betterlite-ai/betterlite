@@ -28,6 +28,7 @@ pub(crate) fn state(
         hooks: Arc::new(SilentHooks),
         pre_call: Arc::new(PreCallStep::<ContentKey>::standalone(
             PreCallSettings::default(),
+            Arc::clone(&state.redactor),
         )),
         managed_files: None,
         require_managed_files: state

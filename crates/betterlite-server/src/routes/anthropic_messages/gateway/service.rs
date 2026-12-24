@@ -48,11 +48,7 @@ pub(super) async fn dispatch_with(
 ) -> Result<MessagesOutcome, MessagesCallError> {
     let model = text_field(&data, "model").unwrap_or_default();
     let provider = text_field(&data, "custom_llm_provider");
-    let redactor = parts
-        .redactor
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    let (context, errors) = tracking(redactor, &model, provider.as_deref());
+    let (context, errors) = tracking(&parts.redactor, &model, provider.as_deref());
     let host = parts
         .host
         .as_ref()
@@ -64,7 +60,7 @@ pub(super) async fn dispatch_with(
         pre_request_hooks: &[],
         search_short_circuits: &[],
         interceptors,
-        redactor: Arc::clone(redactor),
+        redactor: Arc::clone(&parts.redactor),
     };
     let entry_outcome = pipeline::execute(request, &seams)
         .await

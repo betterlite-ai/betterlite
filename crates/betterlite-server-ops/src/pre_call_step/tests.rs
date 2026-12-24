@@ -12,6 +12,7 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::{NullTracer, Tracer};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::Request;
 use http::request::Parts;
 
@@ -194,7 +195,16 @@ fn step_full(
     loggers: Arc<dyn LoggerResolver>,
     settings: PreCallSettings,
 ) -> PreCallStep<TestKey> {
-    PreCallStep::new(ports(fake, tracer), settings, loggers)
+    PreCallStep {
+        ports: ports(fake, tracer),
+        settings,
+        loggers,
+        redactor: default_redactor(),
+    }
+}
+
+fn default_redactor() -> Arc<Redactor> {
+    Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap())
 }
 
 fn step_for(fake: &Arc<Fake>) -> PreCallStep<TestKey> {
@@ -207,7 +217,12 @@ fn step_for(fake: &Arc<Fake>) -> PreCallStep<TestKey> {
 fn step_without_router(fake: &Arc<Fake>) -> PreCallStep<TestKey> {
     let settings = PreCallSettings::default();
     let loggers: Arc<dyn LoggerResolver> = Arc::new(NoLoggers);
-    PreCallStep::new(ports_without_router(fake), settings, loggers)
+    PreCallStep {
+        ports: ports_without_router(fake),
+        settings,
+        loggers,
+        redactor: default_redactor(),
+    }
 }
 
 fn settings_with(overrides: CliOverrides, pre_call: PreCallSection) -> PreCallSettings {
@@ -620,7 +635,7 @@ async fn step_writes_queue_time_to_the_route_bucket() {
 #[tokio::test]
 async fn standalone_passes_the_data_through() {
     let settings = PreCallSettings::default();
-    let step = PreCallStep::<TestKey>::standalone(settings);
+    let step = PreCallStep::<TestKey>::standalone(settings, default_redactor());
     let request = parts("/chat/completions", None);
     let key = TestKey::default();
     let fixture = r#"{"model": "gpt", "stream": true, "stream_options": null, "messages": "hi"}"#;
@@ -654,7 +669,7 @@ async fn standalone_applies_the_cli_overrides() {
         api_base: None,
     };
     let settings = settings_with(overrides, pre_call);
-    let step = PreCallStep::<TestKey>::standalone(settings);
+    let step = PreCallStep::<TestKey>::standalone(settings, default_redactor());
     let request = parts("/chat/completions", None);
     let key = TestKey::default();
     let input = input_for(r#"{"model": "gpt"}"#, &request, &key, RouteType::Completion);
@@ -669,7 +684,7 @@ async fn standalone_applies_the_cli_overrides() {
 #[tokio::test]
 async fn standalone_runs_without_a_router() {
     let settings = PreCallSettings::default();
-    let step = PreCallStep::<TestKey>::standalone(settings);
+    let step = PreCallStep::<TestKey>::standalone(settings, default_redactor());
     let request = parts("/v1/responses", None);
     let key = TestKey::default();
     let fixture =
@@ -756,7 +771,12 @@ async fn standalone_router_settings_answer_none() {
     let mut built = ports(&fake, tracer);
     built.router_settings = Arc::new(NoRouterSettings);
     let loggers: Arc<dyn LoggerResolver> = Arc::new(NoLoggers);
-    let step = PreCallStep::new(built, PreCallSettings::default(), loggers);
+    let step = PreCallStep {
+        ports: built,
+        settings: PreCallSettings::default(),
+        loggers,
+        redactor: default_redactor(),
+    };
     let request = parts("/chat/completions", None);
     let key = TestKey::default();
     let input = input_for(r#"{"model": "gpt"}"#, &request, &key, RouteType::Completion);

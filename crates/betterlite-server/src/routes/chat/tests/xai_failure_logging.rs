@@ -4,6 +4,7 @@ use std::time::Instant;
 use axum::http::Request;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_redact::secret::Redactor;
 use tokio::sync::OnceCell;
 
 use crate::app::inference::success_logging::SuccessExit;
@@ -21,7 +22,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
     let config = xai_config(&format!("http://{}/v1", upstream.address));
     let server = state_for(&config);
     let calls = ChatCalls::new(&config, Arc::clone(&server.executor), &server).unwrap();
-    let errors = Arc::new(ErrorLayer::new().unwrap());
+    let errors = Arc::new(ErrorLayer::new(Redactor::clone(&server.redactor)).unwrap());
     let route = ChatRouteState {
         executor: Arc::clone(&server.executor),
         calls: Arc::new(calls),

@@ -109,6 +109,7 @@ fn branches(minimum_custom_key_length: usize) -> Vec<String> {
 // db_conn's two 4096-byte bounded classes unroll past the crate's 10 MiB default program size.
 const COMPILED_PROGRAM_SIZE_LIMIT: usize = 64 * 1024 * 1024;
 
+#[derive(Clone)]
 pub(super) struct SecretPatterns {
     pub(super) whole: Regex,
     // For each guarded group, the branches LiteLLM ranks ahead of it, anchored to compete for the same start.

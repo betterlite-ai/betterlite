@@ -16,6 +16,7 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_redact::secret::Redactor;
 use tokio_util::task::TaskTracker;
 
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
@@ -168,13 +169,15 @@ async fn method_not_allowed() -> Response {
 pub(crate) fn standalone_step(
     config: &Config,
     model_defaults: ModelDefaults,
+    redactor: &Arc<Redactor>,
 ) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
-    let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+    let settings = PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
         overrides: CliOverrides::default(),
         user_model: None,
         model_defaults,
-    });
+    };
+    let step = PreCallStep::<MessagesKey>::standalone(settings, Arc::clone(redactor));
     Arc::new(Admission(Arc::new(step)))
 }

@@ -71,7 +71,7 @@ impl Routes {
             image_generation_model: settings.image_generation_model.clone(),
             moderation_model: settings.moderation_model.clone(),
         };
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+        let step_settings = PreCallSettings {
             fallback_errors: server.config.sections.fallback_errors.clone(),
             pre_call: server.config.sections.pre_call.clone(),
             overrides: CliOverrides {
@@ -82,7 +82,9 @@ impl Routes {
             },
             user_model: options.user_model,
             model_defaults: defaults,
-        });
+        };
+        let step =
+            PreCallStep::<MessagesKey>::standalone(step_settings, Arc::clone(&server.redactor));
         Self {
             stores: Stores::new(&server, cli_writer_store(&server)),
             server,

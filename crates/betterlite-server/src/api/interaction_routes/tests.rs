@@ -20,6 +20,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_interactions::reservation::{ReleaseFuture, ReservationRelease};
 use betterlite_models::call_helpers::metadata::MetadataMap;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -91,7 +92,8 @@ impl PreCall<UserAPIKeyAuth> for Probe {
                 },
             });
         }
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default());
+        let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default(), redactor);
         let mut prepared = Admission(Arc::new(step)).pre_call(input).await?;
         let data = &mut prepared.data;
         let metadata = if data.contains_key("background") {

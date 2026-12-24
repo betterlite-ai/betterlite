@@ -32,6 +32,7 @@ use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -217,7 +218,10 @@ pub(crate) struct RecordingPreCall {
 impl RecordingPreCall {
     pub(crate) fn new(extras: Vec<(&str, JsonValue)>) -> Self {
         Self {
-            inner: PreCallStep::standalone(PreCallSettings::default()),
+            inner: PreCallStep::standalone(
+                PreCallSettings::default(),
+                Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+            ),
             seen: Mutex::new(Vec::new()),
             extras: extras
                 .into_iter()

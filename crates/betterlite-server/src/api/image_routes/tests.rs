@@ -31,6 +31,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -236,13 +237,15 @@ fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
 }
 
 fn step(config: &Config, model_defaults: ModelDefaults) -> PreCallStep<MessagesKey> {
-    PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+    let settings = PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
         overrides: CliOverrides::default(),
         user_model: None,
         model_defaults,
-    })
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    PreCallStep::<MessagesKey>::standalone(settings, Arc::new(redactor))
 }
 
 fn recorder(config: &Config, defaults: ModelDefaults, events: &Events) -> RecordingPreCall {

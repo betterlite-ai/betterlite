@@ -523,6 +523,7 @@ impl Harness {
             client_pool,
             config: Settings::default(),
             logs,
+            redactor: Arc::new(Redactor::new(16).unwrap()),
         })
         .prepare(args, req, auth)
     }

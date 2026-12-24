@@ -28,8 +28,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
@@ -71,8 +70,6 @@ pub(crate) enum GatewaySetupError {
     CostMap(#[source] ModelCostMapError),
     #[error("the candidate patterns are invalid")]
     Patterns(#[source] CatalogLookupError),
-    #[error("the redactor is invalid")]
-    Redactor(#[source] RedactionError),
     #[error("the token counter could not be built")]
     Counter(#[source] CountError),
     #[error("the chat calls could not be built")]
@@ -96,7 +93,7 @@ pub(super) struct GatewayParts {
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
-    pub(super) redactor: Result<Arc<Redactor>, GatewaySetupError>,
+    pub(super) redactor: Arc<Redactor>,
 }
 impl GatewayMessagesDispatch {
     pub(crate) fn new(
@@ -139,9 +136,7 @@ impl GatewayMessagesDispatch {
                     .map_err(GatewaySetupError::Chat),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
                 cache: cache::GatewayCache::new(config, &state.shared.environment),
-                redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                    .map(Arc::new)
-                    .map_err(GatewaySetupError::Redactor),
+                redactor: Arc::clone(&state.redactor),
             }),
             interceptors,
         }

@@ -52,7 +52,7 @@ pub(super) async fn chat_entry(
             logging,
         }),
     };
-    let context = failure_context(parts, &call)?;
+    let context = failure_context(parts, &call);
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut message_call = message_call(&call, metadata.as_ref());
     let parameters = GatewayParameters { host };
@@ -116,16 +116,12 @@ fn ports(
 fn failure_context<'call>(
     parts: &'call GatewayParts,
     call: &'call MessagesForwardCall,
-) -> Result<FailureContext<'call>, MessagesCallError> {
-    let redactor = parts
-        .redactor
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    Ok(FailureContext {
+) -> FailureContext<'call> {
+    FailureContext {
         model: &call.model,
         provider: Some(&call.custom_llm_provider),
-        redactor,
-    })
+        redactor: &parts.redactor,
+    }
 }
 
 fn message_call<'call>(

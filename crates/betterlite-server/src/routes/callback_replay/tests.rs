@@ -12,6 +12,7 @@ use betterlite_auth::auth_identity::records::{
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -88,7 +89,8 @@ fn viewer_caller() -> AuthContext {
 }
 
 fn state() -> Arc<CallbackReplayer> {
-    Arc::new(build::replayer(&empty_config()).unwrap())
+    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+    Arc::new(build::replayer(&empty_config(), redactor).unwrap())
 }
 
 async fn reply(caller: Option<AuthContext>, body: &str) -> (StatusCode, Bytes) {

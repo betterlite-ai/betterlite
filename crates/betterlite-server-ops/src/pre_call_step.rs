@@ -21,7 +21,6 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use http::request::Parts;
 
@@ -63,11 +62,10 @@ pub struct PreCallSettings {
 }
 
 pub struct PreCallStep<K: PreCallKey> {
-    ports: PreCallPorts<K>,
-    settings: PreCallSettings,
-    loggers: Arc<dyn LoggerResolver>,
-    // a bad pattern is a programming error, so the error waits here until the first call reports it
-    redactor: Result<Redactor, RedactionError>,
+    pub ports: PreCallPorts<K>,
+    pub settings: PreCallSettings,
+    pub loggers: Arc<dyn LoggerResolver>,
+    pub redactor: Arc<Redactor>,
 }
 
 fn internal(message: String) -> PreCallFailure {

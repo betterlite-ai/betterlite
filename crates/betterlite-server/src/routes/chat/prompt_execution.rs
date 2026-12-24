@@ -14,6 +14,7 @@ use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::prompt_contracts::PromptParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use thiserror::Error;
 use tokio::sync::OnceCell;
@@ -190,7 +191,7 @@ fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
             .sections
             .error_body_call_id
             .include_call_id_in_error_body,
-        errors: Arc::new(ErrorLayer::new()?),
+        errors: Arc::new(ErrorLayer::new(Redactor::clone(&state.redactor))?),
         step: Arc::new(OnceCell::new()),
     })
 }

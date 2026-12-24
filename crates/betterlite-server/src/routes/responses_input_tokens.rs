@@ -21,6 +21,13 @@ mod unbuilt;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
+    let settings = PreCallSettings {
+        fallback_errors: config.sections.fallback_errors.clone(),
+        pre_call: config.sections.pre_call.clone(),
+        overrides: CliOverrides::default(),
+        user_model: None,
+        model_defaults: ModelDefaults::default(),
+    };
     let adapter = ResponsesInputTokensState {
         limits: ApiLimits::default(),
         request_body: config.sections.request_body,
@@ -31,13 +38,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         },
         version: env!("CARGO_PKG_VERSION").to_owned(),
         cache: Some(Arc::clone(&state.shared.tool_calls)),
-        pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(PreCallSettings {
-            fallback_errors: config.sections.fallback_errors.clone(),
-            pre_call: config.sections.pre_call.clone(),
-            overrides: CliOverrides::default(),
-            user_model: None,
-            model_defaults: ModelDefaults::default(),
-        })),
+        pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(
+            settings,
+            Arc::clone(&state.redactor),
+        )),
         compact: Arc::new(UnbuiltCompact),
         counter: Arc::new(ServerTokenCounter {
             server: Arc::clone(state),

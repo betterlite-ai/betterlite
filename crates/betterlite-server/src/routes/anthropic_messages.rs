@@ -15,7 +15,7 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
@@ -56,11 +56,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             user_model: None,
         },
     );
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
-    let generator =
-        SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(redactor);
+    let generator = SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(Some(
+        Arc::clone(&state.redactor),
+    ));
     let parts = MessagesRouteParts {
-        pre_call: pre_call_step(config),
+        pre_call: pre_call_step(config, Arc::clone(&state.redactor)),
         generator,
         calls,
         routing,
@@ -240,12 +240,13 @@ fn response_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError>
     }
 }
 
-fn pre_call_step(config: &Config) -> Arc<dyn PreCall<MessagesKey>> {
-    Arc::new(PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+fn pre_call_step(config: &Config, redactor: Arc<Redactor>) -> Arc<dyn PreCall<MessagesKey>> {
+    let settings = PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
         overrides: CliOverrides::default(),
         user_model: None,
         model_defaults: ModelDefaults::default(),
-    }))
+    };
+    Arc::new(PreCallStep::<MessagesKey>::standalone(settings, redactor))
 }

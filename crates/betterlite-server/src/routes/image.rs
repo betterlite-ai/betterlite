@@ -35,6 +35,7 @@ impl EnvironmentLookup for ImageEnvironment<'_> {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
+    let redactor = &state.redactor;
     let moderation = &config.sections.moderation_model;
     let model_defaults = ModelDefaults {
         completion_model: moderation.completion_model.clone(),
@@ -55,8 +56,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .with_image_media(Arc::new(images)),
         ),
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
-        pre_call_generation: image_routes::standalone_step(config, ModelDefaults::default()),
-        pre_call_edit: image_routes::standalone_step(config, model_defaults.clone()),
+        pre_call_generation: image_routes::standalone_step(
+            config,
+            ModelDefaults::default(),
+            redactor,
+        ),
+        pre_call_edit: image_routes::standalone_step(config, model_defaults.clone(), redactor),
         model_defaults,
         hooks: Arc::new(PassthroughHooks),
         include_call_id: config
