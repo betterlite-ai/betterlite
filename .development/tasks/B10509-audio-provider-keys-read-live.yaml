@@ -134,7 +134,6 @@ scope:
     - crates/betterlite-core/src/api/polly/speech/region.rs
     - crates/betterlite-core/src/api/polly/speech/request.rs
     - crates/betterlite-core/src/api/deepgram/transcription/request.rs
-    - crates/betterlite-config/src/lib.rs
     - crates/betterlite-config/src/providers.rs
     - crates/betterlite-config/src/providers/elevenlabs.rs
     - crates/betterlite-config/src/providers/soniox.rs
