@@ -75,7 +75,7 @@ fn a_disabled_context_compaction_arms_off(#[case] value: &str) {
     let table = armings(&row("auto", COMPLEXITY, &config));
     let armed = complexity_of(&table, "auto");
     assert_eq!(armed.compaction, ContextCompaction::Off);
-    assert_eq!(armed.candidates, ["mid", "small"]);
+    assert_eq!(armed.candidates, ["small", "mid"]);
     assert!(!armed.escalation);
 }
 

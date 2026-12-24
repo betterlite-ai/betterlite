@@ -243,7 +243,11 @@ async fn compaction_summarizes_a_long_request() {
     };
     assert_eq!(text_of(compaction.get("type")), "summarize");
     assert_eq!(child.get("stream"), Some(&Json::Bool(false)));
-    assert_eq!(child.get("disable_fallbacks"), Some(&Json::Bool(true)));
+    let Some(Json::Object(bucket)) = child.get("metadata") else {
+        panic!("the compactor child carries no metadata");
+    };
+    assert_eq!(bucket.get("_disable_fallbacks"), Some(&Json::Bool(true)));
+    assert!(!child.contains_key("disable_fallbacks"));
     assert_eq!(
         child.get("num_retries"),
         Some(&Json::Number(Number::from(0_u8)))
