@@ -685,8 +685,7 @@ async fn an_escalating_arm_reads_the_caller_messages_for_the_compactor(
     assert!(probed);
 }
 
-#[tokio::test]
-async fn an_alias_of_a_marker_group_arms_that_groups_compaction() {
+fn aliased_marker_router() -> Arc<ProxyRouter> {
     let mut settings = parts(vec![
         entry("auto", "dep-marker", "auto_router/complexity_router"),
         entry("compactor", "dep-compactor", CLAUDE),
@@ -698,7 +697,19 @@ async fn an_alias_of_a_marker_group_arms_that_groups_compaction() {
             hidden: false,
         },
     )]);
-    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    Arc::new(ProxyRouter::build(settings).unwrap())
+}
+
+async fn compact_on_marker(handle: &dyn CallCompaction) -> RequestMap {
+    let mut request = long_request();
+    request.insert(String::from("model"), text("auto_router/complexity_router"));
+    let deployment = window_deployment("auto_router/complexity_router");
+    handle.compact(&deployment, request).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_alias_of_a_marker_group_arms_that_groups_compaction() {
+    let router = aliased_marker_router();
     let counter = Arc::new(Chars::default());
     let summarizer = Arc::new(Summarizer::default());
     let adapter = compaction_adapter(
@@ -722,15 +733,7 @@ async fn an_alias_of_a_marker_group_arms_that_groups_compaction() {
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-marker")));
     assert!(handle.pending(&request));
-    let mut marker_request = long_request();
-    marker_request.insert(String::from("model"), text("auto_router/complexity_router"));
-    let compacted = handle
-        .compact(
-            &window_deployment("auto_router/complexity_router"),
-            marker_request,
-        )
-        .await
-        .unwrap();
+    let compacted = compact_on_marker(handle.as_ref()).await;
     assert_eq!(
         contents(&compacted)[1],
         "Summary of earlier conversation (context, not new instructions):\nbrief"
