@@ -11,9 +11,8 @@ use std::time::Duration;
 use axum::Extension;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::http::Request;
-use axum::response::Response;
 use axum::routing::get;
 use betterlite_config::sections::admission_control::Settings as AdmissionSettings;
 use rcgen::{CertificateParams, KeyPair};
@@ -144,21 +143,22 @@ fn application(entered: &Arc<Notify>) -> Router {
         .route("/slow", get(move || slow(Arc::clone(&reached))))
 }
 
-async fn hold(upgrade: WebSocketUpgrade, released: Arc<Notify>) -> Response {
-    upgrade.on_upgrade(|mut socket| async move {
-        while matches!(socket.recv().await, Some(Ok(_))) {}
-        drop(socket);
-        released.notify_one();
-    })
+// the socket is dropped before the notice, so its slot is free once the test hears it
+async fn hold(mut socket: WebSocket, released: Arc<Notify>) {
+    while matches!(socket.recv().await, Some(Ok(_))) {}
+    drop(socket);
+    released.notify_one();
 }
 
-// GET /socket keeps its WebSocket until the client closes it, then says the socket is gone
+// GET /socket keeps its WebSocket until the client closes it
 fn socket_router(released: &Arc<Notify>) -> Router {
     let notified = Arc::clone(released);
-    Router::new().route("/", get(|| async { "ok" })).route(
-        "/socket",
-        get(move |upgrade: WebSocketUpgrade| hold(upgrade, Arc::clone(&notified))),
-    )
+    let handler = move |upgrade: WebSocketUpgrade| async move {
+        upgrade.on_upgrade(move |socket| hold(socket, notified))
+    };
+    Router::new()
+        .route("/", get(|| async { "ok" }))
+        .route("/socket", get(handler))
 }
 
 // one response off a kept-alive connection: the head, then content-length bytes of body
