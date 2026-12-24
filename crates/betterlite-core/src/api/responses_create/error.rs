@@ -109,20 +109,7 @@ impl CreateError {
             return compatibility_failure(*failure, model, Some(provider), redactor);
         }
         if let Self::Affinity(error) = self {
-            let context = ErrorContext {
-                message: format!("litellm.BadRequestError: {error}"),
-                model: Some(model.to_owned()),
-                provider: Some(provider.to_owned()),
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-            };
-            return ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(
-                context,
-                Some(400),
-            )));
+            return affinity_class(error, provider, model);
         }
         let (error_str, status) = if let Self::Request(HttpCreateError::Provider(error)) = self {
             (error.message.clone(), Some(error.status_code))
@@ -145,4 +132,19 @@ impl CreateError {
         };
         dispatch(&DispatchInput::Raw(Box::new(exception)), redactor)
     }
+}
+
+// the affinity header check raises LiteLLM's BadRequestError with its 400
+fn affinity_class(error: &AffinityError, provider: &str, model: &str) -> ErrorClass {
+    let context = ErrorContext {
+        message: format!("litellm.BadRequestError: {error}"),
+        model: Some(model.to_owned()),
+        provider: Some(provider.to_owned()),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(context, Some(400))))
 }
