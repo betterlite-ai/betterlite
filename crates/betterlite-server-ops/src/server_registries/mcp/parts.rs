@@ -41,22 +41,22 @@ use super::ports::{
 use crate::cache_settings_read::route::stored_cipher;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
-pub(super) struct Collaborators {
-    pub(super) database: DatabaseSlot,
-    pub(super) cipher: Arc<DbCipher>,
-    pub(super) fetcher: HttpMetadataFetcher,
-    pub(super) discovery: DiscoverySettings,
-    pub(super) stdio: ConfigStdioPolicy,
-    pub(super) rows: DbServerRows,
-    pub(super) sink: RegistryToolSink,
-    pub(super) invalidator: DiscoveryInvalidator,
-    pub(super) dcr: DcrHydration<DbClientStore>,
-    pub(super) tasks: TaskTracker,
-    pub(super) spec_fetcher: UserUrlFetcher<SystemResolver>,
-    pub(super) client: Arc<ProxiedClient>,
-    pub(super) warned_shadowed: WarnedIds,
-    pub(super) warned_capturing: WarnedIds,
-    pub(super) id_jag_gap: Option<String>,
+pub struct Collaborators {
+    pub database: DatabaseSlot,
+    pub cipher: Arc<DbCipher>,
+    pub fetcher: HttpMetadataFetcher,
+    pub discovery: DiscoverySettings,
+    pub stdio: ConfigStdioPolicy,
+    pub rows: DbServerRows,
+    pub sink: RegistryToolSink,
+    pub invalidator: DiscoveryInvalidator,
+    pub dcr: DcrHydration<DbClientStore>,
+    pub tasks: TaskTracker,
+    pub spec_fetcher: UserUrlFetcher<SystemResolver>,
+    pub client: Arc<ProxiedClient>,
+    pub warned_shadowed: WarnedIds,
+    pub warned_capturing: WarnedIds,
+    pub id_jag_gap: Option<String>,
 }
 
 // the values both the registry's readers and its collaborators hold

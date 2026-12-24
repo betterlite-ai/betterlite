@@ -1,5 +1,5 @@
 pub mod error;
-mod parts;
+pub mod parts;
 pub mod ports;
 mod tests;
 
@@ -75,7 +75,7 @@ pub struct McpRegistry {
     pub lister: Arc<ToolListerCell>,
     pub slots: Arc<McpSlots>,
     pub prefixes: PrefixPolicy,
-    parts: Collaborators,
+    pub parts: Collaborators,
 }
 
 impl McpRegistry {
