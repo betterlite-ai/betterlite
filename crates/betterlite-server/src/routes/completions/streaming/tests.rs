@@ -701,9 +701,9 @@ async fn a_bridged_chat_stream_keeps_the_usage_frame_only_when_asked() {
     assert_eq!(kept[2], "data: [DONE]");
 }
 
-// atext_completion sends the caller's own stream options only; the chat route's injected usage option is not its own
+// the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
 #[tokio::test]
-async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
+async fn a_bridged_completion_stream_gets_no_provider_usage_default() {
     let unasked = provider_body(
         StreamUsage::Text,
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
@@ -716,7 +716,7 @@ async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .await;
-    assert_eq!(include_usage(&chat), Some(true), "{chat:?}");
+    assert_eq!(include_usage(&chat), None, "{chat:?}");
     let chosen = provider_body(
         StreamUsage::Text,
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,

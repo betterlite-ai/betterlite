@@ -1,0 +1,35 @@
+name: chat-stream-usage-default-aiohttp-always-include-off
+config: |
+  general_settings:
+    always_include_stream_usage: false
+  model_list:
+    - model_name: usage-model
+      litellm_params:
+        model: aiohttp_openai/gpt-upstream
+        api_base: "{{upstream}}"
+        api_key: configured-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-aiohttp-stream-usage}
+  body:
+    model: usage-model
+    messages: [{role: user, content: Say hello.}]
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-aiohttp-stream","object":"chat.completion.chunk","created":1700000012,"model":"gpt-upstream","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-aiohttp-stream","object":"chat.completion.chunk","created":1700000012,"model":"gpt-upstream","choices":[{"index":0,"delta":{"content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-aiohttp-stream","object":"chat.completion.chunk","created":1700000012,"model":"gpt-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /1/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /2/created, why: LiteLLM timestamps stream chunks}

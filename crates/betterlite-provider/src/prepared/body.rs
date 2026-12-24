@@ -88,7 +88,9 @@ pub(crate) fn chat_fields(
         .into_iter()
         .filter(|(name, _value)| mapping.standard.contains_key(name))
         .collect();
-    append_stream_options(request, &mut optional);
+    if request.stream {
+        optional.insert(String::from("stream"), JsonValue::Bool(true));
+    }
     let extra = provider_extra_body(&mut forwarded, &mapping, &drop_policy);
     optional.insert(String::from("extra_body"), JsonValue::Object(extra));
     drop_nested_paths(&mut optional, &drop_policy.additional_drop_params)?;
@@ -233,22 +235,6 @@ where
 pub(crate) fn encode(fields: IndexMap<String, JsonValue>) -> Result<Vec<u8>, OperationError> {
     serde_json::to_vec(&JsonValue::Object(fields))
         .map_err(|source| OperationError::Encode { source })
-}
-
-fn append_stream_options(request: &ChatRequest, optional: &mut IndexMap<String, JsonValue>) {
-    if !request.stream {
-        return;
-    }
-    optional.insert(String::from("stream"), JsonValue::Bool(true));
-    if optional.contains_key("stream_options") {
-        return;
-    }
-    let mut stream_options = IndexMap::new();
-    stream_options.insert(String::from("include_usage"), JsonValue::Bool(true));
-    optional.insert(
-        String::from("stream_options"),
-        JsonValue::Object(stream_options),
-    );
 }
 
 pub(crate) fn request_fields<T>(

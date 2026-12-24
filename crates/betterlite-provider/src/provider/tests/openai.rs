@@ -31,6 +31,8 @@ use crate::provider::{Adapter as _, Provider};
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
+const STREAM_GIVEN: &str = r#"{"model":"g","messages":[],"stream":true}"#;
+
 fn deployment() -> Deployment {
     Deployment {
         model: String::from("up"),
@@ -171,7 +173,7 @@ fn stream_request() {
     };
     let body: JsonValue = serde_json::from_slice(&stream.http.body).expect("body");
     let wanted: JsonValue = serde_json::from_str(
-        r#"{"model":"up","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+        r#"{"model":"up","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .expect("expected");
     assert_eq!(body, wanted);
@@ -179,6 +181,55 @@ fn stream_request() {
         header(&stream.http.headers, "accept"),
         Some("application/json")
     );
+}
+
+fn stream_body(entry: &Deployment, given: &str) -> JsonValue {
+    let operation = OperationRequest::Stream(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: parse(given),
+        control: ControlOptions::default(),
+    }));
+    let prepared = OpenAi
+        .prepare(&operation, entry, &catalog())
+        .expect("prepared");
+    let PreparedRequest::Stream(stream) = &prepared else {
+        panic!("a stream request prepares the stream request");
+    };
+    serde_json::from_slice(&stream.http.body).expect("body")
+}
+
+fn openai_backed(mut entry: Deployment) -> Deployment {
+    entry.api_base = String::from("https://api.openai.com/v1");
+    entry.endpoint = Url::parse("https://api.openai.com/v1/chat/completions").expect("url");
+    entry
+}
+
+fn openai_backed_stream_asks_for_usage() {
+    let body = stream_body(&openai_backed(deployment()), STREAM_GIVEN);
+    let wanted: JsonValue = serde_json::from_str(
+        r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#,
+    )
+    .expect("expected");
+    assert_eq!(body, wanted);
+}
+
+fn openai_backed_stream_keeps_the_callers_options() {
+    let body = stream_body(
+        &openai_backed(deployment()),
+        r#"{"model":"g","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
+    );
+    let wanted: JsonValue = serde_json::from_str(
+        r#"{"model":"up","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
+    )
+    .expect("expected");
+    assert_eq!(body, wanted);
+}
+
+fn experimental_stream_sends_no_stream_options() {
+    let body = stream_body(&openai_backed(experimental_deployment()), STREAM_GIVEN);
+    let wanted: JsonValue =
+        serde_json::from_str(r#"{"model":"up","messages":[],"stream":true}"#).expect("expected");
+    assert_eq!(body, wanted);
 }
 
 fn experimental_chat_body(given: &str) -> JsonValue {
@@ -354,6 +405,9 @@ fn parallel_prepares_do_not_share_state() {
 #[case::forwarded_params(forwarded_params)]
 #[case::control_not_forwarded(control_not_forwarded)]
 #[case::stream_request(stream_request)]
+#[case::openai_backed_stream_usage(openai_backed_stream_asks_for_usage)]
+#[case::openai_backed_stream_options(openai_backed_stream_keeps_the_callers_options)]
+#[case::experimental_stream_options(experimental_stream_sends_no_stream_options)]
 #[case::experimental_stream_flag(experimental_buffered_chat_sends_the_stream_flag)]
 #[case::experimental_text_bridge(experimental_text_bridge_chat_omits_the_stream_flag)]
 #[case::experimental_hosted_accept(experimental_hosted_chat_has_no_accept)]

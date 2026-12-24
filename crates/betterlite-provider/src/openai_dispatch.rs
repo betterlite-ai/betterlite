@@ -1,5 +1,6 @@
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
@@ -142,14 +143,17 @@ fn chat_request(
             .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
     let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
     fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
-    // LiteLLM's experimental OpenAI handler writes the stream flag it got; the SDK pops it for buffered calls
-    if !absent
-        && deployment
-            .regional
-            .as_deref()
-            .is_some_and(|runtime| runtime.hosted.experimental_handler)
-    {
-        fields.insert(String::from("stream"), JsonValue::Bool(chat.request.stream));
+    let experimental = deployment
+        .regional
+        .as_deref()
+        .is_some_and(|runtime| runtime.hosted.experimental_handler);
+    // LiteLLM's experimental OpenAI handler writes the stream flag it got and adds no stream_options; the SDK pops the flag for buffered calls
+    if experimental {
+        if !absent {
+            fields.insert(String::from("stream"), JsonValue::Bool(chat.request.stream));
+        }
+    } else if chat.request.stream {
+        apply_stream_options(&mut fields, &deployment.api_base);
     }
     let body = encode(fields)?;
     let http = PreparedHttp {

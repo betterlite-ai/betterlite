@@ -1,4 +1,5 @@
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::credentials::{ExplicitCredentials, LiteLlmGlobals, get_openai_credentials};
 use betterlite_openai::embedding::EncodingFormat;
 use betterlite_openai::openai_base_config::{Headers, Object, OpenAiSettings};
@@ -110,6 +111,9 @@ fn chat_body(
 ) -> Result<Vec<u8>, OpenAiProviderError> {
     let mut body = chat_fields(&call.request, &call.model, &composition.catalog, deployment)?;
     body.shift_remove("extra_headers");
+    if call.request.stream && !composition.provider.experimental_handler {
+        apply_stream_options(&mut body, &deployment.api_base);
+    }
     if composition.provider.enable_preview_features
         && let Some(metadata) = call.metadata.as_ref().and_then(requester_metadata)
     {

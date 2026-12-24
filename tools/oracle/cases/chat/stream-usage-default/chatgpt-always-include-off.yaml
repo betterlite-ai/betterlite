@@ -1,0 +1,52 @@
+name: chat-stream-usage-default-chatgpt-always-include-off
+config: |
+  general_settings:
+    master_key: oracle-master
+    always_include_stream_usage: false
+  model_list:
+    - model_name: g
+      litellm_params:
+        model: chatgpt/gpt-5
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  CHATGPT_TOKEN_DIR: "{{files}}/chatgpt"
+  CHATGPT_API_BASE: "{{upstream}}"
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER: "true"
+files:
+  chatgpt/auth.json: |
+    {"access_token": "chatgpt-access", "refresh_token": "chatgpt-refresh", "expires_at": 4102444800, "account_id": "account-b10557"}
+upstream:
+  - status: 200
+    headers:
+      content-type: text/event-stream
+    events:
+      - '{"id":"chatcmpl-chatgpt-usage","object":"chat.completion.chunk","created":1700000005,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-chatgpt-usage","object":"chat.completion.chunk","created":1700000005,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-b10557-chatgpt-usage
+  body:
+    model: g
+    messages:
+      - role: user
+        content: Say hello.
+    stream: true
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept, originator, chatgpt-account-id]
+  ignore:
+    - pointer: /0/id
+      why: LiteLLM generates a stream id for each gateway process.
+    - pointer: /0/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /1/id
+      why: LiteLLM repeats its generated stream id.
+    - pointer: /1/created
+      why: LiteLLM timestamps stream chunks.

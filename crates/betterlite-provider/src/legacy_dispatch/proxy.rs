@@ -5,7 +5,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::credentials::is_openai_backed_api_base;
+use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers as OpenAiHeaders, Object, OpenAiConfig,
@@ -76,7 +76,10 @@ fn chat_call(
     params.retain(|name, _value| name != "headers" && name != "extra_headers");
     let mut optional = mapped_params(params, deployment, catalog)?;
     if stream {
-        apply_stream_options(&mut optional, deployment);
+        optional.insert(String::from("stream"), serde_json::Value::Bool(true));
+        let mut options: IndexMap<String, JsonValue> = body::convert(&optional)?;
+        apply_stream_options(&mut options, &deployment.api_base);
+        optional = body::convert(options)?;
     }
     let messages_json =
         serde_json::to_value(messages).map_err(|source| OperationError::Encode { source })?;
@@ -127,21 +130,6 @@ fn proxy_param_error(error: ProxyError) -> OperationError {
                 operation: other.to_string(),
             }
         }
-    }
-}
-
-// get_stream_options asks for usage only from an OpenAI-backed base, and the caller's own map wins
-fn apply_stream_options(optional: &mut Object, deployment: &Deployment) {
-    optional.insert(String::from("stream"), serde_json::Value::Bool(true));
-    if !optional.contains_key("stream_options")
-        && is_openai_backed_api_base(&deployment.api_base).unwrap_or(false)
-    {
-        let mut usage = Object::new();
-        usage.insert(String::from("include_usage"), serde_json::Value::Bool(true));
-        optional.insert(
-            String::from("stream_options"),
-            serde_json::Value::Object(usage),
-        );
     }
 }
 
