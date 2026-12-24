@@ -14,13 +14,15 @@ use axum::routing::{any, post};
 use betterlite_prompts::arguments::json::Object;
 
 use crate::api::llm_api_exception::LlmApiAnswer;
+use crate::model_list::MODEL_INFO_PATH;
 
 use self::operation::Operation;
 use self::ports::{GenaiRoutesState, GenerateContentCall, TokenCountRequest};
 
 // FastAPI's {model_name:path} runs to the literal suffix and a model name may carry slashes, so the catch-all takes the rest
 const V1BETA_MODELS: &str = "/v1beta/models/{*rest}";
-const MODELS: &str = "/models/{*rest}";
+// matchit refuses a catch-all beside the model info route's template, so the unversioned prefix shares it and adds a tail
+const MODELS_NESTED: &str = "/models/{model_id}/{*rest}";
 
 // which of the two dispatch methods a path selects
 #[derive(Clone, Copy)]
@@ -38,7 +40,8 @@ where
     let models = post(handle::<K>).merge(any(method_not_allowed));
     Router::new()
         .route(V1BETA_MODELS, models.clone())
-        .route(MODELS, models)
+        .route(MODEL_INFO_PATH, models.clone())
+        .route(MODELS_NESTED, models)
         // axum's extractor default of 2 MB would answer before B1100, which owns the JSON limit and its facts
         .layer(DefaultBodyLimit::disable())
         .with_state(state)
@@ -48,13 +51,14 @@ where
 async fn handle<K>(
     State(state): State<GenaiRoutesState<K>>,
     Extension(key): Extension<K>,
-    Path(rest): Path<String>,
+    Path(segments): Path<Vec<String>>,
     request: Parts,
     body: Bytes,
 ) -> Response
 where
     K: Clone + Send + Sync + 'static,
 {
+    let rest = segments.join("/");
     let Some((model, operation)) = operation::split(&rest) else {
         return response::not_found();
     };
@@ -88,8 +92,8 @@ where
     }
 }
 
-async fn method_not_allowed(Path(rest): Path<String>) -> Response {
-    if operation::split(&rest).is_some() {
+async fn method_not_allowed(Path(segments): Path<Vec<String>>) -> Response {
+    if operation::split(&segments.join("/")).is_some() {
         response::method_not_allowed()
     } else {
         response::not_found()
