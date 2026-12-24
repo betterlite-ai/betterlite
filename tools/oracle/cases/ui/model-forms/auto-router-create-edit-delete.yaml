@@ -1,0 +1,122 @@
+# The Auto Routers tab saves a complexity router with the page's default heuristic config, the edit modal patches it with the full body and then with the member-managed body, and the panel deletes it by id; each write is read back through /v2/model/info.
+name: ui-model-forms-auto-router-create-edit-delete
+# The tier models keep the router's model list non-empty, so /v2/model/info reaches the id lookup instead of answering an empty page.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: forms-simple
+      litellm_params: {model: openai/forms-simple-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: forms-complex
+      litellm_params: {model: openai/forms-complex-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+# The router row stays inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's /model/new serving reload is not wired.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # handleAddAutoRouterSubmit: buildComplexityRouterConfig's default heuristic payload with a pinned default model, written to both default fields, and one access group
+  - request:
+      method: POST
+      path: /model/new
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        model_name: forms-router
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: [forms-simple], MEDIUM: [forms-simple], COMPLEX: [forms-complex], REASONING: [forms-complex]}
+            default_model: forms-simple
+            classifier_type: heuristic
+            classification_mode: every_request
+            session_affinity: false
+            deployment_affinity: true
+            modality_routing: false
+            modality_pin_override: false
+            escalation_keywords: [LITELLM ESCALATE]
+          complexity_router_default_model: forms-simple
+        model_info: {access_groups: [forms-routers], supported_environments: [staging]}
+    captures: [{name: router, source: {body: {pointer: /model_id}}}]
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: each database stamps the row itself}
+        - {pointer: /updated_at, why: each database stamps the write itself}
+  # AutoRoutersPanel and the edit modal read the stored router back by id
+  - request: {method: GET, path: &readback "/v2/model/info?modelId={{capture:router:query}}", headers: *session, body: null}
+    compare: &read
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+  # edit_auto_router_modal, admin save: the stored params with the new config and default model, and the stored model_info with the new access groups
+  - request:
+      method: PATCH
+      path: &update "/model/{{capture:router:query}}/update"
+      headers: *session
+      body:
+        model_name: forms-router
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: [forms-simple], MEDIUM: [forms-complex], COMPLEX: [forms-complex], REASONING: [forms-complex]}
+            default_model: forms-complex
+            classifier_type: heuristic
+            classification_mode: every_request
+            session_affinity: false
+            deployment_affinity: true
+            modality_routing: false
+            modality_pin_override: false
+            escalation_keywords: [LITELLM ESCALATE]
+          complexity_router_default_model: forms-complex
+        model_info:
+          id: "{{capture:router:raw}}"
+          db_model: true
+          access_groups: [forms-routers, forms-premium]
+          supported_environments: [staging]
+    compare: *row
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: *read
+  # the member-managed save body: only the config and the default model, everything else stays as stored
+  - request:
+      method: PATCH
+      path: *update
+      headers: *session
+      body:
+        litellm_params:
+          complexity_router_config:
+            tiers: {SIMPLE: [forms-simple], MEDIUM: [forms-simple], COMPLEX: [forms-simple], REASONING: [forms-complex]}
+            default_model: forms-simple
+            classifier_type: heuristic
+            classification_mode: every_request
+            session_affinity: false
+            deployment_affinity: true
+            modality_routing: false
+            modality_pin_override: false
+            escalation_keywords: [LITELLM ESCALATE]
+          complexity_router_default_model: forms-simple
+    compare: *row
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: *read
+  # AutoRoutersPanel delete: the stored row goes by its id, and the read finds nothing
+  - request:
+      method: POST
+      path: /model/delete
+      headers: *session
+      body: {id: "{{capture:router:raw}}"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the deployment id each gateway minted on create}]
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
