@@ -6,7 +6,6 @@ use std::sync::Arc;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{AuthNames, CredentialReads, api_param_names, auth_names, credential_names};
@@ -44,8 +43,8 @@ fn reads(recording: &RecordingReader) -> Vec<String> {
     recording.reads.lock().unwrap().clone()
 }
 
-fn params(value: Value) -> WatsonxParams {
-    serde_json::from_value(value).unwrap()
+fn params(text: &str) -> WatsonxParams {
+    serde_json::from_str(text).unwrap()
 }
 
 #[tokio::test]
@@ -76,7 +75,7 @@ async fn watsonx_live_a_set_key_reads_no_key_name() {
 async fn watsonx_live_an_apikey_and_url_param_read_nothing() {
     let recording = reader(&[]);
     let mut answers = BTreeMap::new();
-    let given = params(json!({"apikey": "param-key", "url": "https://param.test"}));
+    let given = params(r#"{"apikey": "param-key", "url": "https://param.test"}"#);
     let wanted = CredentialReads::from_call(&given, None, None);
     credential_names(wanted, &every_name(&recording), &mut answers)
         .await
@@ -171,7 +170,7 @@ async fn watsonx_live_an_authorization_header_reads_nothing() {
 async fn watsonx_live_token_and_zen_params_skip_their_names() {
     let recording = reader(&[]);
     let mut answers = BTreeMap::new();
-    let given = params(json!({"token": "param-token", "zen_api_key": "param-zen"}));
+    let given = params(r#"{"token": "param-token", "zen_api_key": "param-zen"}"#);
     let call = AuthNames {
         authorized: false,
         params: &given,
@@ -187,7 +186,7 @@ async fn watsonx_live_token_and_zen_params_skip_their_names() {
 async fn watsonx_live_a_project_param_reads_the_region_then_the_space_chain() {
     let recording = reader(&[]);
     let mut answers = BTreeMap::new();
-    let given = params(json!({"project_id": "param-project"}));
+    let given = params(r#"{"project_id": "param-project"}"#);
     api_param_names(&given, &every_name(&recording), &mut answers)
         .await
         .unwrap();
