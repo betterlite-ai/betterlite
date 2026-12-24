@@ -1,0 +1,113 @@
+use std::collections::BTreeMap;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::router_compaction::{ContextCompaction, ContextCompactionConfig};
+use rstest::rstest;
+
+use crate::router_compaction::armings::{Arming, Armings, ComplexityArming};
+use crate::strategy_router_kind::StrategyRouterKind;
+
+const COMPLEXITY: &str = "auto_router/complexity_router";
+
+fn armings(rows: &str) -> Armings {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!("model_list:\n{rows}"))
+    .unwrap();
+    Armings::from_config(&config).unwrap()
+}
+
+fn row(name: &str, model: &str, router_config: &str) -> String {
+    let block = if router_config.is_empty() {
+        String::new()
+    } else {
+        format!("      complexity_router_config:\n{router_config}")
+    };
+    format!("  - model_name: {name}\n    litellm_params:\n      model: {model}\n{block}")
+}
+
+fn complexity_of(table: &Armings, name: &str) -> ComplexityArming {
+    table
+        .get(name)
+        .and_then(|arming| arming.complexity.clone())
+        .unwrap()
+}
+
+#[test]
+fn complexity_marker_arms_its_settings() {
+    let config = "        tiers: {COMPLEX: big, MEDIUM: [mid, big], REASONING: big, SIMPLE: small}\n        context_compaction: {model: compactor, trigger_ratio: 0.5, max_tokens: 512}\n        enable_context_window_escalation: true\n";
+    let table = armings(&row("auto", COMPLEXITY, config));
+    let armed = complexity_of(&table, "auto");
+    let expected = ContextCompaction::On(ContextCompactionConfig {
+        model: Some(String::from("compactor")),
+        trigger_ratio: 0.5_f64,
+        max_tokens: 512,
+        timeout_seconds: ContextCompactionConfig::default().timeout_seconds,
+    });
+    assert_eq!(armed.compaction, expected);
+    assert_eq!(armed.candidates, ["big", "mid", "small"]);
+    assert!(armed.escalation);
+    assert_eq!(
+        table.get("auto").map(|arming| arming.kind),
+        Some(StrategyRouterKind::Complexity)
+    );
+}
+
+#[rstest]
+#[case::false_value("false")]
+#[case::null_value("null")]
+fn a_disabled_context_compaction_arms_off(#[case] value: &str) {
+    let config = format!(
+        "        tiers: {{SIMPLE: small, MEDIUM: mid}}\n        context_compaction: {value}\n"
+    );
+    let table = armings(&row("auto", COMPLEXITY, &config));
+    let armed = complexity_of(&table, "auto");
+    assert_eq!(armed.compaction, ContextCompaction::Off);
+    assert_eq!(armed.candidates, ["mid", "small"]);
+    assert!(!armed.escalation);
+}
+
+#[test]
+fn a_marker_with_no_router_config_arms_the_defaults() {
+    let table = armings(&row("auto", COMPLEXITY, ""));
+    let armed = complexity_of(&table, "auto");
+    assert_eq!(
+        armed.compaction,
+        ContextCompaction::On(ContextCompactionConfig::default())
+    );
+    assert!(!armed.candidates.is_empty());
+    assert!(!armed.escalation);
+}
+
+#[test]
+fn a_semantic_marker_is_a_strategy_with_no_compaction() {
+    let table = armings(&row("meaning", "auto_router/semantic", ""));
+    assert_eq!(
+        table.get("meaning"),
+        Some(&Arming {
+            kind: StrategyRouterKind::Semantic,
+            complexity: None,
+        })
+    );
+}
+
+#[test]
+fn a_plain_row_has_no_entry() {
+    let table = armings(&row("chat", "openai/gpt-4o", ""));
+    assert_eq!(table.get("chat"), None);
+}
+
+#[test]
+fn the_first_of_two_rows_with_one_model_name_wins() {
+    let off = "        context_compaction: false\n";
+    let table = armings(&format!(
+        "{}{}",
+        row("auto", COMPLEXITY, off),
+        row("auto", COMPLEXITY, "")
+    ));
+    assert_eq!(
+        complexity_of(&table, "auto").compaction,
+        ContextCompaction::Off
+    );
+}
