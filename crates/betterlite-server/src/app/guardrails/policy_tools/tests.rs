@@ -22,7 +22,7 @@ use tower::ServiceExt as _;
 
 use super::{mount, start};
 use crate::app::guardrails::routes::GuardrailRouteState;
-use crate::routes::key_auth::with_key_auth;
+use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -74,11 +74,6 @@ fn judge_request(model: &str) -> JudgeCompletionRequest {
         temperature: 0,
         metadata: BTreeMap::new(),
     }
-}
-
-fn application(state: &Arc<ServerState>) -> Router {
-    let routes = GuardrailRouteState::new(state);
-    with_key_auth(mount(Router::new(), state, &routes), state)
 }
 
 #[tokio::test]
@@ -209,7 +204,8 @@ async fn completion_judge_names_a_model_nothing_serves() {
 #[case::suggest(Method::POST, "/policy/templates/suggest")]
 #[tokio::test]
 async fn mount_routes_refuse_a_request_without_a_key(#[case] method: Method, #[case] path: &str) {
-    let app = application(&server("", BTreeMap::new()));
+    // the whole proxy router, so a path another area also registers panics here
+    let app = router(server("", BTreeMap::new()), Router::new(), Router::new());
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -239,7 +235,8 @@ async fn mount_routes_answer_the_master_key(
     #[case] body: &'static str,
     #[case] expected: StatusCode,
 ) {
-    let app = application(&server("", BTreeMap::new()));
+    // the whole proxy router, so a path another area also registers panics here
+    let app = router(server("", BTreeMap::new()), Router::new(), Router::new());
     let request = Request::builder()
         .method(Method::POST)
         .uri(path)

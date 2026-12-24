@@ -11,8 +11,9 @@ use betterlite_server_ops::policy_compliance_routes::error::ComplianceFailure;
 
 use super::completion::answer_body;
 use crate::app::inference::router_completion::RouterPortError;
+use crate::routes::chat::call_hooks::failure::exception;
 
-// The compliance route's agent call: one chat completion through the proxy's router completion, which runs as the proxy rather than as the caller's key
+// The compliance route's agent call: one router completion, run as the proxy rather than the caller's key, failing as _handle_llm_api_exception raises
 pub(super) struct RouterAgentChat {
     pub(super) completion: Result<RouterCompletion, Arc<RouterPortError>>,
 }
@@ -36,9 +37,9 @@ impl AgentChat for RouterAgentChat {
             .map_err(ComplianceFailure::Messages)?;
         let answer = Box::pin(service.acompletion(arguments))
             .await
-            .map_err(|error| ComplianceFailure::Http {
-                status: error.class.metadata().status_code,
-                detail: class_message(&error.class),
+            .map_err(|error| {
+                let status = error.class.metadata().status_code;
+                ComplianceFailure::Proxy(Box::new(exception(class_message(&error.class), status)))
             })?;
         let body = answer_body(answer)
             .await
