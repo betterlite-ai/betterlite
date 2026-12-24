@@ -112,8 +112,8 @@ fn router_from(input: &Input) -> PassthroughEndpointRouter {
         resolve_provider: Arc::new(resolve_provider),
         credentials,
         secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::new(AsyncMutex::new(input.environment.clone())),
+            lookup: Arc::new(SecretLookup::environment_only()),
         },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
