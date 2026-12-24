@@ -135,7 +135,7 @@ pub trait ConfigChangePublisher: Send + Sync {
     async fn publish(&self, object_type: &str) -> Result<(), ModelTeamAssignmentError>;
 }
 
-// The auto-router catalog and the live router, which a route evicts deleted models from while it holds the reconcile lock
+// What a route evicts deleted models from, the auto-router catalog and the live router, while it holds the reconcile lock
 pub trait ModelEviction: Send + Sync {
     fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>);
 

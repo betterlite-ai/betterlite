@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::ptr;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
@@ -39,7 +40,7 @@ fn delete_route_audits_through_the_shared_pipeline() {
 fn team_delete_engine_shares_the_server_values() {
     let state = state_for(&shared_config());
     let engine = build(&state);
-    assert!(std::ptr::eq(
+    assert!(ptr::eq(
         &*engine.reconcile_lock,
         &*state.shared.model_reconcile_lock
     ));
@@ -47,7 +48,8 @@ fn team_delete_engine_shares_the_server_values() {
         &engine.eviction,
         &state.shared.model_sync.eviction
     ));
-    assert!(engine.usage_redis.is_none());
+    let usage = engine.usage_redis.as_ref().map(Arc::as_ptr);
+    assert_eq!(usage, state.shared.redis.usage.as_ref().map(Arc::as_ptr));
 }
 
 async fn with_dev_token(body: Bytes) -> Response {
