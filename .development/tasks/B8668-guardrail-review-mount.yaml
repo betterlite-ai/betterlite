@@ -28,6 +28,8 @@ description: >-
   request without a key gets 401 from each family.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/guardrails/routes/validation.rs"
+    - "crates/betterlite-server/src/app/guardrails/routes.rs"
     - "crates/betterlite-server/src/routes/key_auth.rs"
     - "crates/betterlite-server/src/auth/route_match.rs"
     - "crates/betterlite-server/src/auth/route_match/management.rs"
