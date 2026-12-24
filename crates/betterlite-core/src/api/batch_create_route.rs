@@ -47,8 +47,9 @@ pub enum BatchCreatePlan {
     Router {
         model: String,
     },
+    // the target count is checked only after validate_managed_id_requirement, which runs on every branch
     Managed {
-        model: String,
+        targets: Vec<String>,
         input_file_id: String,
         unified_file_id: String,
     },
@@ -90,33 +91,27 @@ pub fn plan(input: BatchCreateRouteInput) -> Result<BatchCreateRouteResult, Batc
             input_file_id,
         },
         (None, Some(model)) => BatchCreatePlan::Router { model },
-        (None, None) => file_or_model_plan(&data, input_file_id, hints, requested)?,
+        (None, None) => file_or_model_plan(&data, input_file_id, hints, requested),
     };
     Ok(BatchCreateRouteResult { data, plan })
 }
 
-// a unified file id routes to its one target model; otherwise the model hints, then the provider fallback
+// a unified file id routes to its target models; otherwise the model hints, then the provider fallback
 fn file_or_model_plan(
     data: &JsonObject,
     input_file_id: Option<String>,
     hints: BatchCreateHints,
     requested: Option<String>,
-) -> Result<BatchCreatePlan, BatchCreateRouteError> {
+) -> BatchCreatePlan {
     if let Some(file_id) = input_file_id
         && let Some(unified_file_id) =
             is_base64_encoded_unified_id(&file_id, MANAGED_FILE_ID_PREFIX)
     {
-        let targets = target_model_names(&unified_file_id);
-        let [model] = targets.as_slice() else {
-            return Err(BatchCreateRouteError::TargetCount {
-                count: targets.len(),
-            });
-        };
-        return Ok(BatchCreatePlan::Managed {
-            model: model.clone(),
+        return BatchCreatePlan::Managed {
+            targets: target_model_names(&unified_file_id),
             input_file_id: file_id,
             unified_file_id,
-        });
+        };
     }
     let given = [
         text_of(data, "model"),
@@ -124,7 +119,7 @@ fn file_or_model_plan(
         hints.header_model,
     ];
     let model = given.into_iter().flatten().find(|model| !model.is_empty());
-    Ok(match model {
+    match model {
         Some(model) => BatchCreatePlan::Model { model },
         None => BatchCreatePlan::Provider {
             provider: requested
@@ -132,7 +127,17 @@ fn file_or_model_plan(
                 .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
             requested,
         },
-    })
+    }
+}
+
+// the managed branch expects exactly one model in the unified id
+pub fn single_target(targets: &[String]) -> Result<&str, BatchCreateRouteError> {
+    let [model] = targets else {
+        return Err(BatchCreateRouteError::TargetCount {
+            count: targets.len(),
+        });
+    };
+    Ok(model)
 }
 
 // `provider or data.pop("custom_llm_provider") or header`: the body's value is popped only when the path names none

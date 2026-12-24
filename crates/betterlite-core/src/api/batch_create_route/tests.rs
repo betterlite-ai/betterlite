@@ -9,7 +9,7 @@ use rstest::rstest;
 use super::error::BatchCreateRouteError;
 use super::input::create_input;
 use super::metadata::sanitize_metadata;
-use super::{BatchCreateHints, BatchCreatePlan, BatchCreateRouteInput, plan};
+use super::{BatchCreateHints, BatchCreatePlan, BatchCreateRouteInput, plan, single_target};
 use crate::api::batch_provider_create::BatchProvider;
 
 fn body(source: &str) -> JsonObject {
@@ -46,21 +46,24 @@ fn planned(input: BatchCreateRouteInput) -> BatchCreatePlan {
     Some("azure"),
     r#"{"custom_llm_provider":"vertex_ai"}"#,
     Some("xai"),
-    "azure"
+    "azure",
+    false
 )]
 #[case::body_before_header(
     None,
     r#"{"custom_llm_provider":"vertex_ai"}"#,
     Some("xai"),
-    "vertex_ai"
+    "vertex_ai",
+    true
 )]
-#[case::header_last(None, "{}", Some("xai"), "xai")]
-#[case::openai_default(None, "{}", None, "openai")]
+#[case::header_last(None, "{}", Some("xai"), "xai", true)]
+#[case::openai_default(None, "{}", None, "openai", true)]
 fn provider_precedence(
     #[case] path: Option<&str>,
     #[case] data: &str,
     #[case] header: Option<&str>,
     #[case] expected: &str,
+    #[case] popped: bool,
 ) {
     let mut input = request(data);
     input.path_provider = path.map(str::to_owned);
@@ -70,7 +73,8 @@ fn provider_precedence(
         panic!("no model means the provider fallback");
     };
     assert_eq!(provider, expected);
-    assert!(!result.data.contains_key("custom_llm_provider"));
+    // a path provider short-circuits the `or`, so the body keeps its own value
+    assert_eq!(!result.data.contains_key("custom_llm_provider"), popped);
 }
 
 #[rstest]
@@ -78,7 +82,10 @@ fn provider_precedence(
 #[case::no_target("", 0)]
 fn managed_ids_need_one_target(#[case] models: &str, #[case] count: usize) {
     let input = request(&format!(r#"{{"input_file_id":"{}"}}"#, unified(models)));
-    let error = plan(input).expect_err("a managed id names one model");
+    let BatchCreatePlan::Managed { targets, .. } = planned(input) else {
+        panic!("a unified id is the managed branch");
+    };
+    let error = single_target(&targets).expect_err("a managed id names one model");
     assert_eq!(error, BatchCreateRouteError::TargetCount { count });
     assert_eq!(error.status(), 400);
 }
@@ -88,14 +95,15 @@ fn a_managed_id_routes_to_its_model() {
     let file_id = unified("gpt-a");
     let input = request(&format!(r#"{{"input_file_id":"{file_id}"}}"#));
     let BatchCreatePlan::Managed {
-        model,
+        targets,
         input_file_id,
         ..
     } = planned(input)
     else {
         panic!("a unified id is the managed branch");
     };
-    assert_eq!((model.as_str(), input_file_id), ("gpt-a", file_id));
+    assert_eq!(single_target(&targets), Ok("gpt-a"));
+    assert_eq!(input_file_id, file_id);
 }
 
 #[rstest]
