@@ -335,3 +335,155 @@ fn object_error_names_the_callback_and_message() {
         "callback websearch_interception failed: search timed out"
     );
 }
+
+struct ChatCallback {
+    plan: AgenticLoopPlan,
+}
+
+#[async_trait::async_trait]
+impl AgenticCallback for ChatCallback {
+    fn callback_name(&self) -> &'static str {
+        "chat"
+    }
+
+    fn overrides(&self) -> AgenticOverrides {
+        AgenticOverrides::default()
+    }
+
+    async fn should_run_chat_agentic_loop(
+        &self,
+        call: &AgenticCall<'_>,
+    ) -> Result<AgenticGate, AgenticHookError> {
+        let mut tools = JsonMap::new();
+        tools.insert("model".to_owned(), to_raw_value(call.model).unwrap());
+        tools.insert("kwargs".to_owned(), to_raw_value(call.kwargs).unwrap());
+        Ok(AgenticGate { run: true, tools })
+    }
+
+    async fn build_chat_agentic_loop_plan(
+        &self,
+        _call: &AgenticLoopCall<'_>,
+    ) -> Result<AgenticLoopPlan, AgenticHookError> {
+        Ok(self.plan.clone())
+    }
+
+    async fn run_chat_agentic_loop(
+        &self,
+        call: &AgenticLoopCall<'_>,
+    ) -> Result<Option<AgenticLoopRequestPatch>, AgenticHookError> {
+        Ok(Some(AgenticLoopRequestPatch {
+            model: Some(format!("openai/{}", call.model)),
+            messages: Some(call.messages.to_vec()),
+            tools: None,
+            max_tokens: None,
+            optional_params: call.optional_params.clone(),
+            kwargs: call.kwargs.clone(),
+        }))
+    }
+
+    fn overrides_chat_plan(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn chat_defaults_match_custom_logger() {
+    let fixture = call_fixture();
+    let callback: Arc<dyn AgenticCallback> = Arc::new(PlainCallback);
+
+    assert!(!callback.overrides_chat_plan());
+    let gate = callback
+        .should_run_chat_agentic_loop(&fixture.call())
+        .await
+        .unwrap();
+    assert!(!gate.run);
+    assert!(gate.tools.is_empty());
+
+    let loop_call = fixture.loop_call(&fixture.gate_tools);
+    let plan = callback
+        .build_chat_agentic_loop_plan(&loop_call)
+        .await
+        .unwrap();
+    assert!(!plan.run_agentic_loop);
+    assert!(plan.request_patch.is_none());
+    assert!(plan.response_override.is_none());
+    assert!(!plan.terminate);
+    assert!(plan.stop_reason.is_none());
+    assert!(plan.metadata.is_empty());
+
+    assert!(
+        callback
+            .run_chat_agentic_loop(&loop_call)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn chat_overrides_reach_the_trait_object() {
+    let fixture = call_fixture();
+    let callback: Arc<dyn AgenticCallback> = Arc::new(ChatCallback { plan: chat_plan() });
+
+    assert!(callback.overrides_chat_plan());
+    let gate = callback
+        .should_run_chat_agentic_loop(&fixture.call())
+        .await
+        .unwrap();
+    assert!(gate.run);
+    assert_eq!(
+        gate.tools.get("model").map(|raw| raw.get()),
+        Some("\"anthropic/claude-sonnet-4-5\"")
+    );
+    assert_eq!(
+        gate.tools.get("kwargs").map(|raw| raw.get()),
+        Some("{\"max_tokens\":512}")
+    );
+
+    let loop_call = fixture.loop_call(&fixture.gate_tools);
+    let plan = callback
+        .build_chat_agentic_loop_plan(&loop_call)
+        .await
+        .unwrap();
+    assert!(plan.run_agentic_loop);
+    assert_eq!(plan.stop_reason.as_deref(), Some("planned"));
+    assert_eq!(
+        plan.metadata.get("tool_type").map(|raw| raw.get()),
+        Some("\"websearch\"")
+    );
+
+    let patch = callback
+        .run_chat_agentic_loop(&loop_call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        patch.model.as_deref(),
+        Some("openai/anthropic/claude-sonnet-4-5")
+    );
+    assert_eq!(patch.messages.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        patch
+            .optional_params
+            .get("temperature")
+            .map(|raw| raw.get()),
+        Some("0.2")
+    );
+    assert_eq!(
+        patch.kwargs.get("max_tokens").map(|raw| raw.get()),
+        Some("512")
+    );
+}
+
+fn chat_plan() -> AgenticLoopPlan {
+    let mut metadata = JsonMap::new();
+    metadata.insert("tool_type".to_owned(), to_raw_value("websearch").unwrap());
+    AgenticLoopPlan {
+        run_agentic_loop: true,
+        request_patch: None,
+        response_override: None,
+        terminate: false,
+        stop_reason: Some("planned".to_owned()),
+        metadata,
+    }
+}
