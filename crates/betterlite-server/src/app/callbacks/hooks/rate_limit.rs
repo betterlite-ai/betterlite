@@ -64,7 +64,10 @@ impl LimiterHandlers {
     #[must_use]
     pub fn legacy(&self) -> Arc<LegacyDynamicHook> {
         first_build(&self.legacy, || {
-            legacy::build(&self.inputs, Arc::clone(&self.inputs.live))
+            legacy::build(
+                &self.inputs,
+                Arc::<LiveRouterPorts>::clone(&self.inputs.live),
+            )
         })
     }
 
