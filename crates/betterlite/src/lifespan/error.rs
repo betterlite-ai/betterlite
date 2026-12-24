@@ -5,6 +5,7 @@ use betterlite_auth::master_key_boot::enforce::BootError;
 use betterlite_config::sections::includes::LoadError;
 use betterlite_logging::metrics_cleanup::CleanupError;
 use betterlite_prometheus::multiprocess::MultiprocessError;
+use betterlite_redact::error::RedactionError;
 use betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupError;
 
 use super::StartupHookError;
@@ -74,6 +75,11 @@ pub enum LifespanError {
     Multiprocess {
         #[source]
         source: MultiprocessError,
+    },
+    #[error("the tool call store could not be built: {source}")]
+    ToolCalls {
+        #[source]
+        source: RedactionError,
     },
     #[error(transparent)]
     Serve(#[from] ServeError),

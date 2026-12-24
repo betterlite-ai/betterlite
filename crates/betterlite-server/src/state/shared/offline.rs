@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::RouteMetadataError;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
@@ -22,7 +22,6 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_redact::error::RedactionError;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
@@ -41,9 +40,9 @@ use secrecy::SecretString;
 use uuid::Uuid;
 
 use super::SharedGuardrails;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
-use crate::routing::routing_value_store::wall_clock;
 use crate::server::chat_setup::vertex_embedding::credential_parts;
 
 #[derive(Debug, thiserror::Error)]
@@ -60,8 +59,6 @@ pub enum OfflineError {
     Tools(#[from] GuardrailPortError),
     #[error(transparent)]
     Streams(#[from] StreamPartsError),
-    #[error(transparent)]
-    Cache(#[from] RedactionError),
 }
 
 struct Offline;
@@ -82,6 +79,7 @@ pub(super) fn ports(
     client: ProxiedClient,
     secrets: &Arc<SecretLookup>,
     logging: &ProxyLogging,
+    tool_calls: &Arc<ToolCallStore>,
 ) -> Result<ClassPorts, OfflineError> {
     let environment = BTreeMap::<String, String>::new();
     let config = ConfigLoader {
@@ -99,7 +97,10 @@ pub(super) fn ports(
         catalog: BundledCatalog::default().get(),
         routes: Arc::new(RouteCatalog::parse(CATALOG)?),
         usage_cache: logging.internal_usage_cache(),
-        tool_cache: Arc::new(DualLocalCache::with_clock(wall_clock())?),
+        tool_calls: Arc::new(CallerToolCallStore {
+            store: Arc::clone(tool_calls),
+            master_key: false,
+        }),
         vertex: VertexCredentials { clock, executor },
         client,
         aws,
@@ -125,8 +126,9 @@ pub(crate) fn guardrails(
     logging: &ProxyLogging,
     secrets: &Arc<SecretLookup>,
     jwt_signer: &Arc<JwtSignerSlot>,
+    tool_calls: &Arc<ToolCallStore>,
 ) -> Result<SharedGuardrails, OfflineError> {
-    let built = ports(client, secrets, logging)?;
+    let built = ports(client, secrets, logging, tool_calls)?;
     let settings = HandlerSettings {
         strict_modes: built.strict_modes,
         global_skip_tool_message: false,
