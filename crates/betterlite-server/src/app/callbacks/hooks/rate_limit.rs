@@ -2,7 +2,7 @@ pub mod legacy;
 pub mod ports;
 pub mod v3;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -33,8 +33,8 @@ pub struct LimiterInputs {
 // _in_memory_loggers for the two limiter names: each builds once per process, and the hook and the logger share it
 pub struct LimiterHandlers {
     pub(crate) inputs: LimiterInputs,
-    legacy: OnceLock<Arc<LegacyDynamicHook>>,
-    v3: OnceLock<Arc<DynamicHookV3>>,
+    legacy: Mutex<Option<Arc<LegacyDynamicHook>>>,
+    v3: Mutex<Option<Arc<DynamicHookV3>>>,
 }
 
 impl LimiterHandlers {
@@ -55,28 +55,35 @@ impl LimiterHandlers {
         };
         Self {
             inputs,
-            legacy: OnceLock::new(),
-            v3: OnceLock::new(),
+            legacy: Mutex::new(None),
+            v3: Mutex::new(None),
         }
     }
 
     // _PROXY_DynamicRateLimitHandler, built on the first ask
     #[must_use]
     pub fn legacy(&self) -> Arc<LegacyDynamicHook> {
-        let built = self.legacy.get_or_init(|| {
-            let router = Arc::clone(&self.inputs.live);
-            Arc::new(legacy::build(&self.inputs, router))
-        });
-        Arc::clone(built)
+        first_build(&self.legacy, || {
+            legacy::build(&self.inputs, Arc::clone(&self.inputs.live))
+        })
     }
 
     // _PROXY_DynamicRateLimitHandlerV3, built on the first ask from the hook list or the logger resolver
     #[must_use]
     pub fn v3(&self) -> Arc<DynamicHookV3> {
-        let built = self.v3.get_or_init(|| {
-            let router = Arc::clone(&self.inputs.live);
-            Arc::new(v3::build(&self.inputs, router))
-        });
-        Arc::clone(built)
+        first_build(&self.v3, || {
+            v3::build(&self.inputs, Arc::clone(&self.inputs.live))
+        })
     }
+}
+
+// the first ask builds the handler under the slot's lock, so a second ask never builds another one
+fn first_build<Handler, Build>(slot: &Mutex<Option<Arc<Handler>>>, build: Build) -> Arc<Handler>
+where
+    Build: FnOnce() -> Handler,
+{
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let built = Arc::clone(held.get_or_insert_with(|| Arc::new(build())));
+    drop(held);
+    built
 }

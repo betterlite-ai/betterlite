@@ -123,8 +123,8 @@ impl ProxyCallback for LegacyDynamicHook {
             return Ok(None);
         }
         let hidden = response.get("_hidden_params");
-        let model_id = hidden.and_then(|params| params.get("model_id"));
-        let Some(model_id) = model_id.and_then(JsonValue::as_str).map(str::to_owned) else {
+        let listed_id = hidden.and_then(|params| params.get("model_id"));
+        let Some(model_id) = listed_id.and_then(JsonValue::as_str).map(str::to_owned) else {
             tracing::error!(
                 "dynamic_rate_limiter async_post_call_success_hook: the response has no model_id"
             );

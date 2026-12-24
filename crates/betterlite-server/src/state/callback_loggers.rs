@@ -75,7 +75,7 @@ impl LoggerResolver for Slot {
             return Ok(Some(logger));
         }
         // LiteLLM keeps one v3 handler in litellm.callbacks, so its token accounting logs through the hook's build
-        if let Ok(HookName::DynamicRateLimiterV3) = HookName::try_from(name) {
+        if HookName::try_from(name) == Ok(HookName::DynamicRateLimiterV3) {
             let logger: Arc<dyn CallbackLogger> = self.limiters.v3();
             return Ok(Some(logger));
         }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
+use betterlite_auth::request_quota_view::RequestQuotaViewExt;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
 use betterlite_config::sections::settings::JsonValue;
@@ -196,7 +196,7 @@ impl DynamicHookV3 {
             call_id,
             response: batch.as_ref(),
         };
-        let quota = auth.map(|key| key.request_quota_view());
+        let quota = auth.map(RequestQuotaViewExt::request_quota_view);
         let no_metadata = BTreeMap::new();
         let priority = PriorityMetadata {
             team_metadata: quota.as_ref().and_then(|view| view.team_metadata),
