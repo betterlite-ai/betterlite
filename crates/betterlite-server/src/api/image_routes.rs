@@ -28,12 +28,14 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::pre_call::rewrites::{CliOverrides, resolve_call_id};
 use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 
+use self::operations::GenerationSetup;
 use self::success::ImageHooks;
 
 mod edit;
 mod edit_outbound;
 mod error;
 mod generation;
+pub(crate) mod operations;
 pub(crate) mod success;
 mod tests;
 
@@ -51,6 +53,7 @@ pub(crate) struct ImageState {
 
 pub(crate) struct ImageCalls {
     pub(crate) executor: Arc<ChatExecutor>,
+    pub(crate) generation: GenerationSetup,
 }
 
 pub(super) struct Incoming {

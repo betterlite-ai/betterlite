@@ -45,12 +45,7 @@ impl DashscopeImageConfig {
     // a chat-shaped base is dropped, then an empty environment base, then the default answer as is
     #[must_use]
     pub fn complete_url(&self, api_base: Option<&str>) -> String {
-        let explicit_base = api_base.filter(|base| {
-            !base.is_empty()
-                && !base
-                    .trim_end_matches('/')
-                    .ends_with(CHAT_COMPATIBLE_MODE_PATH)
-        });
+        let explicit_base = explicit_image_base(api_base);
         let env_image_base = self
             .identity
             .env_image_base
@@ -60,4 +55,15 @@ impl DashscopeImageConfig {
             .or(env_image_base)
             .map_or_else(|| self.identity.default_image_base.clone(), str::to_owned)
     }
+}
+
+// the call's own base counts unless it is empty or chat-shaped, and only then does LiteLLM read the image base secret
+#[must_use]
+pub fn explicit_image_base(api_base: Option<&str>) -> Option<&str> {
+    api_base.filter(|base| {
+        !base.is_empty()
+            && !base
+                .trim_end_matches('/')
+                .ends_with(CHAT_COMPATIBLE_MODE_PATH)
+    })
 }

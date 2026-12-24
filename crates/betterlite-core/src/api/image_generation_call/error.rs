@@ -33,11 +33,8 @@ pub(crate) fn raise(redactor: &Redactor, failure: RawException) -> ImageGenerati
 }
 
 // str(e) of a plain Exception or ValueError: no message attribute overrides it and no status is carried
-pub(crate) fn value_failure(
-    message: &str,
-    model: Option<&str>,
-    provider: Option<&str>,
-) -> RawException {
+#[must_use]
+pub fn value_failure(message: &str, model: Option<&str>, provider: Option<&str>) -> RawException {
     RawException {
         model: model.unwrap_or_default().to_owned(),
         custom_llm_provider: provider.unwrap_or_default().to_owned(),

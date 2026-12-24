@@ -1,0 +1,189 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use betterlite_config::sections::image_generation_call::Settings;
+use betterlite_config::types::Config;
+use betterlite_core::api::image_generation_call::call::ImageGenerationCall;
+use betterlite_core::api::image_generation_call::plan::{
+    CatalogIdentity, ImageGenerationPlan, image_generation,
+};
+use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use indexmap::IndexMap;
+
+use self::seam::RouteImageOperations;
+use super::success::now_seconds;
+use super::{ImageCalls, error};
+
+mod answer;
+mod generic;
+mod mapper;
+mod openai;
+mod seam;
+pub(crate) mod tests;
+
+// What B998's plan reads beside the deployment: the litellm_settings sections, the environment and the live secret reads
+pub(crate) struct GenerationSetup {
+    settings: Settings,
+    environment: BTreeMap<String, String>,
+    known_model_names: BTreeSet<String>,
+    custom_providers: BTreeSet<String>,
+    registry: JSONProviderRegistry,
+    globals: GlobalCredentials,
+    drop_params: bool,
+    secrets: LiveSecrets,
+}
+
+impl GenerationSetup {
+    pub(crate) fn new(
+        config: &Config,
+        environment: BTreeMap<String, String>,
+        secrets: LiveSecrets,
+    ) -> Self {
+        Self {
+            settings: config.sections.image_generation_call.clone(),
+            environment,
+            known_model_names: config
+                .model_list
+                .iter()
+                .map(|deployment| deployment.model_name.clone())
+                .collect(),
+            // the proxy registers no custom image handler, so the custom provider set stays empty
+            custom_providers: BTreeSet::new(),
+            registry: JSONProviderRegistry::load(),
+            globals: GlobalCredentials::from(config),
+            drop_params: config.sections.drop_params.policy.global_drop_params,
+            secrets,
+        }
+    }
+
+    // the executor's resolution context, the one CatalogIdentity resolves the deployment's model through
+    fn context<'setup>(&'setup self, catalog: &'setup ModelCatalog) -> ResolutionContext<'setup> {
+        ResolutionContext {
+            catalog,
+            known_model_names: &self.known_model_names,
+            custom_providers: &self.custom_providers,
+            environment: &self.environment,
+            registry: self.registry.clone(),
+            policies: ProviderPolicies::default(),
+            globals: self.globals.clone(),
+        }
+    }
+}
+
+// litellm.aimage_generation for the picked deployment: its model, key, base and timeout, and the params the route split
+pub(super) async fn generate(
+    calls: &ImageCalls,
+    deployment: &ChatDeployment,
+    prompt: &str,
+    optional_params: &IndexMap<String, Json>,
+) -> Result<ImageGenerationResult, ImageRouteFailure> {
+    let setup = &calls.generation;
+    let redactor = &calls.executor.redactor;
+    let mut kwargs = optional_params.clone();
+    // a null or non-text prompt is kept for the OpenAI arm, whose SDK body sends it as given
+    let prompt_override = kwargs.shift_remove("prompt");
+    let call = image_call(deployment, prompt, kwargs)?;
+    let context = setup.context(calls.executor.bundled_catalog.as_ref());
+    let identity = CatalogIdentity { context: &context };
+    let operations = RouteImageOperations {
+        calls,
+        secrets: &setup.secrets,
+        prompt_override,
+        kept: Mutex::new(None),
+    };
+    let plan = ImageGenerationPlan {
+        identity: &identity,
+        operations: &operations,
+        settings: &setup.settings,
+        environment: &setup.environment,
+        custom_providers: &setup.custom_providers,
+        custom_provider_map: &[],
+        azure_ad_token_provider: None,
+        drop_params: setup.drop_params,
+        redactor,
+    };
+    let mut logging = logging_state(
+        redactor,
+        "aimage_generation",
+        &deployment.litellm_model,
+        "",
+        &call.kwargs,
+    )
+    .map_err(|source| error::provider_failure(500, source.to_string()))?;
+    let answer = image_generation(&plan, call, &mut logging).await;
+    operations.finish(answer)
+}
+
+// the declared fields leave the kwargs, since B998 drops every OpenAI parameter name it finds there
+fn image_call(
+    deployment: &ChatDeployment,
+    prompt: &str,
+    mut kwargs: IndexMap<String, Json>,
+) -> Result<ImageGenerationCall, ImageRouteFailure> {
+    let image_count = count(kwargs.shift_remove("n"))?;
+    let quality = text(&mut kwargs, "quality")?;
+    let response_format = text(&mut kwargs, "response_format")?;
+    let size = text(&mut kwargs, "size")?;
+    let style = text(&mut kwargs, "style")?;
+    let user = text(&mut kwargs, "user")?;
+    // the proxy always calls the async entry point
+    kwargs.insert(String::from("aimg_generation"), Json::Bool(true));
+    if let Some(organization) = &deployment.organization {
+        kwargs.insert(
+            String::from("organization"),
+            Json::Text(organization.clone()),
+        );
+    }
+    Ok(ImageGenerationCall {
+        model: Some(deployment.litellm_model.clone()),
+        prompt: prompt.to_owned(),
+        image_count,
+        quality,
+        response_format,
+        size,
+        style,
+        user,
+        timeout: deployment.timeout_seconds,
+        api_key: deployment.api_key.clone(),
+        api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone()),
+        api_version: None,
+        custom_llm_provider: None,
+        client_kind: None,
+        now_seconds: now_seconds(),
+        kwargs,
+    })
+}
+
+fn count(value: Option<Json>) -> Result<Option<i64>, ImageRouteFailure> {
+    let number = match value {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Number(number)) => number.as_i64(),
+        Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => None,
+    };
+    // image_generation types n as an int, so any other value is refused instead of dropped
+    number
+        .map(Some)
+        .ok_or_else(|| error::provider_failure(400, String::from("n must be an integer")))
+}
+
+fn text(
+    kwargs: &mut IndexMap<String, Json>,
+    name: &str,
+) -> Result<Option<String>, ImageRouteFailure> {
+    match kwargs.shift_remove(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Text(value)) => Ok(Some(value)),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => Err(
+            error::provider_failure(400, format!("{name} must be a string")),
+        ),
+    }
+}
