@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_config::sections::batch_provider_create::Settings;
@@ -79,8 +80,8 @@ impl BatchCreateTransport for ScriptedTransport {
     fn create(
         &self,
         _call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        Ok(BatchObject {
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send {
+        ready(Ok(BatchObject {
             id: "batch-oracle".to_owned(),
             completion_window: "24h".to_owned(),
             created_at: 0,
@@ -104,7 +105,7 @@ impl BatchCreateTransport for ScriptedTransport {
             request_counts: None,
             usage: None,
             provider_fields: Map::new(),
-        })
+        }))
     }
 }
 

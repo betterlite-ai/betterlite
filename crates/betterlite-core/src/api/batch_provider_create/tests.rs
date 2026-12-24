@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
@@ -69,12 +70,12 @@ impl BatchCreateTransport for RecordingTransport {
     fn create(
         &self,
         call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call.clone());
-        Ok(batch())
+        ready(Ok(batch()))
     }
 }
 

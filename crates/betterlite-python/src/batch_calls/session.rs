@@ -24,9 +24,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
-use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::JoinSet;
 
 use super::convert::{
     BatchAnswer, CallMode, HiddenParams, SessionWire, create_input, create_payload, parse,
@@ -196,15 +194,7 @@ impl BatchOperation for CreateCall {
         mode: CallMode,
     ) -> Result<String, BatchError> {
         let transport = core.transport();
-        let handle = Handle::current();
-        let mut tasks = JoinSet::new();
-        // the create transport blocks, so the call runs on a blocking thread that drives its secret reads
-        tasks.spawn_blocking(move || handle.block_on(core.create_with(input, mode, transport)));
-        match tasks.join_next().await {
-            Some(Ok(answer)) => answer,
-            Some(Err(source)) => Err(BatchError::Task { source }),
-            None => Err(BatchError::TaskWithoutResult),
-        }
+        core.create_with(input, mode, transport).await
     }
 }
 
@@ -257,7 +247,7 @@ impl NativeBatchSession {
         })
     }
 
-    // the synchronous create: a blocking task on the runtime, this thread waiting with the GIL released
+    // the synchronous create: the runtime drives the call here, this thread waiting with the GIL released
     fn create(&self, py: Python<'_>, payload: &str, _blobs: Blobs) -> PyResult<String> {
         let input: BatchProviderCreateInput = create_payload(payload)?;
         let core = Arc::clone(&self.core);
@@ -275,7 +265,7 @@ impl NativeBatchSession {
         })
     }
 
-    // the awaitable create: the synchronous transport runs on a blocking task, not on the event loop
+    // the awaitable create: the call runs on the runtime, not on the event loop
     fn acreate(&self, py: Python<'_>, payload: &str, _blobs: Blobs) -> PyResult<Py<PyAny>> {
         let input: BatchProviderCreateInput = create_payload(payload)?;
         let core = Arc::clone(&self.core);

@@ -176,7 +176,7 @@ impl<Transport: BatchCreateTransport> BatchProviderCreate<'_, Transport> {
         let body = create_request(input, self.limits)?;
         let resolved = resolve_credentials(input, &self.settings, &self.secrets).await?;
         let call = build_call(input, model.as_deref(), resolved, timeout, body)?;
-        let batch = self.transport.create(&call)?;
+        let batch = self.transport.create(&call).await?;
         Ok(BatchProviderCreateResult { call, batch })
     }
 }

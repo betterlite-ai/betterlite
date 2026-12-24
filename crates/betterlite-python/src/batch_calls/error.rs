@@ -7,7 +7,6 @@ use betterlite_openai::batches::sdk::TimeoutError;
 use pyo3::PyErr;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyRuntimeError, PyValueError};
-use tokio::task::JoinError;
 
 use super::convert::{ConvertError, SettingsError};
 use super::payload::{ErrorPayload, create_error_payload, read_error_payload};
@@ -71,13 +70,6 @@ pub(crate) enum BatchError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("the batch call task failed: {source}")]
-    Task {
-        #[source]
-        source: JoinError,
-    },
-    #[error("the batch create task ended without a result")]
-    TaskWithoutResult,
 }
 
 pub(crate) fn payload_for(
@@ -88,7 +80,7 @@ pub(crate) fn payload_for(
     match error {
         BatchError::Create(inner) => Some(create_error_payload(inner, provider, model)),
         BatchError::Read(inner) => Some(read_error_payload(inner, provider, model)),
-        BatchError::Encode { .. } | BatchError::Task { .. } | BatchError::TaskWithoutResult => None,
+        BatchError::Encode { .. } => None,
     }
 }
 

@@ -57,8 +57,8 @@ impl BatchCreateTransport for Answers {
     fn create(
         &self,
         _call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        Ok(self.0.clone())
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send {
+        ready(Ok(self.0.clone()))
     }
 }
 
@@ -285,7 +285,7 @@ fn retrieve_with_refuses_an_unsupported_provider() {
 fn transport_refuses_an_unwired_create_provider() {
     let transport = transport();
     let azure = BatchProviderCreateCall::Azure(openai_call());
-    match transport.create(&azure) {
+    match get_runtime().block_on(transport.create(&azure)) {
         Err(BatchProviderCreateError::UnsupportedProvider { provider }) => {
             assert_eq!(provider, BatchProvider::Azure);
         }
@@ -301,7 +301,7 @@ fn transport_refuses_an_unwired_create_provider() {
         timeout: 600.0,
         is_async: false,
     });
-    match transport.create(&config) {
+    match get_runtime().block_on(transport.create(&config)) {
         Err(BatchProviderCreateError::UnsupportedProvider { provider }) => {
             assert_eq!(provider, BatchProvider::Bedrock);
         }
@@ -311,7 +311,8 @@ fn transport_refuses_an_unwired_create_provider() {
 
 #[test]
 fn transport_reports_a_bad_openai_body() {
-    let outcome = transport().create(&BatchProviderCreateCall::OpenAiCompatible(openai_call()));
+    let call = BatchProviderCreateCall::OpenAiCompatible(openai_call());
+    let outcome = get_runtime().block_on(transport().create(&call));
     assert!(matches!(
         outcome,
         Err(BatchProviderCreateError::Provider { status: 400 })
@@ -322,7 +323,8 @@ fn transport_reports_a_bad_openai_body() {
 fn transport_reports_a_bad_xai_timeout() {
     let mut call = openai_call();
     call.timeout = -1.0_f64;
-    let outcome = transport().create(&BatchProviderCreateCall::Xai(call));
+    let call = BatchProviderCreateCall::Xai(call);
+    let outcome = get_runtime().block_on(transport().create(&call));
     assert!(matches!(
         outcome,
         Err(BatchProviderCreateError::Provider { status: 400 })

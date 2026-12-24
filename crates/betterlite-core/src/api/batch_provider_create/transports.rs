@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use betterlite_openai::batches::records::BatchObject;
 
 use crate::api::batch_provider_create::BatchProviderCreateCall;
@@ -8,5 +10,5 @@ pub trait BatchCreateTransport: Sync {
     fn create(
         &self,
         call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError>;
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send;
 }

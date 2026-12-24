@@ -19,7 +19,6 @@ use betterlite_openai::batches::sdk::{ClientSettings, Connection, Timeout};
 use betterlite_openai::batches::{BatchOperation, BatchesApi};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
-use pyo3_async_runtimes::tokio::get_runtime;
 
 mod errors;
 
@@ -59,60 +58,74 @@ pub(crate) struct BatchTransport {
     pub(crate) limits: WireDecodeLimits,
 }
 
-impl BatchTransport {
-    // XAIBatchesHandler.create_batch over the shared pooled client
-    fn xai_create(
-        &self,
-        call: &ProviderBatchCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        let timeout = Timeout::Seconds(call.timeout)
-            .duration()
-            .map_err(|_source| INVALID_CALL)?;
-        let batches = XaiBatches {
-            transport: self.client.clone(),
-            settings: self.xai.clone(),
-            limits: self.limits,
-        };
-        let context = CallContext {
-            api_base: call.api_base.as_deref(),
-            api_key: call.api_key.as_ref(),
-            timeout,
-        };
-        blocking_create(batches.create_batch(&call.body, context), xai_status)
-    }
+// XAIBatchesHandler.create_batch over the shared pooled client
+async fn xai_create(
+    batches: XaiBatches,
+    call: &ProviderBatchCall,
+) -> Result<BatchObject, BatchProviderCreateError> {
+    let timeout = Timeout::Seconds(call.timeout)
+        .duration()
+        .map_err(|_source| INVALID_CALL)?;
+    let context = CallContext {
+        api_base: call.api_base.as_deref(),
+        api_key: call.api_key.as_ref(),
+        timeout,
+    };
+    batches
+        .create_batch(&call.body, context)
+        .await
+        .map_err(|error| BatchProviderCreateError::Provider {
+            status: xai_status(&error),
+        })
+}
+
+// OpenAIBatchesAPI.create_batch over the shared pooled client
+async fn openai_create(
+    client: &ProxiedClient,
+    call: &ProviderBatchCall,
+) -> Result<BatchObject, BatchProviderCreateError> {
+    let request = BatchCreate::from_request(&call.body).map_err(|_source| INVALID_CALL)?;
+    openai_batches(client)
+        .batch(openai_connection(call), BatchOperation::Create(&request))
+        .await
+        .map_err(|error| BatchProviderCreateError::Provider {
+            status: create_status(&error),
+        })
 }
 
 impl BatchCreateTransport for BatchTransport {
     fn create(
         &self,
         call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        match call {
-            // OpenAIBatchesAPI.create_batch is the short path, so it stays beside the dispatch
-            BatchProviderCreateCall::OpenAiCompatible(inner) => {
-                let request =
-                    BatchCreate::from_request(&inner.body).map_err(|_source| INVALID_CALL)?;
-                let operation = BatchOperation::Create(&request);
-                blocking_create(
-                    openai_batches(&self.client).batch(openai_connection(inner), operation),
-                    create_status,
-                )
-            }
-            BatchProviderCreateCall::Xai(inner) => self.xai_create(inner),
-            BatchProviderCreateCall::ProviderConfig(inner) => {
-                Err(BatchProviderCreateError::UnsupportedProvider {
-                    provider: inner.provider,
-                })
-            }
-            BatchProviderCreateCall::Azure(_) => {
-                Err(BatchProviderCreateError::UnsupportedProvider {
-                    provider: BatchProvider::Azure,
-                })
-            }
-            BatchProviderCreateCall::VertexAi(_) => {
-                Err(BatchProviderCreateError::UnsupportedProvider {
-                    provider: BatchProvider::VertexAi,
-                })
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send {
+        let owned = call.clone();
+        let client = self.client.clone();
+        let batches = XaiBatches {
+            transport: self.client.clone(),
+            settings: self.xai.clone(),
+            limits: self.limits,
+        };
+        async move {
+            match owned {
+                BatchProviderCreateCall::OpenAiCompatible(inner) => {
+                    openai_create(&client, &inner).await
+                }
+                BatchProviderCreateCall::Xai(inner) => xai_create(batches, &inner).await,
+                BatchProviderCreateCall::ProviderConfig(inner) => {
+                    Err(BatchProviderCreateError::UnsupportedProvider {
+                        provider: inner.provider,
+                    })
+                }
+                BatchProviderCreateCall::Azure(_) => {
+                    Err(BatchProviderCreateError::UnsupportedProvider {
+                        provider: BatchProvider::Azure,
+                    })
+                }
+                BatchProviderCreateCall::VertexAi(_) => {
+                    Err(BatchProviderCreateError::UnsupportedProvider {
+                        provider: BatchProvider::VertexAi,
+                    })
+                }
             }
         }
     }
@@ -120,21 +133,6 @@ impl BatchCreateTransport for BatchTransport {
 
 // the request itself is what the provider would refuse, before any call goes out
 const INVALID_CALL: BatchProviderCreateError = BatchProviderCreateError::Provider { status: 400 };
-
-// both create executors wait on their own runtime and turn a failure into the status its class carries
-fn blocking_create<Error, Fut>(
-    future: Fut,
-    status_of: fn(&Error) -> u16,
-) -> Result<BatchObject, BatchProviderCreateError>
-where
-    Fut: Future<Output = Result<BatchObject, Error>>,
-{
-    get_runtime()
-        .block_on(future)
-        .map_err(|error| BatchProviderCreateError::Provider {
-            status: status_of(&error),
-        })
-}
 
 pub(crate) const fn create_status(error: &BatchesError) -> u16 {
     match error {
