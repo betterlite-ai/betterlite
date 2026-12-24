@@ -28,6 +28,11 @@ model_list:
 ";
 
 #[derive(Deserialize)]
+struct DetailBody {
+    detail: String,
+}
+
+#[derive(Deserialize)]
 struct ModelObject {
     id: String,
     owned_by: String,
@@ -97,4 +102,7 @@ async fn another_method_on_the_model_info_path_is_its_405(#[case] method: Method
         response.headers().get(ALLOW),
         Some(&HeaderValue::from_static("GET"))
     );
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: DetailBody = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer.detail, "Method Not Allowed");
 }
