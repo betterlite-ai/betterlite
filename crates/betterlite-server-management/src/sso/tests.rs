@@ -184,6 +184,29 @@ async fn public_handlers(#[case] path: &str, #[case] status: u16) {
     );
 }
 
+// the ACS route is public, and without a database it answers before it reads the form
+#[rstest]
+#[case::without_database(false, 500)]
+#[case::without_saml_response(true, 400)]
+#[tokio::test]
+async fn saml_callback_is_public(#[case] connected: bool, #[case] status: u16) {
+    let app = setup(connected).await;
+    let public = public_routes(&app.services).unwrap();
+    let protected = routes(&app.services).unwrap();
+    let path = "/sso/saml/callback";
+    assert_eq!(
+        send(&protected, Method::POST, path, false).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&public, Method::POST, path, false)
+            .await
+            .status()
+            .as_u16(),
+        status
+    );
+}
+
 #[rstest]
 #[case::settings("/sso/get/ui_settings", 401, 200)]
 #[case::readiness("/sso/readiness", 401, 200)]
@@ -247,7 +270,6 @@ async fn public_cli_login() {
 }
 
 #[rstest]
-#[case::acs(Method::POST, "/sso/saml/callback")]
 #[case::alias(Method::GET, "/google-login/key/generate")]
 #[tokio::test]
 async fn unregistered_paths(#[case] method: Method, #[case] path: &str) {

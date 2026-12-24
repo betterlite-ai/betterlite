@@ -200,7 +200,7 @@ pub(crate) fn urlunsplit(parts: &SplitUrl) -> String {
 }
 
 // Mirrors urllib.parse.parse_qsl(query, keep_blank_values=keep_blank_values).
-pub(crate) fn parse_qsl(query: &str, keep_blank_values: bool) -> Vec<(String, String)> {
+pub fn parse_qsl(query: &str, keep_blank_values: bool) -> Vec<(String, String)> {
     if query.is_empty() {
         return Vec::new();
     }
