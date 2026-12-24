@@ -87,7 +87,7 @@ async fn dispatch(
     } else {
         client.send(outbound).await
     };
-    response.map_err(transport_failure)
+    response.map_err(|error| transport_failure(&error))
 }
 
 fn client_request(request: OutboundRequest) -> Result<ClientRequest, TransportFailure> {
@@ -141,7 +141,10 @@ fn header_map(headers: &[(String, String)]) -> Result<HeaderMap, TransportFailur
 }
 
 async fn read_reply(response: StreamResponse, limit: usize) -> Result<HttpReply, TransportFailure> {
-    let buffered = response.buffered(limit).await.map_err(transport_failure)?;
+    let buffered = response
+        .buffered(limit)
+        .await
+        .map_err(|error| transport_failure(&error))?;
     let mut headers = Vec::with_capacity(buffered.headers.len());
     for (name, value) in &buffered.headers {
         let text = str::from_utf8(value.as_bytes()).map_err(|error| TransportFailure::Failed {
@@ -165,7 +168,7 @@ fn user_url_failure(error: UserUrlError) -> TransportFailure {
         UserUrlError::Ssrf(refused) => TransportFailure::Refused {
             message: refused.to_string(),
         },
-        UserUrlError::Transport(source) => transport_failure(source),
+        UserUrlError::Transport(source) => transport_failure(&source),
         other @ (UserUrlError::Parse(_)
         | UserUrlError::InvalidUrl(_)
         | UserUrlError::LocationHeader(_)
@@ -176,7 +179,7 @@ fn user_url_failure(error: UserUrlError) -> TransportFailure {
     }
 }
 
-fn transport_failure(error: TransportError) -> TransportFailure {
+fn transport_failure(error: &TransportError) -> TransportFailure {
     if matches!(
         error,
         TransportError::ConnectTimeout(_) | TransportError::Deadline(_)
