@@ -538,6 +538,7 @@ async fn failure_at_each_stage(
             panic!("expected provider error");
         };
         assert_eq!(details.model.as_deref(), Some("service/batch"));
+        assert_eq!(details.provider.as_deref(), Some(""));
         assert_eq!(details.status.0, 400);
     } else if stage == Stage::Execute {
         assert_eq!(class, plain_error("provider refused batch"));

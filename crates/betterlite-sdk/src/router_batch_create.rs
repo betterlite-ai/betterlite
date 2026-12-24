@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::{ResponseDetails, ResponseStatus};
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 
 use crate::call_setup::RequestMap;
@@ -147,17 +147,12 @@ impl CreateAttempt {
 
     fn provider(&self, data: &RequestMap, model: &str) -> Result<String, GenericError> {
         let inferred = self.providers.provider(data).ok_or_else(|| {
-            ErrorClass::BadRequest(Box::new(ResponseDetails {
-                message: format!("no provider resolved for batch model {model}"),
-                model: Some(model.to_owned()),
-                provider: Some(String::new()),
-                max_retries: None,
-                num_retries: None,
-                body_type: None,
-                body_param: None,
-                body_code: None,
-                status: ResponseStatus::default(),
-            }))
+            let details = ResponseDetails::for_provider(
+                format!("no provider resolved for batch model {model}"),
+                Some(model.to_owned()),
+                "",
+            );
+            ErrorClass::BadRequest(Box::new(details))
         })?;
         match data.get(CUSTOM_LLM_PROVIDER) {
             Some(Json::Text(name)) if !name.is_empty() => Ok(name.clone()),
