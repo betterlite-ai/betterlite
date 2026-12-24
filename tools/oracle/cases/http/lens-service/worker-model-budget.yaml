@@ -90,7 +90,7 @@ steps:
         - {pointer: /job/end, why: *clock}
         - {pointer: /job/worker_id, why: *uuid}
         - {pointer: /job/lease_until, why: *clock}
-  # 24 prompt and 2 completion tokens at 2^-20 and 2^-19 USD cost exactly 28 * 2^-20 = 0.0000267028808984375
+  # 24 prompt and 2 completion tokens at 2^-20 and 2^-19 USD cost exactly 28 * 2^-20 = 0.000026702880859375
   - request:
       method: POST
       path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/model"

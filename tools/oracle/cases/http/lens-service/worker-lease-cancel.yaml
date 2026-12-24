@@ -133,6 +133,6 @@ steps:
     compare: *refused
   - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *admin, body: null}
     compare: *plain
-  # the revoked credential no longer authenticates, and neither proxy sends a WWW-Authenticate challenge
+  # the revoked credential no longer authenticates, and the compare checks that both 401 answers match on WWW-Authenticate, absent in LiteLLM
   - request: {method: POST, path: "/lens/worker/claim?protocol_version=2", headers: *worker, body: null}
     compare: *refused

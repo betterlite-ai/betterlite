@@ -24,11 +24,11 @@ The worker is the `betterlite-lens-worker` binary in a small image. It needs out
 
 These files sit beside this guide:
 
-- `packaging/lens/Dockerfile` builds the binary with the pinned Rust toolchain and copies it into a minimal runtime image that runs as user 65532.
-- `packaging/lens/Dockerfile.dockerignore` keeps the build context to the workspace manifests, `crates/` and `tools/`.
-- `packaging/lens/compose.yaml` runs the worker with a read-only root filesystem, a memory-backed `/tmp`, no Linux capabilities and `no-new-privileges`.
-- `packaging/lens/compose.build.yaml` adds a local build of that image, tagged `betterlite-lens-worker:local`.
-- `packaging/lens/tests/files.sh` and `packaging/lens/tests/guide.sh` check these files and this guide without Docker or a network.
+- [`packaging/lens/Dockerfile`](./Dockerfile) builds the binary with the pinned Rust toolchain and copies it into a minimal runtime image that runs as user 65532.
+- [`packaging/lens/Dockerfile.dockerignore`](./Dockerfile.dockerignore) keeps the build context to the workspace manifests, `crates/` and `tools/`.
+- [`packaging/lens/compose.yaml`](./compose.yaml) runs the worker with a read-only root filesystem, a memory-backed `/tmp`, no Linux capabilities and `no-new-privileges`.
+- [`packaging/lens/compose.build.yaml`](./compose.build.yaml) adds a local build of that image, tagged `betterlite-lens-worker:local`.
+- [`packaging/lens/tests/files.sh`](./tests/files.sh) and [`packaging/lens/tests/guide.sh`](./tests/guide.sh) check these files and this guide without Docker or a network.
 
 The worker and Compose read these variables:
 
