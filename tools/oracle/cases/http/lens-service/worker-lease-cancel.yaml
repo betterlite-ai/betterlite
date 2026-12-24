@@ -1,0 +1,138 @@
+# A worker holds the lease on its claimed job, reports progress the admin router reads back, cannot be revoked while it runs, and loses the job once an administrator cancels it.
+name: lens-service-worker-lease-cancel
+config: |
+  general_settings:
+    master_key: lens-lease-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: lens-lease-owner}]
+    keys: [{token: sk-lens-lease-billing, user_id: lens-lease-owner}]
+steps:
+  # analysis_key_id is the sha256 of sk-lens-lease-billing
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: &admin {authorization: Bearer lens-lease-master, content-type: application/json}
+      body: {analysis_key_id: "bf9b1001d8019ef0f696bb567a46e2b1fa8f2dd1db85054c951cf8185444afb5", name: Lease worker}
+    captures:
+      - {name: worker-id, source: {body: {pointer: /worker/id}}}
+      - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker/id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /token, why: each proxy draws its own random worker token}
+  # enabled false keeps the scheduler from queueing a second job, and creation still queues the first
+  - request:
+      method: POST
+      path: /lens
+      headers: *admin
+      body: {name: Lease review, model: lens-review, context: Replies answer the question that was asked., enabled: false}
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+      - {name: job-id, source: {body: {pointer: /jobs/0/id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  # the claim moves the queued job to running with attempts 1 and a five-minute lease
+  - request:
+      method: POST
+      path: "/lens/worker/claim?protocol_version=2"
+      headers: &worker {authorization: "Bearer {{capture:worker-token:raw}}"}
+      body: null
+    compare:
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /lens_id, why: *uuid}
+        - {pointer: /job/id, why: *uuid}
+        - {pointer: /job/created_at, why: *clock}
+        - {pointer: /job/start, why: *clock}
+        - {pointer: /job/end, why: *clock}
+        - {pointer: /job/worker_id, why: *uuid}
+        - {pointer: /job/lease_until, why: *clock}
+  # the lease is still live, so a second claim of the running job finds nothing and answers null
+  - request: {method: POST, path: "/lens/worker/claim?protocol_version=2", headers: *worker, body: null}
+    compare: &plain
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/progress"
+      headers: {authorization: "Bearer {{capture:worker-token:raw}}", content-type: application/json}
+      body: {stage: Reading executions, coverage: {eligible: 3, selected: 2, screened: 1}}
+    compare: *plain
+  # the heartbeat renews the lease with the stage and coverage the progress call saved
+  - request: {method: POST, path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/heartbeat", headers: *worker, body: null}
+    compare: *plain
+  # the admin router reads the job the worker router wrote
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/{{capture:job-id:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /start, why: *clock}
+        - {pointer: /end, why: *clock}
+        - {pointer: /worker_id, why: *uuid}
+        - {pointer: /lease_until, why: *clock}
+  # a worker that owns a running job cannot be revoked
+  - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *admin, body: null}
+    compare: &refused
+      headers: [content-type, www-authenticate]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  - request: {method: POST, path: "/lens/{{capture:lens-id:query}}/cancel", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/worker_id, why: *uuid}
+        - {pointer: /jobs/0/lease_until, why: *clock}
+        - {pointer: /jobs/0/finished_at, why: *clock}
+  # the cancelled job is no longer the worker's, so its progress answers 409
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/progress"
+      headers: {authorization: "Bearer {{capture:worker-token:raw}}", content-type: application/json}
+      body: {stage: Investigating candidates, coverage: {eligible: 3, selected: 2, screened: 2}}
+    compare: *refused
+  - request: {method: DELETE, path: "/lens/workers/{{capture:worker-id:query}}", headers: *admin, body: null}
+    compare: *plain
+  # the revoked credential no longer authenticates, and neither proxy sends a WWW-Authenticate challenge
+  - request: {method: POST, path: "/lens/worker/claim?protocol_version=2", headers: *worker, body: null}
+    compare: *refused

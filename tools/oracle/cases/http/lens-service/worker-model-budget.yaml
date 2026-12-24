@@ -1,0 +1,184 @@
+# A worker model call bills the stored key through the configured deployment, settles the actual custom-priced cost on the lens and the job, and the next call is refused once the saved budget shrinks.
+name: lens-service-worker-model-budget
+config: |
+  general_settings:
+    master_key: lens-model-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        input_cost_per_token: 0.00000095367431640625
+        output_cost_per_token: 0.0000019073486328125
+env: {}
+database:
+  seed:
+    users: [{user_id: lens-model-owner}]
+    keys: [{token: sk-lens-model-billing, user_id: lens-model-owner}]
+# the only provider answer; the refused second call must not reach the provider
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-lens-model}
+    body:
+      id: chatcmpl-lens-model
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: "{}", refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 24
+        completion_tokens: 2
+        total_tokens: 26
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+steps:
+  # analysis_key_id is the sha256 of sk-lens-model-billing
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: &admin {authorization: Bearer lens-model-master, content-type: application/json}
+      body: {analysis_key_id: "5ac203ec2e64c73bf0426a8f4e1b1515190ba9bfbcf4bc7a03c44a61e5c147bb", name: Model worker}
+    captures:
+      - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker/id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /token, why: each proxy draws its own random worker token}
+  - request:
+      method: POST
+      path: /lens
+      headers: *admin
+      body: {name: Model review, model: lens-review, context: Agents confirm the shipping address before they book., enabled: false, monthly_budget: 1}
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+      - {name: job-id, source: {body: {pointer: /jobs/0/id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  - request:
+      method: POST
+      path: "/lens/worker/claim?protocol_version=2"
+      headers: {authorization: "Bearer {{capture:worker-token:raw}}"}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /lens_id, why: *uuid}
+        - {pointer: /job/id, why: *uuid}
+        - {pointer: /job/created_at, why: *clock}
+        - {pointer: /job/start, why: *clock}
+        - {pointer: /job/end, why: *clock}
+        - {pointer: /job/worker_id, why: *uuid}
+        - {pointer: /job/lease_until, why: *clock}
+  # 24 prompt and 2 completion tokens at 2^-20 and 2^-19 USD cost exactly 28 * 2^-20 = 0.0000267028808984375
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/model"
+      headers: &worker-json {authorization: "Bearer {{capture:worker-token:raw}}", content-type: application/json}
+      body: {purpose: extract, prompt: Summarize the screened executions as one JSON object.}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # spent and the job cost hold the settled cost, not the reservation
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}", headers: *admin, body: null}
+    compare: &running
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/worker_id, why: *uuid}
+        - {pointer: /jobs/0/lease_until, why: *clock}
+  # the saved budget drops below what is already spent while the running job keeps monthly_budget 1
+  - request:
+      method: PUT
+      path: "/lens/{{capture:lens-id:query}}"
+      headers: *admin
+      body: {name: Model review, model: lens-review, context: Agents confirm the shipping address before they book., enabled: false, monthly_budget: 0.000001}
+    compare: *running
+  # the reservation checks the lens's current budget, so the call stops at 402 before a second provider request
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/model"
+      headers: *worker-json
+      body: {purpose: extract, prompt: Summarize the screened executions as one JSON object.}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  # an empty successful result completes the job with the supplied coverage and stamps last_scan_at
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/result"
+      headers: *worker-json
+      body: {assessments: [], findings: [], coverage: {eligible: 0, selected: 0}}
+    captures:
+      - {name: last-scan, source: {body: {pointer: /last_scan_at}}}
+    compare: &completed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /last_scan_at, why: "the capture requires a timestamp, and its value is the job end on each proxy clock"}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/worker_id, why: *uuid}
+        - {pointer: /jobs/0/lease_until, why: *clock}
+        - {pointer: /jobs/0/finished_at, why: *clock}
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/{{capture:job-id:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /start, why: *clock}
+        - {pointer: /end, why: *clock}
+        - {pointer: /worker_id, why: *uuid}
+        - {pointer: /lease_until, why: *clock}
+        - {pointer: /finished_at, why: *clock}
+  # repeating the result of the completed job returns the same lens
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/result"
+      headers: *worker-json
+      body: {assessments: [], findings: [], coverage: {eligible: 0, selected: 0}}
+    captures:
+      - {name: repeated-last-scan, source: {body: {pointer: /last_scan_at}}}
+    compare: *completed
