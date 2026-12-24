@@ -342,19 +342,19 @@ impl RerankFixture {
     }
 
     fn family(&self) -> Result<FamilyRerankConfig<'_>, FamilyError> {
-        let config = rerank_config(
-            self.setup.provider,
-            self.setup.api_base.as_deref(),
-            &self.present_version_params(),
-        )
-        .ok_or_else(|| FamilyError::Unsupported {
-            provider: self.setup.provider.to_string(),
-        })?;
+        let present = self.present_version_params();
+        let api_base = self.setup.api_base.as_deref();
+        let Some(config) = rerank_config(self.setup.provider, api_base, &present) else {
+            return Err(FamilyError::Unsupported {
+                provider: self.setup.provider.to_string(),
+            });
+        };
+        let environment_key = self.options.environment_key.clone();
         Ok(FamilyRerankConfig {
             config,
             cohere: &self.options.cohere,
             host: &self.options.host,
-            environment_key: self.options.environment_key.clone(),
+            environment_key,
         })
     }
 
