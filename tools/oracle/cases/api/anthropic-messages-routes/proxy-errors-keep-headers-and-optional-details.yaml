@@ -1,0 +1,49 @@
+name: anthropic-messages-proxy-errors-keep-headers-and-optional-details
+config: |
+  general_settings:
+    master_key: sk-route-test
+  model_list:
+    - model_name: limited-zero
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+        default_api_key_rpm_limit: 0
+env: {}
+upstream: []
+steps:
+  # the parallel request limiter raises a ProxyException with retry headers in the pre-call hook, and the route keeps them on its answer
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, x-api-key: sk-route-test, anthropic-version: "2023-06-01"}
+      body:
+        model: limited-zero
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      headers_present: [reset_at, x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the message repeats the wall-clock reset time, so every run prints a fresh value}
+  # the same refusal on a stream request answers before the first byte, and the caller's x-request-id rides in the error body
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, x-api-key: sk-route-test, anthropic-version: "2023-06-01", x-request-id: req-proxy-oracle}
+      body:
+        model: limited-zero
+        max_tokens: 16
+        stream: true
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      headers_present: [reset_at, x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the message repeats the wall-clock reset time, so every run prints a fresh value}
