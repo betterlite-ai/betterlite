@@ -21,8 +21,8 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use serde_json::Number;
 
 use super::{
-    ANSWER_JSON, assemble_with_targets, environment, json, json_request, model_of, response_body,
-    state_from,
+    ANSWER_JSON, assemble_with_targets, environment, json, json_request, model_of, object_fields,
+    response_body, state_from,
 };
 use crate::state::ServerState;
 
@@ -224,12 +224,10 @@ async fn compaction_summarizes_a_long_request() {
     let state = router_state("");
     let target = compacting(0, false);
     let completion = assembled(&state, &target);
-    response_body(
-        completion
-            .acompletion(long_request("auto-compact"))
-            .await
-            .unwrap(),
-    );
+    let request = long_request("auto-compact");
+    let original = turns(&request);
+    let body = response_body(completion.acompletion(request).await.unwrap());
+    assert_eq!(text_of(object_fields(&body).get("id")), "answer");
     let seen = target.seen();
     assert_eq!(seen.len(), 2);
     assert!(seen[0].get("compaction").is_some());
@@ -252,12 +250,9 @@ async fn compaction_summarizes_a_long_request() {
         child.get("num_retries"),
         Some(&Json::Number(Number::from(0_u8)))
     );
-    assert!(
-        turns(child)
-            .iter()
-            .any(|(_, content)| content.starts_with("alpha")),
-        "the compactor reads the older turns"
-    );
+    assert_eq!(child.get("timeout"), Some(&json("120.0")));
+    let (_latest, older) = original.split_last().unwrap();
+    assert_eq!(turns(child), older);
     assert_compacted(&seen[1]);
 }
 
