@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigError;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_redact::error::RedactionError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use thiserror::Error;
@@ -32,4 +33,6 @@ pub enum RouterCallsError {
     Messages(#[source] MessagesSetup),
     #[error("the generate content session's redactor could not be built: {0}")]
     Genai(#[source] RedactionError),
+    #[error("the decisions client's TLS settings could not be read: {0}")]
+    Decisions(#[source] TlsPolicyError),
 }
