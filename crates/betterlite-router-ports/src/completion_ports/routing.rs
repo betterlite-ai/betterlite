@@ -117,8 +117,8 @@ impl RoutingAdapter {
                 shadowing: &shadowing,
             },
         };
-        let resolved =
-            pipeline::prepare(&catalog, &context, &mut strategy_route).map_err(selection_error)?;
+        let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
+            .map_err(|error| selection_error(error, Some(request.model)))?;
         Ok((dispatch, resolved))
     }
 
@@ -145,7 +145,7 @@ impl RoutingAdapter {
         })?;
         pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
-            .map_err(selection_error)
+            .map_err(|error| selection_error(error, Some(request.model)))
     }
 
     async fn route_facts(

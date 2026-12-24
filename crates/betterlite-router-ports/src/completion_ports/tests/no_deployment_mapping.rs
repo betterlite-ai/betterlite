@@ -7,6 +7,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::static_eligibility::error::EligibilityError;
+use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
@@ -63,7 +65,7 @@ fn no_deployment_mapping_keeps_the_message_and_a_fractional_cooldown() {
         vec![String::from("dep-a")],
     );
     let message = exhausted.to_string();
-    let error = selection_error(RoutingError::NoDeployment(exhausted));
+    let error = selection_error(RoutingError::NoDeployment(exhausted), Some("chat"));
     assert_eq!(error.to_string(), message);
     assert!(message.contains("Try again in 12.5 seconds."));
     assert_eq!(
@@ -79,11 +81,31 @@ fn no_deployment_mapping_keeps_the_message_and_a_fractional_cooldown() {
 #[test]
 fn no_deployment_mapping_leaves_other_routing_errors_alone() {
     let model = String::from("chat");
-    let error = selection_error(RoutingError::Catalog(
-        CatalogLookupError::NoHealthyDeployments { model },
-    ));
+    let error = selection_error(
+        RoutingError::Catalog(CatalogLookupError::NoHealthyDeployments { model }),
+        Some("chat"),
+    );
     assert_eq!(error.no_deployment, None);
     assert_eq!(error.class.metadata().status_code, 400);
+}
+
+// _pre_call_checks' ContextWindowExceededError: the pre-call message, the requested model and llm_provider ""
+#[test]
+fn context_window_eligibility_is_a_context_window_error() {
+    let exceeded = ContextWindowExceeded {
+        causes: String::from("Model=openai/gpt-4o, Max Input Tokens=1200, Got=1600"),
+    };
+    let message = format!("litellm._pre_call_checks: {exceeded}");
+    let error = selection_error(
+        RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)),
+        Some("chat"),
+    );
+    assert_eq!(error.to_string(), message);
+    let metadata = error.class.metadata();
+    assert_eq!(metadata.status_code, 400);
+    assert_eq!(metadata.model.as_deref(), Some("chat"));
+    assert_eq!(metadata.provider.as_deref(), Some(""));
+    assert!(matches!(error.class, ErrorClass::ContextWindowExceeded(_)));
 }
 
 struct Failing(RouterError);
@@ -103,7 +125,7 @@ fn cooled_group() -> RouterError {
         vec![String::from("dep-a"), String::from("dep-b")],
         vec![String::from("dep-a"), String::from("dep-b")],
     );
-    selection_error(RoutingError::NoDeployment(exhausted))
+    selection_error(RoutingError::NoDeployment(exhausted), Some("chat"))
 }
 
 // the walk hands back only the failed attempt's class, so the facts have to be put back on the error it returns

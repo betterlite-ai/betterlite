@@ -9,7 +9,9 @@ use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_clients::guard::MaxParallelRequestsExceeded;
 use betterlite_router::request_scheduler::error::SchedulerError;
 use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::optional::PreCallError;
+use betterlite_router::static_eligibility::tokens::ContextWindowExceeded;
 use betterlite_sdk::router_completion::types::{NoDeploymentFacts, RouterError};
 
 const QUEUE_TIMEOUT: &str = "Request timed out while polling queue";
@@ -51,12 +53,7 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
             CatalogLookupError::NoHealthyDeployments { model }
             | CatalogLookupError::OnlyStrategyMarkers { model }
             | CatalogLookupError::AmbiguousTeams { model },
-        ) => {
-            // litellm.BadRequestError(message, model, llm_provider=""), the class the router raises for a request it cannot route
-            RouterError::from(ErrorClass::BadRequest(Box::new(
-                ResponseDetails::<400>::from(context(message, Some(&model), Some(""))),
-            )))
-        }
+        ) => bad_request(message, &model),
         // RouterRateLimitError: the proxy answers it 429 and reads its type back as the error type
         RoutingError::NoDeployment(exhausted) => {
             let mut details = context(message, Some(&exhausted.model), Some(""));
@@ -66,10 +63,17 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
                 status: 429,
             })))
         }
+        RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) => {
+            context_window_error(&exceeded, None)
+        }
         RoutingError::Catalog(
             CatalogLookupError::Reserved { .. } | CatalogLookupError::UnindexedCandidate { .. },
         )
-        | RoutingError::Eligibility(_)
+        | RoutingError::Eligibility(
+            EligibilityError::Environment(_)
+            | EligibilityError::WebSearch(_)
+            | EligibilityError::Blocked { .. },
+        )
         | RoutingError::NotBuilt { .. }
         | RoutingError::Cancelled
         | RoutingError::PromptAffinity(_)
@@ -81,8 +85,23 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
     }
 }
 
+// litellm.BadRequestError(message, model, llm_provider=""), the class the router raises for a request it cannot route
+fn bad_request(message: String, model: &str) -> RouterError {
+    RouterError::from(ErrorClass::BadRequest(Box::new(
+        ResponseDetails::<400>::from(context(message, Some(model), Some(""))),
+    )))
+}
+
+// _pre_call_checks: litellm.ContextWindowExceededError(message, model, llm_provider="")
+fn context_window_error(exceeded: &ContextWindowExceeded, requested: Option<&str>) -> RouterError {
+    let prefixed = format!("litellm._pre_call_checks: {exceeded}");
+    RouterError::from(ErrorClass::ContextWindowExceeded(Box::new(
+        ResponseDetails::<400>::from(context(prefixed, requested, Some(""))),
+    )))
+}
+
 // RouterRateLimitError is a plain exception without a status_code: the route's ProxyException rule on the message answers 429, and the facts give it the error type and retry-after
-pub(crate) fn selection_error(error: RoutingError) -> RouterError {
+pub(crate) fn selection_error(error: RoutingError, model: Option<&str>) -> RouterError {
     if let RoutingError::NoDeployment(exhausted) = &error {
         let mut mapped = RouterError::from(exhausted.to_string());
         if let ErrorClass::Unclassified(context) = &mut mapped.class {
@@ -93,6 +112,9 @@ pub(crate) fn selection_error(error: RoutingError) -> RouterError {
             cooldown_time: exhausted.cooldown_time,
         }));
         return mapped;
+    }
+    if let RoutingError::Eligibility(EligibilityError::ContextWindow(exceeded)) = &error {
+        return context_window_error(exceeded, model);
     }
     routing_error(error)
 }
