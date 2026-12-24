@@ -88,7 +88,7 @@ pub struct CostService<Formulas, Client = ProxiedClient> {
     pub(crate) database: TimeZoneDatabase,
     pub(crate) discount: BTreeMap<String, AdjustmentEntry>,
     pub(crate) margin: BTreeMap<String, AdjustmentEntry>,
-    // the running proxy's litellm_settings rows, which replace the two maps per charge
+    // the running proxy's stored litellm_settings rows replace the two maps for each charge
     pub(crate) overrides: Arc<RuntimeOverrides>,
 }
 
