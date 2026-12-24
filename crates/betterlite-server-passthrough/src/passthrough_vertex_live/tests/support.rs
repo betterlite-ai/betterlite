@@ -23,7 +23,7 @@ use crate::passthrough_openai_routes::socket::{WebSocketArgs, WebSocketRelayPort
 use crate::passthrough_openai_routes::testing::ScriptedSocket;
 use crate::passthrough_openai_routes::tests::testing::{RecordingRelay, credentials};
 use crate::passthrough_vertex_live::{
-    LIVE_ENDPOINT, LiveFailurePort, LiveModelPort, VertexLiveArgs, VertexLiveDeps,
+    LIVE_ENDPOINT, LiveFailurePort, LiveModelPort, VertexLiveDeps,
 };
 use crate::vertex_passthrough_auth::tests::support::{FakeExecutor, LoadResult, loaded};
 
@@ -118,18 +118,6 @@ pub(super) fn harness(setup: Setup) -> Harness {
         relay,
         failures,
         executor,
-    }
-}
-
-pub(super) fn args(
-    model: Option<&str>,
-    vertex_project: Option<&str>,
-    vertex_location: Option<&str>,
-) -> VertexLiveArgs {
-    VertexLiveArgs {
-        model: model.map(str::to_owned),
-        vertex_project: vertex_project.map(str::to_owned),
-        vertex_location: vertex_location.map(str::to_owned),
     }
 }
 

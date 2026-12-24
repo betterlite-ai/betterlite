@@ -1,12 +1,11 @@
 use betterlite_models::decisions::Json;
 
 use crate::passthrough_openai_routes::tests::testing::user_key;
+use crate::passthrough_vertex_live::registration::live_args;
 use crate::passthrough_vertex_live::vertex_live_route;
 use crate::vertex_passthrough_auth::tests::support::{LoadRequest, SeenCredentials, loaded};
 
-use super::support::{BIDI, TOKEN, args, bundled, connected, harness, only_call, record, setup};
-
-const QWEN: &str = "qwen/qwen3-235b-a22b-instruct-2507-maas";
+use super::support::{BIDI, TOKEN, bundled, connected, harness, only_call, record, setup};
 
 #[tokio::test]
 async fn route_merge_query_values_win_over_the_record() {
@@ -19,7 +18,7 @@ async fn route_merge_query_values_win_over_the_record() {
     let live = harness(given);
     let socket = connected();
     let key = user_key().expect("the test key builds");
-    let query = args(None, Some("query-project"), Some("europe-west4"));
+    let query = live_args("vertex_project=query-project&vertex_location=europe-west4");
     vertex_live_route(&live.deps, &query, &socket, &key)
         .await
         .expect("the route relays");
@@ -46,7 +45,7 @@ async fn route_merge_empty_query_values_fall_through_to_the_record() {
     let key = user_key().expect("the test key builds");
     vertex_live_route(
         &live.deps,
-        &args(Some(""), Some(""), Some("")),
+        &live_args("model=&vertex_project=&vertex_location="),
         &connected(),
         &key,
     )
@@ -74,7 +73,7 @@ async fn route_merge_region_comes_from_the_model_only_when_one_is_named() {
     let key = user_key().expect("the test key builds");
     vertex_live_route(
         &live.deps,
-        &args(Some(QWEN), Some("p"), None),
+        &live_args("model=qwen/qwen3-235b-a22b-instruct-2507-maas&vertex_project=p"),
         &connected(),
         &key,
     )
@@ -91,7 +90,7 @@ async fn route_merge_region_comes_from_the_model_only_when_one_is_named() {
     let plain = harness(unnamed);
     vertex_live_route(
         &plain.deps,
-        &args(None, Some("p"), None),
+        &live_args("vertex_project=p"),
         &connected(),
         &key,
     )
@@ -110,7 +109,9 @@ async fn route_merge_unsupported_configured_region_moves_to_the_model_region() {
     named.catalog = bundled();
     let live = harness(named);
     let key = user_key().expect("the test key builds");
-    let query = args(Some(QWEN), Some("p"), Some("europe-west4"));
+    let query = live_args(
+        "model=qwen/qwen3-235b-a22b-instruct-2507-maas&vertex_project=p&vertex_location=europe-west4",
+    );
     vertex_live_route(&live.deps, &query, &connected(), &key)
         .await
         .expect("the route relays");
@@ -127,7 +128,7 @@ async fn route_merge_shares_one_token_state_across_sockets() {
     given.loads = vec![Ok(loaded(TOKEN, Some("p")))];
     let live = harness(given);
     let key = user_key().expect("the test key builds");
-    let query = args(None, Some("p"), None);
+    let query = live_args("vertex_project=p");
     vertex_live_route(&live.deps, &query, &connected(), &key)
         .await
         .expect("the first socket relays");
@@ -152,7 +153,7 @@ async fn route_merge_token_project_comes_back_from_the_token_call() {
     given.loads = vec![Ok(loaded(TOKEN, Some("credential-project")))];
     let live = harness(given);
     let key = user_key().expect("the test key builds");
-    vertex_live_route(&live.deps, &args(None, None, None), &connected(), &key)
+    vertex_live_route(&live.deps, &live_args(""), &connected(), &key)
         .await
         .expect("the route relays");
     assert_eq!(

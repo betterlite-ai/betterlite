@@ -5,10 +5,11 @@ use crate::passthrough::websocket::WebSocketState;
 use crate::passthrough_openai_routes::testing::SocketEvent;
 use crate::passthrough_openai_routes::tests::testing::user_key;
 use crate::passthrough_vertex_live::error::VertexLiveError;
+use crate::passthrough_vertex_live::registration::live_args;
 use crate::passthrough_vertex_live::upstream::{live_target, upstream_headers};
 use crate::passthrough_vertex_live::vertex_live_route;
 
-use super::support::{BIDI, TOKEN, args, connected, harness, setup, socket};
+use super::support::{BIDI, TOKEN, connected, harness, setup, socket};
 
 fn header_pairs(project: &str, client: &[(&str, &str)]) -> Vec<(String, String)> {
     let caller = socket(client, WebSocketState::Connected);
@@ -86,7 +87,7 @@ async fn upstream_invalid_host_location_is_a_route_error_after_accept() {
     let key = user_key().expect("the test key builds");
     let outcome = vertex_live_route(
         &live.deps,
-        &args(None, Some("p"), Some("US-CENTRAL1")),
+        &live_args("vertex_project=p&vertex_location=US-CENTRAL1"),
         &client,
         &key,
     )

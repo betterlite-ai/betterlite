@@ -75,7 +75,7 @@ async fn serve_live(
 }
 
 // FastAPI reads a scalar query parameter from its last repeat
-fn live_args(query: &str) -> VertexLiveArgs {
+pub(crate) fn live_args(query: &str) -> VertexLiveArgs {
     let mut args = VertexLiveArgs {
         model: None,
         vertex_project: None,
