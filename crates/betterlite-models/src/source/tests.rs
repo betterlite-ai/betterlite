@@ -101,3 +101,11 @@ fn catalog_store_bundled_snapshot_of_a_failed_asset_is_empty_on_both_halves(
     assert!(snapshot.catalog.entries.is_empty());
     assert!(snapshot.cost_map.entries.is_empty());
 }
+
+#[test]
+fn catalog_store_bundled_store_serves_both_halves_of_the_asset() {
+    let snapshot = CatalogStore::bundled().load();
+    assert!(!snapshot.catalog.entries.is_empty());
+    assert!(!snapshot.cost_map.entries.is_empty());
+    assert_eq!(snapshot.provenance, CatalogProvenance::default());
+}

@@ -91,6 +91,14 @@ impl From<Arc<CatalogSnapshot>> for CatalogStore {
 }
 
 impl CatalogStore {
+    // a store no reload reaches, over the bundled asset: the SDK sessions and the server's tests seed it
+    #[must_use]
+    pub fn bundled() -> Self {
+        let snapshot =
+            CatalogSnapshot::bundled(&mut BundledCatalog::default(), CatalogProvenance::default());
+        Self::from(Arc::new(snapshot))
+    }
+
     #[must_use]
     pub fn load(&self) -> Arc<CatalogSnapshot> {
         match self.current.read() {
