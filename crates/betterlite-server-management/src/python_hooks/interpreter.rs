@@ -16,8 +16,12 @@ pub struct HooksInterpreter {
 
 impl InterpreterSource for HooksInterpreter {
     fn interpreter(&self) -> Result<PythonHost, InterpreterUnavailable> {
-        self.runtime
-            .block_on(self.hooks.host())
+        let hooks = &self.hooks;
+        let started = self
+            .runtime
+            .block_on(hooks.inner.get_or_try_init(|| hooks.start_runtime()));
+        started
+            .map(|runtime| runtime.host.clone())
             .map_err(|error| InterpreterUnavailable {
                 message: error.to_string(),
             })

@@ -140,12 +140,6 @@ impl PythonHooks {
         })
     }
 
-    // ast-grep-ignore: no-one-line-functions - the task names PythonHooks::host for the custom code interpreter
-    pub async fn host(&self) -> Result<PythonHost, HooksError> {
-        let runtime = self.inner.get_or_try_init(|| self.start_runtime()).await?;
-        Ok(runtime.host.clone())
-    }
-
     pub async fn load_callback(
         &self,
         list_key: ListKey,

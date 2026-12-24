@@ -2,6 +2,7 @@ mod tests;
 
 use std::future::Future;
 use std::str;
+use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{
     OutboundRequest as ClientRequest, RequestBody as ClientBody,
@@ -11,6 +12,7 @@ use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_http::user_url::error::UserUrlError;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
+use futures_util::TryFutureExt as _;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, Url};
 use tokio::time::timeout;
@@ -33,69 +35,59 @@ impl OutboundHttp for UserUrlTransport {
         self.fetcher.validation
     }
 
-    fn validate_url(
-        &self,
-        url: &str,
-    ) -> impl Future<Output = Result<ValidatedDestination, TransportFailure>> + Send {
-        async move {
-            let validated = self
-                .fetcher
-                .validator
-                .validate_url(url)
-                .await
-                .map_err(user_url_failure)?;
-            Ok(ValidatedDestination {
+    async fn validate_url(&self, url: &str) -> Result<ValidatedDestination, TransportFailure> {
+        let pinned = self.fetcher.validator.validate_url(url).await;
+        pinned
+            .map_err(user_url_failure)
+            .map(|validated| ValidatedDestination {
                 url: validated.url,
                 host_header: validated.host_header,
             })
-        }
     }
 
-    fn safe_get(
-        &self,
-        request: OutboundRequest,
-    ) -> impl Future<Output = Result<HttpReply, TransportFailure>> + Send {
-        async move {
-            let headers = header_map(&request.headers)?;
-            let exchange = async {
-                let response = self
-                    .fetcher
-                    .fetch(&self.client, &request.url, &headers)
-                    .await
-                    .map_err(user_url_failure)?;
-                read_reply(response, self.client.limits.body_bytes).await
-            };
-            timeout(request.timeout, exchange)
-                .await
-                .map_err(|_elapsed| TransportFailure::TimedOut)?
-        }
+    async fn safe_get(&self, request: OutboundRequest) -> Result<HttpReply, TransportFailure> {
+        let headers = header_map(&request.headers)?;
+        let fetched = self.fetcher.fetch(&self.client, &request.url, &headers);
+        self.read_within(request.timeout, fetched.map_err(user_url_failure))
+            .await
     }
 
-    fn send(
-        &self,
-        request: OutboundRequest,
-    ) -> impl Future<Output = Result<HttpReply, TransportFailure>> + Send {
-        async move {
-            let deadline = request.timeout;
-            let follow = request.follow_redirects;
-            let outbound = client_request(request)?;
-            let exchange = async {
-                let response = if follow {
-                    self.client.send_following(outbound).await
-                } else {
-                    self.client.send(outbound).await
-                };
-                read_reply(
-                    response.map_err(transport_failure)?,
-                    self.client.limits.body_bytes,
-                )
-                .await
-            };
-            timeout(deadline, exchange)
-                .await
-                .map_err(|_elapsed| TransportFailure::TimedOut)?
-        }
+    async fn send(&self, request: OutboundRequest) -> Result<HttpReply, TransportFailure> {
+        let (deadline, follow) = (request.timeout, request.follow_redirects);
+        let outbound = client_request(request)?;
+        self.read_within(deadline, dispatch(&self.client, outbound, follow))
+            .await
     }
+}
+
+impl UserUrlTransport {
+    // the request's own timeout bounds the whole exchange, body included, as httpx's timeout does
+    async fn read_within<F>(
+        &self,
+        deadline: Duration,
+        response: F,
+    ) -> Result<HttpReply, TransportFailure>
+    where
+        F: Future<Output = Result<StreamResponse, TransportFailure>>,
+    {
+        let exchange = async { read_reply(response.await?, self.client.limits.body_bytes).await };
+        timeout(deadline, exchange)
+            .await
+            .map_err(|_elapsed| TransportFailure::TimedOut)?
+    }
+}
+
+async fn dispatch(
+    client: &ProxiedClient,
+    outbound: ClientRequest,
+    follow: bool,
+) -> Result<StreamResponse, TransportFailure> {
+    let response = if follow {
+        client.send_following(outbound).await
+    } else {
+        client.send(outbound).await
+    };
+    response.map_err(transport_failure)
 }
 
 fn client_request(request: OutboundRequest) -> Result<ClientRequest, TransportFailure> {
