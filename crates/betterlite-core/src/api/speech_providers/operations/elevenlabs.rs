@@ -26,8 +26,10 @@ pub(super) async fn answers(
 ) -> Result<BTreeMap<String, String>, SpeechCallError> {
     let explicit = explicit_key(operation);
     let call = CallValues {
+        api_key: explicit.as_ref(),
+        api_base: operation.api_base.as_deref(),
         settings_keys: [settings.api_key.as_ref(), settings.openai_key.as_ref()],
-        ..CallValues::new(explicit.as_ref(), operation.api_base.as_deref())
+        explicit_region: false,
     };
     provider_answers(AudioProvider::ElevenLabsSpeech, &call, secrets)
         .await

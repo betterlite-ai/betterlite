@@ -33,19 +33,6 @@ pub struct CallValues<'call> {
     pub explicit_region: bool,
 }
 
-impl<'call> CallValues<'call> {
-    // a call with no settings tier and no region of its own: every transcription, and Polly before its region test
-    #[must_use]
-    pub const fn new(api_key: Option<&'call SecretString>, api_base: Option<&'call str>) -> Self {
-        Self {
-            api_key,
-            api_base,
-            settings_keys: [None, None],
-            explicit_region: false,
-        }
-    }
-}
-
 // get_secret at the call for each name this provider's chain reaches, in LiteLLM's order, under its own name
 pub async fn provider_answers(
     provider: AudioProvider,

@@ -83,7 +83,12 @@ async fn live_reads_follow_each_chain(
 ) {
     let recording = reader(&[]);
     let call_key = key.map(SecretString::from);
-    let call = CallValues::new(call_key.as_ref(), base);
+    let call = CallValues {
+        api_key: call_key.as_ref(),
+        api_base: base,
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
     let answers = provider_answers(provider, &call, &secrets(&recording, None, &[]))
         .await
         .unwrap();
@@ -103,8 +108,10 @@ async fn live_a_settings_key_stops_the_elevenlabs_speech_chain(
     let recording = reader(&[]);
     let [api_key, openai_key] = settings.map(|text| text.map(SecretString::from));
     let call = CallValues {
+        api_key: None,
+        api_base: None,
         settings_keys: [api_key.as_ref(), openai_key.as_ref()],
-        ..CallValues::new(None, None)
+        explicit_region: false,
     };
     let live = secrets(&recording, None, &[]);
     provider_answers(AudioProvider::ElevenLabsSpeech, &call, &live)
@@ -117,8 +124,10 @@ async fn live_a_settings_key_stops_the_elevenlabs_speech_chain(
 async fn live_polly_with_an_explicit_region_reads_nothing() {
     let recording = reader(&[("AWS_REGION", "eu-west-1")]);
     let call = CallValues {
+        api_key: None,
+        api_base: None,
+        settings_keys: [None, None],
         explicit_region: true,
-        ..CallValues::new(None, None)
     };
     let live = secrets(&recording, None, &[]);
     let answers = provider_answers(AudioProvider::AwsPolly, &call, &live)
@@ -132,7 +141,13 @@ async fn live_polly_with_an_explicit_region_reads_nothing() {
 async fn live_polly_keeps_an_empty_region_and_drops_a_boolean() {
     let recording = reader(&[("AWS_REGION_NAME", ""), ("AWS_REGION", "True")]);
     let live = secrets(&recording, None, &[]);
-    let answers = provider_answers(AudioProvider::AwsPolly, &CallValues::new(None, None), &live)
+    let call = CallValues {
+        api_key: None,
+        api_base: None,
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
+    let answers = provider_answers(AudioProvider::AwsPolly, &call, &live)
         .await
         .unwrap();
     assert_eq!(reads(&recording), ["AWS_REGION_NAME", "AWS_REGION"]);
@@ -150,7 +165,12 @@ async fn live_a_hosted_key_comes_from_the_reader_and_the_base_from_the_live_map(
         ("ELEVENLABS_API_BASE", "https://map.test"),
     ];
     let live = secrets(&recording, Some(["ELEVENLABS_API_KEY"].as_slice()), &map);
-    let call = CallValues::new(None, None);
+    let call = CallValues {
+        api_key: None,
+        api_base: None,
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
     let answers = provider_answers(AudioProvider::ElevenLabsSpeech, &call, &live)
         .await
         .unwrap();
@@ -170,7 +190,12 @@ async fn live_a_hosted_key_comes_from_the_reader_and_the_base_from_the_live_map(
 async fn live_a_changed_answer_reaches_the_next_call() {
     let recording = reader(&[("DEEPGRAM_API_KEY", "first-key")]);
     let live = secrets(&recording, None, &[]);
-    let call = CallValues::new(None, Some("https://call.test"));
+    let call = CallValues {
+        api_key: None,
+        api_base: Some("https://call.test"),
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
     let first = provider_answers(AudioProvider::Deepgram, &call, &live)
         .await
         .unwrap();

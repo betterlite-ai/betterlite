@@ -55,7 +55,12 @@ pub(super) async fn native(
         return Err(DispatchFailure::Unsupported);
     };
     let input = &operation.input;
-    let call = CallValues::new(input.api_key, input.api_base);
+    let call = CallValues {
+        api_key: input.api_key,
+        api_base: input.api_base,
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
     let answers = provider_answers(provider, &call, &server.state.shared.live_secrets)
         .await
         .map_err(|source| lookup_failure(&source))?;

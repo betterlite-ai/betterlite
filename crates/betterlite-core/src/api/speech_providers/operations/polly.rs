@@ -61,8 +61,10 @@ async fn dispatch(
     let explicit_region = request::region_given(&operation.kwargs, &operation.optional_params)
         .map_err(|source| failure(&source))?;
     let call = CallValues {
+        api_key: None,
+        api_base: None,
+        settings_keys: [None, None],
         explicit_region,
-        ..CallValues::new(None, None)
     };
     let answers = provider_answers(AudioProvider::AwsPolly, &call, secrets)
         .await

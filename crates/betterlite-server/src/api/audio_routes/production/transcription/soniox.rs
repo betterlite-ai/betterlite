@@ -34,7 +34,12 @@ pub(super) async fn soniox(
     let optional: Object =
         serde_json::from_value(encoded).map_err(|source| dispatch_encode(&source))?;
     // the handler reads the key before it resolves the base, each past an unset or empty call value
-    let reached = CallValues::new(input.api_key, input.api_base);
+    let reached = CallValues {
+        api_key: input.api_key,
+        api_base: input.api_base,
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
     let answers = provider_answers(
         AudioProvider::Soniox,
         &reached,
