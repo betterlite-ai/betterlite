@@ -57,15 +57,19 @@ impl ClaimBackend for RedisClaims {
 // LiteLLM resolves redis_usage_cache on every claim; the coordination Redis is fixed at startup, so the choice is made once
 #[must_use]
 pub fn claim_authority(usage: Option<&Arc<RedisCache>>) -> ClaimAuthority<RedisClaims> {
-    match usage {
-        Some(redis) => ClaimAuthority::Shared(RedisClaims {
-            redis: Arc::clone(redis),
-        }),
-        None => ClaimAuthority::Local(MemoryClaimStore {
-            clock: Box::new(SystemClaimClock),
-            entries: Mutex::new(HashMap::new()),
-        }),
-    }
+    usage.map_or_else(
+        || {
+            ClaimAuthority::Local(MemoryClaimStore {
+                clock: Box::new(SystemClaimClock),
+                entries: Mutex::new(HashMap::new()),
+            })
+        },
+        |redis| {
+            ClaimAuthority::Shared(RedisClaims {
+                redis: Arc::clone(redis),
+            })
+        },
+    )
 }
 
 // openid_configuration and jwks_json call get_mcp_jwt_signer per request, so a guardrail that sets the signer after start shows up
