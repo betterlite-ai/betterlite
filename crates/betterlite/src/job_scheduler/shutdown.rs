@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{Instant, timeout};
 
 use crate::scheduled_job_stagger::JobScheduler as _;
@@ -12,15 +13,19 @@ pub fn pause_scheduled_jobs(scheduler: &mut ProxyScheduler) {
     }
 }
 
+// the lock is released while the jobs finish, since an in-flight database sync locks this scheduler too
 pub async fn stop_in_flight_jobs(
-    scheduler: &mut ProxyScheduler,
+    scheduler: &AsyncMutex<ProxyScheduler>,
     finish: Duration,
     cancel: Duration,
 ) {
-    if !scheduler.running() {
-        return;
-    }
-    let in_flight = scheduler.in_flight();
+    let in_flight = {
+        let mut held = scheduler.lock().await;
+        if !held.running() {
+            return;
+        }
+        held.in_flight()
+    };
     if !in_flight.is_empty() {
         tracing::info!(
             "Waiting up to {}s for {} in-flight scheduled job(s) to finish",
@@ -29,7 +34,7 @@ pub async fn stop_in_flight_jobs(
         );
     }
     let still_running = wait_finished(in_flight, finish).await;
-    scheduler.shutdown();
+    scheduler.lock().await.shutdown();
     if still_running.is_empty() {
         return;
     }

@@ -48,10 +48,11 @@ where
     R: Rng + Send + ?Sized,
 {
     let mut scheduler = ProxyScheduler::new(inputs.defaults, Arc::clone(&inputs.clock));
-    register::register_on(&mut scheduler, &inputs, rng).await?;
+    let cleanup = register::register_on(&mut scheduler, &inputs, rng).await?;
     Ok(inputs::RegisteredJobs {
         scheduler,
         heartbeat: Arc::clone(&inputs.heartbeat),
+        cleanup,
     })
 }
 

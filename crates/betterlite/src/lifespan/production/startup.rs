@@ -10,10 +10,12 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
+use futures_util::future::OptionFuture;
 use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -240,7 +242,8 @@ impl StartupSteps for ProductionStartup {
                 general_settings,
                 refresh: refresh_job,
             };
-            register_model_info_refresh(scheduler, inputs)
+            let mut held = OptionFuture::from(scheduler.map(AsyncMutex::lock)).await;
+            register_model_info_refresh(held.as_deref_mut(), inputs)
                 .map_err(|error| StepError::new("model_info_refresh", error))
         })
     }

@@ -31,6 +31,7 @@ use betterlite_server_ops::worker_options::LaunchPlan;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::DeploymentSync;
@@ -520,14 +521,14 @@ impl ShutdownSteps for RecordingShutdown {
     fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> StepFuture<'run, ()> {
         self.record_step("RemoveModelInfoJob")
     }
 
     fn pause_scheduled_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> StepFuture<'run, ()> {
         self.record_step("PauseScheduledJobs")
     }
@@ -564,7 +565,7 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_in_flight_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
         _environment: &'run BTreeMap<String, String>,
     ) -> StepFuture<'run, ()> {
         self.record_step("StopInFlightJobs")

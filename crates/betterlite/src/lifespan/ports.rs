@@ -29,6 +29,7 @@ use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettin
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{auth_cache::GatewayAuthCache, error::StepError, initialize::CliModelConfig};
@@ -63,7 +64,7 @@ pub enum ServeError {
 pub type Env = BTreeMap<String, String>;
 pub type Db<'run> = &'run DatabaseHandle;
 pub type Job<'run> = &'run mut ModelInfoRefresh;
-pub type SchedRef<'run> = Option<&'run mut ProxyScheduler>;
+pub type SchedRef<'run> = Option<&'run AsyncMutex<ProxyScheduler>>;
 pub type RuntimeRef<'run> = Option<&'run Arc<SpendRuntime>>;
 pub type SyncRef<'run> = Option<&'run Arc<DeploymentSync>>;
 pub type ProducerRef<'run> = Option<&'run SpendProducerHandle>;
@@ -97,7 +98,7 @@ pub struct ModelInfoRefreshRequest<'run> {
     pub config: &'run Config,
     pub env: &'run Env,
     pub refresh: Option<JobFn>,
-    pub scheduler: Option<&'run mut ProxyScheduler>,
+    pub scheduler: SchedRef<'run>,
     pub general_settings: SettingsStore,
 }
 

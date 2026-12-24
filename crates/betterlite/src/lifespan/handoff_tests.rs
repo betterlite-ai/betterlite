@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod handoff_cleanup_scheduler_slot;
+
 use std::fs;
 
 use betterlite_logging::registry::phases::CallbackList;

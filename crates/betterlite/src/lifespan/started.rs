@@ -54,7 +54,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
 use crate::db_config_overlay::environ::Workers;
-use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
+use crate::deployment_sync::DeploymentSync;
+use crate::deployment_sync::ports::{CleanupSchedulerSlot, DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{Env, TracingSession};
@@ -112,6 +113,8 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    // the slot the deployment sync reads the scheduler from, set once with the Arc stop keeps
+    pub cleanup_scheduler: Arc<CleanupSchedulerSlot>,
     pub tool_calls: Arc<ToolCallStore>,
     pub stop: StopParts,
 }
@@ -121,7 +124,8 @@ pub struct StopParts {
     pub(crate) audit: Arc<AuditService>,
     pub(crate) running: Option<Running>,
     pub(crate) lifecycle: Option<DatabaseLifecycle>,
-    pub(crate) scheduler: Option<ProxyScheduler>,
+    // the one proxy scheduler, shared with the deployment sync through its cleanup slot
+    pub(crate) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
     pub(crate) model_info: Option<ModelInfoRefresh>,
     pub(crate) tracing: Option<Box<dyn TracingSession>>,
     pub(crate) jwt_handler: JwtHandler,

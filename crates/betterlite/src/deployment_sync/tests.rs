@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod callbacks_support;
+mod cleanup_slot;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};

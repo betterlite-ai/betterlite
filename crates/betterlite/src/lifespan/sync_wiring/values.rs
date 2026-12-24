@@ -16,7 +16,7 @@ use tokio::sync::Semaphore;
 use super::error::SyncWiringError;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
 use crate::deployment_sync::config_params::{CachedConfigParams, DatabaseConfigParamStore};
-use crate::deployment_sync::ports::DatabaseHandle;
+use crate::deployment_sync::ports::{CleanupSchedulerSlot, DatabaseHandle};
 
 // the per-item cap of the memory tier in KiB, the 1024 the auth cache tiers use too
 const ITEM_LIMIT_KIB: i64 = 1024;
@@ -28,6 +28,8 @@ pub struct SyncValues {
     pub cipher: Arc<DbCipher>,
     pub warnings: Arc<Warnings>,
     pub workers: Arc<Workers>,
+    // the one cleanup scheduler slot: the deployment sync reads it, start fills it after register_jobs
+    pub cleanup_scheduler: Arc<CleanupSchedulerSlot>,
 }
 
 // litellm_config_cache is one DualCache whose memory and Redis tiers both default to the param TTL
@@ -65,6 +67,7 @@ pub fn sync_values(
         cipher: Arc::new(cipher),
         warnings: Arc::new(Warnings::default()),
         workers: Arc::new(workers),
+        cleanup_scheduler: Arc::new(CleanupSchedulerSlot::new()),
     })
 }
 

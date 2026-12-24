@@ -89,9 +89,9 @@ impl Runner<'_> {
     async fn start_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         if let Some(job) = self.started.stop.model_info.as_mut() {
-            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_mut()));
+            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_deref()));
         }
-        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_mut()));
+        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_deref()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown));
         Ok(())
@@ -136,7 +136,7 @@ impl Runner<'_> {
 
     async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        let scheduler = self.started.stop.scheduler.as_mut();
+        let scheduler = self.started.stop.scheduler.as_deref();
         let environment = &self.started.stop.environment;
         step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, environment));
         let runtime = self.started.spend_runtime.get();

@@ -15,13 +15,13 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
+use super::scheduler::{Handover, SharedScheduler, hand_over};
 use super::shared::{self, Shared};
 use super::{
     Runner, Startup, boot, database, limiter, model_sync, non_llm, prometheus_directory, sync,
 };
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::ModelInfoRefreshRequest;
 use crate::lifespan::started::config_sync::ConfigSync;
@@ -179,7 +179,11 @@ impl Booting<'_, '_> {
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
         let model_sync = deployment::complete(self, assembled, built, &redis.leases).await?;
-        let (model_info, scheduler) = runtime(self.runner, database).await?;
+        let handover = Handover {
+            overlay: &assembled.config_sync.overlay,
+            cleanup: &loaded.values.cleanup_scheduler,
+        };
+        let (model_info, scheduler) = runtime(self.runner, database, &handover).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
             model_info,
@@ -208,12 +212,14 @@ fn startup_warnings(
 async fn runtime(
     runner: &Runner<'_>,
     database: Option<&DatabaseHandle>,
-) -> Result<(Option<ModelInfoRefresh>, Option<ProxyScheduler>), LifespanError> {
+    handover: &Handover<'_>,
+) -> Result<(Option<ModelInfoRefresh>, Option<SharedScheduler>), LifespanError> {
     let (startup, config) = (runner.inputs.startup.as_ref(), &runner.inputs.config);
     let mut scheduler = None;
     let general_settings = if let Some(handle) = database {
-        let jobs = startup.background_jobs().await?;
-        scheduler = jobs.map(|registered| registered.scheduler);
+        if let Some(registered) = startup.background_jobs().await? {
+            scheduler = Some(hand_over(registered, handover).await?);
+        }
         startup.default_team_budgets(handle, config).await?;
         startup.ui_settings(handle, config).await?
     } else {
@@ -228,7 +234,7 @@ async fn runtime(
             config,
             env,
             refresh: configured_refresh,
-            scheduler: scheduler.as_mut(),
+            scheduler: scheduler.as_deref(),
             general_settings,
         })
         .await?;

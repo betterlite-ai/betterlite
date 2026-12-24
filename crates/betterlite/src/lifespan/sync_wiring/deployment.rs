@@ -87,7 +87,7 @@ pub fn sync_ports(inputs: &DeploymentInputs<'_>) -> DeploymentSyncPorts {
 // _update_general_settings: the scheduler exists only after register_jobs, which needs this DeploymentSync first
 fn general_effects(inputs: &DeploymentInputs<'_>) -> GeneralSettingsEffects {
     GeneralSettingsEffects {
-        scheduler: None,
+        scheduler: Arc::clone(&inputs.values.cleanup_scheduler),
         cache: Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(inputs.auth_cache),
         plugins: Arc::clone(inputs.plugins),
         stagger: inputs.jobs.stagger.clone(),
