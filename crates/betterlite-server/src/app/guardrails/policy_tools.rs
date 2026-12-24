@@ -16,6 +16,10 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::rubrik_delivery::clock::{Clock as _, SystemClock as UnixClock};
 use betterlite_server_guardrails::guardrail_dispatch::router_kinds::completion::GuardCompletion;
 use betterlite_server_guardrails::guardrail_dispatch::semantic::GuardEmbedder;
+use betterlite_server_guardrails::guardrails::pipeline_executor::executor::PipelineExecutor;
+use betterlite_server_guardrails::pipeline_test_route::router::{
+    InstalledExecutor, PipelineTestState, router as pipeline_test_routes,
+};
 use betterlite_server_management::management_effects::wrapper::SystemClock;
 use betterlite_server_ops::attachment_impact::estimate::{AttachmentImpact, row_limit_from_env};
 use betterlite_server_ops::attachment_impact::route::routes as impact_routes;
@@ -37,9 +41,22 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::app::inference::router_completion::router_completion;
+use crate::proxy_logging::state::ProxyLogging;
+use crate::proxy_logging::stream_guardrails::stream_parts;
 use crate::state::ServerState;
 
 const ROW_LIMIT: &str = "MAX_POLICY_ESTIMATE_IMPACT_ROWS";
+
+// the hooks service installs its executor in callbacks::start, after the routes mount, so the route reads it per request
+struct InstalledPipelines {
+    logging: Arc<ProxyLogging>,
+}
+
+impl InstalledExecutor for InstalledPipelines {
+    fn executor(&self) -> Option<Arc<PipelineExecutor>> {
+        stream_parts(&self.logging).map(|parts| Arc::clone(&parts.pipelines.executor))
+    }
+}
 
 // estimate_attachment_impact reads the key and team tables, so it needs the proxy's database
 fn attachment_impact(
@@ -135,6 +152,11 @@ pub fn mount(
         .merge(preview)
         .merge(compliance_routes(compliance_state(state)))
         .merge(catalog)
+        .merge(pipeline_test_routes(PipelineTestState {
+            executor: Arc::new(InstalledPipelines {
+                logging: Arc::clone(&state.shared.proxy_logging),
+            }),
+        }))
 }
 
 // The guardrail classes read every slot per call; a slot keeps its first value, so a second start only logs

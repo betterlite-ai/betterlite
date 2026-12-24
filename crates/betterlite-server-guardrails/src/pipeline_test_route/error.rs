@@ -32,6 +32,19 @@ pub enum PipelineTestError {
         #[source]
         source: PipelineExecError,
     },
+    // the request came before startup installed the hooks service's executor
+    #[error("the guardrail pipeline executor is not installed")]
+    NotInstalled,
+}
+
+// LiteLLM logs what escapes execute_steps and answers it as a 500 detail
+fn server_error(detail: String) -> Response {
+    tracing::error!("Error testing pipeline: {detail}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(DetailBody { detail }),
+    )
+        .into_response()
 }
 
 impl IntoResponse for PipelineTestError {
@@ -45,16 +58,8 @@ impl IntoResponse for PipelineTestError {
                 }),
             )
                 .into_response(),
-            Self::Execution { source } => {
-                tracing::error!("Error testing pipeline: {source}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(DetailBody {
-                        detail: source.to_string(),
-                    }),
-                )
-                    .into_response()
-            }
+            Self::Execution { source } => server_error(source.to_string()),
+            Self::NotInstalled => server_error(Self::NotInstalled.to_string()),
         }
     }
 }

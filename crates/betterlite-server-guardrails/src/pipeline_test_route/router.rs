@@ -15,10 +15,14 @@ use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTrans
 use crate::guardrails::pipeline_executor::executor::{ExecuteSteps, PipelineExecutor};
 use betterlite_server_base::auth_context::AuthContext;
 
-// The executor the route runs pipelines through; whoever mounts the route builds it
+// The executor startup installed, read per request since the proxy installs it after the routes mount; None until then
+pub trait InstalledExecutor: Send + Sync {
+    fn executor(&self) -> Option<Arc<PipelineExecutor>>;
+}
+
 #[derive(Clone)]
 pub struct PipelineTestState {
-    pub executor: Arc<PipelineExecutor>,
+    pub executor: Arc<dyn InstalledExecutor>,
 }
 
 pub fn router(state: PipelineTestState) -> Router {
@@ -42,8 +46,11 @@ async fn test_pipeline(
         "metadata".to_owned(),
         GuardrailValue::Object(BTreeMap::new()),
     );
-    let result = state
+    let executor = state
         .executor
+        .executor()
+        .ok_or(PipelineTestError::NotInstalled)?;
+    let result = executor
         .execute_steps::<NoEndpointTranslation>(ExecuteSteps {
             steps: &pipeline.steps,
             mode: pipeline.mode,

@@ -1,15 +1,18 @@
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use betterlite_policy::pipeline::json_value::JsonValue;
 use rstest::rstest;
 use serde::Deserialize;
 
-use super::support::{call, state};
+use super::support::{Installed, call, state};
 use crate::guardrails::catalog_apply::body::BodyError;
 use crate::guardrails::pipeline_executor::tests::support::{
     FakeOwnHooks, FakeUnifiedHooks, Harness, PostScript, PreScript, guardrail, text,
 };
 use crate::pipeline_test_route::error::{PipelineTestError, ValidationFailure};
 use crate::pipeline_test_route::request::decode_pipeline_test_request;
+use crate::pipeline_test_route::router::PipelineTestState;
 
 const VALID_BODY: &str = r#"{"pipeline":{"mode":"pre_call","steps":[{"guardrail":"pii"}]},"test_messages":[{"role":"user","content":"hello"}]}"#;
 
@@ -187,4 +190,23 @@ async fn route_answers_500_for_an_executor_error() {
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     let answer: DetailReply = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(answer.detail, "metadata must be an object");
+}
+
+#[tokio::test]
+async fn route_answers_500_before_the_executor_is_installed() {
+    let harness = Harness::new(
+        vec![guardrail("pii", false)],
+        FakeOwnHooks::default(),
+        FakeUnifiedHooks::default(),
+    );
+    let empty = PipelineTestState {
+        executor: Arc::new(Installed(None)),
+    };
+    let reply = call(empty, &harness.caller, VALID_BODY).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let answer: DetailReply = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(
+        answer.detail,
+        "the guardrail pipeline executor is not installed"
+    );
 }
