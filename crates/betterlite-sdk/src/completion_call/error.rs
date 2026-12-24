@@ -1,4 +1,5 @@
 use crate::call_wrapper::error::CallError;
+use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::completion_request::error::CompletionRequestError;
 use crate::mcp_loop::service::McpServiceError;
 use betterlite_config::sections::mock_response::failure::MockError;
@@ -85,7 +86,28 @@ pub fn into_call_error(
     } else {
         (status_of(error), error.to_string())
     };
-    classify(model, provider, message, status, redactor)
+    let mut call_error = classify(model, provider, message, status, redactor);
+    call_error.response_headers = provider_headers(error);
+    call_error
+}
+// exception_type's litellm_response_headers: only a provider answer carries headers, reached directly or through the MCP loop
+fn provider_headers(error: &CompletionCallError) -> Option<Box<ResponseHeaders>> {
+    let chat = if let CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(chat),
+    }) = error
+    {
+        chat
+    } else if let CompletionCallError::McpLoop(source) = error
+        && let ChatMcpError::Completion(chat) = source.as_ref()
+    {
+        chat
+    } else {
+        return None;
+    };
+    let ChatError::Provider { response } = chat else {
+        return None;
+    };
+    Some(Box::new(ResponseHeaders::from(&response.headers)))
 }
 fn dispatch_parts(error: &DispatchError) -> (Option<u16>, String) {
     let status = match error {

@@ -1,7 +1,7 @@
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -24,6 +24,7 @@ pub fn class_failure(class: &ErrorClass) -> MessagesCallError {
         headers: metadata.allowed_response_headers,
         timeout: None,
         cooldown: router_cooldown(class),
+        provider_headers: None,
     }))
 }
 
@@ -57,22 +58,30 @@ fn router_cooldown(class: &ErrorClass) -> Option<f64> {
     seconds.parse::<f64>().ok()
 }
 
-// What the router raised, as the messages steps answer it: a class keeps its status, anything else is a 500.
+// What the router raised, as the messages steps answer it: a class keeps its status, anything else is a 500, and the provider's headers ride along.
 #[must_use]
 pub fn generic_failure(error: GenericError) -> MessagesCallError {
     let message = error.to_string();
     let GenericError::Failed(failure) = error else {
         return class_failure(&plain_error(&message));
     };
-    match failure.cause {
+    let GenericFailure {
+        cause,
+        response_headers,
+        ..
+    } = *failure;
+    let class = match cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => class_failure(&class),
+        | FailureCause::Hop { class, .. } => class,
         // a bare Exception on LiteLLM's side, so the proxy answers it as a 500
-        FailureCause::Passthrough(_) | FailureCause::Argument { .. } => {
-            class_failure(&plain_error(&message))
-        }
+        FailureCause::Passthrough(_) | FailureCause::Argument { .. } => plain_error(&message),
+    };
+    let mut answer = class_failure(&class);
+    if let MessagesCallError::Call(call) = &mut answer {
+        call.provider_headers = response_headers;
     }
+    answer
 }
 
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.

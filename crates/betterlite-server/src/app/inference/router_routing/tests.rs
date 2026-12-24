@@ -18,8 +18,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -521,6 +522,45 @@ fn generic_failure_keeps_a_class_status(#[case] error: GenericError, #[case] sta
     };
     assert_eq!(failure.status, Some(status));
     assert_eq!(failure.message, message);
+}
+
+fn headed_failure(cause: FailureCause, headers: &ResponseHeaders) -> GenericError {
+    GenericError::Failed(Box::new(GenericFailure {
+        cause,
+        failed_deployment_id: None,
+        retry_skip_deployment_id: None,
+        response_headers: Some(Box::new(headers.clone())),
+    }))
+}
+
+#[rstest]
+#[case::class(FailureCause::Class(api_class(500, None, "the upstream broke")), 500)]
+#[case::argument(FailureCause::Argument { key: "model".to_owned(), expected: "a string" }, 500)]
+#[case::rate_limit(
+    FailureCause::Class(api_class(429, Some("rate_limit_error"), COOLDOWN_MESSAGE)),
+    429
+)]
+fn provider_headers_reach_the_call_failure(#[case] cause: FailureCause, #[case] status: u16) {
+    let headers: ResponseHeaders = [
+        (String::from("x-request-id"), String::from("req-7")),
+        (
+            String::from("x-ratelimit-remaining-requests"),
+            String::from("9"),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let failure = call_failure(Err(generic_failure(headed_failure(cause, &headers))));
+    assert_eq!(failure.status, Some(status));
+    assert_eq!(failure.provider_headers, Some(Box::new(headers)));
+}
+
+#[test]
+fn provider_headers_are_absent_on_a_class_failure() {
+    let failure = call_failure(Err(class_failure(&plain_error("broke"))));
+    assert_eq!(failure.provider_headers, None);
+    let unknown = generic_failure(GenericError::UnknownCallType("amystery_call".to_owned()));
+    assert_eq!(call_failure(Err(unknown)).provider_headers, None);
 }
 
 #[test]

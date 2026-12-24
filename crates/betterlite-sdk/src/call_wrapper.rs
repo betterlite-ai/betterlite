@@ -7,6 +7,7 @@ pub mod max_tokens;
 pub mod metadata;
 pub mod ports;
 pub mod post_call;
+pub mod response_headers;
 pub mod retry;
 pub mod state;
 pub mod stream;

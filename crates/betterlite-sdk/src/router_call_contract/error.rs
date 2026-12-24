@@ -5,6 +5,7 @@ use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
 use thiserror::Error;
 
+use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::router_passthrough::logging::HopError;
 
 #[derive(Debug, Error)]
@@ -23,6 +24,8 @@ pub struct GenericFailure {
     pub cause: FailureCause,
     pub failed_deployment_id: Option<String>,
     pub retry_skip_deployment_id: Option<String>,
+    // the provider's headers when a provider answered the failure
+    pub response_headers: Option<Box<ResponseHeaders>>,
 }
 
 #[derive(Debug, Error)]
@@ -53,6 +56,7 @@ impl From<ErrorClass> for GenericError {
             cause: FailureCause::Class(class),
             failed_deployment_id: None,
             retry_skip_deployment_id: None,
+            response_headers: None,
         }))
     }
 }
@@ -63,6 +67,7 @@ impl From<PassthroughCallError> for GenericError {
             cause: FailureCause::Passthrough(error),
             failed_deployment_id: None,
             retry_skip_deployment_id: None,
+            response_headers: None,
         }))
     }
 }
@@ -73,6 +78,7 @@ impl From<FailureCause> for GenericError {
             cause,
             failed_deployment_id: None,
             retry_skip_deployment_id: None,
+            response_headers: None,
         }))
     }
 }

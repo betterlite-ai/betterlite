@@ -71,5 +71,6 @@ fn wrong_messages() -> GenericError {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }))
 }

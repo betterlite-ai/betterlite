@@ -44,6 +44,29 @@ pub fn team_id_from_data(data: &JsonMap) -> Option<String> {
     source?.get(TEAM_ID_KEY)?.as_str().map(str::to_owned)
 }
 
+// The request facts the route plan branches on
+pub(super) fn route_input(
+    data: &JsonMap,
+    is_proxy_admin: bool,
+    user_model: Option<&str>,
+) -> MessagesRouteInput {
+    MessagesRouteInput {
+        model: data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        has_model: data.contains_key("model"),
+        team_id: team_id_from_data(data),
+        is_proxy_admin,
+        has_api_key_or_base: RouteFlag(
+            data.contains_key("api_key") || data.contains_key("api_base"),
+        ),
+        has_user_config: RouteFlag(data.contains_key("user_config")),
+        has_override: RouteFlag(data.contains_key("router_settings_override")),
+        user_model: user_model.map(str::to_owned),
+    }
+}
+
 // _route_request_single_attempt's anthropic_messages branches in LiteLLM's order
 #[must_use]
 pub fn plan_messages_route(

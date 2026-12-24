@@ -262,6 +262,7 @@ fn error_rate_limit_carries_the_status_the_headers_and_the_retry_counters() {
         kind: CallErrorKind::Normal,
         num_retries: Some(3_i64),
         timeout: None,
+        response_headers: None,
     };
     let payload = NativeErrorPayload::from_call_error(&error);
     assert_eq!(payload.kind, "RateLimitError");

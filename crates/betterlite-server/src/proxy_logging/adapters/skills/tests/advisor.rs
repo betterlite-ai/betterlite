@@ -49,6 +49,7 @@ impl MessagesDispatch for FailingDispatch {
             headers: BTreeMap::new(),
             timeout: None,
             cooldown: None,
+            provider_headers: None,
         })))
     }
 }

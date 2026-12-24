@@ -187,6 +187,7 @@ fn error_class_cause_shows_the_exception_text_and_keeps_the_stamps() {
         cause: FailureCause::Class(class),
         failed_deployment_id: Some(String::from("deployment-1")),
         retry_skip_deployment_id: Some(String::from("deployment-2")),
+        response_headers: None,
     }));
 
     let GenericError::Failed(failure) = error else {
@@ -213,6 +214,7 @@ fn error_argument_cause_names_the_key_and_expected_type() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
 
     assert_eq!(

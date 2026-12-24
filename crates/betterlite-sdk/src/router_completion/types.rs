@@ -16,6 +16,7 @@ use super::{CountKind, ORIGINAL_FUNCTION, RouterCompletion};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
+use crate::call_wrapper::response_headers::ResponseHeaders;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
@@ -44,6 +45,8 @@ pub struct RouterError {
     pub original: Option<Box<ErrorClass>>,
     // boxed like timeout, for result_large_err's 128-byte limit
     pub no_deployment: Option<Box<NoDeploymentFacts>>,
+    // the provider's headers the failed call answered with, boxed for the same limit
+    pub response_headers: Option<Box<ResponseHeaders>>,
 }
 
 impl RouterError {
@@ -57,6 +60,7 @@ impl RouterError {
             failed_deployment_id: None,
             original: None,
             no_deployment: None,
+            response_headers: None,
         }
     }
 }
@@ -71,6 +75,7 @@ impl From<CallError> for RouterError {
             failed_deployment_id: None,
             original: None,
             no_deployment: None,
+            response_headers: error.response_headers,
         }
     }
 }

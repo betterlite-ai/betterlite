@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
@@ -15,6 +16,7 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, SyncAns
 
 use super::error_classes::{context, routing_error, timeout_error};
 use super::fallback_helpers::{Answer, AttemptKind};
+use super::retry_after::retry_after_seconds;
 
 pub(super) struct NameTables {
     catalog: Arc<ModelCatalog>,
@@ -48,13 +50,14 @@ impl NameTables {
 }
 
 pub(super) fn provider_failure(error: RouterError) -> ProviderFailure {
+    let retry_after = retry_after_seconds(error.response_headers.as_deref(), SystemTime::now());
     ProviderFailure {
         error: error.class,
         deployment_id: error.failed_deployment_id,
         deployment_num_retries: error
             .num_retries
             .and_then(|count| u32::try_from(count).ok()),
-        retry_after: None,
+        retry_after,
     }
 }
 

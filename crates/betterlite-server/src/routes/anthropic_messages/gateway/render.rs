@@ -38,6 +38,7 @@ pub(super) fn failure(failure: MessagesFailure) -> MessagesCallError {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
 pub(super) fn called(
@@ -54,6 +55,7 @@ pub(super) fn called(
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
 

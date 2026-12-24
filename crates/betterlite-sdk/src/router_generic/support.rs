@@ -17,6 +17,7 @@ pub(super) fn argument_error(key: &str, expected: &'static str) -> GenericError 
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }))
 }
 
