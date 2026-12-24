@@ -85,6 +85,13 @@ pub fn initialize_presidio(
     Ok(callbacks)
 }
 
+// The roleless legacy callback takes apply_to_output as a constructor argument; unnamed keys are CustomGuardrail kwargs it ignores
+pub fn legacy_presidio_args(params: &LitellmParams) -> Result<PresidioArgs, InitializerError> {
+    let mut args = scan_args(params, None)?;
+    args.apply_to_output = extras::flag(&params.base.extra, "apply_to_output", false)?;
+    Ok(args)
+}
+
 fn scan_args(
     params: &LitellmParams,
     guardrail_name: Option<&str>,

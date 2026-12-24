@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
-use super::handler::{CreateState, execute};
+use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::logging_view;
-use crate::auth::auth_identity::AuthContext;
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
@@ -15,7 +14,6 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_tokenizer::count::Counter;
 
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
@@ -66,16 +64,12 @@ pub(super) fn admission_failure(error: PreCallError) -> Response {
 pub(super) async fn respond(
     state: Arc<CreateState>,
     prepared: PreCallOutput,
-    context: Option<AuthContext>,
-    client_model: Option<String>,
-    counter: Option<Arc<Counter>>,
+    caller: CreateCaller,
 ) -> Response {
     let interval = keepalive(&state, &prepared);
     let call_id = prepared.logging.litellm_call_id.clone();
     let produced = async move {
-        Ok::<ProducedResponse, SseFailure>(
-            Box::pin(execute(&state, prepared, context, client_model, counter)).await,
-        )
+        Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, caller)).await)
     };
     let mut response =
         match open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)

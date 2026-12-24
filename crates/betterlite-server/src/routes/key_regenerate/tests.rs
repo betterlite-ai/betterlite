@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -129,7 +130,8 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    super::scheduler::rotation_once(state, Arc::clone(&store), tasks.clone()).await;
+    let stores = RoutedStores::writer_only(Arc::clone(&store));
+    super::scheduler::rotation_once(state, stores, tasks.clone()).await;
     tasks.close();
     tasks.wait().await;
     let reader = store.session().await.unwrap();
