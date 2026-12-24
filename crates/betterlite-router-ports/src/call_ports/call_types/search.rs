@@ -6,8 +6,7 @@ use betterlite_config::sections::fallback_plans::{Settings, chains::FallbackChai
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
-    ChainHop, FailedHop, FallbackRun, FallbackSuccessors, RetrySettings, Walk,
-    attempts::run_async_fallback,
+    ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
@@ -25,6 +24,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, error::GenericError};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor, Search};
 use betterlite_sdk::router_completion::RouterSettings;
+use futures_util::FutureExt as _;
 use rand::rngs::{StdRng, SysRng};
 use rand::{Rng, SeedableRng as _};
 use secrecy::ExposeSecret as _;
@@ -75,20 +75,8 @@ impl Search for SearchAdapter {
         let tables = ProviderTables::new(&router);
         let plan = self.walk.timeout_plan().map_err(|error| error.class)?;
         let (settings, plans) = self.plans(&request.args)?;
-        let config = &self.walk.config;
-        let run = FallbackRun {
-            settings: &settings,
-            names: &tables.provider_names(),
-            retry: RetrySettings {
-                router_num_retries: config.num_retries,
-                policies: &config.policies,
-                backoff: config.backoff,
-                plan: &plan,
-            },
-            access: config.access.as_deref(),
-            budget: config.budget.as_deref(),
-            observers: &[],
-        };
+        let names = tables.provider_names();
+        let run = self.walk.engine_run(&settings, &names, &plan);
         let route = SearchRoute {
             list: &router.search_tools,
             search: &ToolCall(executor),
@@ -97,7 +85,9 @@ impl Search for SearchAdapter {
         let mut random =
             StdRng::try_from_rng(&mut SysRng).map_err(|error| plain_error(&error.to_string()))?;
         let mut next = &plans;
-        let future = run_search_with_fallbacks(route, request.args, &run, &mut next, &mut random);
+        // boxing checks Send here, where the run's borrows have concrete lifetimes; the async_trait future alone fails it
+        let future =
+            run_search_with_fallbacks(route, request.args, &run, &mut next, &mut random).boxed();
         let result = future.await.map_err(|error| match error {
             SearchRunError::Selection(reason) => plain_error(&reason.to_string()),
             SearchRunError::Fallback(reason) => fallback_error(reason).class,
