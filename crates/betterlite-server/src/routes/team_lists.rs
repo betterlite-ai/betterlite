@@ -8,8 +8,7 @@ use axum::{Json, Router};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::envelope::DetailBody;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_models::model_registration::JsonObject;
@@ -25,31 +24,26 @@ use serde::Serialize;
 
 use self::query::{decode_legacy_query, decode_ui_query, decode_v2_query};
 use self::wrapper::managed_route;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::{ManagementCall, default_management_auth};
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 struct TeamListState {
-    store: Option<Arc<PostgresStore>>,
+    stores: Option<RoutedStores>,
     lookup: Option<Arc<UserLookup>>,
-    availability: Availability,
 }
 
 struct NoStore;
 
 impl TeamListState {
     fn client(&self) -> Result<PrismaClient<'_>, NoStore> {
-        let Some(store) = self.store.as_deref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return Err(NoStore);
         };
-        Ok(PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.availability,
-        })
+        Ok(stores.client())
     }
 }
 
@@ -81,13 +75,9 @@ struct InternalMessage {
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
     let lookup = state.auth_key_validation.user_lookup(state, None);
-    router(TeamListState {
-        store,
-        lookup,
-        availability: Availability::default(),
-    })
+    router(TeamListState { stores, lookup })
 }
 
 fn router(team_list: TeamListState) -> Router {

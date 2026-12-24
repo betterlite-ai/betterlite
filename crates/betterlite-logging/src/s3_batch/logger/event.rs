@@ -8,6 +8,7 @@ use crate::s3_batch::Element;
 use crate::s3_batch::logger::{CALLBACK_NAME, S3BatchLogger};
 use crate::s3_batch::ndjson_batch_file::COLD_STORAGE_LOGGER;
 use crate::s3_v2::events::{Event, create_batch_element};
+use crate::spend_bodies::support::Fields;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -81,6 +82,13 @@ impl CallbackLogger for S3BatchLogger {
     }
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         self.async_log_success_event(event).await
+    }
+    // S3Logger reads the stored request under the key; download_object logs every miss and answers only objects
+    async fn cold_storage_request(&self, object_key: &str) -> Result<Option<Fields>, LoggerError> {
+        let Some(Json::Object(fields)) = self.transport.download_object(object_key).await else {
+            return Ok(None);
+        };
+        Ok(Some(fields))
     }
     // S3Logger.async_log_audit_log_event batches the record under audit_logs/ and logs its own failure
     async fn async_log_audit_event(

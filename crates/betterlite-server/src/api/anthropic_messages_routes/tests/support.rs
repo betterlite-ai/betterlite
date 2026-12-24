@@ -334,6 +334,7 @@ impl DispatchReply {
                 headers: BTreeMap::new(),
                 timeout: *timeout,
                 cooldown: None,
+                provider_headers: None,
             }))),
         }
     }

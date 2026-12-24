@@ -7,7 +7,7 @@ use betterlite_cache::cache_key::settings::CacheKeySettings;
 use betterlite_cache::cache_key::value::{KeyObject, KeyValue};
 use betterlite_cache::configuration::cache::{Backend, Cache};
 use betterlite_cache::configuration::settings::DEFAULT_REDIS_TTL_SECONDS;
-use betterlite_cache::envelope::backend::StoredBackend;
+use betterlite_cache::envelope::backend::{EnvelopeBackend, StoredBackend};
 use betterlite_cache::envelope::facade::{Clock, EnvelopeSettings, ResponseCache};
 use betterlite_cache::envelope::request::EnvelopeRequest;
 use betterlite_cache::types::control::DynamicCacheControl;
@@ -30,7 +30,7 @@ const REPLACE_EXISTING: bool = false;
 const SET_VERBOSE: Payload = Payload::Bool(false);
 
 // add_cache logs its failures through hooks; the proxy keeps only the error line.
-struct ErrorLogger;
+pub struct ErrorLogger;
 
 impl LoggerSink for ErrorLogger {
     fn debug(&self, _payload: &Payload) -> bool {
@@ -51,7 +51,7 @@ impl LoggerSink for ErrorLogger {
     }
 }
 
-struct SilentConsole;
+pub struct SilentConsole;
 
 impl ConsoleSink for SilentConsole {
     fn print(&self, _payload: &Payload) -> bool {
@@ -105,6 +105,20 @@ fn test_envelope(
     clock: Clock,
     redactor: Arc<Redactor>,
 ) -> Result<ResponseCache<ErrorLogger, SilentConsole>, CacheAdminError> {
+    let backend = Arc::new(StoredBackend {
+        backend: Arc::new(RedisValues {
+            cache: Arc::clone(cache),
+        }),
+    });
+    cache_facade(cache, backend, clock)
+}
+
+// litellm.cache's own settings over a storage bridge, shared by the ping's test write and the gateway's response cache
+pub fn cache_facade(
+    cache: &Cache,
+    backend: Arc<dyn EnvelopeBackend>,
+    clock: Clock,
+) -> Result<ResponseCache<ErrorLogger, SilentConsole>, CacheAdminError> {
     let redis_flush_size = match cache.redis_flush_size {
         Some(size) => Some(
             i64::try_from(size).map_err(|source| CacheAdminError::FlushSize { size, source })?,
@@ -112,11 +126,7 @@ fn test_envelope(
         None => None,
     };
     Ok(ResponseCache {
-        backend: Arc::new(StoredBackend {
-            backend: Arc::new(RedisValues {
-                cache: Arc::clone(cache),
-            }),
-        }),
+        backend,
         key_settings: CacheKeySettings {
             cache_type: cache.cache_type,
             mode: cache.mode,

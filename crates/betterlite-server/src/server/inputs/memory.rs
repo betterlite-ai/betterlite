@@ -106,6 +106,7 @@ impl StartupOutputs {
         let values = memory_values()?;
         Ok(Self {
             db: None,
+            routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
             config_sync: SharedConfigSync::offline(),
@@ -136,6 +137,7 @@ impl StartupOutputs {
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
             prompts: Arc::default(),
             agents: Arc::default(),
+            vector_stores: Arc::default(),
             python_hooks: Arc::new(PythonHooks::new(None)),
             prometheus_registry: values.prometheus_registry,
             in_flight: values.in_flight,

@@ -19,7 +19,7 @@ mod tests;
 
 pub use error::{CallFailure, Context, MessagesCallError};
 use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use plan::{MessagesRoute, MessagesRouteInput, RouteFlag, plan_messages_route, team_id_from_data};
+use plan::{MessagesRoute, MessagesRouteInput, plan_messages_route, route_input};
 use steps::{mock_params_disallowed, required_param_missing};
 
 const OVERRIDE_KEYS: [&str; 8] = [
@@ -178,28 +178,6 @@ async fn call_router(
         .await
 }
 
-fn route_input(
-    data: &JsonMap,
-    is_proxy_admin: bool,
-    user_model: Option<&str>,
-) -> MessagesRouteInput {
-    MessagesRouteInput {
-        model: data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        has_model: data.contains_key("model"),
-        team_id: team_id_from_data(data),
-        is_proxy_admin,
-        has_api_key_or_base: RouteFlag(
-            data.contains_key("api_key") || data.contains_key("api_base"),
-        ),
-        has_user_config: RouteFlag(data.contains_key("user_config")),
-        has_override: RouteFlag(data.contains_key("router_settings_override")),
-        user_model: user_model.map(str::to_owned),
-    }
-}
-
 pub fn merge_overrides(data: &mut JsonMap) {
     let Some(JsonValue::Object(settings)) = data.remove("router_settings_override") else {
         return;
@@ -222,5 +200,6 @@ fn routing_missing() -> MessagesCallError {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }

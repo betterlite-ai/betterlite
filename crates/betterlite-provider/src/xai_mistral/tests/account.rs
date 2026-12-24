@@ -32,15 +32,7 @@ async fn oauth_chat_reads_the_runtime_account() {
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
     deployment.subscription = Some(Arc::new(SubscriptionRuntime::new(&config, &client)));
-    let chat = ChatOperation {
-        model: deployment.model.clone(),
-        control: ControlOptions::default(),
-        request: ChatRequest::parse(
-            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#,
-        )
-        .unwrap(),
-    };
-    let operation = OperationRequest::Chat(Box::new(chat));
+    let operation = oauth_chat(&deployment);
     let prepared = XaiMistral
         .prepare(&operation, &deployment, &catalog())
         .unwrap();
@@ -51,6 +43,19 @@ async fn oauth_chat_reads_the_runtime_account() {
     let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     assert!(sent.head.contains("Bearer loaded"));
+}
+
+// a chat request that asks for the xAI OAuth login
+fn oauth_chat(deployment: &Deployment) -> OperationRequest {
+    let chat = ChatOperation {
+        model: deployment.model.clone(),
+        control: ControlOptions::default(),
+        request: ChatRequest::parse(
+            br#"{"model":"alias","messages":[{"role":"user","content":"hello"}],"use_xai_oauth":true}"#,
+        )
+        .unwrap(),
+    };
+    OperationRequest::Chat(Box::new(chat))
 }
 
 // chat resolves its key without litellm.api_key; only the Responses helpers read the generic key

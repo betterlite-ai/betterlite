@@ -27,7 +27,7 @@ use super::vector_query_embedding::outbound_client;
 
 mod input;
 mod outcome;
-mod providers;
+pub(super) mod providers;
 
 // one case drives several create_file, acreate_file, file_delete and afile_delete calls against one mock
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -71,7 +71,7 @@ impl Helper for Op {
             // main.py prefixes only an openai model the chat catalog lacks; a text-catalog name keeps the name it arrived with
             let target = match &resolved.provider {
                 Provider::OpenAi { .. } => match route {
-                    CompletionRoute::Text { model: bare } => {
+                    CompletionRoute::Text { model: bare, .. } => {
                         format!("text-completion-openai/{bare}")
                     }
                     CompletionRoute::Chat { .. } | CompletionRoute::Unsupported { .. } => {
