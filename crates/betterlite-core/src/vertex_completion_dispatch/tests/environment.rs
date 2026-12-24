@@ -6,9 +6,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
 use super::{Case, credentials, params, pinned, text};
-use crate::vertex_completion_dispatch::environment::{
-    EnvironmentLink, VertexEnvironment, environment_reads,
-};
+use crate::vertex_completion_dispatch::environment::{EnvironmentLink, environment_reads};
 use crate::vertex_completion_dispatch::{Entry, Route, VertexCompletionDispatchError};
 
 const NORMAL_READS: [EnvironmentLink; 4] = [
