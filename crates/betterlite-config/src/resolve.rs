@@ -146,22 +146,23 @@ pub(super) fn resolve_flag(
     path: &str,
     lookup: &dyn EnvironmentLookup,
 ) -> Result<Option<bool>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawFlag::Boolean(enabled)) => Ok(Some(enabled)),
-        Some(RawFlag::Text(text)) => {
-            let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {
-                return Err(ConfigError::InvalidScalar {
-                    path: path.to_owned(),
-                    value: false,
-                });
-            };
-            let resolved = resolve_string(text, path, lookup)?;
-            Ok(betterlite_env::flag(&name, &resolved)?)
-        }
-        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
+    let reference = match value {
+        None => return Ok(None),
+        Some(RawFlag::Boolean(enabled)) => return Ok(Some(enabled)),
+        Some(RawFlag::Text(text)) => text.strip_prefix("os.environ/").map(str::to_owned),
+        Some(RawFlag::Other(_)) => None,
+    };
+    let Some(name) = reference else {
+        return Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
-        }),
-    }
+        });
+    };
+    let Some(text) = lookup.lookup(&name) else {
+        return Err(ConfigError::MissingEnvironment {
+            variable: name,
+            path: path.to_owned(),
+        });
+    };
+    Ok(betterlite_env::flag(&name, &text)?)
 }

@@ -264,8 +264,8 @@ async fn shared_classes_keep_outputs() {
     let runtime = Arc::clone(&outputs.guardrail_runtime);
     let list = Arc::clone(&outputs.router_guardrails);
     let classes = Arc::clone(&outputs.guardrail_classes);
-    let policies = Arc::clone(&outputs.policy_registry);
-    let attachments = Arc::clone(&outputs.attachment_registry);
+    let policies = Arc::clone(&outputs.policies.policies);
+    let attachments = Arc::clone(&outputs.policies.attachments);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&runtime, &shared.guardrails.runtime));
     assert!(Arc::ptr_eq(&list, &shared.guardrails.router_list));
@@ -293,6 +293,16 @@ async fn shared_tool_calls_keep_the_startup_store() {
     let store = Arc::clone(&outputs.tool_calls);
     let shared = from_outputs(outputs).await;
     assert!(Arc::ptr_eq(&store, &shared.tool_calls));
+}
+
+#[tokio::test]
+async fn shared_vector_stores_keep_the_startup_registries() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let vector_stores = Arc::clone(&outputs.vector_stores);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&vector_stores, &shared.vector_stores));
+    assert!(shared.vector_stores.stores.read().unwrap().is_none());
+    assert!(shared.vector_stores.indexes.read().unwrap().is_none());
 }
 
 #[tokio::test]

@@ -8,6 +8,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::search_tools::convert::tool::SearchTool;
 use betterlite_db::tool_spend::RetryPause;
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
+use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
 use betterlite_server_ops::cache_settings_update::manager::{CacheReinit, CacheSettingsManager};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
@@ -21,6 +23,7 @@ use crate::db_config_overlay::route_installer::PassThroughLoad;
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use crate::db_config_overlay::state::OverlayState;
 use crate::db_object_sync::object_rows::DatabaseObjectRows;
+use crate::db_object_sync::object_rows::vector_rows::vector_rows_from_db;
 use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError};
 use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
@@ -52,6 +55,18 @@ impl DbObjectStore for DatabaseObjectStore {
 
     async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
         Box::pin(self.rows.sync_attachments_from_db()).await
+    }
+
+    async fn vector_stores_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStore>, DbObjectStoreError> {
+        Box::pin(vector_rows_from_db(&self.rows)).await
+    }
+
+    async fn vector_indexes_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, DbObjectStoreError> {
+        Box::pin(vector_rows_from_db(&self.rows)).await
     }
 
     async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {

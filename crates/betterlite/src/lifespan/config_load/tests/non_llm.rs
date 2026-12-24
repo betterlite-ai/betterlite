@@ -493,16 +493,42 @@ async fn a_configured_mcp_servers_value_is_refused_as_not_built() {
 }
 
 #[tokio::test]
-async fn a_configured_vector_store_registry_is_refused_as_not_built() {
+async fn a_configured_vector_store_registry_loads_into_the_returned_registries() {
     let mut config = config_from("model_list: []\n");
+    let params = object(vec![
+        ("vector_store_id", text("vs-1")),
+        ("custom_llm_provider", text("openai")),
+    ]);
     inject(
         &mut config,
         "vector_store_registry",
-        list(vec![object(vec![("vector_store_name", text("store"))])]),
+        list(vec![object(vec![
+            ("vector_store_name", text("store")),
+            ("litellm_params", params),
+        ])]),
     );
-    let error = load_non_llm(inputs(&config, environment(&[])))
+    let loaded = load_non_llm(inputs(&config, environment(&[])))
         .await
-        .err()
-        .expect("the vector store registry is refused");
-    assert_eq!(error.to_string(), "vector_store_registry failed");
+        .expect("the vector store registry loads");
+    let stores = loaded
+        .vector_stores
+        .stores
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let registry = stores
+        .as_ref()
+        .expect("config boot creates the store registry");
+    assert_eq!(registry.stores.len(), 1);
+    assert_eq!(registry.stores[0].vector_store_id.as_deref(), Some("vs-1"));
+    assert_eq!(
+        registry.stores[0].vector_store_name.as_deref(),
+        Some("store")
+    );
+    drop(stores);
+    let indexes = loaded
+        .vector_stores
+        .indexes
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert!(indexes.is_none());
 }
