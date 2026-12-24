@@ -11,7 +11,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::team_delete::audit::SinkTeamDeleteAudit;
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 use std::sync::{Arc, Mutex};
@@ -28,6 +30,8 @@ pub(crate) struct Engine {
     pub gauge: GaugeField<NoOpMetric>,
     pub labels: PrometheusLabelSettings,
     pub reconcile_lock: ModelReconcileLock,
+    pub eviction: Arc<dyn ModelEviction>,
+    pub usage_redis: Option<Arc<RedisCache>>,
     pub timeout: Duration,
 }
 #[must_use]
@@ -64,7 +68,9 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
             collector: NoOpMetric,
         },
         labels: PrometheusLabelSettings::with_defaults(),
-        reconcile_lock: ModelReconcileLock::default(),
+        reconcile_lock: state.shared.model_reconcile_lock.clone(),
+        eviction: Arc::clone(&state.shared.model_sync.eviction),
+        usage_redis: state.shared.redis.usage.clone(),
         timeout: MEMBER_TX_TIMEOUT,
     }
 }
