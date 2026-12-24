@@ -102,7 +102,7 @@ steps:
       path: /policies/{{capture:draft-id:query}}/status
       headers: *admin_json
       body: {version_status: production}
-    compare: &promoted
+    compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []

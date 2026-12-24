@@ -51,7 +51,7 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - {pointer: /policy_id, why: &uuid each gateway mints its own policy id}
+        - {pointer: /policy_id, why: each gateway mints its own policy id}
         - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
         - {pointer: /updated_at, why: *clock}
         - {pointer: /production_at, why: *clock}
