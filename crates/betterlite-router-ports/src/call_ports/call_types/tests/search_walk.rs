@@ -4,7 +4,7 @@ use super::super::search::ToolCall;
 use super::super::search_walk::SearchSource;
 use super::{Fake, RetryTool, search_adapter};
 use betterlite_error::error::ErrorClass;
-use betterlite_router::fallback_attempts::hops::HopSource;
+use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::search_tool_routing::entry::{
     SearchToolEntry, SearchToolList, SearchToolParams,
 };

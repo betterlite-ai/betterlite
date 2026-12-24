@@ -77,13 +77,13 @@ fn failed(error: GenericError) -> BaseLlmException {
 }
 #[async_trait]
 impl VectorStoreRouter for Embeddings {
-    fn resolved_litellm_models(&self, model: &str, team: Option<&str>) -> Vec<String> {
+    fn resolved_litellm_models(&self, model: &str, team_id: Option<&str>) -> Vec<String> {
         let Ok(router) = self.source.current() else {
             return Vec::new();
         };
         router
             .catalog_queries(&router.catalog_snapshot())
-            .resolved_litellm_models(model, team)
+            .resolved_litellm_models(model, team_id)
             .unwrap_or_default()
     }
 

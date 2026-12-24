@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod responses_resume;
 mod search_walk;
 
 use super::responses::{Launcher, ResponsesAdapter, Source, whole_response};
@@ -723,57 +724,6 @@ async fn container_creation_passes_through_unknown_model() {
     assert_eq!(fields["model"], text("unconfigured"));
     assert_eq!(fields["called"], text("acreate_container"));
     assert!(fields.contains_key("litellm_trace_id"));
-}
-
-struct Interrupted;
-#[async_trait]
-impl GenericAttempt for Interrupted {
-    async fn call(&self, request: RequestMap) -> Answer {
-        assert!(!request.contains_key("_mid_stream_fallback_controls"));
-        let frame = match &request["model"] {
-            Json::Text(group) if group == "a" => {
-                assert_eq!(request["input"], text("hello"));
-                b"interrupted".to_vec()
-            }
-            Json::Text(group) if group == "b" => {
-                let Json::List(items) = &request["input"] else {
-                    panic!("no continuation")
-                };
-                assert_eq!(items.len(), 3);
-                b"interrupted".to_vec()
-            }
-            Json::Text(group) if group == "c" => {
-                let Json::List(items) = &request["input"] else {
-                    panic!("no continuation")
-                };
-                assert_eq!(items.len(), 5);
-                assert_eq!(items[2], items[4]);
-                EVENT.to_vec()
-            }
-            other => panic!("unexpected group {other:?}"),
-        };
-        Ok(GenericOutcome::Stream(Box::new(Feed(Some(frame)))))
-    }
-}
-
-#[tokio::test]
-async fn responses_resume_after_two_stream_failures() {
-    let request = serde_json::from_str(
-        r#"{
-        "input":"hello","model":"a","stream":true,
-        "_mid_stream_fallback_controls":{"num_retries":0,"fallbacks":[{"a":["b","c"]}]}
-    }"#,
-    )
-    .unwrap();
-    let result = response_adapter()
-        .attempt(request, Arc::new(Interrupted))
-        .await
-        .unwrap();
-    let GenericOutcome::Stream(mut stream) = result else {
-        panic!("missing stream")
-    };
-    assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
-    assert!(stream.next_chunk().await.unwrap().is_none());
 }
 
 #[derive(Default)]
