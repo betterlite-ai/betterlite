@@ -159,6 +159,8 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<RouterCompletion>,
+    // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
+    pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);

@@ -69,6 +69,7 @@ impl Started {
             shutdown: Arc::clone(&self.shutdown),
             environment: Arc::clone(&self.environment),
             tool_calls: Arc::clone(&self.tool_calls),
+            spend_logs_row_count: Arc::clone(&self.spend_logs_row_count),
         }
     }
 }

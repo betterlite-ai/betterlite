@@ -181,6 +181,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
+        spend_logs_row_count: values.startup.spend_logs_row_count,
     }
 }
 
