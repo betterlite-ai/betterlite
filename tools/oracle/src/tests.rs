@@ -39,6 +39,7 @@ use betterlite_oracle_runner::compare::helper::{HelperOutput, HelperWarning};
 use betterlite_oracle_runner::mock::{MAX_BODY, MockProvider, ProviderRequest};
 use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 
+pub(crate) mod case_corpus;
 mod multipart;
 
 fn response(body: Value) -> Response {
