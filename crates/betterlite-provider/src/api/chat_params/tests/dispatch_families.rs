@@ -61,7 +61,7 @@ fn each_dispatch_family_answers_its_list(
     assert!(!names.contains(&absent.to_owned()), "{model}: {names:?}");
 }
 
-// the gated names follow the cost map entry the dispatch reads, and a model with no entry gets none of them
+// the gated names follow the cost map entry the dispatch reads; a Fireworks model with no entry keeps its tools, as get_provider_info defaults function calling on
 #[rstest]
 #[case::fireworks_tools(
     "accounts/fireworks/models/gpt-oss-120b",
@@ -79,6 +79,12 @@ fn each_dispatch_family_answers_its_list(
     "accounts/fireworks/models/not-in-the-cost-map",
     "fireworks_ai",
     "tools",
+    true
+)]
+#[case::fireworks_without_entry_tool_choice(
+    "accounts/fireworks/models/not-in-the-cost-map",
+    "fireworks_ai",
+    "tool_choice",
     false
 )]
 #[case::groq_web_search("openai/gpt-oss-120b", "groq", "web_search_options", true)]
