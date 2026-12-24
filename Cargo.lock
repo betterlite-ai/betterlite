@@ -4842,6 +4842,7 @@ dependencies = [
  "indexmap 2.14.2",
  "mutants",
  "opentelemetry",
+ "pastey",
  "rstest",
  "rust_decimal",
  "secrecy",
