@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -60,10 +60,9 @@ async fn database() -> (PostgresFixture, Pool) {
 
 fn settings_store(pool: &Pool) -> DatabaseSsoSettings {
     DatabaseSsoSettings {
-        store: Arc::new(PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        }),
-        availability: Availability::default(),
+        })),
     }
 }
 

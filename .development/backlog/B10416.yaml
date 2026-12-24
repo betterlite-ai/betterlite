@@ -1,13 +1,13 @@
 id: B10416
 milestone: M8 platform
 title: The router budget limiter counts success spend and serves the provider budget reads
-status: todo
+status: done
 depends_on: [B10376, B020, B326, B383, B1725]
 file: tasks/B10416-router-budget-logger.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4447

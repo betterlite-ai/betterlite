@@ -1,4 +1,4 @@
-use super::handler::CreateState;
+use super::handler::{CreateCaller, CreateState};
 use super::{blocked, polling, processing};
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{failure_response, internal};
@@ -76,21 +76,19 @@ async fn admitted(
     if let Some(response) = validate(&state, &prepared) {
         return response;
     }
+    let caller = CreateCaller {
+        context,
+        client_model,
+        counter: parts.extensions.get::<Arc<Counter>>().cloned(),
+        headers: parts.headers.clone(),
+    };
     if poll {
-        return Box::pin(polling::admit(
-            Arc::clone(&state),
-            prepared,
-            context,
-            &parts,
-            client_model,
-        ))
-        .await;
+        return Box::pin(polling::admit(Arc::clone(&state), prepared, caller, &parts)).await;
     }
     if let Some(response) = guardrail_answer(&state, &prepared, &auth).await {
         return response;
     }
-    let counter = parts.extensions.get::<Arc<Counter>>().cloned();
-    processing::respond(Arc::clone(&state), prepared, context, client_model, counter).await
+    processing::respond(Arc::clone(&state), prepared, caller).await
 }
 
 async fn run_pre_call(
