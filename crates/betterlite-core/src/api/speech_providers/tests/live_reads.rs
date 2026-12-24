@@ -193,6 +193,7 @@ async fn live_an_elevenlabs_speech_with_no_key_sends_the_reader_key() {
         transport: &transport,
         settings: &settings,
         secrets: &live,
+        environment: &BTreeMap::new(),
         credentials: None,
     };
     let config = ElevenLabsSpeechConfig;
@@ -226,6 +227,7 @@ async fn live_a_polly_speech_signs_for_the_region_only_the_reader_answers() {
         transport: &transport,
         settings: &settings,
         secrets: &live,
+        environment: &BTreeMap::new(),
         credentials: Some(&StaticResolver),
     };
     let config = ElevenLabsSpeechConfig;

@@ -15,7 +15,6 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Value;
 
 use super::super::live_reads::{
     AudioProvider, CallValues, MINIMAX_API_BASE_VARIABLE, MINIMAX_API_KEY_VARIABLE,
@@ -67,7 +66,7 @@ async fn request(
     let call_base = operation
         .litellm_params
         .get("api_base")
-        .and_then(Value::as_str)
+        .and_then(|value| value.as_str())
         .filter(|base| !base.is_empty());
     let global_key = settings
         .api_key
@@ -95,7 +94,7 @@ async fn request(
     )
 }
 
-// the caller's extra_headers under the Bearer key and the JSON content type
+// validate_environment over the caller's extra_headers: the Bearer key and the JSON content type
 fn authenticated_headers(
     operation: &SpeechOperation<'_>,
     [explicit, global_key]: [Option<&SecretString>; 2],
@@ -107,7 +106,9 @@ fn authenticated_headers(
     let extra: Headers = transport::extra_headers(operation)?.into_iter().collect();
     let validated = validate_environment(&extra, explicit, global_key, environment_key.as_ref())
         .map_err(|source| failure(&source))?;
-    let headers: IndexMap<String, String> = validated.into_iter().collect();
+    let mut headers: IndexMap<String, String> = validated.into_iter().collect();
+    // the handler lays the caller's extra_headers over the provider's own after validate_environment
+    headers.extend(extra);
     transport::header_map(&headers)
 }
 

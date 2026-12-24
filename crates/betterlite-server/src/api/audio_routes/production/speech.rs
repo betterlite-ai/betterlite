@@ -35,6 +35,7 @@ pub(super) async fn speech(
         transport: &state.shared.client,
         settings,
         secrets: &state.shared.live_secrets,
+        environment: &state.shared.environment,
         credentials: Some(&state.shared.aws_credentials),
     };
     let dispatch = SpeechDispatch {
