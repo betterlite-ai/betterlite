@@ -12,6 +12,7 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_categories::contracts::RefusalResponse;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
@@ -267,11 +268,16 @@ fn retry_skip_id_rules() {
 
 #[test]
 fn fallback_error_catalog() {
-    let provider = fallback_error(FallbackError::Provider(Box::new(bad_request(
-        "provider failed",
-    ))));
+    let provider = fallback_error(FallbackError::Provider(Box::new(ProviderFailure {
+        error: bad_request("provider failed"),
+        deployment_id: Some(String::from("dep-a")),
+        deployment_num_retries: None,
+        retry_after: None,
+    })));
     assert_eq!(class_name(&provider.class), "BadRequestError");
     assert_eq!(class_message(&provider.class), "provider failed");
+    // the exception keeps failed_deployment_id, which the fallback cooldown and the caller read
+    assert_eq!(provider.failed_deployment_id.as_deref(), Some("dep-a"));
     let unhealthy = fallback_error(FallbackError::Routing(Box::new(RoutingError::Catalog(
         CatalogLookupError::NoHealthyDeployments {
             model: String::from("chat"),

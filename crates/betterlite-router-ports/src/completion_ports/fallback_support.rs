@@ -60,7 +60,11 @@ pub(super) fn provider_failure(error: RouterError) -> ProviderFailure {
 
 pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
     match error {
-        FallbackError::Provider(class) => RouterError::from(*class),
+        FallbackError::Provider(failure) => {
+            let mut router = RouterError::from(failure.error);
+            router.failed_deployment_id = failure.deployment_id;
+            router
+        }
         FallbackError::Routing(routing) => routing_error(*routing),
         FallbackError::Timeout(timeout) => {
             timeout_error(timeout.to_string(), timeout.status_code(), None, "")

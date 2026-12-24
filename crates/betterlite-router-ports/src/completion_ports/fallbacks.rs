@@ -93,6 +93,7 @@ impl FallbacksAdapter {
             access: self.config.access.as_deref(),
             budget: self.config.budget.as_deref(),
             observers: &[],
+            cooldown: None,
         }
     }
 

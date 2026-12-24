@@ -118,7 +118,7 @@ where
             Answer::Failed(failure) => failure,
         };
         let Some(schedule) = self.schedule(&first).await? else {
-            return Err(RetryError::Provider(Box::new(first.error)));
+            return Err(RetryError::Provider(Box::new(first)));
         };
         self.after_failure(&first);
         let mut latest = first;
@@ -129,7 +129,7 @@ where
                 .backoff(&latest, attempted, schedule.num_retries, &availability)
                 .await?;
             if waited == Backoff::OutOfTime {
-                return Err(RetryError::Provider(Box::new(latest.error)));
+                return Err(RetryError::Provider(Box::new(latest)));
             }
             self.trail.attempted_retries = attempted;
             latest = match self.attempt().await? {
@@ -138,11 +138,11 @@ where
             };
             self.after_failure(&latest);
             let Some(refreshed) = self.recheck(&latest, &schedule).await? else {
-                return Err(RetryError::Provider(Box::new(latest.error)));
+                return Err(RetryError::Provider(Box::new(latest)));
             };
             availability = refreshed;
         }
-        Err(exhausted(latest.error, schedule.num_retries))
+        Err(exhausted(latest, schedule.num_retries))
     }
 
     // the mock switch's rate limit fails the first attempt before any provider call
