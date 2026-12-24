@@ -1,13 +1,8 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::bindings::SSOConfig;
-use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableError,
-};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableError};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
 pub const SSO_CONFIG_ROW_ID: &str = "sso_config";
@@ -21,20 +16,14 @@ pub trait SsoSettingsRows: Send + Sync {
 }
 
 pub struct DatabaseSsoSettings {
-    pub store: Arc<PostgresStore>,
-    pub availability: Availability,
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
 impl SsoSettingsRows for DatabaseSsoSettings {
     async fn stored_sso_settings(&self) -> Result<Option<String>, TableError> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
         let repository = PrismaTableRepository::new(
-            Some(client),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             SSOConfig,
         );
