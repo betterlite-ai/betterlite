@@ -36,25 +36,30 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
         }
         None => inputs.http.clone(),
     };
-    let logger: Arc<dyn CallbackLogger> = S3BatchLogger::new(
-        parameters,
-        S3BatchDeps {
-            client: Arc::new(HttpS3Client { client: http }),
-            clock: Arc::new(SystemClock),
-            monotonic: Arc::new(SystemMonotonic::default()),
-            environment: Arc::clone(&inputs.env),
-            aws: Arc::clone(&inputs.aws),
-            throttle_observer: None,
-            // B1729 loads litellm_settings.cold_storage_custom_logger; until then no logger is cold storage
-            cold_storage_logger: None,
-            tasks: Some(inputs.tracker.clone()),
-            shutdown: inputs.shutdown.clone(),
-        },
-    )
-    .map_err(|error| CatalogError::Init {
-        message: error.to_string(),
-    })?;
+    let logger: Arc<dyn CallbackLogger> = S3BatchLogger::new(parameters, batch_deps(inputs, http))
+        .map_err(|error| CatalogError::Init {
+            message: error.to_string(),
+        })?;
     Ok(logger)
+}
+// every S3Logger reads litellm.cold_storage_custom_logger, the configured s3_v2 and the audit override alike
+pub(crate) fn batch_deps(inputs: &CatalogInputs, http: ProxiedClient) -> S3BatchDeps {
+    S3BatchDeps {
+        client: Arc::new(HttpS3Client { client: http }),
+        clock: Arc::new(SystemClock),
+        monotonic: Arc::new(SystemMonotonic::default()),
+        environment: Arc::clone(&inputs.env),
+        aws: Arc::clone(&inputs.aws),
+        throttle_observer: None,
+        cold_storage_logger: inputs
+            .config
+            .sections
+            .spend_storage
+            .cold_storage_custom_logger
+            .clone(),
+        tasks: Some(inputs.tracker.clone()),
+        shutdown: inputs.shutdown.clone(),
+    }
 }
 // s3_verify overrides the proxy-wide ssl_verify for this logger's client, as LiteLLM's ssl_verify param does
 fn tls_policy(
