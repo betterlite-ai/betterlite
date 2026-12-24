@@ -94,13 +94,8 @@ fn start_idempotent_stop_restart() {
         ScriptedSession::Serving(vec![Step::Block]),
         ScriptedSession::Serving(vec![Step::Block]),
     ];
-    let subscriber = subscriber(
-        endpoint(&probe, sessions),
-        &probe,
-        &fixture(),
-        Vec::new(),
-        Vec::new(),
-    );
+    let endpoint = endpoint(&probe, sessions);
+    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new(), Vec::new());
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.stop().await;
@@ -136,13 +131,8 @@ fn shutdown_closes_pubsub() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = vec![ScriptedSession::Serving(vec![Step::Block])];
-    let subscriber = subscriber(
-        endpoint(&probe, sessions),
-        &probe,
-        &fixture(),
-        Vec::new(),
-        Vec::new(),
-    );
+    let endpoint = endpoint(&probe, sessions);
+    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new(), Vec::new());
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -175,13 +165,9 @@ fn poll_timeout_and_empty() {
     ])];
     let fixture = fixture();
     let additional = FaultingMemory::new(memory());
-    let subscriber = subscriber(
-        endpoint(&probe, sessions),
-        &probe,
-        &fixture,
-        vec![Arc::clone(&additional)],
-        Vec::new(),
-    );
+    let caches = vec![Arc::clone(&additional)];
+    let endpoint = endpoint(&probe, sessions);
+    let subscriber = subscriber(endpoint, &probe, &fixture, caches, Vec::new());
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -218,13 +204,8 @@ fn reconnect_backoff_cap_reset() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = reconnect_sessions();
-    let subscriber = subscriber(
-        endpoint(&probe, sessions),
-        &probe,
-        &fixture(),
-        Vec::new(),
-        Vec::new(),
-    );
+    let endpoint = endpoint(&probe, sessions);
+    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new(), Vec::new());
     runtime.block_on(async {
         subscriber.start();
         wait_until(|| probe.count(&Entry::Subscribe) == 8).await;
@@ -255,13 +236,8 @@ fn reconnect_warning_backoff_seconds() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = reconnect_sessions();
-    let subscriber = subscriber(
-        endpoint(&probe, sessions),
-        &probe,
-        &fixture(),
-        Vec::new(),
-        Vec::new(),
-    );
+    let endpoint = endpoint(&probe, sessions);
+    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new(), Vec::new());
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -294,13 +270,8 @@ fn cancellation_no_backoff() {
     let runtime = runtime();
     let probe = Probe::new();
     let sessions = vec![ScriptedSession::Serving(vec![Step::Block])];
-    let subscriber = subscriber(
-        endpoint(&probe, sessions),
-        &probe,
-        &fixture(),
-        Vec::new(),
-        Vec::new(),
-    );
+    let endpoint = endpoint(&probe, sessions);
+    let subscriber = subscriber(endpoint, &probe, &fixture(), Vec::new(), Vec::new());
     let ((), captured) = capture(|| {
         runtime.block_on(async {
             subscriber.start();
@@ -592,15 +563,13 @@ fn evictions_run_on_a_value_message() {
     let extra = FaultingMemory::new(memory());
     store(&*fixture.ordinary, key, 1.0_f64);
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let eviction = recording(&fixture.ordinary, &extra, &seen);
     let subscriber = subscriber(
         endpoint(&probe, sessions),
         &probe,
         &fixture,
         vec![Arc::clone(&extra)],
-        vec![
-            recording(&fixture.ordinary, &extra, &seen),
-            recording(&fixture.ordinary, &extra, &seen),
-        ],
+        vec![Arc::clone(&eviction), eviction],
     );
     let ((), captured) = capture(|| {
         runtime.block_on(async {
