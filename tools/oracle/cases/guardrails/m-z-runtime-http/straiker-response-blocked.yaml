@@ -56,5 +56,9 @@ compare:
   ignore:
     - {pointer: /upstream/1/body/metadata/endpoint, why: The gateways listen on different local ports.}
     - {pointer: /upstream/1/body/metadata/litellm_api_version, why: Each gateway reports its own package version.}
+    - {pointer: /upstream/1/body/metadata/model_group, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /upstream/1/body/metadata/deployment, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /upstream/1/body/metadata/api_base, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
+    - {pointer: /upstream/1/body/metadata/deployment_model_name, why: "LiteLLM's router writes the chosen deployment into the caller's metadata before the post-call scan copies it, and betterlite keeps the router's writes out of the hook data"}
     - {pointer: /id, why: the blocked answer is a new response and each proxy generates its id}
     - {pointer: /created, why: the blocked answer is a new response and each proxy stamps its creation time}
