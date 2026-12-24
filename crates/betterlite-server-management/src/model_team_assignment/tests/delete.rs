@@ -9,7 +9,7 @@ use tokio::time::timeout;
 use super::super::delete::{CONFIG_OBJECT_TYPE, delete_team_models};
 use super::super::error::ModelTeamAssignmentError;
 use super::super::types::DeleteEffects;
-use super::support::{FakeCatalog, FakeDeletion, FakePublisher, FakeRouter};
+use super::support::{Evicted, FakeDeletion, FakeEviction, FakePublisher};
 use crate::model_reconcile_lock::ModelReconcileLock;
 
 fn ids(values: &[&str]) -> Vec<String> {
@@ -20,27 +20,27 @@ fn expected(values: &[&str]) -> BTreeSet<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-#[tokio::test]
-async fn deletions_publish_then_evict() {
-    let deletion = FakeDeletion {
-        ids: ids(&["model-1", "model-2"]),
+fn deleting(values: &[&str]) -> FakeDeletion {
+    FakeDeletion {
+        ids: ids(values),
         fail: false,
         team_ids: Mutex::new(Vec::new()),
-    };
+    }
+}
+
+#[tokio::test]
+async fn deletions_publish_then_evict() {
+    let deletion = deleting(&["model-1", "model-2"]);
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removals = catalog.shared();
-    let mut router = FakeRouter::default();
-    let seen = router.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: Some(&mut router),
+        eviction: &eviction,
     };
-    let deleted = delete_team_models(&ids(&["team-1"]), &mut effects)
+    let deleted = delete_team_models(&ids(&["team-1"]), &effects)
         .await
         .expect("the delete runs");
     assert_eq!(deleted, ids(&["model-1", "model-2"]));
@@ -49,66 +49,74 @@ async fn deletions_publish_then_evict() {
         vec![ids(&["team-1"])]
     );
     assert_eq!(publisher.published(), vec![CONFIG_OBJECT_TYPE.to_owned()]);
-    let recorded = removals.lock().expect("the removals open");
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0], expected(&["model-1", "model-2"]));
-    assert_eq!(
-        *seen.lock().expect("the deletions open"),
-        ids(&["model-1", "model-2"])
-    );
 }
 
 #[tokio::test]
-async fn an_empty_delete_does_not_publish() {
-    let deletion = FakeDeletion::default();
+async fn delete_team_models_evicts_catalog_then_router() {
+    let deletion = deleting(&["model-2", "model-1"]);
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removals = catalog.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: None,
+        eviction: &eviction,
     };
-    let deleted = delete_team_models(&ids(&["team-1"]), &mut effects)
+    delete_team_models(&ids(&["team-1"]), &effects)
+        .await
+        .expect("the delete runs");
+    assert_eq!(
+        eviction.calls(),
+        vec![
+            (Evicted::Catalog(expected(&["model-1", "model-2"])), true),
+            (Evicted::Router(String::from("model-2")), true),
+            (Evicted::Router(String::from("model-1")), true),
+        ]
+    );
+    assert!(lock.try_lock().is_ok(), "the lock is released afterwards");
+}
+
+#[tokio::test]
+async fn delete_team_models_without_rows_evicts_no_deployment() {
+    let deletion = FakeDeletion::default();
+    let publisher = FakePublisher::default();
+    let lock = ModelReconcileLock::default();
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
+        deletion: &deletion,
+        publisher: &publisher,
+        lock: &lock,
+        eviction: &eviction,
+    };
+    let deleted = delete_team_models(&ids(&["team-1"]), &effects)
         .await
         .expect("the delete runs");
     assert!(deleted.is_empty());
     assert!(publisher.published().is_empty());
-    let recorded = removals.lock().expect("the removals open");
-    assert_eq!(recorded.len(), 1);
-    assert!(recorded[0].is_empty());
-    drop(recorded);
+    assert_eq!(
+        eviction.calls(),
+        vec![(Evicted::Catalog(BTreeSet::new()), true)]
+    );
 }
 
 #[tokio::test]
 async fn a_publish_failure_stops_local_removal() {
-    let deletion = FakeDeletion {
-        ids: ids(&["model-1"]),
-        fail: false,
-        team_ids: Mutex::new(Vec::new()),
-    };
+    let deletion = deleting(&["model-1"]);
     let publisher = FakePublisher::failing();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removed = catalog.shared();
-    let mut router = FakeRouter::default();
-    let seen = router.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: Some(&mut router),
+        eviction: &eviction,
     };
-    let error = delete_team_models(&ids(&["team-1"]), &mut effects)
+    let error = delete_team_models(&ids(&["team-1"]), &effects)
         .await
         .expect_err("the publish fails");
     assert!(matches!(error, ModelTeamAssignmentError::Failure { .. }));
-    assert!(removed.lock().expect("the removals open").is_empty());
-    assert!(seen.lock().expect("the deletions open").is_empty());
+    assert!(eviction.calls().is_empty());
 }
 
 #[tokio::test]
@@ -120,20 +128,18 @@ async fn a_delete_failure_stops_everything() {
     };
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removed = catalog.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: None,
+        eviction: &eviction,
     };
-    delete_team_models(&ids(&["team-1"]), &mut effects)
+    delete_team_models(&ids(&["team-1"]), &effects)
         .await
         .expect_err("the transaction rolls back");
     assert!(publisher.published().is_empty());
-    assert!(removed.lock().expect("the removals open").is_empty());
+    assert!(eviction.calls().is_empty());
 }
 
 #[tokio::test]
@@ -141,25 +147,17 @@ async fn the_reconcile_lock_precedes_removal() {
     let lock = ModelReconcileLock::default();
     let held = lock.clone();
     let guard = held.lock().await;
-    let deletion = FakeDeletion {
-        ids: ids(&["model-1"]),
-        fail: false,
-        team_ids: Mutex::new(Vec::new()),
-    };
+    let deletion = deleting(&["model-1"]);
     let publisher = FakePublisher::default();
-    let mut catalog = FakeCatalog::default();
-    let removed = catalog.shared();
-    let mut router = FakeRouter::default();
-    let seen = router.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: Some(&mut router),
+        eviction: &eviction,
     };
     let team_ids = ids(&["team-1"]);
-    let mut future = Box::pin(delete_team_models(&team_ids, &mut effects));
+    let mut future = Box::pin(delete_team_models(&team_ids, &effects));
     assert!(
         timeout(Duration::from_millis(100), &mut future)
             .await
@@ -167,14 +165,15 @@ async fn the_reconcile_lock_precedes_removal() {
         "the delete waits for the reconcile lock"
     );
     assert_eq!(publisher.published(), vec![CONFIG_OBJECT_TYPE.to_owned()]);
-    assert!(removed.lock().expect("the removals open").is_empty());
-    assert!(seen.lock().expect("the deletions open").is_empty());
+    assert!(eviction.calls().is_empty());
     drop(guard);
     let deleted = future.await.expect("the delete finishes");
     assert_eq!(deleted, ids(&["model-1"]));
     assert_eq!(
-        removed.lock().expect("the removals open")[0],
-        expected(&["model-1"])
+        eviction.calls(),
+        vec![
+            (Evicted::Catalog(expected(&["model-1"])), true),
+            (Evicted::Router(String::from("model-1")), true),
+        ]
     );
-    assert_eq!(*seen.lock().expect("the deletions open"), ids(&["model-1"]));
 }
