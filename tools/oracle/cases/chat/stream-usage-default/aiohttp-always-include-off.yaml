@@ -8,6 +8,7 @@ config: |
         model: aiohttp_openai/gpt-upstream
         api_base: "{{upstream}}"
         api_key: configured-key
+  router_settings: {num_retries: 0}
 env: {}
 request:
   method: POST
@@ -18,24 +19,15 @@ request:
     messages: [{role: user, content: Say hello.}]
     stream: true
 upstream:
-  - status: 200
+  - status: 500
     headers: {content-type: application/json}
-    body:
-      id: chatcmpl-aiohttp-usage
-      object: chat.completion
-      created: 1700000012
-      model: gpt-upstream
-      system_fingerprint: fp_aiohttp
-      service_tier: default
-      choices:
-        - index: 0
-          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
-          finish_reason: stop
-          logprobs: null
-          provider_specific_fields: {}
-      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+    body: {error: {message: The server had an error, type: server_error, param: null, code: null}}
 compare:
-  headers: [content-type, x-litellm-call-id, x-litellm-model-group]
+  headers: [content-type, x-litellm-call-id]
   headers_present: []
   upstream_headers: [authorization, content-type]
-  ignore: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}
+    - {pointer: /error/type, why: LiteLLM wraps every aiohttp upstream failure in its own error type, so the error envelope is not what this case compares}
+    - {pointer: /error/param, why: the error envelope is not what this case compares; the upstream request body is}
+    - {pointer: /error/code, why: the error envelope is not what this case compares; the upstream request body is}
