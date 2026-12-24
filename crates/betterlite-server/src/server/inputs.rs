@@ -9,7 +9,6 @@ pub mod memory;
 pub mod model_sync_offline;
 mod tests;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -19,6 +18,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
@@ -39,8 +39,9 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -66,6 +67,8 @@ impl Clone for SharedRedis {
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
+    // the startup database as prisma_client.db routes it; None when the proxy started without one
+    pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -74,6 +77,7 @@ pub struct StartupOutputs {
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
+    // start's secret lookup and the environment map the overlay writes, which Shared copies once
     pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
@@ -96,11 +100,11 @@ pub struct StartupOutputs {
     pub proxy_config: Arc<ProxyConfigState>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub python_hooks: Arc<PythonHooks>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
-    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub tool_calls: Arc<ToolCallStore>,
 }
 

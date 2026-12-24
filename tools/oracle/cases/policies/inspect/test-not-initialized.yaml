@@ -1,0 +1,16 @@
+name: policies-inspect-test-not-initialized
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policy/test
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: gpt-4o
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
