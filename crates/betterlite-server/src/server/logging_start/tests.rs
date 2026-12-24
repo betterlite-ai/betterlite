@@ -59,6 +59,7 @@ const FLAGS: FeatureFlags = FeatureFlags {
 const LEGACY_PROMETHEUS: &str = "litellm_settings:\n  guardrails:\n    - metrics:\n        callbacks: [prometheus]\n        default_on: true\n";
 const STARTED_PROMETHEUS: &str = "litellm_settings:\n  callbacks: [prometheus]\n  guardrails:\n    - metrics:\n        callbacks: [prometheus]\n        default_on: true\n";
 const LEGACY_HOOK: &str = "litellm_settings:\n  guardrails:\n    - injection:\n        callbacks: [lakera_prompt_injection]\n        default_on: true\n";
+const LEGACY_INTERCEPTION: &str = "litellm_settings:\n  guardrails:\n    - search:\n        callbacks: [websearch_interception]\n        default_on: true\n";
 const LEGACY_UNBUILT: &str = "litellm_settings:\n  guardrails:\n    - webhook:\n        callbacks: [my_webhook]\n        default_on: true\ncallback_settings:\n  my_webhook:\n    callback_type: generic_api\n    endpoint: https://hook\n";
 
 // a logger that counts the success events it receives, for tests that send one through a registry
@@ -317,15 +318,21 @@ async fn registry_skips_a_started_legacy_name() {
 }
 
 #[tokio::test]
-async fn registry_refuses_a_hook_legacy_name() {
-    let Err(error) = boot(LEGACY_HOOK, StartupOutputs::in_memory().unwrap()).await else {
-        panic!("a proxy hook name in a legacy guardrail must stop startup");
+async fn registry_routes_legacy_hooks() {
+    let booted = boot(LEGACY_HOOK, StartupOutputs::in_memory().unwrap())
+        .await
+        .unwrap();
+    let (classes, _loggers) = handler_view(&booted.state);
+    assert_eq!(listed(&classes, "lakera_prompt_injection"), 0);
+    booted.stop().await;
+    let Err(error) = boot(LEGACY_INTERCEPTION, StartupOutputs::in_memory().unwrap()).await else {
+        panic!("an SDK interception in a legacy guardrail must stop startup");
     };
     assert!(matches!(
         &error,
-        ServerError::LegacyHookCallback { callback } if callback == "lakera_prompt_injection"
+        ServerError::LegacyHookCallback { callback } if callback == "websearch_interception"
     ));
-    assert!(error.to_string().contains("lakera_prompt_injection"));
+    assert!(error.to_string().contains("websearch_interception"));
 }
 
 #[tokio::test]

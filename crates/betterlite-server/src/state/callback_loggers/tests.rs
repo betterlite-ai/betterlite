@@ -380,3 +380,18 @@ async fn callback_loggers_fill_the_success_registry() {
     assert_eq!(budget.class_name, "_PROXY_MaxBudgetPerSessionHandler");
     assert_eq!(cache.class_name, "PromptCacheObserver");
 }
+
+#[tokio::test]
+async fn hook_names_resolve_to_none() {
+    let slot = slot_with("", &[]);
+    assert!(resolve(&slot, "detect_prompt_injection").unwrap().is_none());
+    assert!(resolve(&slot, "presidio").unwrap().is_none());
+    assert!(slot.existing("detect_prompt_injection").is_none());
+    assert!(slot.existing("presidio").is_none());
+    let detect = slot.catalog.resolve_logger("detect_prompt_injection");
+    assert_eq!(unavailable_name(detect), "detect_prompt_injection");
+    assert_eq!(
+        unavailable_name(slot.catalog.resolve_logger("presidio")),
+        "presidio"
+    );
+}

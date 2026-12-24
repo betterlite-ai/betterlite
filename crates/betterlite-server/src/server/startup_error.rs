@@ -63,9 +63,9 @@ pub enum ServerError {
     CallbackLoggers(#[from] RegistryError),
     #[error(transparent)]
     LegacyGuardrails(#[from] StartupError),
-    // LiteLLM builds this hook from a legacy guardrail, so starting it as a no-op logger would never run it
+    // LiteLLM builds this interception from a legacy guardrail too, so starting it as a no-op logger would never run it
     #[error(
-        "the legacy guardrail callback '{callback}' is a proxy hook that startup does not build from litellm_settings.guardrails"
+        "the legacy guardrail callback '{callback}' is an SDK interception that startup builds only from litellm_settings.callbacks"
     )]
     LegacyHookCallback { callback: String },
     #[error("could not install SDK callbacks: {source}")]

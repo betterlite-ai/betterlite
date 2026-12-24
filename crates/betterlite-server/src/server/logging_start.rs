@@ -23,7 +23,7 @@ use thiserror::Error;
 use super::ServerError;
 use crate::proxy_logging::startup::register_callback_loggers;
 use crate::state::ServerState;
-use crate::state::callback_loggers::HOOK_CALLBACKS;
+use crate::state::sdk_callbacks::names::InterceptionName;
 
 pub(crate) mod tests;
 
@@ -80,7 +80,7 @@ pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), 
         .iter()
         .filter(|item| item.default_on)
         .flat_map(|item| &item.callbacks)
-        .find(|callback| HOOK_CALLBACKS.contains(&callback.as_str()));
+        .find(|callback| InterceptionName::from_name(callback).is_some());
     if let Some(callback) = hook {
         return Err(ServerError::LegacyHookCallback {
             callback: callback.clone(),

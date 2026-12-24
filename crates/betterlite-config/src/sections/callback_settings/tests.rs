@@ -631,3 +631,52 @@ fn interception_rejects_unknown() {
     assert!(matches!(error, ConfigError::Unsupported { paths }
         if paths == ["litellm_settings.callbacks"]));
 }
+
+#[rstest]
+#[case::detect("detect_prompt_injection")]
+#[case::azure("azure_content_safety")]
+#[case::lakera("lakera_prompt_injection")]
+#[case::aporia("aporia_prompt_injection")]
+#[case::presidio("presidio")]
+fn hook_name_loads_in_callbacks_only(#[case] name: &str) {
+    assert!(CallbackName::from_name(name).is_none());
+    let source = format!("litellm_settings:\n  callbacks: [{name}, prometheus, {name}]\n");
+    let settings = load(&source, &[]).unwrap();
+    assert_eq!(settings.callbacks, [name, "prometheus", name]);
+    let lists =
+        format!("litellm_settings:\n  success_callback: [{name}]\n  failure_callback: [{name}]\n");
+    let error = load(&lists, &[]).unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.success_callback", "litellm_settings.failure_callback"]));
+}
+
+#[rstest]
+#[case::lakera(
+    "lakera_prompt_injection",
+    "category_thresholds:\n      jailbreak: 0.5"
+)]
+#[case::presidio("presidio", "pii_entities_config:\n      CREDIT_CARD: MASK")]
+#[case::list("presidio", "presidio_ad_hoc_recognizers: [a, b]")]
+fn hook_entry_nested_value_loads(#[case] name: &str, #[case] nested: &str) {
+    let source = format!(
+        "callback_settings:\n  {name}:\n    api_key: sk-hook\n    {nested}\nlitellm_settings:\n  callbacks: [{name}]\n"
+    );
+    let settings = load(&source, &[]).unwrap();
+    assert_eq!(settings.callbacks, [name]);
+    let entry = settings.callback_settings.get(name).unwrap();
+    assert_eq!(
+        entry.exposed_variables(),
+        variables(&[("api_key", "sk-hook")])
+    );
+}
+
+#[test]
+fn hook_entry_without_args_keeps_nested_values_unsupported() {
+    let error = load(
+        "callback_settings:\n  aporia_prompt_injection:\n    extra:\n      depth: 1\n",
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["callback_settings.aporia_prompt_injection.extra"]));
+}

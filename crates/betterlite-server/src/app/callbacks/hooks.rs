@@ -1,35 +1,88 @@
+pub mod names;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::sections::guardrail_identity::item::{CallbackArgs, GuardrailValue};
+use betterlite_config::types::Config;
+use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
 
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
+use names::HookName;
 
-// the litellm_settings.callbacks names whose LiteLLM class is a proxy hook rather than a logger; B9821 builds compression_interception
-const HOOK_NAMES: [&str; 4] = [
-    "dynamic_rate_limiter",
-    "dynamic_rate_limiter_v3",
-    "anthropic_cache_control_hook",
-    "vector_store_pre_call_hook",
-];
-
+// the args map named after the hook in its path, None when that path has none
+pub type HookArgs<'args> = Option<&'args BTreeMap<String, GuardrailValue>>;
+pub type HookBuilder<'build> =
+    dyn FnMut(HookName, HookArgs<'_>) -> Result<Arc<dyn ProxyCallback>, RegistryError> + 'build;
 type NamedHook = (String, Arc<dyn ProxyCallback>);
 
-pub fn configured(state: &ServerState) -> Result<Vec<NamedHook>, RegistryError> {
+// the hooks of litellm_settings.callbacks, then those of the legacy guardrail plan, which LiteLLM appends after them
+pub fn configured(
+    config: &Config,
+    build: &mut HookBuilder<'_>,
+) -> Result<Vec<NamedHook>, RegistryError> {
+    let sections = &config.sections;
+    let callbacks = &sections.callback_settings.callbacks;
+    let mut hooks = path_hooks(callbacks, &sections.hook_callback_args.args, build)?;
+    // init_guardrails.py's `not in litellm.callbacks` only matches the hooks LiteLLM keeps as text in litellm.callbacks until startup
+    let is_started = |callback: &str| {
+        matches!(
+            HookName::try_from(callback),
+            Ok(HookName::DynamicRateLimiter
+                | HookName::DynamicRateLimiterV3
+                | HookName::AnthropicCacheControlHook
+                | HookName::VectorStorePreCallHook)
+        ) && callbacks.iter().any(|name| name == callback)
+    };
+    let legacy = plan_legacy_callbacks(&sections.legacy_guardrails.items, &is_started);
+    hooks.extend(path_hooks(&legacy.callbacks, &legacy.callback_args, build)?);
+    Ok(hooks)
+}
+
+// one path builds a name once and hands its Arc to each position of that name
+fn path_hooks(
+    names: &[String],
+    args: &CallbackArgs,
+    build: &mut HookBuilder<'_>,
+) -> Result<Vec<NamedHook>, RegistryError> {
+    let mut built: Vec<(HookName, Arc<dyn ProxyCallback>)> = Vec::new();
     let mut hooks = Vec::new();
-    for name in &state.config.sections.callback_settings.callbacks {
-        if HOOK_NAMES.contains(&name.as_str()) {
-            hooks.push((name.clone(), hook_for(name, state)?));
-        }
+    for name in names {
+        let Ok(hook) = HookName::try_from(name.as_str()) else {
+            continue;
+        };
+        let callback = if let Some((_, ready)) = built.iter().find(|(seen, _)| *seen == hook) {
+            Arc::clone(ready)
+        } else {
+            let fresh = build(hook, args.get(name))?;
+            built.push((hook, Arc::clone(&fresh)));
+            fresh
+        };
+        hooks.push((name.clone(), callback));
     }
     Ok(hooks)
 }
 
-// Until B8747 and B8749 supply the builders, startup must report the first missing hook.
-fn hook_for(name: &str, _state: &ServerState) -> Result<Arc<dyn ProxyCallback>, RegistryError> {
-    Err(RegistryError::UnavailableAdapter {
-        name: name.to_owned(),
-    })
+// each owner swaps its name for a build call: the first four B8747 and B8749, detect_prompt_injection B8850, azure_content_safety B106, lakera and aporia B107, presidio B10415
+pub fn hook_for(
+    name: HookName,
+    _args: HookArgs<'_>,
+    _state: &ServerState,
+) -> Result<Arc<dyn ProxyCallback>, RegistryError> {
+    match name {
+        HookName::DynamicRateLimiter
+        | HookName::DynamicRateLimiterV3
+        | HookName::AnthropicCacheControlHook
+        | HookName::VectorStorePreCallHook
+        | HookName::DetectPromptInjection
+        | HookName::AzureContentSafety
+        | HookName::LakeraPromptInjection
+        | HookName::AporiaPromptInjection
+        | HookName::Presidio => Err(RegistryError::UnavailableAdapter {
+            name: name.into_str().to_owned(),
+        }),
+    }
 }

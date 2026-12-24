@@ -38,7 +38,9 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
         .map_err(ServerError::from)
         // init_callbacks must find the alert loggers installed, so it runs after the bindings
         .and_then(|()| {
-            let configured = hooks::configured(state)?;
+            let configured = hooks::configured(&state.config, &mut |name, args| {
+                hooks::hook_for(name, args, state)
+            })?;
             init_callbacks(&state.shared.proxy_logging, configured)?;
             state.sdk_callbacks.install(&state.config, &state.shared)
         });
