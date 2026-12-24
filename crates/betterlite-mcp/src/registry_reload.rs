@@ -43,8 +43,8 @@ pub struct RegistryMutator<'collaborators, D, F, S, R, C, Rows, H, L, T, I, X, U
     pub tasks: TaskTracker,
     pub spec_fetcher: &'collaborators UserUrlFetcher<U>,
     pub client: &'collaborators ProxiedClient,
-    pub warned_shadowed: WarnedIds,
-    pub warned_capturing: WarnedIds,
+    pub warned_shadowed: &'collaborators WarnedIds,
+    pub warned_capturing: &'collaborators WarnedIds,
 }
 
 // LiteLLM keeps each last-warned id set on the manager object; the mutex lets &self methods replace it

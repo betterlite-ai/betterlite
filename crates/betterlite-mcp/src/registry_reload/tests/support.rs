@@ -388,6 +388,8 @@ struct Fixture {
     spec_fetcher: UserUrlFetcher<SystemResolver>,
     client: ProxiedClient,
     discovery: Arc<DiscoverySlots<FakeFetcher, TokioClock>>,
+    warned_shadowed: WarnedIds,
+    warned_capturing: WarnedIds,
 }
 
 fn test_fixture() -> Fixture {
@@ -429,6 +431,8 @@ fn test_fixture() -> Fixture {
         spec_fetcher: test_fetcher(),
         client: test_client(),
         discovery,
+        warned_shadowed: WarnedIds::default(),
+        warned_capturing: WarnedIds::default(),
     }
 }
 
@@ -469,8 +473,8 @@ impl Fixture {
             tasks: self.tasks.clone(),
             spec_fetcher: &self.spec_fetcher,
             client: &self.client,
-            warned_shadowed: WarnedIds::default(),
-            warned_capturing: WarnedIds::default(),
+            warned_shadowed: &self.warned_shadowed,
+            warned_capturing: &self.warned_capturing,
         }
     }
 
