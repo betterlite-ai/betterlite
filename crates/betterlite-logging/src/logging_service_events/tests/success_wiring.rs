@@ -111,9 +111,8 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     let stream_assembler: Arc<dyn StreamAssembler> = Arc::new(ChatStreamAssembler);
     let known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync> =
         Arc::new(|name: &str| name == "langfuse");
-    let settings = wiring_settings();
     let wiring = LoggingWiring::start(LoggingInputs {
-        settings: &settings,
+        settings: &wiring_settings(),
         clock: Arc::clone(&clock),
         sink: Arc::new(NullSink),
         registry,
@@ -139,8 +138,7 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     assert_eq!(service[0].class_name, "datadog");
     assert_eq!(success.excluded_fields, ["messages".to_owned()]);
     assert_eq!(success.privacy, PRIVACY);
-    let known = success.known_callback.as_ref();
-    assert!(known("langfuse"));
-    assert!(!known("custom_callback"));
+    assert!((success.known_callback)("langfuse"));
+    assert!(!(success.known_callback)("custom_callback"));
     wiring.pipeline.stop().await;
 }
