@@ -87,13 +87,17 @@ pub(super) async fn check_empty_extra_map_overwrites() {
     assert_eq!(sent[0].header("x-body"), None);
 }
 
-async fn streamed_body(composition: &Composition, api_base: &str) -> IndexMap<String, JsonValue> {
+async fn sent_body(
+    composition: &Composition,
+    api_base: &str,
+    body: &str,
+) -> IndexMap<String, JsonValue> {
     let mut streamed = call(None);
-    streamed.request = support::raw_chat_request(STREAM_BODY);
+    streamed.request = support::raw_chat_request(body);
     streamed.credentials = support::credentials(Some(api_base), Some("sk-explicit"), None);
     let answer = FixtureAnswer::new(200, support::CHAT_REPLY.as_bytes().to_vec());
     let mut logger = FixtureLogger::default();
-    // the fixture answers a buffered reply, which a stream call refuses after the request is recorded
+    // a stream call refuses the fixture's buffered reply, but only after the request is recorded
     let _refused = support::dispatch_chat(composition, streamed, &answer, &mut logger).await;
     support::body_fields(&answer.requests()[0].body)
 }
@@ -102,12 +106,14 @@ async fn streamed_body(composition: &Composition, api_base: &str) -> IndexMap<St
 pub(super) async fn check_stream_options() {
     let mut composition = configured();
     let usage: JsonValue = serde_json::from_str(r#"{"include_usage":true}"#).expect("options");
-    let openai = streamed_body(&composition, OPENAI_BASE).await;
+    let openai = sent_body(&composition, OPENAI_BASE, STREAM_BODY).await;
     assert_eq!(openai.get("stream_options"), Some(&usage));
-    let custom = streamed_body(&composition, CUSTOM_BASE).await;
+    let custom = sent_body(&composition, CUSTOM_BASE, STREAM_BODY).await;
     assert!(!custom.contains_key("stream_options"));
+    let buffered = sent_body(&composition, OPENAI_BASE, BODY).await;
+    assert!(!buffered.contains_key("stream_options"));
     composition.provider.experimental_handler = true;
-    let experimental = streamed_body(&composition, OPENAI_BASE).await;
+    let experimental = sent_body(&composition, OPENAI_BASE, STREAM_BODY).await;
     assert!(!experimental.contains_key("stream_options"));
     assert_eq!(experimental.get("stream"), Some(&JsonValue::Bool(true)));
 }

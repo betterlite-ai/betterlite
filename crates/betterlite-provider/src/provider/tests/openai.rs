@@ -225,6 +225,24 @@ fn openai_backed_stream_keeps_the_callers_options() {
     assert_eq!(body, wanted);
 }
 
+fn openai_backed_buffered_chat_sends_no_stream_options() {
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: parse(r#"{"model":"g","messages":[]}"#),
+        control: ControlOptions::default(),
+    }));
+    let prepared = OpenAi
+        .prepare(&operation, &openai_backed(deployment()), &catalog())
+        .expect("prepared");
+    let PreparedRequest::Chat(chat) = &prepared else {
+        panic!("a buffered chat prepares the chat request");
+    };
+    let body: JsonValue = serde_json::from_slice(&chat.http.body).expect("body");
+    let wanted: JsonValue =
+        serde_json::from_str(r#"{"model":"up","messages":[]}"#).expect("expected");
+    assert_eq!(body, wanted);
+}
+
 fn experimental_stream_sends_no_stream_options() {
     let body = stream_body(&openai_backed(experimental_deployment()), STREAM_GIVEN);
     let wanted: JsonValue =
@@ -407,6 +425,7 @@ fn parallel_prepares_do_not_share_state() {
 #[case::stream_request(stream_request)]
 #[case::openai_backed_stream_usage(openai_backed_stream_asks_for_usage)]
 #[case::openai_backed_stream_options(openai_backed_stream_keeps_the_callers_options)]
+#[case::openai_backed_buffered_chat(openai_backed_buffered_chat_sends_no_stream_options)]
 #[case::experimental_stream_options(experimental_stream_sends_no_stream_options)]
 #[case::experimental_stream_flag(experimental_buffered_chat_sends_the_stream_flag)]
 #[case::experimental_text_bridge(experimental_text_bridge_chat_omits_the_stream_flag)]
