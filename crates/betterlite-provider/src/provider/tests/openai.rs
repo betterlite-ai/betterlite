@@ -226,8 +226,8 @@ fn stream_options_follow_the_base() {
             r#"{"model":"up","messages":[],"stream":true}"#,
         ),
     ];
-    for (entry, given, stream, wanted) in cases {
-        let wanted: JsonValue = serde_json::from_str(wanted).expect("expected");
+    for (entry, given, stream, expected) in cases {
+        let wanted: JsonValue = serde_json::from_str(expected).expect("expected");
         assert_eq!(
             prepared_body(&chat_prepared(entry, given, stream)),
             wanted,

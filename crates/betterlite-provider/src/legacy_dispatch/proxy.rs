@@ -77,9 +77,16 @@ fn chat_call(
     let mut optional = mapped_params(params, deployment, catalog)?;
     if stream {
         optional.insert(String::from("stream"), serde_json::Value::Bool(true));
-        let mut options: IndexMap<String, JsonValue> = body::convert(&optional)?;
-        apply_stream_options(&mut options, &deployment.api_base);
-        optional = body::convert(options)?;
+        // the experimental base handler builds the body itself and adds no stream_options
+        let experimental = deployment
+            .regional
+            .as_deref()
+            .is_some_and(|runtime| runtime.hosted.experimental_handler);
+        if !experimental {
+            let mut options: IndexMap<String, JsonValue> = body::convert(&optional)?;
+            apply_stream_options(&mut options, &deployment.api_base);
+            optional = body::convert(options)?;
+        }
     }
     let messages_json =
         serde_json::to_value(messages).map_err(|source| OperationError::Encode { source })?;

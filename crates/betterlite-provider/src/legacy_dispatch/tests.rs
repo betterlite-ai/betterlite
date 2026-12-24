@@ -5,9 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{fs, path::PathBuf};
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
@@ -32,6 +34,7 @@ use crate::operation::{
 };
 use crate::prepared::{PreparedRequest, Upstream, deployment::Deployment};
 use crate::provider::Adapter as _;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
         chat_models: BTreeSet::new(),
@@ -211,46 +214,41 @@ fn the_proxy_sends_the_configured_organization_header() {
     let organization = HeaderName::from_static("openai-organization");
     assert_eq!(header_text(&call.headers, organization), "org-1");
 }
-#[test]
-fn the_proxy_stream_asks_for_usage_only_from_an_openai_backed_base() {
-    let request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        true,
-    );
-    let proxy_base = deployment(
-        "gemini/gemini-1.5-pro",
-        "https://proxy.example",
-        Some("test-key"),
-    );
-    let call = proxy::prepare(&request, &proxy_base, &catalog()).unwrap();
-    let body = object(&call.body);
-    assert_eq!(field(&body, "stream"), &JsonValue::Bool(true));
-    let JsonValue::Object(entries) = &body else {
-        panic!();
-    };
-    assert!(!entries.contains_key("stream_options"));
-    assert_eq!(header_text(&call.headers, ACCEPT), "application/json");
-    let openai_base = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
-    let openai_call = proxy::prepare(&request, &openai_base, &catalog()).unwrap();
-    let openai_body = object(&openai_call.body);
-    let JsonValue::Object(usage) = field(&openai_body, "stream_options") else {
-        panic!("stream_options is not an object");
-    };
-    assert_eq!(usage.get("include_usage"), Some(&JsonValue::Bool(true)));
+fn experimental_handler(mut entry: Deployment) -> Deployment {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let lookup = BTreeMap::new();
+    let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
+    let mut runtime =
+        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    runtime.hosted.experimental_handler = true;
+    entry.regional = Some(Arc::new(runtime));
+    entry
 }
-#[test]
-fn the_proxy_keeps_the_callers_stream_options() {
-    let request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
-        true,
-    );
-    let deployment = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
-    let call = proxy::prepare(&request, &deployment, &catalog()).unwrap();
-    let body = object(&call.body);
-    let JsonValue::Object(usage) = field(&body, "stream_options") else {
-        panic!("stream_options is not an object");
-    };
-    assert_eq!(usage.get("include_usage"), Some(&JsonValue::Bool(false)));
+const STREAMED: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const DECLINED: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#;
+const PLAIN: &str =
+    r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const ASKED: &str = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+const KEPT: &str = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#;
+#[rstest]
+#[case::custom_base("https://proxy.example", STREAMED, false, PLAIN)]
+#[case::openai_base("https://api.openai.com/v1", STREAMED, false, ASKED)]
+#[case::callers_options("https://api.openai.com/v1", DECLINED, false, KEPT)]
+#[case::experimental_handler("https://api.openai.com/v1", STREAMED, true, PLAIN)]
+fn the_proxy_stream_options_follow_the_base(
+    #[case] api_base: &str,
+    #[case] given: &str,
+    #[case] experimental: bool,
+    #[case] expected: &str,
+) {
+    let mut entry = deployment("gpt-4o", api_base, Some("test-key"));
+    if experimental {
+        entry = experimental_handler(entry);
+    }
+    let call = proxy::prepare(&chat_operation(given.as_bytes(), true), &entry, &catalog()).unwrap();
+    assert_eq!(object(&call.body), object(expected.as_bytes()));
+    assert_eq!(header_text(&call.headers, ACCEPT), "application/json");
 }
 #[test]
 fn a_proxy_call_without_a_key_is_refused() {
