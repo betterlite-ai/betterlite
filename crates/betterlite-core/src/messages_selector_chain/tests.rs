@@ -2,7 +2,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use betterlite_models::compatible_api_selection::MessagesApiPolicy;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 
@@ -26,7 +25,6 @@ type Seen = Arc<Mutex<Vec<&'static str>>>;
 enum Answer {
     Link(&'static str),
     Host(MessagesHostConfig),
-    Json(MessagesApiPolicy),
 }
 
 struct Probe {
@@ -62,7 +60,6 @@ fn chain(seen: &Seen, answering: &[&str], missing: &[&str]) -> MessagesSelectorC
         azure_ai: probe("azure_ai"),
         github_copilot: probe("github_copilot"),
         host: Answer::Host,
-        json_tail: Answer::Json,
         registry: JSONProviderRegistry::load(),
     })
 }
@@ -129,7 +126,7 @@ fn the_json_tail_answers_after_every_arm() {
     let tail = chain(&Seen::default(), &[], &[]).select("cortecs", CLAUDE_MODEL);
     assert!(matches!(
         tail,
-        Some(Answer::Json(MessagesApiPolicy::Json(ProviderId::Cortecs)))
+        Some(Answer::Host(MessagesHostConfig::Json(policy))) if policy.descriptor.provider == ProviderId::Cortecs
     ));
     let copilot = chain(&Seen::default(), &["github_copilot"], &[]).select("cortecs", CLAUDE_MODEL);
     assert!(matches!(copilot, Some(Answer::Link("github_copilot"))));
@@ -141,7 +138,7 @@ fn a_non_claude_model_on_a_claude_arm_reaches_the_json_tail() {
     let answer = chain(&Seen::default(), &answering, &[]).select("cortecs", "gpt-4o");
     assert!(matches!(
         answer,
-        Some(Answer::Json(MessagesApiPolicy::Json(ProviderId::Cortecs)))
+        Some(Answer::Host(MessagesHostConfig::Json(policy))) if policy.descriptor.provider == ProviderId::Cortecs
     ));
 }
 

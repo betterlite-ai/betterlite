@@ -1,5 +1,7 @@
 mod eden;
 pub mod error;
+mod json;
+mod native;
 mod steps;
 mod tests;
 
@@ -20,13 +22,17 @@ use crate::api::messages_native_call::MessagesConfigSelector;
 use crate::edenai_messages::descriptor;
 use crate::json_messages_policy::JsonMessagesPolicy;
 
-// the four /v1/messages arms ProviderConfigManager names directly, each holding the policy its own task built
+// the native /v1/messages configs: the four arms ProviderConfigManager names directly, its JSON registry tail and a deployment's pass-through
 #[derive(Clone, Debug)]
 pub enum MessagesHostConfig {
     DeepSeek,
     Tencent,
     MiniMax,
     EdenAi(Box<JsonMessagesPolicy>),
+    // JSONProviderAnthropicMessagesConfig: a registered provider whose supported_endpoints list /v1/messages
+    Json(Box<JsonMessagesPolicy>),
+    // OpenAILikeAnthropicMessagesConfig: a deployment whose model_info.supported_endpoints list /v1/messages
+    OpenAiLike { cache_control_ttl: bool },
 }
 
 // get_provider_anthropic_messages_config: the minimax, deepseek, tencent and edenai arms, none of which reads the model

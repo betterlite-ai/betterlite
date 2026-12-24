@@ -47,6 +47,7 @@ use super::{GatewayMessagesConfig, GatewayMessagesDispatch, gateway_selector};
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
+mod json_tail;
 mod stream_cost_tests;
 mod vertex;
 

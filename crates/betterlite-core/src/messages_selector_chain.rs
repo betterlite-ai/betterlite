@@ -5,6 +5,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 
 use crate::api::messages_native_call::MessagesConfigSelector;
+use crate::json_messages_policy::JsonMessagesPolicy;
 use crate::messages_host_binding::{MessagesHostConfig, MessagesHostSelector};
 
 const CLAUDE: &str = "claude";
@@ -25,7 +26,7 @@ impl<Config> MessagesConfigSelector<Config> for MessagesSelectorChain<Config> {
     }
 }
 
-// the arms each provider task builds, left None until it merges one, and how Config carries the host and JSON answers
+// the arms each provider task builds, left None until it merges one, and how Config carries a host config answer
 pub struct ChainLinks<Config> {
     pub anthropic: Option<ChainLink<Config>>,
     pub bedrock: Option<ChainLink<Config>>,
@@ -33,8 +34,8 @@ pub struct ChainLinks<Config> {
     pub vertex_ai: Option<ChainLink<Config>>,
     pub azure_ai: Option<ChainLink<Config>>,
     pub github_copilot: Option<ChainLink<Config>>,
+    // the host arms and the JSON tail both answer a MessagesHostConfig
     pub host: fn(MessagesHostConfig) -> Config,
-    pub json_tail: fn(MessagesApiPolicy) -> Config,
     pub registry: JSONProviderRegistry,
 }
 
@@ -53,7 +54,7 @@ pub fn messages_selector_chain<Config: 'static>(
         selector: JsonTail {
             registry: links.registry,
         },
-        lift: links.json_tail,
+        lift: links.host,
     });
     let ordered = [
         links.anthropic,
@@ -83,7 +84,7 @@ impl<Config> MessagesConfigSelector<Config> for ClaudeOnly<Config> {
     }
 }
 
-// B8580 and B1440 answer their own types, so each answer is lifted into the caller's Config
+// B8580 and the JSON tail answer host configs, so each answer is lifted into the caller's Config
 struct Lifted<Selector, Answer, Config> {
     selector: Selector,
     lift: fn(Answer) -> Config,
@@ -98,14 +99,22 @@ where
     }
 }
 
-// a registered JSON provider whose supported_endpoints list /v1/messages
+// B1440's JSON tail: a registered provider whose supported_endpoints list /v1/messages, as the host config that sends it
 struct JsonTail {
     registry: JSONProviderRegistry,
 }
 
-impl MessagesConfigSelector<MessagesApiPolicy> for JsonTail {
-    fn select(&self, provider: &str, _model: &str) -> Option<MessagesApiPolicy> {
+impl MessagesConfigSelector<MessagesHostConfig> for JsonTail {
+    fn select(&self, provider: &str, _model: &str) -> Option<MessagesHostConfig> {
         let identity: ProviderId = provider.parse().ok()?;
-        messages_api_policy(identity, &self.registry)
+        match messages_api_policy(identity, &self.registry)? {
+            MessagesApiPolicy::Deepseek => Some(MessagesHostConfig::DeepSeek),
+            MessagesApiPolicy::Json(slug) => {
+                let descriptor = self.registry.providers.get(&slug)?.clone();
+                Some(MessagesHostConfig::Json(Box::new(JsonMessagesPolicy {
+                    descriptor,
+                })))
+            }
+        }
     }
 }

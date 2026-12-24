@@ -133,22 +133,6 @@ fn the_selector_keeps_unbuilt_claude_providers_model_gated() {
     assert!(gateway_selector().select("azure_ai", "gpt-4o").is_none());
 }
 
-#[rstest::rstest]
-#[case::meta("meta", "anthropic_messages_meta")]
-#[case::prism("prism", "anthropic_messages_prism")]
-#[case::cortecs("cortecs", "anthropic_messages_cortecs")]
-#[case::sail("sail", "anthropic_messages_sail")]
-fn the_selector_names_each_registered_json_messages_provider(
-    #[case] provider: &str,
-    #[case] entry: &str,
-) {
-    let selector = gateway_selector();
-    assert!(matches!(
-        selector.select(provider, "claude-3-haiku"),
-        Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
-    ));
-}
-
 #[tokio::test]
 async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
     let state = state_for(&load(""));

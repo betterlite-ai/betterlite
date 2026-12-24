@@ -81,7 +81,8 @@ fn generic_messages_transform(call: &Call, model: &str) -> Helper<Value> {
     let mut capabilities = NoCapabilities;
     let messages = call.messages.clone();
     let params = call.optional_params.clone();
-    let future = generic_transform_request(&mut capabilities, model, messages, params);
+    // the helper builds OpenAILikeAnthropicMessagesConfig() with its default cache_control_ttl=False
+    let future = generic_transform_request(&mut capabilities, model, messages, params, false);
     serde_json::to_value(runtime()?.block_on(future).or_value_error()?).or_value_error()
 }
 

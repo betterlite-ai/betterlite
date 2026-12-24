@@ -4,7 +4,6 @@ use betterlite_core::messages_host_binding::MessagesHostConfig;
 use betterlite_core::messages_selector_chain::{
     ChainLink, ChainLinks, MessagesSelectorChain, messages_selector_chain,
 };
-use betterlite_models::compatible_api_selection::MessagesApiPolicy;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 
 const ANTHROPIC: &str = "anthropic";
@@ -21,7 +20,7 @@ pub(crate) enum GatewayMessagesConfig {
     Unbuilt(&'static str),
 }
 
-// the gateway's arms in core's chain; the providers no port sends yet answer Unbuilt
+// the gateway's arms in core's chain; the providers no port sends yet answer Unbuilt, and the JSON tail answers a host config
 pub(crate) fn gateway_selector() -> MessagesSelectorChain<GatewayMessagesConfig> {
     let arm = |provider: &'static str,
                config: GatewayMessagesConfig|
@@ -33,16 +32,15 @@ pub(crate) fn gateway_selector() -> MessagesSelectorChain<GatewayMessagesConfig>
         bedrock: Some(Box::new(BedrockArm)),
         bedrock_mantle: arm(
             BEDROCK_MANTLE,
-            GatewayMessagesConfig::Unbuilt(provider_entry(BEDROCK_MANTLE)),
+            GatewayMessagesConfig::Unbuilt("anthropic_messages_bedrock_mantle"),
         ),
         vertex_ai: arm("vertex_ai", GatewayMessagesConfig::VertexAi),
         azure_ai: arm(
             AZURE_AI,
-            GatewayMessagesConfig::Unbuilt(provider_entry(AZURE_AI)),
+            GatewayMessagesConfig::Unbuilt("anthropic_messages_azure_ai"),
         ),
         github_copilot: arm("github_copilot", GatewayMessagesConfig::GithubCopilot),
         host: GatewayMessagesConfig::Host,
-        json_tail: json_config,
         registry: JSONProviderRegistry::load(),
     })
 }
@@ -73,30 +71,8 @@ impl MessagesConfigSelector<GatewayMessagesConfig> for BedrockArm {
         );
         let converse = matches!(route, Some(BedrockRoute::Converse));
         if native || (!converse && model.contains(CLAUDE)) {
-            return Some(GatewayMessagesConfig::Unbuilt(provider_entry(BEDROCK)));
+            return Some(GatewayMessagesConfig::Unbuilt("anthropic_messages_bedrock"));
         }
         None
-    }
-}
-
-fn json_config(policy: MessagesApiPolicy) -> GatewayMessagesConfig {
-    match policy {
-        MessagesApiPolicy::Deepseek => GatewayMessagesConfig::Host(MessagesHostConfig::DeepSeek),
-        MessagesApiPolicy::Json(provider) => {
-            GatewayMessagesConfig::Unbuilt(provider_entry(&provider.to_string()))
-        }
-    }
-}
-
-fn provider_entry(provider: &str) -> &'static str {
-    match provider {
-        "bedrock" => "anthropic_messages_bedrock",
-        "bedrock_mantle" => "anthropic_messages_bedrock_mantle",
-        "azure_ai" => "anthropic_messages_azure_ai",
-        "meta" => "anthropic_messages_meta",
-        "prism" => "anthropic_messages_prism",
-        "cortecs" => "anthropic_messages_cortecs",
-        "sail" => "anthropic_messages_sail",
-        _ => "anthropic_messages",
     }
 }
