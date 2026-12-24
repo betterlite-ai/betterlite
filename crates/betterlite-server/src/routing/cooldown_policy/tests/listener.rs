@@ -66,7 +66,7 @@ pub(crate) fn object(text: &str) -> JsonObject {
     serde_json::from_str(text).unwrap()
 }
 
-fn logging_state(litellm_params: JsonObject) -> LoggingState {
+fn logging_state(litellm_params: JsonObject, redactor: &Redactor) -> LoggingState {
     let init = LoggingInit {
         model: "chat".to_owned(),
         call_type: "acompletion".to_owned(),
@@ -94,15 +94,11 @@ fn logging_state(litellm_params: JsonObject) -> LoggingState {
     LoggingState::new(
         init,
         setup,
-        &redactor(),
+        redactor,
         || "trace-1".to_owned(),
         || Duration::ZERO,
     )
     .unwrap()
-}
-
-fn redactor() -> Redactor {
-    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()
 }
 
 struct NoPayload;
@@ -129,21 +125,20 @@ impl SyncFailureExecutor for Refusing {
     }
 }
 
-// a failed call's async failure handler, with the router listener the server hands its failure dependencies
-async fn fail(state: &ServerState, params: &str, exception: ExceptionFacts) {
-    let mut failures = RouterFailures::of_server(state).unwrap();
-    failures.clock = fixed_now;
-    let listeners: Vec<Arc<dyn DeploymentFailureListener>> = vec![Arc::new(failures)];
-    let redactor = redactor();
-    let deps = FailureDeps {
-        redactor: &redactor,
+// the failure dependencies the server hands the logging failure handlers, with nothing but the router listener
+fn deps<'deps>(
+    redactor: &'deps Redactor,
+    listeners: &'deps [Arc<dyn DeploymentFailureListener>],
+) -> FailureDeps<'deps> {
+    FailureDeps {
+        redactor,
         payloads: &NoPayload,
         clock: &FixedClock,
         executor: &Refusing,
         baseline: None,
         flush: None,
         special_listeners: &[],
-        deployment_listeners: &listeners,
+        deployment_listeners: listeners,
         counters: Vec::new(),
         excluded_fields: &[],
         stamp: ResponseStamp {
@@ -151,13 +146,21 @@ async fn fail(state: &ServerState, params: &str, exception: ExceptionFacts) {
             created: 0,
         },
         privacy: Settings::default(),
-    };
+    }
+}
+
+// a failed call's async failure handler, with the router listener the server registers
+async fn fail(state: &ServerState, params: &str, exception: ExceptionFacts) {
+    let mut failures = RouterFailures::of_server(state).unwrap();
+    failures.clock = fixed_now;
+    let listeners: Vec<Arc<dyn DeploymentFailureListener>> = vec![Arc::new(failures)];
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let registry = CallbackRegistry::new(10);
     let callbacks = FailureCallbacks {
         registry: &registry,
         dynamic: None,
     };
-    let mut logging = logging_state(object(params));
+    let mut logging = logging_state(object(params), &redactor);
     let mut record = FailureRecord::default();
     let mut context = CorrelationContext::default();
     let report = FailureReport {
@@ -171,7 +174,7 @@ async fn fail(state: &ServerState, params: &str, exception: ExceptionFacts) {
         record: &mut record,
         context: &mut context,
     };
-    async_failure_handler(&mut call, &report, &callbacks, &deps).await;
+    async_failure_handler(&mut call, &report, &callbacks, &deps(&redactor, &listeners)).await;
 }
 
 fn both() -> Vec<String> {
@@ -236,8 +239,8 @@ async fn a_failure_without_a_picked_deployment_cools_nothing() {
     );
 }
 
-#[test]
-fn the_listener_exists_only_with_the_routing_runtime() {
+#[tokio::test]
+async fn the_listener_exists_only_with_the_routing_runtime() {
     let state = routed_state();
     assert!(RouterFailures::of_server(&state).is_some());
     let mut bare = Arc::try_unwrap(state).ok().unwrap();
