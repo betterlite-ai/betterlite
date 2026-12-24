@@ -1,0 +1,47 @@
+name: regional-native-gigachat-embedding
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: giga-embed
+      litellm_params:
+        model: gigachat/Embeddings
+        api_base: os.environ/GIGACHAT_API_BASE
+      model_info: {id: giga-embed-deployment}
+env:
+  GIGACHAT_API_BASE: "{{upstream}}/api/v1"
+  GIGACHAT_AUTH_URL: "{{upstream}}/api/v2/oauth"
+  # two different values, so the Basic header of the OAuth call shows which one the embedding path reads first
+  GIGACHAT_CREDENTIALS: ZW1iZWQtY3JlZGVudGlhbHM6ZHVtbXk=
+  GIGACHAT_API_KEY: ZW1iZWQtYXBpLWtleTpkdW1teQ==
+request:
+  method: POST
+  path: /engines/giga-embed/embeddings
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-gigachat-embedding
+  body:
+    model: giga-embed
+    input: Snow on the Moscow river embankment.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: issued-embed-token, expires_at: 4102444800000}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      model: Embeddings
+      data:
+        - {object: embedding, embedding: [0.5, 0.25], index: 0, usage: {prompt_tokens: 4}}
+        - {object: embedding, embedding: [0.75, 0.125], index: 1, usage: {prompt_tokens: 3}}
+      # a different aggregate than the items add up to, which the provider replaces with their sum
+      usage: {prompt_tokens: 40, total_tokens: 40}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []
