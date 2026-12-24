@@ -1835,6 +1835,12 @@ dependencies = [
 [[package]]
 name = "betterlite-dashboard-browser"
 version = "0.1.0"
+dependencies = [
+ "betterlite-postgres-fixture",
+ "clap",
+ "secrecy",
+ "tempfile",
+]
 
 [[package]]
 name = "betterlite-db"
@@ -2757,6 +2763,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-router",
+ "betterlite-router-ports",
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-server",
@@ -3747,6 +3754,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "betterlite-config",
+ "betterlite-core",
  "betterlite-http",
  "betterlite-oracle-helper-api",
  "betterlite-proxy",
@@ -4370,11 +4378,14 @@ dependencies = [
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
+ "betterlite-error",
  "betterlite-http",
+ "betterlite-http-fixture",
  "betterlite-models",
  "futures-util",
  "hex",
  "http 1.5.0",
+ "indexmap 2.14.2",
  "rstest",
  "rust_decimal",
  "secrecy",
@@ -5248,6 +5259,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-error",
  "betterlite-logging",
  "betterlite-models",
  "betterlite-postgres-fixture",

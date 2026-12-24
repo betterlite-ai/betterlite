@@ -12,6 +12,7 @@ use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{LiteLLMBudgetTable, Timestamp};
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::prometheus::budget_gauges::lists::BudgetTableSnapshot;
@@ -79,10 +80,11 @@ impl SharedBudgetLookups {
             }),
             in_memory_ttl: config.sections.auth_org_lookup.in_memory_ttl,
         };
+        let routed = shared.db.clone().map(RoutedStores::writer_only);
         Self {
             teams: team_lookup(config, shared, &settings),
             orgs,
-            users: user_lookup(shared.db.as_ref(), &shared.auth_cache, &settings, tasks),
+            users: user_lookup(routed.as_ref(), &shared.auth_cache, &settings, tasks),
             cache: Arc::clone(&shared.auth_cache),
             database: shared.db.clone(),
             availability: Availability::default(),

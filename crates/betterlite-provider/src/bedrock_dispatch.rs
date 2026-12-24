@@ -1,3 +1,4 @@
+pub(crate) mod config_params;
 mod converse;
 mod environment;
 pub mod frames;
@@ -10,7 +11,7 @@ mod platform;
 pub(crate) mod reply;
 mod request;
 pub mod runtime;
-mod selection;
+pub(crate) mod selection;
 mod simulation;
 pub(crate) mod tests;
 pub(crate) mod transform;

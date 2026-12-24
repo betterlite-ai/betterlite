@@ -52,7 +52,7 @@ pub(crate) fn custom_pricing<Inference>(
 }
 
 // use_custom_pricing_for_model: the top-level pricing fields first, then each deployment model_info.
-pub(crate) fn uses_custom_pricing(
+pub fn uses_custom_pricing(
     litellm_params: &IndexMap<String, Json>,
 ) -> Result<bool, PreparationError> {
     if takes_custom_pricing(litellm_params) {
@@ -81,12 +81,14 @@ pub(crate) fn uses_custom_pricing(
 }
 
 // _get_base_model_from_metadata: a non-null top-level value wins, then metadata, then litellm_metadata.
-pub(crate) fn base_model(log: &LoggingState) -> Result<Option<String>, PreparationError> {
-    if let Some(found) = base_model_value(log.litellm_params.get("base_model"))? {
+pub fn base_model(
+    litellm_params: &IndexMap<String, Json>,
+) -> Result<Option<String>, PreparationError> {
+    if let Some(found) = base_model_value(litellm_params.get("base_model"))? {
         return Ok(Some(found));
     }
     for field in ["metadata", "litellm_metadata"] {
-        let Some(metadata) = optional_object(log.litellm_params.get(field), field)? else {
+        let Some(metadata) = optional_object(litellm_params.get(field), field)? else {
             continue;
         };
         let model_info = optional_object(metadata.get("model_info"), field)?;

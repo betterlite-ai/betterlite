@@ -26,6 +26,7 @@ fn generic_failure_router(failure: GenericFailure) -> RouterError {
     router.failed_deployment_id = failure
         .retry_skip_deployment_id
         .or(failure.failed_deployment_id);
+    router.response_headers = failure.response_headers;
     router
 }
 pub(super) fn generic_from_router(error: RouterError, retry_skip: Option<String>) -> GenericError {
@@ -33,6 +34,7 @@ pub(super) fn generic_from_router(error: RouterError, retry_skip: Option<String>
         cause: FailureCause::Class(error.class),
         failed_deployment_id: error.failed_deployment_id,
         retry_skip_deployment_id: retry_skip,
+        response_headers: error.response_headers,
     }))
 }
 impl From<NoRouter> for GenericError {
