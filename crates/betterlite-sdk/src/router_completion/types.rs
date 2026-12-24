@@ -151,8 +151,7 @@ pub trait DeploymentSlot: Send {
     fn release(self: Box<Self>);
 }
 
-// (model group, messages, specific_deployment, request kwargs, the route's authenticated caller, the call's compaction
-// handle): Router.async_get_available_deployment's inputs. Only the async attempt passes a handle, as only its hook arms one.
+// Router.async_get_available_deployment's inputs, plus the compaction handle only the async attempt passes
 pub struct Selection<'request>(
     pub &'request str,
     pub &'request Json,

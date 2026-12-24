@@ -37,7 +37,7 @@ pub struct Arming {
 // one entry per marker model_name, as the pre-routing hook looks its strategy up
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Armings {
-    rows: BTreeMap<String, Arming>,
+    pub rows: BTreeMap<String, Arming>,
 }
 
 impl Armings {
@@ -65,11 +65,6 @@ impl Armings {
             rows.insert(deployment.model_name.clone(), Arming { kind, complexity });
         }
         Ok(Self { rows })
-    }
-
-    #[must_use]
-    pub fn get(&self, model: &str) -> Option<&Arming> {
-        self.rows.get(model)
     }
 }
 
@@ -109,7 +104,12 @@ fn complexity_arming(
     let checks = TierChecks {
         classifier_type: ClassifierKind::from(classifier.classifier_type),
         classifier_fallback: ClassifierFallback::from(classifier.classifier_fallback),
-        ..TierChecks::default()
+        fallback_tier: None,
+        classification_prompt: None,
+        classification_examples: None,
+        llm_system_prompt: None,
+        classification_rubric: None,
+        order_features: &[],
     };
     let set = TierSet::resolve(&tiers, &checks).map_err(|source| ArmingsError::Tiers {
         model: model.to_owned(),

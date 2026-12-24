@@ -53,7 +53,7 @@ fn complexity_marker_arms_its_settings() {
     assert_eq!(armed.candidates, ["big", "mid", "small"]);
     assert!(armed.escalation);
     assert_eq!(
-        table.get("auto").map(|arming| arming.kind),
+        table.rows.get("auto").map(|arming| arming.kind),
         Some(StrategyRouterKind::Complexity)
     );
 }
@@ -88,7 +88,7 @@ fn a_marker_with_no_router_config_arms_the_defaults() {
 fn a_semantic_marker_is_a_strategy_with_no_compaction() {
     let table = armings(&row("meaning", "auto_router/semantic", ""));
     assert_eq!(
-        table.get("meaning"),
+        table.rows.get("meaning"),
         Some(&Arming {
             kind: StrategyRouterKind::Semantic,
             complexity: None,
@@ -99,7 +99,7 @@ fn a_semantic_marker_is_a_strategy_with_no_compaction() {
 #[test]
 fn a_plain_row_has_no_entry() {
     let table = armings(&row("chat", "openai/gpt-4o", ""));
-    assert_eq!(table.get("chat"), None);
+    assert_eq!(table.rows.get("chat"), None);
 }
 
 #[test]

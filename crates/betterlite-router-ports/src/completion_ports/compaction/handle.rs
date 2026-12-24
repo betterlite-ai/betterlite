@@ -67,7 +67,7 @@ impl CallCompaction for CallHandle {
         let router = self.adapter.source.current()?;
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let registered = aliases.get(group).map_or(group, String::as_str);
-        let marker = self.adapter.armings.get(registered);
+        let marker = self.adapter.armings.rows.get(registered);
         let mut arming = Arming {
             config: None,
             candidates: Vec::new(),

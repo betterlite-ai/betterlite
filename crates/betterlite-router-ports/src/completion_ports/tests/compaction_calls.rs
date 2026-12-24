@@ -333,6 +333,19 @@ fn call_arguments(batch: &[Message]) -> Vec<String> {
         .collect()
 }
 
+async fn compact_for(harness: &Harness, request: &RequestMap, team: &str) {
+    let handle = harness.adapter.begin("chat");
+    let who = caller(team);
+    handle
+        .arm("auto", request, &Json::Null, Some(&who))
+        .await
+        .unwrap();
+    handle
+        .compact(&small_window(), request.clone())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn two_handles_never_read_each_others_tool_calls() {
     let mut harness = harness();
@@ -344,18 +357,8 @@ async fn two_handles_never_read_each_others_tool_calls() {
         r#"{"model":"openai/gpt-4o","input":[{"type":"function_call_output","call_id":"c1","output":"sunny"}]}"#,
     )
     .unwrap();
-    for team in ["alpha", "beta"] {
-        let handle = harness.adapter.begin("chat");
-        let who = caller(team);
-        handle
-            .arm("auto", &request, &Json::Null, Some(&who))
-            .await
-            .unwrap();
-        handle
-            .compact(&small_window(), request.clone())
-            .await
-            .unwrap();
-    }
+    compact_for(&harness, &request, "alpha").await;
+    compact_for(&harness, &request, "beta").await;
     let batches = lock(&harness.counter.0);
     let counted: Vec<Vec<String>> = batches.iter().map(|batch| call_arguments(batch)).collect();
     drop(batches);

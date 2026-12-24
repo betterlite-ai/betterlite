@@ -296,9 +296,9 @@ async fn compaction_summarizes_once_per_call() {
             String::from(PARENT)
         ]
     );
-    for parent in target.parents() {
-        assert_compacted(&parent);
-    }
+    let parents = target.parents();
+    assert_compacted(&parents[0]);
+    assert_compacted(&parents[1]);
 }
 
 #[tokio::test]
