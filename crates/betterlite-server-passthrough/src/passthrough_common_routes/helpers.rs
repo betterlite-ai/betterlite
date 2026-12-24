@@ -155,7 +155,7 @@ pub(super) fn gemini_query_params(
     params
 }
 
-// ast-grep-ignore: no-one-line-functions - HTTPException's detail body is built once for the two 401 arms
-pub(super) fn detail_response(status: StatusCode, detail: &str) -> Response {
+// ast-grep-ignore: no-one-line-functions - HTTPException's detail body is built once for every detail answer of the pass-through routes
+pub(crate) fn detail_response(status: StatusCode, detail: &str) -> Response {
     (status, Json(DetailBody { detail })).into_response()
 }
