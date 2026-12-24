@@ -95,18 +95,7 @@ impl ScanVendorError {
                 error,
                 RubrikError::MissingWebhookUrl | RubrikError::InvalidApiKey { .. }
             ),
-            Self::PromptShield(error) => matches!(
-                error,
-                PromptShieldError::UnsetSecret { .. }
-                    | PromptShieldError::Secret(_)
-                    | PromptShieldError::InvalidCostTier { .. }
-                    | PromptShieldError::PaidTierWithoutPrice
-                    | PromptShieldError::PriceNotANumber { .. }
-                    | PromptShieldError::InvalidPrice { .. }
-                    | PromptShieldError::ApiVersionNotAString { .. }
-                    | PromptShieldError::InvalidTimeout { .. }
-                    | PromptShieldError::Base(_)
-            ),
+            Self::PromptShield(error) => prompt_shield_skips_startup(error),
             Self::Agent365(Agent365Error::Guardrail(_) | Agent365Error::Timeout { .. })
             | Self::InvalidParam { .. }
             | Self::InvalidTimeout { .. }
@@ -114,4 +103,20 @@ impl ScanVendorError {
             | Self::OutOfRange { .. } => true,
         }
     }
+}
+
+// the Prompt Shield errors its initializer raises as ValueError, the ones the startup handler skips
+const fn prompt_shield_skips_startup(error: &PromptShieldError) -> bool {
+    matches!(
+        error,
+        PromptShieldError::UnsetSecret { .. }
+            | PromptShieldError::Secret(_)
+            | PromptShieldError::InvalidCostTier { .. }
+            | PromptShieldError::PaidTierWithoutPrice
+            | PromptShieldError::PriceNotANumber { .. }
+            | PromptShieldError::InvalidPrice { .. }
+            | PromptShieldError::ApiVersionNotAString { .. }
+            | PromptShieldError::InvalidTimeout { .. }
+            | PromptShieldError::Base(_)
+    )
 }
