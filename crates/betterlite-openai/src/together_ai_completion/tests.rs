@@ -80,10 +80,7 @@ fn a_two_string_list_is_refused() {
 #[test]
 fn an_empty_list_is_refused_as_integers() {
     let error = project_prompt(value("[]")).unwrap_err();
-    assert!(matches!(
-        error,
-        TransformError::Together(TogetherCompletionError::Integers)
-    ));
+    assert!(matches!(error, TogetherCompletionError::Integers));
 }
 
 #[test]
