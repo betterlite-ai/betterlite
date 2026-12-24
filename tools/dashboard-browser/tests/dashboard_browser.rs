@@ -13,9 +13,8 @@ const HEADER_CONFIG: &str = "model_list: []\ngeneral_settings:\n  password_polic
 const LOGO: &str = "https://brand.invalid/logo.png";
 const FAVICON: &str = "https://brand.invalid/favicon.ico";
 
-#[test]
-fn dashboard_browser_boots() {
-    let mut dashboard = Dashboard::provision(FixtureSeed {
+fn admin_seed() -> FixtureSeed {
+    FixtureSeed {
         users: vec![UserRow {
             user_id: "default_user_id".to_owned(),
             user_email: Some("admin@example.com".to_owned()),
@@ -37,7 +36,12 @@ fn dashboard_browser_boots() {
         credentials: None,
         dashboard: None,
         dashboard_governance: None,
-    });
+    }
+}
+
+#[test]
+fn dashboard_browser_boots() {
+    let mut dashboard = Dashboard::provision(admin_seed());
 
     let root = dashboard.start(&ProxySpec {
         config: CONFIG,

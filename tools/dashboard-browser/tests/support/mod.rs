@@ -18,7 +18,7 @@ pub(crate) const UI_PASSWORD: &str = "dashboard-browser-password";
 pub(crate) const MASTER_KEY: &str = "sk-dashboard-browser-master";
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
-const BROWSER_TIMEOUT: Duration = Duration::from_secs(900);
+const BROWSER_TIMEOUT: Duration = Duration::from_mins(15);
 const POLL: Duration = Duration::from_millis(250);
 
 // browser-check.sh sets every value; a missing one fails the test instead of skipping it
@@ -260,8 +260,7 @@ fn kill_group(child: &mut Child) {
     let killed = Command::new("kill").args(["-KILL", "--", &group]).status();
     let reaped = child.wait();
     assert!(
-        thread::panicking()
-            || (killed.as_ref().is_ok_and(|status| status.success()) && reaped.is_ok()),
+        thread::panicking() || (killed.as_ref().is_ok_and(ExitStatus::success) && reaped.is_ok()),
         "kill {group} failed: {killed:?}, {reaped:?}"
     );
 }
