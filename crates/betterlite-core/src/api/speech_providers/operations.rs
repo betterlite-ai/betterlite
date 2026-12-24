@@ -1,4 +1,5 @@
 mod elevenlabs;
+mod minimax;
 mod polly;
 mod transport;
 
@@ -32,20 +33,19 @@ where
                 elevenlabs::request(&operation, self.settings, &answers)?
             }
             "aws_polly" => polly::request(&operation, self.secrets, self.credentials).await?,
+            "minimax" => {
+                return minimax::speech(&operation, self.transport, self.settings, self.secrets)
+                    .await;
+            }
             other => {
                 return Err(SpeechCallError::Internal {
                     message: format!("the speech operations do not serve the provider {other}"),
                 });
             }
         };
-        let reply = self
-            .transport
-            .send(request)
-            .await
-            .map_err(|source| SpeechCallError::Sdk {
-                class: "APIConnectionError",
-                message: source.to_string(),
-            })?;
-        transport::content(reply).await
+        let reply = transport::send(self.transport, request).await?;
+        Ok(BinaryContent::from_response(
+            transport::buffered(reply).await?,
+        ))
     }
 }

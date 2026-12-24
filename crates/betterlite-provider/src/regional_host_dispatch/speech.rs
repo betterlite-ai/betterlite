@@ -7,6 +7,7 @@ use betterlite_config::sections::regional_host_keys::Settings as SectionSettings
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
 use betterlite_openai::files::records::BinaryContent;
+use betterlite_openai::minimax_speech::error::MISSING_API_KEY_MESSAGE;
 use betterlite_openai::minimax_speech::params::{
     MappedOptions, SUPPORTED_OPENAI_PARAMS, VoiceInput, map_openai_params,
 };
@@ -30,8 +31,6 @@ use crate::api::speech_provider_contract::{
 use super::context::first_secret;
 use super::error::DispatchError;
 use super::logging;
-
-const MINIMAX_MISSING_KEY: &str = "MiniMax API key is required. Set MINIMAX_API_KEY environment variable or pass api_key parameter.";
 
 // the speech arm's request, before voice and litellm_params take their LiteLLM shape
 pub struct SpeechContext<'request> {
@@ -74,7 +73,7 @@ where
         context.settings.environment.minimax_api_key.as_ref(),
     ])
     .ok_or(DispatchError::MissingKey {
-        message: MINIMAX_MISSING_KEY,
+        message: MISSING_API_KEY_MESSAGE,
     })?;
     let selected = MinimaxSpeechConfig {
         env_base: context.settings.environment.minimax_api_base.as_deref(),
@@ -127,7 +126,7 @@ fn mapped(
     voice: Option<&SpeechVoice>,
     optional_params: &Object,
 ) -> Result<(Option<SpeechVoice>, SpeechObject), DispatchError> {
-    let given = voice.map(voice_input);
+    let given = voice.map(VoiceInput::from);
     let options = map_minimax(given.as_ref(), &logging::convert(optional_params)?)?;
     Ok((Some(SpeechVoice::Name(options.voice)), options.params))
 }
@@ -138,13 +137,6 @@ fn map_minimax(
 ) -> Result<MappedOptions, DispatchError> {
     map_openai_params(voice, optional_params)
         .map_err(|source| DispatchError::Speech(Box::new(source)))
-}
-
-fn voice_input(voice: &SpeechVoice) -> VoiceInput<'_> {
-    match voice {
-        SpeechVoice::Name(name) => VoiceInput::Text(name),
-        SpeechVoice::Options(fields) => VoiceInput::Fields(fields),
-    }
 }
 
 // the arm's own dict step: the first non-empty voice_id, id or name, while a string voice passes as it is
@@ -189,7 +181,7 @@ impl TextToSpeechConfig for MinimaxSpeechConfig<'_> {
         optional_params: SpeechObject,
         options: &SpeechMappingOptions,
     ) -> (Option<String>, SpeechObject) {
-        let voice = options.voice.as_ref().map(voice_input);
+        let voice = options.voice.as_ref().map(VoiceInput::from);
         match map_openai_params(voice.as_ref(), &optional_params) {
             Ok(mapped) => (Some(mapped.voice), mapped.params),
             Err(_error) => (None, optional_params),

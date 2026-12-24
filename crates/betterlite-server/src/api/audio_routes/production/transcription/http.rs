@@ -79,9 +79,10 @@ pub(super) async fn native(
             };
             post(server, &config, input, "deepgram").await
         }
-        AudioProvider::ElevenLabsSpeech | AudioProvider::Soniox | AudioProvider::AwsPolly => {
-            Err(DispatchFailure::Unsupported)
-        }
+        AudioProvider::ElevenLabsSpeech
+        | AudioProvider::Soniox
+        | AudioProvider::AwsPolly
+        | AudioProvider::MinimaxSpeech => Err(DispatchFailure::Unsupported),
     }
 }
 

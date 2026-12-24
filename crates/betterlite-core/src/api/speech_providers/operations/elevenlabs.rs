@@ -4,8 +4,6 @@ use betterlite_config::sections::speech_call::Settings;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
-use indexmap::IndexMap;
-use secrecy::SecretString;
 
 use super::super::live_reads::{AudioProvider, CallValues, provider_answers};
 use super::super::settings::SpeechProviderSettings;
@@ -24,7 +22,7 @@ pub(super) async fn answers(
     settings: &Settings,
     secrets: &LiveSecrets,
 ) -> Result<BTreeMap<String, String>, SpeechCallError> {
-    let explicit = explicit_key(operation);
+    let explicit = transport::explicit_key(operation);
     let call = CallValues {
         api_key: explicit.as_ref(),
         api_base: operation.api_base.as_deref(),
@@ -81,17 +79,8 @@ fn authenticated_headers(
     settings: &Settings,
     providers: &SpeechProviderSettings,
 ) -> Result<HeaderMap, SpeechCallError> {
-    let mut extra = IndexMap::new();
-    if let Some(fields) = &operation.extra_headers {
-        for (name, value) in fields {
-            let text = value.as_str().ok_or_else(|| SpeechCallError::Sdk {
-                class: "ValueError",
-                message: format!("the extra_headers value for {name} must be a string"),
-            })?;
-            extra.insert(name.clone(), text.to_owned());
-        }
-    }
-    let explicit = explicit_key(operation);
+    let extra = transport::extra_headers(operation)?;
+    let explicit = transport::explicit_key(operation);
     let keys = SpeechKeys {
         explicit: explicit.as_ref(),
         global_api_key: settings.api_key.as_ref(),
@@ -100,16 +89,6 @@ fn authenticated_headers(
     };
     let validated = auth::validate_environment(&extra, &keys).map_err(|source| failure(&source))?;
     transport::header_map(&validated)
-}
-
-// the call's own key from litellm_params, an empty one counting as unset
-fn explicit_key(operation: &SpeechOperation<'_>) -> Option<SecretString> {
-    operation
-        .litellm_params
-        .get("api_key")
-        .and_then(|value| value.as_str())
-        .filter(|text| !text.is_empty())
-        .map(SecretString::from)
 }
 
 fn failure(error: &SpeechError) -> SpeechCallError {

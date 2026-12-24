@@ -1,58 +1,24 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_sigv4::credentials::Credentials;
 use rstest::rstest;
 use secrecy::SecretString;
-use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::elevenlabs::ElevenLabsSpeechConfig;
 use super::super::live_reads::{AudioProvider, CallValues, provider_answers};
 use super::super::operations::ProviderSpeechOperations;
-use super::{SpeechRequestCapture, eleven_operation};
+use super::{SpeechRequestCapture, eleven_operation, reader, reads, secrets};
 use crate::api::polly::speech::credentials::{CredentialResolver, CredentialSources};
 use crate::api::polly::speech::error::SpeechError;
 use crate::api::speech_call::operations::SpeechOperations as _;
 
 const ELEVENLABS_CHAIN: [&str; 2] = ["ELEVENLABS_API_KEY", "ELEVENLABS_API_BASE"];
 const NOTHING: [&str; 0] = [];
-
-fn reader(answers: &[(&str, &str)]) -> Arc<RecordingReader> {
-    let recording = Arc::new(RecordingReader::default());
-    for (name, value) in answers {
-        let mut held = recording.answers.lock().unwrap();
-        held.insert((*name).to_owned(), (*value).to_owned());
-    }
-    recording
-}
-
-// the reader answers the hosted names, every name when hosted is None, and the live map the rest
-fn secrets(
-    recording: &Arc<RecordingReader>,
-    hosted: Option<&[&str]>,
-    map: &[(&str, &str)],
-) -> LiveSecrets {
-    let environment = map
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    let names = hosted.map(|list| list.iter().map(|name| (*name).to_owned()).collect());
-    live_with_reader(
-        Arc::clone(recording),
-        names,
-        Arc::new(AsyncMutex::new(environment)),
-    )
-}
-
-fn reads(recording: &RecordingReader) -> Vec<String> {
-    recording.reads.lock().unwrap().clone()
-}
 
 fn capture() -> SpeechRequestCapture {
     SpeechRequestCapture {

@@ -20,6 +20,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde_json::Number;
@@ -38,6 +39,7 @@ use crate::api::speech_call::operations::{
 use crate::api::transcription_call::call::SuppliedClientKind;
 
 mod live_reads;
+mod minimax;
 
 fn headers(pairs: &[(&str, &str)]) -> Headers {
     pairs
@@ -62,6 +64,37 @@ fn options(voice: Option<SpeechVoice>, kwargs: &str) -> SpeechMappingOptions {
         drop_params: false,
         kwargs: object(kwargs),
     }
+}
+
+fn reader(answers: &[(&str, &str)]) -> Arc<RecordingReader> {
+    let recording = Arc::new(RecordingReader::default());
+    for (name, value) in answers {
+        let mut held = recording.answers.lock().unwrap();
+        held.insert((*name).to_owned(), (*value).to_owned());
+    }
+    recording
+}
+
+// the reader answers the hosted names, every name when hosted is None, and the live map the rest
+fn secrets(
+    recording: &Arc<RecordingReader>,
+    hosted: Option<&[&str]>,
+    map: &[(&str, &str)],
+) -> LiveSecrets {
+    let environment = map
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let names = hosted.map(|list| list.iter().map(|name| (*name).to_owned()).collect());
+    live_with_reader(
+        Arc::clone(recording),
+        names,
+        Arc::new(AsyncMutex::new(environment)),
+    )
+}
+
+fn reads(recording: &RecordingReader) -> Vec<String> {
+    recording.reads.lock().unwrap().clone()
 }
 
 struct SpeechRequestCapture {
@@ -284,10 +317,10 @@ fn speech_config_source_tags() {
     assert!(!configs.is_lyria_model("lyria-002"));
     assert!(configs.config(TextToSpeechConfigTag::ElevenLabs).is_some());
     assert!(configs.config(TextToSpeechConfigTag::AWSPolly).is_some());
+    assert!(configs.config(TextToSpeechConfigTag::Minimax).is_some());
     assert!(configs.config(TextToSpeechConfigTag::VertexAI).is_none());
     assert!(configs.config(TextToSpeechConfigTag::AzureAVA).is_none());
     assert!(configs.config(TextToSpeechConfigTag::RunwayML).is_none());
-    assert!(configs.config(TextToSpeechConfigTag::Minimax).is_none());
     assert!(configs.config(TextToSpeechConfigTag::Mistral).is_none());
     assert!(configs.config(TextToSpeechConfigTag::EdenAI).is_none());
     assert!(
