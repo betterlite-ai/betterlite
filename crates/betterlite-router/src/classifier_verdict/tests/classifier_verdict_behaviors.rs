@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
@@ -346,7 +347,7 @@ fn a_reply_maps_display_labels_and_defined_names() {
 fn the_non_reasoning_tier_resolves_only_when_enabled() {
     let enabled = TierSet {
         definitions: None,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: true,
         fallback: None,
@@ -519,7 +520,7 @@ fn session_kwargs_keep_only_the_parent_identity() {
 #[case(r#"{"response_cost": null}"#, None)]
 #[case("{}", None)]
 fn the_classifier_cost_reads_the_hidden_number(#[case] text: &str, #[case] expected: Option<&str>) {
-    let hidden: indexmap::IndexMap<String, Json> = serde_json::from_str(text).unwrap();
+    let hidden: IndexMap<String, Json> = serde_json::from_str(text).unwrap();
     assert_eq!(
         response_cost_or_none(Some(&hidden)).map(|cost| cost.to_string()),
         expected.map(str::to_owned)

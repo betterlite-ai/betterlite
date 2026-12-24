@@ -179,7 +179,7 @@ fn parent() -> Vec<DeploymentSpec> {
 }
 
 fn tier_set(definitions: Option<Vec<TierDefinition>>, pools: &[(&str, Vec<&str>)]) -> TierSet {
-    let mut built = BTreeMap::new();
+    let mut built = IndexMap::new();
     for (tier, entries) in pools {
         let models: Vec<TierModelEntry> = entries
             .iter()

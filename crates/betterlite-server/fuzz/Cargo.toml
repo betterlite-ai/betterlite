@@ -373,3 +373,10 @@ path = "fuzz_targets/eval_run_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "claude_skill_write"
+path = "fuzz_targets/claude_skill_write.rs"
+test = false
+doc = false
+bench = false

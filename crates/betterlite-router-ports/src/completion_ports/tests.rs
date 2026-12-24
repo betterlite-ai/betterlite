@@ -3,6 +3,7 @@
 mod cache;
 mod errors;
 mod flows;
+mod no_deployment_mapping;
 mod observations;
 mod router_compaction_behaviors;
 mod routes;
@@ -223,7 +224,9 @@ async fn allowed_model_region_without_a_match_answers_no_deployment() {
         error.to_string(),
         "No deployments available for selected model, Try again in 5.0 seconds. Passed model=chat. pre-call-checks=true, cooldown_list=[]"
     );
-    assert_eq!(error.class.metadata().status_code, 429);
+    let facts = error.no_deployment.unwrap();
+    assert_eq!(facts.error_type, "rate_limit_error");
+    assert!((facts.cooldown_time - 5.0_f64).abs() < f64::EPSILON);
 }
 
 fn stamped_deployment(retries: Option<Json>) -> Deployment {

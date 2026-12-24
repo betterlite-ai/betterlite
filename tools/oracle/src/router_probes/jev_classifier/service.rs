@@ -115,7 +115,7 @@ fn definitions(definitions: &[Definition]) -> Vec<TierDefinition> {
         .collect()
 }
 
-fn pools(tiers: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, TierPool> {
+fn pools(tiers: &IndexMap<String, Vec<String>>) -> IndexMap<String, TierPool> {
     tiers
         .iter()
         .map(|(name, models)| {

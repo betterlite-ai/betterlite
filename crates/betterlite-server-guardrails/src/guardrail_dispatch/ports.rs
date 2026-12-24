@@ -11,6 +11,7 @@ use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_guardrails::custom_code::runtime::ModuleHost;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
@@ -27,6 +28,7 @@ use uuid::Uuid;
 use super::decisions::DecisionsSlot;
 use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
+use crate::guardrails::custom_code_test::run::SandboxHost;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 pub trait CallerToolCalls: Send + Sync {
@@ -57,6 +59,7 @@ pub struct ClassPortInputs {
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
+    pub custom_code: CustomCodeHosts,
 }
 
 pub struct ClassPorts {
@@ -84,6 +87,7 @@ pub struct ClassPorts {
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
+    pub custom_code: CustomCodeHosts,
     // the proxy router the judge and the content filter call; B8790 fills it at server start
     pub completion: CompletionSlot,
     // the proxy router and SDK client the decision model guardrail calls; B10603 fills it at server start
@@ -115,10 +119,17 @@ impl ClassPortInputs {
             routes: self.routes,
             legacy_guardrails: self.legacy_guardrails,
             add_function_to_prompt: self.add_function_to_prompt,
+            custom_code: self.custom_code,
             completion: CompletionSlot::new(),
             decisions: Arc::new(DecisionsSlot::new()),
         }
     }
+}
+
+// One Python host behind both, so held custom code guardrails and the test route share its interpreter and compiled policy
+pub struct CustomCodeHosts {
+    pub module: Arc<dyn ModuleHost>,
+    pub sandbox: Arc<dyn SandboxHost>,
 }
 
 pub struct VertexCredentials {

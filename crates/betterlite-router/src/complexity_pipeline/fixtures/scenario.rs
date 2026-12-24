@@ -87,7 +87,7 @@ pub struct Scenario {
 
 fn catalog(scene: &Scenario) -> (TierSet, DeploymentCatalog) {
     let mut deployments = DeploymentCatalog::default();
-    let mut pools = BTreeMap::new();
+    let mut pools = IndexMap::new();
     for (name, model) in [
         ("SIMPLE", "fast"),
         ("MEDIUM", "base"),

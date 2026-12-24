@@ -69,7 +69,7 @@ pub(super) async fn tie_missing_deployment() {
 }
 
 pub(super) fn hardest_tier_skips_empty() {
-    let mut pools = BTreeMap::new();
+    let mut pools = IndexMap::new();
     pools.insert("COMPLEX".to_owned(), TierPool::Pool(Vec::new()));
     pools.insert(
         "MEDIUM".to_owned(),
@@ -88,7 +88,7 @@ pub(super) fn hardest_tier_skips_empty() {
     assert_eq!(hardest_tier_models(&set), vec!["sonnet".to_owned()]);
     assert!(
         hardest_tier_models(&TierSet {
-            pools: BTreeMap::new(),
+            pools: IndexMap::new(),
             ..set
         })
         .is_empty()

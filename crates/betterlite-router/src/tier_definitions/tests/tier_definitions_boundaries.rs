@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::sections::tier_definitions as section;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::complexity_scoring::tier::ComplexityTier;
@@ -26,7 +25,7 @@ fn named_definition(name: &str, pool_key: &str, description: Option<&str>) -> se
             description: Some("asks".to_owned()),
         },
     ];
-    let mapped = BTreeMap::from([
+    let mapped = IndexMap::from([
         (pool_key.to_owned(), single("first-model")),
         ("SECOND".to_owned(), single("second-model")),
     ]);

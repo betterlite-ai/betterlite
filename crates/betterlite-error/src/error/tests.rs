@@ -300,6 +300,15 @@ fn authentication_with_a_body_code_never_sets_openai_code() {
 }
 
 #[test]
+fn unclassified_without_body_fields_keeps_its_metadata() {
+    let metadata = ErrorClass::Unclassified(Box::new(context("unexpected failure"))).metadata();
+    assert_eq!(metadata.status_code, 500);
+    assert_eq!(metadata.error_type, WireField::MISSING);
+    assert_eq!(metadata.param, WireField::MISSING);
+    assert_eq!(metadata.code, String::from("500"));
+}
+
+#[test]
 fn context_window_exceeded_with_a_body_code_never_sets_openai_code() {
     let class = ErrorClass::ContextWindowExceeded(Box::new(ResponseDetails {
         status: ResponseStatus::default(),
