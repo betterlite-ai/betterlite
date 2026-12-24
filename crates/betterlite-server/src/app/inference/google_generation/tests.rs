@@ -286,16 +286,22 @@ fn installed(gemini: &Serving) -> Arc<ServerState> {
 fn generation(state: &Arc<ServerState>, pre_call: &Arc<FakePreCall>) -> GoogleGeneration {
     let sdk_call = Arc::new(GoogleSdkCall::new(state, &BTreeMap::new()).unwrap());
     let calls = router_calls(state).unwrap();
-    GoogleGeneration::new(state, Arc::clone(pre_call), sdk_call, &calls)
+    GoogleGeneration::new(state, Arc::<FakePreCall>::clone(pre_call), sdk_call, &calls)
 }
 
 fn harness(state: &Arc<ServerState>, pre_call: FakePreCall) -> Harness {
     let hooks = Arc::new(WatchedHooks::default());
-    install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<WatchedHooks>::clone(&hooks),
+    );
     let statuses = Arc::new(RecordingStatusWriter::default());
-    install_request_status_writer(&state.shared.proxy_logging, Arc::clone(&statuses));
+    install_request_status_writer(
+        &state.shared.proxy_logging,
+        Arc::<RecordingStatusWriter>::clone(&statuses),
+    );
     let pre_call = Arc::new(pre_call);
-    let router = routes(GenaiRoutesState {
+    let router = routes::<UserAPIKeyAuth>(GenaiRoutesState {
         generation: Arc::new(generation(state, &pre_call)),
         translator: Arc::new(NoTranslation),
         token_counter: Arc::new(NoCounter),
