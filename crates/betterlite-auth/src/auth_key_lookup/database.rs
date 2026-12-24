@@ -12,10 +12,9 @@ use betterlite_db::combined_key_read::system::{
 };
 use betterlite_db::combined_key_read::view::CombinedKeyView;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::tool_spend::TokioPause;
 use opentelemetry::trace::SpanContext;
 use secrecy::SecretString;
@@ -27,7 +26,8 @@ mod tests;
 
 // LiteLLM's _deprecated_key_cache is one module-level cache every get_data call shares, so one source carries one cache across its reads
 pub struct DatabaseKeySource {
-    pub store: PostgresStore,
+    // prisma_client.db: get_data reads the replica, and a use_writer read takes the writer through writer_wrapper
+    pub stores: RoutedStores,
     pub hook: Arc<dyn KeyFailureHook>,
     pub jitter: SystemJitter,
     pub tasks: TaskTracker,
@@ -42,12 +42,11 @@ impl KeySource for DatabaseKeySource {
         use_writer: bool,
         parent_otel_span: Option<SpanContext>,
     ) -> Result<Option<CombinedKeyView>, KeyReadError> {
-        let client = StoreTableClient {
-            store: &self.store,
-            attributes: &[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE],
-        };
+        let routing = self
+            .stores
+            .routing(&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]);
         let database = PostgresKeyDatabase {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
         };
         let reader = KeyReader {
             database: &database,

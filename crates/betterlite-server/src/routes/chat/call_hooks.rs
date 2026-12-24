@@ -29,6 +29,7 @@ use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_management_read::error::ManagementReadError;
 use crate::app::inference::chat_stream::guardrail_headers;
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
@@ -78,6 +79,20 @@ pub(crate) struct Hooked {
     pub(crate) logging: Arc<Mutex<LoggingState>>,
     // the instant the model call resolved, stamped before a pending during-call hook is awaited
     pub(crate) answered_at: DateTime<FixedOffset>,
+}
+
+impl Hooked {
+    // the post-call hook, then what it recorded in the request's metadata copied onto the logging state the deferred log reads
+    pub(crate) async fn post_call(
+        &mut self,
+        body: JsonValue,
+        headers: &mut HeaderMap,
+    ) -> Result<JsonValue, ProxyHookError> {
+        let before = metadata_snapshot(&self.data);
+        let answered = self.hooks.answer(&mut self.data, body, headers).await;
+        write_back_edits(&self.logging, &before, &self.data);
+        answered
+    }
 }
 
 pub(crate) async fn dispatch_call(
@@ -140,13 +155,23 @@ impl RouteHooks {
                 default_management_auth(None).map_err(|source| HookSetupError::Key { source })?
             }
         };
-        Ok(Self {
+        Ok(Self::for_key(server, key, &caller.headers, call_type))
+    }
+
+    // a route that resolved its caller's key already hands it in beside the request's headers
+    pub(crate) fn for_key(
+        server: &ServerState,
+        key: UserAPIKeyAuth,
+        headers: &HeaderMap,
+        call_type: CallType,
+    ) -> Self {
+        Self {
             logging: Arc::clone(&server.shared.proxy_logging),
             key,
             call_type,
             tasks: server.shared.http.tracker.clone(),
-            request_headers: header_texts(&caller.headers),
-        })
+            request_headers: header_texts(headers),
+        }
     }
 
     pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {

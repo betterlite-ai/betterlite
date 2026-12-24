@@ -61,6 +61,7 @@ pub(super) async fn load(
         router_present: shared.router.get().is_some(),
         tool_policies: Arc::clone(&tool_policies),
         store_slot: Arc::clone(&first.store_slot),
+        reader_slot: Arc::clone(&first.reader_slot),
         availability: Arc::clone(&first.availability),
         usage: Arc::clone(&cache.runtime.usage),
     })?;

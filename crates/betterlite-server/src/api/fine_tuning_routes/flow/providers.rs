@@ -1,4 +1,4 @@
-use betterlite_config::api::fine_tuning_provider_config::FineTuningConfigError;
+use betterlite_config::api::provider_settings_list::SettingsListError;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -18,10 +18,10 @@ pub(super) fn overlay(
         .provider(selector.unwrap_or_default())
         .map_err(|error| {
             let class = match error {
-                FineTuningConfigError::Unset
-                | FineTuningConfigError::NotAList
-                | FineTuningConfigError::Environment(_) => VALUE_ERROR,
-                FineTuningConfigError::NotAProviderMap { .. } => ATTRIBUTE_ERROR,
+                SettingsListError::Unset { .. }
+                | SettingsListError::NotAList { .. }
+                | SettingsListError::Environment(_) => VALUE_ERROR,
+                SettingsListError::NotAProviderMap { .. } => ATTRIBUTE_ERROR,
             };
             TuningError::Raised {
                 class,

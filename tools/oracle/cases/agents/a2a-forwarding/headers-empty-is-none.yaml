@@ -1,0 +1,13 @@
+kind: helper
+name: a2a-forwarding-headers-empty-is-none
+call:
+  b4788:
+    operation: forwarding_headers
+    caller_identity: []
+    trace_id: ""
+    agent_extra_headers:
+      - [X-LiteLLM-Key, dropped]
+    backend_auth: []
+env: {}
+compare:
+  ignore: []

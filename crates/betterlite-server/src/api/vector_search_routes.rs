@@ -32,7 +32,6 @@ use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
 use crate::app::inference::pre_call::step_over;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
@@ -40,6 +39,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallSettings};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
 const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the proxy is initialized with database support.";
@@ -83,7 +83,7 @@ impl Routes {
             model_defaults: defaults,
         };
         Self {
-            stores: Stores::new(&server, cli_writer_store(&server)),
+            stores: Stores::new(&server, routed_stores(&server)),
             step: step_over(&server, settings),
             server,
             version: options.version,
