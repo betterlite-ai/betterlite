@@ -456,11 +456,11 @@ async fn a_stream_disconnect_drops_the_v3_stash_of_its_call() {
 #[tokio::test]
 async fn hook_azure_content_safety_builds_from_its_params() {
     let state = state_with(
-        "litellm_settings:\n  callbacks: [prometheus, azure_content_safety]\n  azure_content_safety_params:\n    endpoint: https://safety.example.com\n    api_key: oracle-azure-key\n",
+        "litellm_settings:\n  callbacks: [azure_content_safety]\n  azure_content_safety_params:\n    endpoint: https://safety.example.com\n    api_key: oracle-azure-key\n",
     );
     let hooks = configured_hooks(&state).unwrap();
     let [(name, hook)] = hooks.as_slice() else {
-        panic!("only azure_content_safety registers a proxy hook");
+        panic!("one configured position");
     };
     assert_eq!(name, "azure_content_safety");
     assert_eq!(hook.class_name(), "_PROXY_AzureContentSafety");

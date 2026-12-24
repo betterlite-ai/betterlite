@@ -83,7 +83,7 @@ async fn the_loaded_params_build_the_legacy_hook() {
 
 #[tokio::test]
 async fn a_config_without_params_builds_nothing() {
-    let state = state_with("litellm_settings:\n  callbacks: [prometheus]\n");
+    let state = state_with("litellm_settings:\n  callbacks: [dynamic_rate_limiter]\n");
     assert!(matches!(build(&state), Err(BuildError::MissingParams)));
 }
 
