@@ -79,14 +79,17 @@ where
     }
 }
 
-// the one cost map service a pod reloads into, built the same way above and below the betterlite crate
+// the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold
 #[must_use]
-pub fn catalog_service(settings: &catalog_source::Settings) -> Arc<CatalogService> {
+pub fn catalog_service(
+    settings: &catalog_source::Settings,
+    current: Arc<CatalogStore>,
+) -> Arc<CatalogService> {
     Arc::new(CatalogService {
         source: CatalogSource::from_settings(settings.local, &settings.url),
         bundled: Mutex::new(BundledCatalog::default()),
         clock: Arc::new(Utc::now),
         registrations: Arc::new(NoRuntimeRegistrations),
-        current: CatalogStore::default(),
+        current,
     })
 }

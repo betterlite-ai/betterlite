@@ -143,6 +143,7 @@ pub(crate) fn snapshot(provenance: CatalogProvenance, adopted_size: usize) -> Ar
     };
     Arc::new(CatalogSnapshot {
         catalog: Arc::new(catalog),
+        cost_map: Arc::default(),
         provenance,
     })
 }
