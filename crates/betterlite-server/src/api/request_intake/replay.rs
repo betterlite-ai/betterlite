@@ -14,7 +14,13 @@ use secrecy::SecretString;
 use super::IntakeFailure;
 
 const CLIENT_MOCK_KEYS: [&str; 2] = ["mock_response", "mock_tool_calls"];
-const PROVIDER_FACING_KEYS: [&str; 4] = ["api_version", "ttl", "drop_params", "extra_headers"];
+const PROVIDER_FACING_KEYS: [&str; 5] = [
+    "api_version",
+    "ttl",
+    "drop_params",
+    "extra_headers",
+    "litellm_disabled_callbacks",
+];
 pub(crate) fn replay(
     result: &RequestIntakeResult,
     original: &ChatRequest,
@@ -84,8 +90,7 @@ fn keep_passthrough(
             && name != SUCCESS_CALLBACK_KEY
             && name != FAILURE_CALLBACK_KEY
             && !is_callback_secret
-            || CLIENT_MOCK_KEYS.contains(&name)
-            || name == "litellm_disabled_callbacks")
+            || CLIENT_MOCK_KEYS.contains(&name))
 }
 
 // the lifted x-api-key replaces the configured credential, and header timeouts replace the deployment's
