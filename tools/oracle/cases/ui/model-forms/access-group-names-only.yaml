@@ -1,0 +1,22 @@
+# The Add Model form fills its Model Access Group picker from modelAvailableCall(token, "", "", false, null, true, true): the capitalized flag pair, no wildcard flag, and only data[].id is read.
+name: ui-model-forms-access-group-names-only
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: forms-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {access_groups: [beta-group]}
+    - model_name: forms-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {access_groups: [beta-group, gamma-group]}
+    - model_name: forms-plain
+      litellm_params: {model: openai/gpt-4.1, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /models?include_model_access_groups=True&only_model_access_groups=True
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

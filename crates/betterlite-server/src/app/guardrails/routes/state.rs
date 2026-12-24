@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_guardrails::guardrail_ports::read_through::guardrail_read_through;
 use betterlite_server_guardrails::guardrails::admin_mutations::{MutationDatabase, MutationState};
@@ -38,7 +39,7 @@ impl GuardrailRouteState {
             })
         });
         let users = user_lookup(
-            shared.db.as_ref(),
+            shared.db.clone().map(RoutedStores::writer_only).as_ref(),
             &shared.auth_cache,
             &state.end_user_identity.validation.settings,
             &state.auth_key_lookup.tasks,

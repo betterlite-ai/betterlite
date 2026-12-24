@@ -1,17 +1,15 @@
 mod tests;
-use crate::app::spend::cli_writer_store;
 use crate::model_group_data::ports::ModelAccessGroupCache;
 use crate::route_read_through::ModelReadThrough;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{delete, post, put};
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::model_group_data::errors::HttpFailure;
 use betterlite_server_management::model_group_data::store::PostgresGroupData;
 use betterlite_server_management::model_group_write::create::create_model_group;
@@ -34,22 +32,17 @@ use tokio::sync::Mutex;
 const CREATE_PATH: &str = "/access_group/new";
 const UPDATE_PATH: &str = "/access_group/{access_group}/update";
 const DELETE_PATH: &str = "/access_group/{access_group}/delete";
-// The writer pool and reload hooks borrowed per request; the read-through is the state's slot, which is empty until the registry wiring task fills it.
+// The routed stores and reload hooks borrowed per request; the read-through is the state's slot, which is empty until the registry wiring task fills it.
 struct GroupWriteState {
-    store: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    stores: Option<RoutedStores>,
     gate: Mutex<()>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
 }
 impl GroupWriteState {
     fn database(&self) -> Option<PostgresGroupData<'_>> {
-        let store = self.store.as_deref()?;
+        let stores = self.stores.as_ref()?;
         Some(PostgresGroupData {
-            client: Some(PrismaClient {
-                writer: store,
-                reader: store,
-                availability: &self.availability,
-            }),
+            client: Some(stores.client()),
         })
     }
     fn name_check(&self) -> NameCheck<'_> {
@@ -96,8 +89,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route(UPDATE_PATH, put(update_route))
         .route(DELETE_PATH, delete(delete_route))
         .with_state(Arc::new(GroupWriteState {
-            store: cli_writer_store(state),
-            availability: Availability::default(),
+            stores: routed_stores(state),
             gate: Mutex::new(()),
             read_through: state.model_read_through.read_through.clone(),
         }))

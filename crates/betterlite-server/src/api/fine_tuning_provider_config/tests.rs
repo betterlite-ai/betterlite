@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use betterlite_config::api::fine_tuning_provider_config::{
-    FineTuningConfigError, Settings as FineTuningSettings,
-};
+use betterlite_config::api::fine_tuning_provider_config::Settings as FineTuningSettings;
+use betterlite_config::api::provider_settings_list::SettingsListError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json;
 
@@ -114,7 +113,7 @@ fn an_empty_list_is_configured_but_answers_null() {
 fn a_lookup_before_any_config_names_the_config_file() {
     let config = FineTuningProviderConfig::new(&FineTuningSettings::default());
     let error = config.provider("azure").expect_err("nothing is configured");
-    assert!(matches!(error, FineTuningConfigError::Unset));
+    assert!(matches!(error, SettingsListError::Unset { .. }));
     assert_eq!(
         error.to_string(),
         "fine_tuning_config is not set, set it on your config.yaml file."
@@ -131,7 +130,7 @@ fn a_non_dict_entry_fails_a_lookup_that_reaches_it() {
         .expect_err("the lookup reaches the string entry");
     assert!(matches!(
         error,
-        FineTuningConfigError::NotAProviderMap { kind: "str" }
+        SettingsListError::NotAProviderMap { kind: "str" }
     ));
 }
 
@@ -142,7 +141,7 @@ fn a_non_list_set_is_rejected_and_keeps_the_previous_list() {
     let error = config
         .set(Some(&text("azure")), &environment)
         .expect_err("a string is not a list");
-    assert!(matches!(error, FineTuningConfigError::NotAList));
+    assert!(matches!(error, SettingsListError::NotAList { .. }));
     assert!(
         config
             .provider("azure")
