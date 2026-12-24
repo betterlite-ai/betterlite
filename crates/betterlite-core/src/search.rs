@@ -20,6 +20,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod call_log;
 pub mod error;
+pub mod logging;
 mod params;
 pub mod query;
 

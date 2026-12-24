@@ -1,0 +1,50 @@
+# Every search tool route depends on user_api_key_auth, so a caller without a key gets the 401 before any handler or body check.
+name: search-tools-auth-required
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /search_tools/list
+      headers: {}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /search_tools
+      headers: {Content-Type: application/json}
+      body: {search_tool: {search_tool_name: web, litellm_params: {search_provider: tavily}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /search_tools/tool-1
+      headers: {Content-Type: application/json}
+      body: {search_tool: {search_tool_name: web, litellm_params: {search_provider: tavily}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /search_tools/tool-1
+      headers: {}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /search_tools/tool-1
+      headers: {}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /search_tools/test_connection
+      headers: {Content-Type: application/json}
+      body: {litellm_params: {search_provider: tavily}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /search_tools/ui/available_providers
+      headers: {}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

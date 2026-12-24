@@ -1,0 +1,36 @@
+# A missing or empty search_provider raises a 400 inside the try block, which the catch-all turns into a 200 error answer.
+name: search-tools-test-connection-no-provider
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /search_tools/test_connection
+      headers:
+        Authorization: Bearer oracle-master
+        Content-Type: application/json
+      body:
+        litellm_params:
+          api_key: tvly-oracle-secret
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /search_tools/test_connection
+      headers:
+        Authorization: Bearer oracle-master
+        Content-Type: application/json
+      body:
+        litellm_params:
+          search_provider: ""
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

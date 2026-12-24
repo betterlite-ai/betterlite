@@ -59,6 +59,8 @@ use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh;
+use betterlite_server_mcp::search_tool_routes::state::ConfigSearchTools;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -107,6 +109,9 @@ pub struct SharedModelSync {
     pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
     // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
+    // the search tool routes read the config through the overlay reload and refresh through the one object sync
+    pub search_tools: Arc<dyn ConfigSearchTools>,
+    pub search_refresh: Arc<dyn RouterSearchRefresh>,
 }
 
 pub struct SharedGuardrails {

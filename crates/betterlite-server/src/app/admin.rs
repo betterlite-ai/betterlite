@@ -24,7 +24,8 @@ use self::usage_chat::mount_usage_chat;
 pub fn mount(mut router: Router, state: &Arc<ServerState>) -> Router {
     router = debugging::mount(router, state);
     router = models::mount_models(router, state, &edge::docs_urls(&process_environment()));
-    prompts::mount_prompts(router, state)
+    router = prompts::mount_prompts(router, state);
+    search_usage::mount_search_usage(router, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

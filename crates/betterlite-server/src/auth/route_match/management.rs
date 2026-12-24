@@ -5,7 +5,7 @@ use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
 
-use crate::app::admin::prompts;
+use crate::app::admin::{prompts, search_usage};
 use crate::app::guardrails::routes::ADMIN_PATHS;
 use crate::app::guardrails::usage;
 use crate::app::guardrails::{policy_api, policy_mount};
@@ -86,6 +86,7 @@ pub(super) fn admits(route: &str) -> bool {
         || route == TEAM_FILTER_UI_PATH
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || check_route_access(route, &prompts::PATHS)
+        || check_route_access(route, &search_usage::PATHS)
         || route == CONVERT
         || super::credential_routes::methods(route).is_some()
         || check_route_access(route, &SCIM_ROUTES)

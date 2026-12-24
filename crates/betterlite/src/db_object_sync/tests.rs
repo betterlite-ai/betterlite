@@ -7,11 +7,12 @@ use std::time::Duration;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh as _;
+use rstest::rstest;
 use tokio::time::timeout;
 
 use self::support::{
-    agent_response, fixture, fixture_without_database, general_settings, json, stored_tool,
-    values_map,
+    Fixture, agent_response, fixture, fixture_without_database, fixture_without_router,
+    general_settings, json, stored_tool, values_map,
 };
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::state::RuntimeEffect;
@@ -314,9 +315,21 @@ async fn reload_search_tools_without_a_database_reads_nothing() {
     assert_eq!(logs.contents(), "");
 }
 
+// the routes' refresh after a write: a reload into the router when there is one, and nothing installed without one
+#[rstest]
+#[case::with_a_router(fixture, &["db-tool"])]
+#[case::without_a_router(fixture_without_router, &[])]
 #[tokio::test]
-async fn the_refresh_port_reports_a_completed_reload() {
-    let fixture = fixture(&general_settings("{}"));
+async fn the_refresh_port_reports_a_completed_reload(
+    #[case] build: fn(&JsonValue) -> Fixture,
+    #[case] installed: &[&str],
+) {
+    let fixture = build(&general_settings("{}"));
+    fixture.store.seed_search_tools(vec![stored_tool(json!({
+        "search_tool_name": "db-tool",
+        "litellm_params": {"search_provider": "tavily"}
+    }))]);
     fixture.sync.refresh().await.expect("refresh");
     assert_eq!(fixture.calls(), vec!["search_tools"]);
+    assert_eq!(fixture.router_names(), installed);
 }

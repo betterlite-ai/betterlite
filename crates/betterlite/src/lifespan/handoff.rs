@@ -5,6 +5,8 @@ use std::sync::Arc;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
 use betterlite_server::state::shared::SharedModelSync;
 
+use crate::db_object_sync::DbObjectSync;
+use crate::db_object_sync::search_tools::listing::ProxyConfigSearchTools;
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
@@ -24,6 +26,12 @@ impl From<&Started> for SharedModelSync {
             reload_config: started.config_sync.reload_config.clone(),
             spend_lock: Arc::clone(&group.spend_leases.manager),
             lock_events: Arc::clone(&group.spend_leases.events),
+            search_tools: Arc::new(ProxyConfigSearchTools {
+                overlay: Arc::clone(&started.config_sync.config_overlay),
+                secrets: Arc::clone(&started.secrets),
+                environment: Arc::clone(&started.environment),
+            }),
+            search_refresh: Arc::<DbObjectSync>::clone(&started.config_sync.object_sync),
         }
     }
 }
