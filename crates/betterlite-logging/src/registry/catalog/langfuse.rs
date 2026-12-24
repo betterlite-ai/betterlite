@@ -1,5 +1,6 @@
 mod tests;
 
+use std::fmt::Display;
 use std::sync::Arc;
 
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -28,18 +29,13 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
 // LangfusePromptManagement() itself: the logger arm above and the server's prompt factory both build through here
 pub fn prompt_management(inputs: &CatalogInputs) -> Result<LangfusePromptManagement, CatalogError> {
     let services = services(inputs)?;
-    let trace_cache = Arc::new(ServiceTraceIDCache::new(Arc::new(unix_seconds)).map_err(
-        |error| CatalogError::Init {
-            message: error.to_string(),
-        },
-    )?);
-    run_async_function(LangfusePromptManagement::new(services, trace_cache))
-        .map_err(|error| CatalogError::Init {
-            message: error.to_string(),
-        })?
-        .map_err(|error| CatalogError::Init {
-            message: error.to_string(),
-        })
+    let trace_cache = ServiceTraceIDCache::new(Arc::new(unix_seconds)).map_err(init_error)?;
+    run_async_function(LangfusePromptManagement::new(
+        services,
+        Arc::new(trace_cache),
+    ))
+    .map_err(init_error)?
+    .map_err(init_error)
 }
 
 // set_callbacks only builds the callbacks the config lists, in any of the three lists
@@ -56,14 +52,8 @@ fn configured(inputs: &CatalogInputs) -> bool {
 }
 
 fn services(inputs: &CatalogInputs) -> Result<LangfuseServices, CatalogError> {
-    let runtime = Handle::try_current().map_err(|error| CatalogError::Init {
-        message: error.to_string(),
-    })?;
-    let budget = LangfuseClientBudget::from_environment(inputs.env.as_ref()).map_err(|error| {
-        CatalogError::Init {
-            message: error.to_string(),
-        }
-    })?;
+    let runtime = Handle::try_current().map_err(init_error)?;
+    let budget = LangfuseClientBudget::from_environment(inputs.env.as_ref()).map_err(init_error)?;
     Ok(LangfuseServices {
         settings: inputs.config.sections.langfuse_settings.clone(),
         environment: Arc::clone(&inputs.env),
@@ -87,4 +77,14 @@ fn services(inputs: &CatalogInputs) -> Result<LangfuseServices, CatalogError> {
             tasks: inputs.tracker.clone(),
         }),
     })
+}
+
+// every failure while the Langfuse parts build is LiteLLM's non-blocking init error
+fn init_error<Source>(error: Source) -> CatalogError
+where
+    Source: Display,
+{
+    CatalogError::Init {
+        message: error.to_string(),
+    }
 }

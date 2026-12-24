@@ -538,7 +538,10 @@ async fn concurrent_fixture_roles_do_not_leak() {
     first.close_async().await.unwrap();
     second.close_async().await.unwrap();
 }
-async fn configured_fixture(admin_url: &SecretString, seed: &FixtureSeed) -> PostgresFixture {
+pub(crate) async fn configured_fixture(
+    admin_url: &SecretString,
+    seed: &FixtureSeed,
+) -> PostgresFixture {
     PostgresFixture::provision_with_name_generator(Some(admin_url), seed, &mut RandomDatabaseName)
         .resolve()
         .await

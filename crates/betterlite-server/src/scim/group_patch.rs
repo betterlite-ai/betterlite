@@ -14,6 +14,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
 use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_repository::repository::TeamTable;
@@ -45,7 +46,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         users: Arc::new(user_management::Engine {
             teams,
             audit,
-            store: state.shared.db.clone(),
+            stores: state.shared.db.clone().map(RoutedStores::writer_only),
             server: Arc::clone(state),
         }),
         delete: team_member_delete::engine::build(state),

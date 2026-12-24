@@ -663,7 +663,7 @@ fn hook_entry_nested_value_loads(#[case] name: &str, #[case] nested: &str) {
     );
     let settings = load(&source, &[]).unwrap();
     assert_eq!(settings.callbacks, [name]);
-    let entry = settings.callback_settings.get(name).unwrap();
+    let entry = &settings.callback_settings[name];
     assert_eq!(
         entry.exposed_variables(),
         variables(&[("api_key", "sk-hook")])

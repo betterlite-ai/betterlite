@@ -20,9 +20,9 @@ use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::user_delete::audit::SinkUserAudit;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::audit_sink;
+use crate::state::shared::routed_stores;
 
 mod tests;
 
@@ -41,11 +41,12 @@ pub(crate) struct Engine {
 #[cfg_attr(test, mutants::skip)]
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
+    let store = stores.as_ref().map(|routed| Arc::clone(&routed.writer));
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let jwt = store.as_ref().map(|writer| {
+    let jwt = stores.map(|routed| {
         Arc::new(DatabaseJwtMappings {
-            reader: writer.as_ref().clone(),
+            stores: routed,
             default_deadline_seconds: deadline,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,

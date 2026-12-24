@@ -36,7 +36,7 @@ fn server_state() -> Arc<ServerState> {
 
 fn built(state: &ServerState) -> LoggingWiring {
     start_logging(
-        &state.config,
+        state,
         Arc::clone(&state.shared.callbacks),
         Arc::clone(&state.shared.stream_assembler),
     )

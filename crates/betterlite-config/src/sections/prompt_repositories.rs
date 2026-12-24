@@ -1,3 +1,5 @@
+use std::mem;
+
 use secrecy::SecretString;
 use serde::Deserialize;
 
@@ -16,50 +18,19 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawSettings {
-    global_gitlab_config: Option<RawGitLab>,
-    global_bitbucket_config: Option<RawBitBucket>,
+    global_gitlab_config: Option<GitLabRepository>,
+    global_bitbucket_config: Option<BitBucketRepository>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawGitLab {
-    project: Option<RawProject>,
-    access_token: Option<SecretString>,
-    auth_method: Option<String>,
-    branch: Option<String>,
-    tag: Option<String>,
-    base_url: Option<String>,
-    prompts_path: Option<String>,
-    folder: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
-enum RawProject {
-    Number(i64),
-    Path(String),
-}
-
-#[derive(Debug, Deserialize)]
-struct RawBitBucket {
-    workspace: Option<String>,
-    repository: Option<String>,
-    access_token: Option<SecretString>,
-    branch: Option<String>,
-    // LiteLLM's BitBucketClient reads the API base from the key "", not from the documented base_url
-    #[serde(rename = "")]
-    base_url: Option<String>,
-    auth_method: Option<String>,
-    username: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectRef {
     Number(i64),
     Path(String),
 }
 
 // litellm.global_gitlab_config: the keys GitLabClient reads, each left to the client's default when absent
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct GitLabRepository {
     pub project: Option<ProjectRef>,
     pub access_token: Option<SecretString>,
@@ -72,12 +43,14 @@ pub struct GitLabRepository {
 }
 
 // litellm.global_bitbucket_config: the keys BitBucketClient reads
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct BitBucketRepository {
     pub workspace: Option<String>,
     pub repository: Option<String>,
     pub access_token: Option<SecretString>,
     pub branch: Option<String>,
+    // LiteLLM's BitBucketClient reads the API base from the key "", not from the documented base_url
+    #[serde(rename = "")]
     pub base_url: Option<String>,
     pub auth_method: Option<String>,
     pub username: Option<String>,
@@ -97,74 +70,52 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let settings = self.litellm_settings;
-        let gitlab = settings
-            .global_gitlab_config
-            .map(|raw| raw.resolve(lookup))
-            .transpose()?;
-        let bitbucket = settings
-            .global_bitbucket_config
-            .map(|raw| raw.resolve(lookup))
-            .transpose()?;
+        let mut gitlab = settings.global_gitlab_config;
+        if let Some(repository) = &mut gitlab {
+            if let Some(ProjectRef::Path(path)) = &mut repository.project {
+                *path = resolve_string(mem::take(path), &format!("{GITLAB_PATH}.project"), lookup)?;
+            }
+            let texts = [
+                ("auth_method", &mut repository.auth_method),
+                ("branch", &mut repository.branch),
+                ("tag", &mut repository.tag),
+                ("base_url", &mut repository.base_url),
+                ("prompts_path", &mut repository.prompts_path),
+                ("folder", &mut repository.folder),
+            ];
+            resolve_keys(GITLAB_PATH, &mut repository.access_token, texts, lookup)?;
+        }
+        let mut bitbucket = settings.global_bitbucket_config;
+        if let Some(repository) = &mut bitbucket {
+            let texts = [
+                ("workspace", &mut repository.workspace),
+                ("repository", &mut repository.repository),
+                ("branch", &mut repository.branch),
+                ("", &mut repository.base_url),
+                ("auth_method", &mut repository.auth_method),
+                ("username", &mut repository.username),
+            ];
+            resolve_keys(BITBUCKET_PATH, &mut repository.access_token, texts, lookup)?;
+        }
         Ok(Settings { gitlab, bitbucket })
     }
 }
 
-impl RawGitLab {
-    fn resolve(self, lookup: &dyn EnvironmentLookup) -> Result<GitLabRepository, ConfigError> {
-        let project = match self.project {
-            Some(RawProject::Number(number)) => Some(ProjectRef::Number(number)),
-            Some(RawProject::Path(path)) => Some(ProjectRef::Path(resolve_string(
-                path,
-                &format!("{GITLAB_PATH}.project"),
-                lookup,
-            )?)),
-            None => None,
-        };
-        Ok(GitLabRepository {
-            project,
-            access_token: resolve_secret(
-                self.access_token,
-                &format!("{GITLAB_PATH}.access_token"),
-                lookup,
-            )?,
-            auth_method: text(self.auth_method, GITLAB_PATH, "auth_method", lookup)?,
-            branch: text(self.branch, GITLAB_PATH, "branch", lookup)?,
-            tag: text(self.tag, GITLAB_PATH, "tag", lookup)?,
-            base_url: text(self.base_url, GITLAB_PATH, "base_url", lookup)?,
-            prompts_path: text(self.prompts_path, GITLAB_PATH, "prompts_path", lookup)?,
-            folder: text(self.folder, GITLAB_PATH, "folder", lookup)?,
-        })
-    }
-}
-
-impl RawBitBucket {
-    fn resolve(self, lookup: &dyn EnvironmentLookup) -> Result<BitBucketRepository, ConfigError> {
-        Ok(BitBucketRepository {
-            workspace: text(self.workspace, BITBUCKET_PATH, "workspace", lookup)?,
-            repository: text(self.repository, BITBUCKET_PATH, "repository", lookup)?,
-            access_token: resolve_secret(
-                self.access_token,
-                &format!("{BITBUCKET_PATH}.access_token"),
-                lookup,
-            )?,
-            branch: text(self.branch, BITBUCKET_PATH, "branch", lookup)?,
-            base_url: text(self.base_url, BITBUCKET_PATH, "", lookup)?,
-            auth_method: text(self.auth_method, BITBUCKET_PATH, "auth_method", lookup)?,
-            username: text(self.username, BITBUCKET_PATH, "username", lookup)?,
-        })
-    }
-}
-
 // the proxy resolves os.environ/ references across the whole config before these keys reach litellm
-fn text(
-    value: Option<String>,
+fn resolve_keys<const KEYS: usize>(
     section: &str,
-    key: &str,
+    access_token: &mut Option<SecretString>,
+    texts: [(&str, &mut Option<String>); KEYS],
     lookup: &dyn EnvironmentLookup,
-) -> Result<Option<String>, ConfigError> {
-    value
-        .map(|raw| resolve_string(raw, &format!("{section}.{key}"), lookup))
-        .transpose()
+) -> Result<(), ConfigError> {
+    let token_path = format!("{section}.access_token");
+    *access_token = resolve_secret(access_token.take(), &token_path, lookup)?;
+    for (key, text) in texts {
+        if let Some(value) = text {
+            *value = resolve_string(mem::take(value), &format!("{section}.{key}"), lookup)?;
+        }
+    }
+    Ok(())
 }
 
 mod tests;

@@ -48,12 +48,7 @@ impl LoggingWiring {
     pub fn start(inputs: LoggingInputs<'_>) -> Result<Self, PipelineError> {
         // an unknown LITELLM_LOG stops the server here, as it stops LiteLLM when _logging imports
         let log_level = inputs.settings.resolve_log_level()?;
-        let mut registry = inputs
-            .registry
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        register_service_callbacks(&mut registry, &inputs.settings.service_callbacks);
-        drop(registry);
+        register_service_callbacks(&inputs.registry, &inputs.settings.service_callbacks);
         let worker_settings = WorkerSettings {
             max_queue_size: inputs.settings.max_queue_size,
             concurrency: inputs.settings.concurrency,
@@ -92,7 +87,8 @@ impl LoggingWiring {
 }
 
 // A callback reaches the service phase only once its adapter exists; until then it is reported as not installed.
-fn register_service_callbacks(registry: &mut CallbackRegistry, names: &[String]) {
+fn register_service_callbacks(shared: &RwLock<CallbackRegistry>, names: &[String]) {
+    let mut registry = shared.write().unwrap_or_else(PoisonError::into_inner);
     for name in names {
         let registered = registry.register_configured(
             name,

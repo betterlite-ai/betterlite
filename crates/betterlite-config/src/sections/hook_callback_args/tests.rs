@@ -63,6 +63,6 @@ fn replays_the_config_yaml_corpus(
     let names: Vec<&str> = settings.args.keys().map(String::as_str).collect();
     assert!(matches!(
         names.as_slice(),
-        ["lakera_prompt_injection"] | ["presidio"]
+        ["lakera_prompt_injection" | "presidio"]
     ));
 }
