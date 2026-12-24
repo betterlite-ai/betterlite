@@ -64,12 +64,11 @@ fn router_with(consent: Arc<ConsentState>) -> Router {
 
 // The GET is unauthenticated: it only renders the form, and every state change happens on the POST.
 async fn authorize_page(State(state): State<Arc<ConsentState>>, request: Request) -> Response {
-    let query = query_from(request.uri().query());
-    let page = authorize_get(&query, Some(&*state.registry.read().await));
-    page.map_or_else(
-        |error| (error.status(), Json(error.body())).into_response(),
-        |html| Html(html).into_response(),
-    )
+    let servers = state.registry.read().await;
+    match authorize_get(&query_from(request.uri().query()), Some(&*servers)) {
+        Ok(html) => Html(html).into_response(),
+        Err(error) => (error.status(), Json(error.body())).into_response(),
+    }
 }
 
 async fn submit_form(State(state): State<Arc<ConsentState>>, request: Request) -> Response {
