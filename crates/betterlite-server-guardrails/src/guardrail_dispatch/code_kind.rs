@@ -2,7 +2,6 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
@@ -17,6 +16,8 @@ use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, Guardrai
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::code_kind_error::CodeKindError;
+use betterlite_logging::rubrik_delivery::clock::Clock as _;
+use betterlite_logging::rubrik_delivery::clock::SystemClock;
 use indexmap::IndexMap;
 
 use super::apply_vendors::APPLY_ONLY;
@@ -48,7 +49,7 @@ pub(super) fn build(
     let guard = initialize_guardrail(
         settings,
         Arc::clone(&ports.custom_code.module),
-        unix_now,
+        || SystemClock.now_unix(),
         &mut collected,
     )
     .map_err(CodeKindError::from)?;
@@ -56,13 +57,6 @@ pub(super) fn build(
         guard,
         base: base.clone(),
     })))
-}
-
-// time.time() in LiteLLM, which stamps a flagged run's start and end
-fn unix_now() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
 }
 
 impl VendorHook for CodeHook {

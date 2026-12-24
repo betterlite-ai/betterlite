@@ -18,6 +18,8 @@ use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
+use betterlite_logging::rubrik_delivery::clock::Clock as _;
+use betterlite_logging::rubrik_delivery::clock::SystemClock;
 use indexmap::IndexMap;
 use rstest::rstest;
 
@@ -27,7 +29,7 @@ use super::super::collected::Collected;
 use super::super::live::LiveGuardrail;
 use super::super::tests::test_ports::{RecordingModuleHost, code_hosts, ports};
 use super::super::tests::{install, row, runtime};
-use super::{build, unix_now};
+use super::build;
 
 const SOURCE: &str = "def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n";
 const PARAMS: &str = r#"{"guardrail":"custom_code","mode":"pre_call","custom_code":"def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n"}"#;
@@ -302,7 +304,12 @@ fn code_kind_collected_registers_the_guardrail_the_initializer_returns() {
         timeout: None,
     };
     let mut collected = Collected::<CustomCodeGuardrail>(None);
-    let Ok(guard) = initialize_guardrail(params, hosts.module, unix_now, &mut collected) else {
+    let Ok(guard) = initialize_guardrail(
+        params,
+        hosts.module,
+        || SystemClock.now_unix(),
+        &mut collected,
+    ) else {
         panic!("the guardrail must build");
     };
     let registered = collected.0.unwrap();
