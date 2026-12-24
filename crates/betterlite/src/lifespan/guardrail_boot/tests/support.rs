@@ -106,29 +106,30 @@ fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
         .expect("the proxy policy resolves");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds");
     let secrets = Arc::new(AwsSecrets::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets)
         .expect("the AWS credential chain builds");
-    (client, aws)
+    let tls = TlsPolicy {
+        verification: Verification::Enabled,
+        ca_file: None,
+        certificate: None,
+        http2: false,
+        ecdh_curve: None,
+        user_agent: "betterlite".to_owned(),
+    };
+    (client, aws, tls)
 }
 
 fn ports() -> ClassPortInputs {
-    let (client, aws) = outbound();
+    let (client, aws, tls) = outbound();
     let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
     ClassPortInputs {
         client,
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: "betterlite".to_owned(),
-        },
+        tls,
         token: PreCallToken("test-token".to_owned()),
         secrets: Arc::new(TestSecrets),
         presidio: presidio_runtime::Settings::default(),

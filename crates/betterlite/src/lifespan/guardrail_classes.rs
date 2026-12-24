@@ -85,19 +85,7 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     let chat = inputs.chat;
     let (clock, executor) = credential_parts(inputs.config, &chat.client, inputs.aws);
     let services = shared_services(inputs);
-    let transport = UserUrlTransport {
-        fetcher: user_urls(inputs.config),
-        client: chat.client.clone(),
-    };
-    let interpreter = HooksInterpreter {
-        hooks: Arc::clone(inputs.python_hooks),
-        runtime: Handle::current(),
-    };
-    // one host per process, so the held guardrails and the test route share its interpreter and compile cache
-    let host = Arc::new(PythonModuleHost::new(
-        interpreter,
-        Arc::new(Primitives::new(transport)?),
-    ));
+    let custom_code = custom_code_host(inputs)?;
     Ok(ClassPortInputs {
         client: chat.client.clone(),
         tls: TlsPolicy::resolve(inputs.config, inputs.environment, None)?,
@@ -123,10 +111,25 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         legacy_guardrails: sections.legacy_guardrails.clone(),
         add_function_to_prompt: inputs.worker_prompt
             || sections.legacy_guardrails.add_function_to_prompt,
-        custom_code: CustomCodeHosts {
-            module: Arc::<PythonModuleHost<UserUrlTransport>>::clone(&host),
-            sandbox: host,
-        },
+        custom_code,
+    })
+}
+
+fn custom_code_host(inputs: ClassInputs<'_>) -> Result<CustomCodeHosts, ClassPortsError> {
+    let transport = UserUrlTransport {
+        fetcher: user_urls(inputs.config),
+        client: inputs.chat.client.clone(),
+    };
+    let interpreter = HooksInterpreter {
+        hooks: Arc::clone(inputs.python_hooks),
+        runtime: Handle::current(),
+    };
+    // one host per process, so the held guardrails and the test route share its interpreter and compile cache
+    let primitives = Primitives::new(transport)?;
+    let host = Arc::new(PythonModuleHost::new(interpreter, Arc::new(primitives)));
+    Ok(CustomCodeHosts {
+        module: Arc::<PythonModuleHost<UserUrlTransport>>::clone(&host),
+        sandbox: host,
     })
 }
 
