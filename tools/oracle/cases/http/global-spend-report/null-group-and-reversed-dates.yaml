@@ -1,0 +1,89 @@
+name: b8662-global-report-null-group-and-reversed-dates
+config: |
+  general_settings:
+    master_key: oracle-b8662-global-reversed
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    teams: [{team_id: team-a, team_alias: alpha}]
+    keys:
+      - {token: sk-b8662-global-reversed-u1, user_id: u1, team_id: team-a, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: rev-1, call_type: acompletion, start_time: "2026-07-20 00:00:00", end_time: "2026-07-20 00:00:01", key_index: 0, user: u1, team_id: team-a, end_user: cust-1, model: gpt-a, spend: 1.5, prompt_tokens: 10, completion_tokens: 5, total_tokens: 15}
+        - {request_id: rev-2, call_type: acompletion, start_time: "2026-07-20 23:59:59", end_time: "2026-07-21 00:00:00", key_index: 0, user: u1, team_id: team-a, end_user: cust-1, model: gpt-a, spend: 0.5, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6}
+        - {request_id: rev-3, call_type: acompletion, start_time: "2026-07-21 00:00:00", end_time: "2026-07-21 00:00:01", key_index: 0, user: u1, team_id: team-a, end_user: cust-2, model: gpt-b, spend: 4, prompt_tokens: 20, completion_tokens: 8, total_tokens: 28}
+steps:
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-21&end_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-21&end_date=2026-07-20&group_by=customer
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-21&end_date=2026-07-20&group_by=api_key
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-21&end_date=2026-07-20&internal_user_id=u1
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-20&end_date=2026-07-20&group_by=null
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-20&end_date=2026-07-20&group_by=api_key
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/report?start_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
