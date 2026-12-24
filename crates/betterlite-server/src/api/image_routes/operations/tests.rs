@@ -31,6 +31,7 @@ use super::GenerationSetup;
 const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/1.png"}]}"#;
 const DASHSCOPE_REPLY: &str = r#"{"output":{"choices":[{"message":{"content":[{"image":"https://images.example/2.png"}]}}]}}"#;
 const DASHSCOPE_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
+const STABILITY_REPLY: &str = r#"{"image":"aGVsbG8=","finish_reason":"SUCCESS","seed":1}"#;
 
 // the route's setup with no secret manager, so every secret read answers from the given environment
 pub(crate) fn offline_setup(
@@ -309,6 +310,48 @@ async fn route_modelscope_deployment_with_its_own_key_reads_nothing() {
             .contains("authorization: bearer sk-own")
     );
     assert!(reads(&reader).is_empty());
+}
+
+// with no key or base of its own the Stability config reads STABILITY_API_KEY, then STABILITY_API_BASE, and posts a form
+#[tokio::test]
+async fn route_stability_deployment_reads_its_key_and_base_and_posts_a_form() {
+    let serving = answering(STABILITY_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("stability/sd3.5-large", None, None);
+    let answers = [
+        ("STABILITY_API_KEY", "sk-stab"),
+        ("STABILITY_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&config, &answers);
+    let answer = generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("aGVsbG8="));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v2beta/stable-image/generate/sd3 HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-stab"), "{head}");
+    assert!(head.contains("content-type: multipart/form-data"), "{head}");
+    let prompt = "name=\"prompt\"\r\n\r\na lighthouse";
+    assert!(sent.body.contains(prompt), "{}", sent.body);
+    let ratio = "name=\"aspect_ratio\"\r\n\r\n1:1";
+    assert!(sent.body.contains(ratio), "{}", sent.body);
+    assert_eq!(reads(&reader), ["STABILITY_API_KEY", "STABILITY_API_BASE"]);
+}
+
+// without STABILITY_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn route_stability_deployment_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded("stability/sd3.5-large", None, None), &[]);
+    let Err(failure) = generated(&route, &IndexMap::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("STABILITY_API_KEY"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["STABILITY_API_KEY"]);
 }
 
 // a tag whose arm the route does not have yet answers LiteLLM's not-supported ValueError before any send

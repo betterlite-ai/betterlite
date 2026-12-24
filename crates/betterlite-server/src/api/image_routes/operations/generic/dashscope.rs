@@ -1,8 +1,6 @@
 use betterlite_core::api::image_generation_call::error::value_failure;
-use betterlite_core::api::image_generation_call::operations::{BranchAnswer, GenericRequest};
+use betterlite_core::api::image_generation_call::operations::GenericRequest;
 use betterlite_error::dispatch::RawException;
-use betterlite_http::client_kind::ClientKind;
-use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams, ImageResponse};
 use betterlite_openai::dashscope_family::DashscopeFamily;
 use betterlite_openai::dashscope_image::error::DashscopeImageError;
@@ -15,9 +13,6 @@ use betterlite_provider::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
-use betterlite_provider::api::image_generation_http::{
-    ImageGenerationCall, ImageGenerationDeps, prepare, send as send_generation,
-};
 use betterlite_provider::regional_host_dispatch::configs::{
     ImageSecretAnswers, RegionalImageConfig, RegionalImageKind,
 };
@@ -26,10 +21,10 @@ use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
 use super::super::seam::{RouteImageOperations, looked_up, not_supported};
-use super::{RouteClients, UnrecordedPreCall, raised};
+use super::given_base;
 
 #[derive(Debug, thiserror::Error)]
-enum DashscopeGenerationError {
+pub(super) enum DashscopeGenerationError {
     #[error(transparent)]
     Contract(#[from] ImageContractError),
     #[error(transparent)]
@@ -37,7 +32,7 @@ enum DashscopeGenerationError {
 }
 
 // B8172's config behind B2450's handler, with the key and image base the call's own reads answered and the headers its key check built
-struct DashscopeGeneration {
+pub(super) struct DashscopeGeneration {
     config: DashscopeImageConfig,
     auth: ImageHeaders,
 }
@@ -101,51 +96,8 @@ impl BaseImageGenerationConfig for DashscopeGeneration {
     }
 }
 
-// the DashScope family's generic arm: its key and base reads, then B2450's prepare and send
-pub(super) async fn send(
-    operations: &RouteImageOperations<'_>,
-    request: &GenericRequest<'_>,
-    brand: DashscopeFamily,
-) -> Result<BranchAnswer, Box<RawException>> {
-    let generation = resolved_config(operations, request, brand).await?;
-    let deps = ImageGenerationDeps {
-        config: &generation,
-        source: &RouteClients {
-            client: operations.calls.executor.client.clone(),
-        },
-        supplied: None,
-    };
-    let call = ImageGenerationCall {
-        model: request.model.unwrap_or_default(),
-        prompt: request.prompt,
-        optional_params: request.optional_params,
-        litellm_params: request.litellm_params,
-        extra_headers: None,
-        extra_body: None,
-        fake_stream: false,
-        litellm_metadata: None,
-        // the call's own key already sits in the config, the first in the chain it reads
-        api_key: None,
-        timeout: request.timeout,
-    };
-    let prepared = prepare(
-        &deps,
-        ClientKind::Asynchronous,
-        &call,
-        &mut UnrecordedPreCall,
-    )
-    .map_err(|failure| raised(&failure, request))?;
-    let outcome = send_generation(prepared)
-        .await
-        .map_err(|failure| raised(&failure, request))?;
-    Ok(BranchAnswer {
-        response: outcome.response,
-        hidden_model: None,
-    })
-}
-
 // validate_environment reads the key chain first and raises without it; get_complete_url then reads the base it needs
-async fn resolved_config(
+pub(super) async fn resolved_config(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
     brand: DashscopeFamily,
@@ -188,14 +140,7 @@ async fn image_base(
     request: &GenericRequest<'_>,
     name: &str,
 ) -> Result<Option<String>, Box<RawException>> {
-    let given_base = match request.litellm_params.get("api_base") {
-        Some(Json::Text(base)) => Some(base.as_str()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    };
-    if explicit_image_base(given_base).is_some() {
+    if explicit_image_base(given_base(request)).is_some() {
         return Ok(None);
     }
     let base = looked_up(

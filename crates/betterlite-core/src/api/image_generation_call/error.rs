@@ -59,7 +59,7 @@ pub fn provider_failure(
     let mut failure = value_failure(message, Some(model), Some(provider));
     failure.status_code = Some(status_code);
     failure.message = Some(message.to_owned());
-    failure.exception_type = exception_type.to_owned();
+    exception_type.clone_into(&mut failure.exception_type);
     failure
 }
 

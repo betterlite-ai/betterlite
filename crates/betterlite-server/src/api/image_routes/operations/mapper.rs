@@ -1,9 +1,15 @@
 use std::error::Error;
 
+use betterlite_azure::images::selection::image_config as azure_image_config;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::stability::generation::StabilityImageGenerationConfig;
+use betterlite_foundry::image_generation::config::FoundryImageConfig;
+use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
+use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
+use betterlite_foundry::mai_images::params as mai;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::image_generation::family::{
     ImageFamily, map_openai_params as map_family_params, select_image_family,
@@ -18,27 +24,46 @@ pub(super) enum RouteMapper {
     OpenAi(ImageFamily),
     ModelScope,
     Dashscope,
+    Stability,
+    // AzureFoundryFluxImageGenerationConfig, which maps a FLUX 2 model its own way and any other like GPT image
+    FoundryFlux,
+    // AzureFoundryMAIImageGenerationConfig, which the Azure and the Azure AI selectors both answer for a MAI model
+    Mai,
 }
 
 impl RouteMapper {
-    // a tag outside these three has no send arm on the route yet, so it has no mapper either
+    // a tag without a mapper here has no send arm on the route yet
     pub(super) fn for_tag(tag: &ImageGenerationConfigTag) -> Option<Self> {
         match tag {
             ImageGenerationConfigTag::OpenAi(model) => {
                 Some(Self::OpenAi(select_image_family(model)))
             }
+            // get_azure_image_generation_config: the Azure classes subclass the OpenAI ones, except MAI
+            ImageGenerationConfigTag::Azure(model) => Some(
+                azure_image_config(Some(model))
+                    .family()
+                    .map_or(Self::Mai, Self::OpenAi),
+            ),
+            // get_azure_ai_image_generation_config: the same selector with a FLUX class before the GPT image default
+            ImageGenerationConfigTag::AzureAi(model) => {
+                Some(match FoundryImageConfig::select(model) {
+                    FoundryImageConfig::DallE2 => Self::OpenAi(ImageFamily::DallE2),
+                    FoundryImageConfig::DallE3 => Self::OpenAi(ImageFamily::DallE3),
+                    FoundryImageConfig::GptImage => Self::OpenAi(ImageFamily::GptImage),
+                    FoundryImageConfig::Flux => Self::FoundryFlux,
+                    FoundryImageConfig::Mai => Self::Mai,
+                })
+            }
             ImageGenerationConfigTag::ModelScope(_model) => Some(Self::ModelScope),
             ImageGenerationConfigTag::DashscopeFamily(_brand) => Some(Self::Dashscope),
-            ImageGenerationConfigTag::Azure(_)
-            | ImageGenerationConfigTag::AzureAi(_)
-            | ImageGenerationConfigTag::Xinference(_)
+            ImageGenerationConfigTag::Stability(_model) => Some(Self::Stability),
+            ImageGenerationConfigTag::Xinference(_)
             | ImageGenerationConfigTag::Recraft(_)
             | ImageGenerationConfigTag::Aiml(_)
             | ImageGenerationConfigTag::CometApi(_)
             | ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
             | ImageGenerationConfigTag::FalAi(_)
-            | ImageGenerationConfigTag::Stability(_)
             | ImageGenerationConfigTag::RunwayMl(_)
             | ImageGenerationConfigTag::BlackForestLabs(_)
             | ImageGenerationConfigTag::VertexAi(_)
@@ -49,11 +74,14 @@ impl RouteMapper {
 }
 
 impl OptionalParamsMapper for RouteMapper {
-    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+    fn supported_openai_params(&self, model: &str) -> Vec<String> {
         let names: &[&str] = match self {
             Self::OpenAi(family) => family.supported_params(),
             Self::ModelScope => &modelscope::SUPPORTED_OPENAI_PARAMS,
             Self::Dashscope => &dashscope::SUPPORTED_OPENAI_PARAMS,
+            Self::Stability => &StabilityImageGenerationConfig::SUPPORTED_OPENAI_PARAMS,
+            Self::FoundryFlux => flux_supported_params(model),
+            Self::Mai => &mai::SUPPORTED_OPENAI_PARAMS,
         };
         names.iter().map(|name| (*name).to_owned()).collect()
     }
@@ -65,41 +93,46 @@ impl OptionalParamsMapper for RouteMapper {
         model: &str,
         drop_params: bool,
     ) -> Result<Params, MapperError> {
+        let optional = &optional_params;
         match self {
-            Self::OpenAi(family) => {
-                let mut mapped = converted(&optional_params)?;
-                map_family_params(
-                    *family,
-                    model,
-                    &converted(non_default_params)?,
-                    &mut mapped,
-                    drop_params,
-                )
-                .map_err(|source| refused(&source))?;
-                converted(&mapped)
-            }
-            Self::ModelScope => {
-                let mut mapped = converted(&optional_params)?;
-                modelscope::map_openai_params(
-                    &converted(non_default_params)?,
-                    &mut mapped,
-                    model,
-                    drop_params,
-                )
-                .map_err(|source| refused(&source))?;
-                converted(&mapped)
-            }
+            Self::OpenAi(family) => merged(non_default_params, optional, |given, mut mapped| {
+                map_family_params(*family, model, given, &mut mapped, drop_params).map(|()| mapped)
+            }),
+            Self::ModelScope => merged(non_default_params, optional, |given, mut mapped| {
+                modelscope::map_openai_params(given, &mut mapped, model, drop_params)
+                    .map(|()| mapped)
+            }),
             // DashScope answers only the entries it mapped, not the optional params merged with them
-            Self::Dashscope => {
-                let mapped = dashscope::map_openai_params(
-                    &converted(non_default_params)?,
-                    &converted(&optional_params)?,
-                )
-                .map_err(|source| refused(&source))?;
-                converted(&mapped)
-            }
+            Self::Dashscope => merged(non_default_params, optional, |given, mapped| {
+                dashscope::map_openai_params(given, &mapped)
+            }),
+            Self::FoundryFlux => merged(non_default_params, optional, |given, mapped| {
+                map_flux_params(given, &mapped, model, drop_params)
+            }),
+            Self::Stability => merged(non_default_params, optional, |given, mapped| {
+                StabilityImageGenerationConfig::map_openai_params(given, mapped, model, drop_params)
+            }),
+            Self::Mai => merged(non_default_params, optional, |given, mapped| {
+                mai::map_openai_params(given, mapped, model, drop_params)
+            }),
         }
     }
+}
+
+// one config's map_openai_params over its own params type, its failure raised as LiteLLM's UnsupportedParamsError
+fn merged<Map, Failure, Mapping>(
+    non_default_params: &Params,
+    optional_params: &Params,
+    mapping: Mapping,
+) -> Result<Params, MapperError>
+where
+    Map: Serialize + DeserializeOwned,
+    Failure: Error,
+    Mapping: FnOnce(&Map, Map) -> Result<Map, Failure>,
+{
+    let mapped = mapping(&converted(non_default_params)?, converted(optional_params)?)
+        .map_err(|source| refused(&source))?;
+    converted(&mapped)
 }
 
 // the context crate's params and the ports' params are two JSON trees of the same shape
