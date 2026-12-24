@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::ports::{Answer, VectorContext};
+use super::ports::{Answer, Executor, VectorContext};
 use super::{
     Assistants, CallRoute, Container, EmbeddingFactory, Engine, Moderation, Responses,
     RouterCallType, RouterCallTypes, Search, route_for,
@@ -166,64 +166,57 @@ impl GenericCallExecutor for Fake {
         Ok(GenericOutcome::Json(Json::Object(request.args)))
     }
 }
+impl Fake {
+    async fn forward(
+        &self,
+        branch: String,
+        request: GenericRequest,
+        executor: &dyn GenericCallExecutor,
+    ) -> Answer {
+        self.0.lock().unwrap().push(branch);
+        executor.call(request).await
+    }
+}
 #[async_trait]
 impl Engine for Fake {
     async fn dispatch(&self, request: GenericRequest) -> Answer {
-        self.0.lock().unwrap().push("dispatch".to_owned());
-        self.call(request).await
+        self.forward(String::from("dispatch"), request, self).await
     }
     async fn passthrough(&self, request: GenericRequest) -> Answer {
-        self.0.lock().unwrap().push("passthrough".to_owned());
-        self.call(request).await
+        self.forward(String::from("passthrough"), request, self)
+            .await
     }
-    async fn routed(
-        &self,
-        request: GenericRequest,
-        executor: Arc<dyn GenericCallExecutor>,
-        blocking: bool,
-    ) -> Answer {
-        self.0.lock().unwrap().push(format!("routed {blocking}"));
-        executor.call(request).await
+    async fn routed(&self, request: GenericRequest, executor: Executor, blocking: bool) -> Answer {
+        self.forward(format!("routed {blocking}"), request, executor.as_ref())
+            .await
     }
 }
 #[async_trait]
 impl Assistants for Fake {
     async fn assistants(&self, request: GenericRequest) -> Answer {
-        self.0.lock().unwrap().push("assistants branch".to_owned());
-        self.call(request).await
+        self.forward(String::from("assistants branch"), request, self)
+            .await
     }
 }
 #[async_trait]
 impl Container for Fake {
-    async fn container(
-        &self,
-        request: GenericRequest,
-        executor: Arc<dyn GenericCallExecutor>,
-    ) -> Answer {
-        self.0.lock().unwrap().push("containers".to_owned());
-        executor.call(request).await
+    async fn container(&self, request: GenericRequest, executor: Executor) -> Answer {
+        self.forward(String::from("containers"), request, executor.as_ref())
+            .await
     }
 }
 #[async_trait]
 impl Search for Fake {
-    async fn search(
-        &self,
-        request: GenericRequest,
-        executor: Arc<dyn GenericCallExecutor>,
-    ) -> Answer {
-        self.0.lock().unwrap().push("search".to_owned());
-        executor.call(request).await
+    async fn search(&self, request: GenericRequest, executor: Executor) -> Answer {
+        self.forward(String::from("search"), request, executor.as_ref())
+            .await
     }
 }
 #[async_trait]
 impl Responses for Fake {
-    async fn responses(
-        &self,
-        request: GenericRequest,
-        executor: Arc<dyn GenericCallExecutor>,
-    ) -> Answer {
-        self.0.lock().unwrap().push("stream".to_owned());
-        executor.call(request).await
+    async fn responses(&self, request: GenericRequest, executor: Executor) -> Answer {
+        self.forward(String::from("stream"), request, executor.as_ref())
+            .await
     }
 }
 

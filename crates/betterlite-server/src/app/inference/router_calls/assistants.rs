@@ -17,6 +17,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::thread_runs::error::ThreadRunsError;
 use betterlite_openai::thread_runs::stream::{RunEventStream, RunStream};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -155,11 +156,10 @@ pub(super) fn stream_outcome(events: RunEventStream) -> GenericOutcome {
     let items = events
         .map(|event| {
             event
-                .map_err(|error| error.to_string())
-                .and_then(|value| serde_json::to_string(&value).map_err(|error| error.to_string()))
+                .and_then(|value| serde_json::to_string(&value).map_err(ThreadRunsError::Malformed))
                 .map(StreamItem::Text)
-                .map_err(|message| StreamFailure {
-                    message,
+                .map_err(|error| StreamFailure {
+                    message: error.to_string(),
                     error_type: FailureType::Missing,
                     param: FailureParam::Missing,
                     status_code: None,

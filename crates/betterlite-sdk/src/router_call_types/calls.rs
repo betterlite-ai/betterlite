@@ -46,51 +46,39 @@ impl RouterCallTypes {
         let route = route_for(kind);
         bind(kind, route, &mut args, provider, client);
         let name = kind.as_str();
-        let request = GenericRequest {
+        let mut request = GenericRequest {
             call_type: name.to_owned(),
             args,
         };
-        self.execute(kind, request).await
-    }
-
-    async fn execute(
-        self: &Arc<Self>,
-        kind: RouterCallType,
-        mut request: GenericRequest,
-    ) -> Answer {
-        let name = kind.as_str();
-        let route = route_for(kind);
+        let executor = || self.executors.executor(name);
         match route {
             CallRoute::NoRoute => Ok(GenericOutcome::Json(Json::Null)),
             CallRoute::Assistants => self.assistants.assistants(request).await,
             CallRoute::Dispatch => self.generic.dispatch(request).await,
             CallRoute::Passthrough => self.generic.passthrough(request).await,
-            CallRoute::Search => {
-                self.search
-                    .search(request, self.executors.executor(name)?)
-                    .await
-            }
-            CallRoute::Container => {
-                self.container
-                    .container(request, self.executors.executor(name)?)
-                    .await
-            }
-            CallRoute::ResponsesStream => {
-                self.responses
-                    .responses(request, self.executors.executor(name)?)
-                    .await
-            }
+            CallRoute::Search => self.search.search(request, executor()?).await,
+            CallRoute::Container => self.container.container(request, executor()?).await,
+            CallRoute::ResponsesStream => self.responses.responses(request, executor()?).await,
             CallRoute::Moderation => {
                 self.prepare_moderation(&mut request.args).await?;
-                self.executors.executor(name)?.call(request).await
+                executor()?.call(request).await
             }
             CallRoute::SyncManagedAgent
             | CallRoute::ManagedAgents
-            | CallRoute::SyncVectorStoreFile => self.executors.executor(name)?.call(request).await,
-            CallRoute::SyncVectorStore | CallRoute::VectorStore | CallRoute::VectorStoreFile => {
-                self.vector(kind, request).await
+            | CallRoute::SyncVectorStoreFile => executor()?.call(request).await,
+            CallRoute::SyncVectorStore | CallRoute::VectorStore
+                if matches!(
+                    kind,
+                    RouterCallType::AvectorStoreSearch | RouterCallType::VectorStoreSearch
+                ) =>
+            {
+                let context = self.search_context(&mut request.args)?;
+                self.by_model(route, request).with_context(context).await
             }
-            CallRoute::ResponsesById
+            CallRoute::SyncVectorStore
+            | CallRoute::VectorStore
+            | CallRoute::VectorStoreFile
+            | CallRoute::ResponsesById
             | CallRoute::Interactions
             | CallRoute::SyncGeneric
             | CallRoute::Generic => self.by_model(route, request).await,
@@ -131,45 +119,31 @@ impl RouterCallTypes {
             {
                 args.insert(MODEL.to_owned(), Json::Null);
             }
-            if text(args, MODEL)?.is_none() {
-                return executor.call(request).await;
-            }
         }
-        self.generic
-            .routed(request, executor, route == CallRoute::SyncGeneric)
-            .await
+        let optional_model = matches!(
+            route,
+            CallRoute::Interactions
+                | CallRoute::SyncVectorStore
+                | CallRoute::VectorStore
+                | CallRoute::VectorStoreFile
+        );
+        if optional_model && text(args, MODEL)?.is_none() {
+            return executor.call(request).await;
+        }
+        let blocking = matches!(route, CallRoute::SyncGeneric | CallRoute::SyncVectorStore);
+        self.generic.routed(request, executor, blocking).await
     }
 
-    async fn vector(self: &Arc<Self>, kind: RouterCallType, mut request: GenericRequest) -> Answer {
-        let executor = self.executors.executor(&request.call_type)?;
-        let routed = text(&request.args, MODEL)?.is_some();
-        let blocking = route_for(kind) == CallRoute::SyncVectorStore;
-        let context = if matches!(
-            kind,
-            RouterCallType::AvectorStoreSearch | RouterCallType::VectorStoreSearch
-        ) {
-            request
-                .args
-                .shift_remove("_direct_vector_store_embedding_executor");
-            request.args.shift_remove("router");
-            let embedding = self.embeddings.build(&request.args)?;
-            // The JSON argument map cannot carry Rust handles. Scope them to this call, including fallback attempts.
-            Context::current_with_value(VectorContext {
-                embedding,
-                router: (!routed).then(|| Arc::clone(self)),
-            })
-        } else {
-            Context::current()
-        };
-        async {
-            if routed {
-                self.generic.routed(request, executor, blocking).await
-            } else {
-                executor.call(request).await
-            }
-        }
-        .with_context(context)
-        .await
+    fn search_context(self: &Arc<Self>, args: &mut RequestMap) -> Result<Context, GenericError> {
+        args.shift_remove("_direct_vector_store_embedding_executor");
+        args.shift_remove("router");
+        let embedding = self.embeddings.build(args)?;
+        let router = text(args, MODEL)?.is_none().then(|| Arc::clone(self));
+        // Scope the typed handles to the whole call so fallback attempts see the same embedding executor.
+        Ok(Context::current_with_value(VectorContext {
+            embedding,
+            router,
+        }))
     }
 }
 

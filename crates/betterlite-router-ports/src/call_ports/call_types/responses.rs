@@ -107,18 +107,21 @@ fn failure(error: GenericError) -> StreamFailure {
     }
 }
 
+impl Source {
+    fn decode(&self, bytes: &[u8]) -> serde_json::Result<StreamItem> {
+        let event = serde_json::from_slice(bytes)?;
+        Ok(StreamItem {
+            event,
+            hidden: Some(self.0.hidden_params()),
+        })
+    }
+}
+
 #[async_trait]
 impl PrimaryStream for Source {
     async fn next_item(&mut self) -> Result<Option<StreamItem>, StreamFailure> {
-        let Some(bytes) = self.0.next_chunk().await.map_err(failure)? else {
-            return Ok(None);
-        };
-        let event = serde_json::from_slice(&bytes)
-            .map_err(|error| failure(GenericError::from(plain_error(&error.to_string()))))?;
-        Ok(Some(StreamItem {
-            event,
-            hidden: Some(self.0.hidden_params()),
-        }))
+        let frame = self.0.next_chunk().await.map_err(failure)?;
+        convert(frame, |bytes| self.decode(&bytes)).map_err(failure)
     }
     fn collected_chunks(&self) -> Vec<Chunk> {
         self.0
@@ -199,12 +202,10 @@ impl GenericStream for Events {
                 GenericError::from(plain_error(&error.to_string()))
             }
         })?;
-        next.map(|item| match item {
+        convert(next, |item| match item {
             Streamed::Event(event) => serde_json::to_vec(&event.event),
             Streamed::Response(response) => serde_json::to_vec(&response),
         })
-        .transpose()
-        .map_err(|error| GenericError::from(plain_error(&error.to_string())))
     }
     async fn close(&mut self) {
         self.0.close().await;
@@ -241,4 +242,13 @@ pub(super) fn whole_response(mut body: Json) -> Result<FallbackResponse, StreamF
             .map_err(|error| failure(GenericError::from(plain_error(&error.to_string()))))?,
         hidden_params,
     })
+}
+
+fn convert<Input, Output>(
+    item: Option<Input>,
+    codec: impl FnOnce(Input) -> serde_json::Result<Output>,
+) -> Result<Option<Output>, GenericError> {
+    item.map(codec)
+        .transpose()
+        .map_err(|error| GenericError::from(plain_error(&error.to_string())))
 }

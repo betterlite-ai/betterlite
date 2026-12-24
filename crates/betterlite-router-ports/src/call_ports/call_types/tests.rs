@@ -43,7 +43,7 @@ use betterlite_sdk::router_generic::ports::GenericAttempt;
 
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants, EmbeddingFactory, Executor};
-use betterlite_sdk::router_call_types::{CallRoute, RouterCallType, RouterCallTypes, route_for};
+use betterlite_sdk::router_call_types::{CallRoute, RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_generic::ports::{
     MessagesCall, MessagesCallAnswer, MessagesEntry, MessagesEntryCall,
 };
@@ -52,6 +52,7 @@ use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_transcribe::vector_store_contracts::router::VectorStoreRouter as _;
 use bytes::Bytes;
+use rstest::rstest;
 use std::sync::Arc;
 
 struct Fake;
@@ -187,27 +188,142 @@ fn table() -> Arc<RouterCallTypes> {
     call_types(source, generic, &ports, entries, owners).unwrap()
 }
 
+#[rstest]
+#[case::responses("responses", CallRoute::SyncGeneric)]
+#[case::generatecontent("generate_content", CallRoute::SyncGeneric)]
+#[case::generatecontentstream("generate_content_stream", CallRoute::SyncGeneric)]
+#[case::ocr("ocr", CallRoute::SyncGeneric)]
+#[case::search("search", CallRoute::SyncGeneric)]
+#[case::decisions("decisions", CallRoute::SyncGeneric)]
+#[case::systemone("systemone", CallRoute::SyncGeneric)]
+#[case::videogeneration("video_generation", CallRoute::SyncGeneric)]
+#[case::videolist("video_list", CallRoute::SyncGeneric)]
+#[case::videostatus("video_status", CallRoute::SyncGeneric)]
+#[case::videocontent("video_content", CallRoute::SyncGeneric)]
+#[case::videoremix("video_remix", CallRoute::SyncGeneric)]
+#[case::createcontainer("create_container", CallRoute::SyncGeneric)]
+#[case::listcontainers("list_containers", CallRoute::SyncGeneric)]
+#[case::retrievecontainer("retrieve_container", CallRoute::SyncGeneric)]
+#[case::deletecontainer("delete_container", CallRoute::SyncGeneric)]
+#[case::vectorstoresearch("vector_store_search", CallRoute::SyncVectorStore)]
+#[case::vectorstorecreate("vector_store_create", CallRoute::SyncVectorStore)]
+#[case::vectorstoreretrieve("vector_store_retrieve", CallRoute::SyncVectorStore)]
+#[case::vectorstorelist("vector_store_list", CallRoute::SyncVectorStore)]
+#[case::vectorstoreupdate("vector_store_update", CallRoute::SyncVectorStore)]
+#[case::vectorstoredelete("vector_store_delete", CallRoute::SyncVectorStore)]
+#[case::vectorstorefilecreate("vector_store_file_create", CallRoute::SyncVectorStoreFile)]
+#[case::vectorstorefilelist("vector_store_file_list", CallRoute::SyncVectorStoreFile)]
+#[case::vectorstorefileretrieve("vector_store_file_retrieve", CallRoute::SyncVectorStoreFile)]
+#[case::vectorstorefilecontent("vector_store_file_content", CallRoute::SyncVectorStoreFile)]
+#[case::vectorstorefileupdate("vector_store_file_update", CallRoute::SyncVectorStoreFile)]
+#[case::vectorstorefiledelete("vector_store_file_delete", CallRoute::SyncVectorStoreFile)]
+#[case::createagent("create_agent", CallRoute::SyncManagedAgent)]
+#[case::listagents("list_agents", CallRoute::SyncManagedAgent)]
+#[case::getagent("get_agent", CallRoute::SyncManagedAgent)]
+#[case::deleteagent("delete_agent", CallRoute::SyncManagedAgent)]
+#[case::listagentversions("list_agent_versions", CallRoute::SyncManagedAgent)]
+#[case::assistants("assistants", CallRoute::Assistants)]
+#[case::moderation("moderation", CallRoute::Moderation)]
+#[case::asearch("asearch", CallRoute::Search)]
+#[case::avectorstorefilecreate("avector_store_file_create", CallRoute::VectorStoreFile)]
+#[case::avectorstorefilelist("avector_store_file_list", CallRoute::VectorStoreFile)]
+#[case::avectorstorefileretrieve("avector_store_file_retrieve", CallRoute::VectorStoreFile)]
+#[case::avectorstorefilecontent("avector_store_file_content", CallRoute::VectorStoreFile)]
+#[case::avectorstorefileupdate("avector_store_file_update", CallRoute::VectorStoreFile)]
+#[case::avectorstorefiledelete("avector_store_file_delete", CallRoute::VectorStoreFile)]
+#[case::aresponses("aresponses", CallRoute::ResponsesStream)]
+#[case::acreaterealtimeclientsecret("acreate_realtime_client_secret", CallRoute::Generic)]
+#[case::arealtimecalls("arealtime_calls", CallRoute::Generic)]
+#[case::atranscriptionsession("acreate_realtime_transcription_session", CallRoute::Generic)]
+#[case::afiledelete("afile_delete", CallRoute::Generic)]
+#[case::afilecontent("afile_content", CallRoute::Generic)]
+#[case::anthropicmessages("anthropic_messages", CallRoute::Dispatch)]
+#[case::arealtime("_arealtime", CallRoute::Dispatch)]
+#[case::aresponseswebsocket("_aresponses_websocket", CallRoute::Dispatch)]
+#[case::acreatefinetuningjob("acreate_fine_tuning_job", CallRoute::Dispatch)]
+#[case::acancelfinetuningjob("acancel_fine_tuning_job", CallRoute::Dispatch)]
+#[case::alistfinetuningjobs("alist_fine_tuning_jobs", CallRoute::Dispatch)]
+#[case::aretrievefinetuningjob("aretrieve_fine_tuning_job", CallRoute::Dispatch)]
+#[case::alistfiles("alist_files", CallRoute::Dispatch)]
+#[case::aimageedit("aimage_edit", CallRoute::Dispatch)]
+#[case::ageneratecontent("agenerate_content", CallRoute::Dispatch)]
+#[case::ageneratecontentstream("agenerate_content_stream", CallRoute::Dispatch)]
+#[case::aocr("aocr", CallRoute::Dispatch)]
+#[case::adecisions("adecisions", CallRoute::Dispatch)]
+#[case::asystemone("asystemone", CallRoute::Dispatch)]
+#[case::avideogeneration("avideo_generation", CallRoute::Dispatch)]
+#[case::avideolist("avideo_list", CallRoute::Dispatch)]
+#[case::avideostatus("avideo_status", CallRoute::Dispatch)]
+#[case::avideocontent("avideo_content", CallRoute::Dispatch)]
+#[case::avideoremix("avideo_remix", CallRoute::Dispatch)]
+#[case::avideocreatecharacter("avideo_create_character", CallRoute::Dispatch)]
+#[case::avideogetcharacter("avideo_get_character", CallRoute::Dispatch)]
+#[case::avideoedit("avideo_edit", CallRoute::Dispatch)]
+#[case::avideoextension("avideo_extension", CallRoute::Dispatch)]
+#[case::acreateskill("acreate_skill", CallRoute::Dispatch)]
+#[case::alistskills("alist_skills", CallRoute::Dispatch)]
+#[case::agetskill("aget_skill", CallRoute::Dispatch)]
+#[case::adeleteskill("adelete_skill", CallRoute::Dispatch)]
+#[case::acreatecontainer("acreate_container", CallRoute::Container)]
+#[case::alistcontainers("alist_containers", CallRoute::Container)]
+#[case::aretrievecontainer("aretrieve_container", CallRoute::Container)]
+#[case::adeletecontainer("adelete_container", CallRoute::Container)]
+#[case::auploadcontainerfile("aupload_container_file", CallRoute::Container)]
+#[case::alistcontainerfiles("alist_container_files", CallRoute::Container)]
+#[case::aretrievecontainerfile("aretrieve_container_file", CallRoute::Container)]
+#[case::adeletecontainerfile("adelete_container_file", CallRoute::Container)]
+#[case::aretrievecontainerfilecontent("aretrieve_container_file_content", CallRoute::Container)]
+#[case::allmpassthroughroute("allm_passthrough_route", CallRoute::Passthrough)]
+#[case::agetresponses("aget_responses", CallRoute::ResponsesById)]
+#[case::acancelresponses("acancel_responses", CallRoute::ResponsesById)]
+#[case::acompactresponses("acompact_responses", CallRoute::ResponsesById)]
+#[case::adeleteresponses("adelete_responses", CallRoute::ResponsesById)]
+#[case::alistinputitems("alist_input_items", CallRoute::ResponsesById)]
+#[case::avectorstoresearch("avector_store_search", CallRoute::VectorStore)]
+#[case::avectorstorecreate("avector_store_create", CallRoute::VectorStore)]
+#[case::avectorstoreretrieve("avector_store_retrieve", CallRoute::VectorStore)]
+#[case::avectorstorelist("avector_store_list", CallRoute::VectorStore)]
+#[case::avectorstoreupdate("avector_store_update", CallRoute::VectorStore)]
+#[case::avectorstoredelete("avector_store_delete", CallRoute::VectorStore)]
+#[case::acreateinteraction("acreate_interaction", CallRoute::Interactions)]
+#[case::createinteraction("create_interaction", CallRoute::Interactions)]
+#[case::agetinteraction("aget_interaction", CallRoute::Interactions)]
+#[case::adeleteinteraction("adelete_interaction", CallRoute::Interactions)]
+#[case::acancelinteraction("acancel_interaction", CallRoute::Interactions)]
+#[case::acreateagent("acreate_agent", CallRoute::ManagedAgents)]
+#[case::alistagents("alist_agents", CallRoute::ManagedAgents)]
+#[case::agetagent("aget_agent", CallRoute::ManagedAgents)]
+#[case::adeleteagent("adelete_agent", CallRoute::ManagedAgents)]
+#[case::alistagentversions("alist_agent_versions", CallRoute::ManagedAgents)]
+#[case::aadaptergeneratecontent("aadapter_generate_content", CallRoute::NoRoute)]
+#[case::videocreatecharacter("video_create_character", CallRoute::NoRoute)]
+#[case::videogetcharacter("video_get_character", CallRoute::NoRoute)]
+#[case::videoedit("video_edit", CallRoute::NoRoute)]
+#[case::videoextension("video_extension", CallRoute::NoRoute)]
+#[case::uploadcontainerfile("upload_container_file", CallRoute::NoRoute)]
+#[case::listcontainerfiles("list_container_files", CallRoute::NoRoute)]
+#[case::retrievecontainerfile("retrieve_container_file", CallRoute::NoRoute)]
+#[case::deletecontainerfile("delete_container_file", CallRoute::NoRoute)]
+#[case::getinteraction("get_interaction", CallRoute::NoRoute)]
+#[case::deleteinteraction("delete_interaction", CallRoute::NoRoute)]
+#[case::cancelinteraction("cancel_interaction", CallRoute::NoRoute)]
 #[tokio::test]
-async fn adapter_for_each_name() {
+async fn adapter_for_each_name(#[case] name: &str, #[case] route: CallRoute) {
     let calls = table();
-    for &kind in RouterCallType::ALL {
-        let name = kind.as_str();
-        let route = route_for(kind);
-        let model = if route == CallRoute::Passthrough {
-            "unconfigured"
-        } else {
-            "chat"
-        };
-        let request = RequestMap::from([
-            ("model".to_owned(), text(model)),
-            ("client".to_owned(), text("caller")),
-        ]);
-        let answer = calls
-            .call(name, request)
-            .await
-            .unwrap_or_else(|error| panic!("{name} failed with {error}"));
-        assert_answer(name, route, answer);
-    }
+    let model = if route == CallRoute::Passthrough {
+        "unconfigured"
+    } else {
+        "chat"
+    };
+    let request = RequestMap::from([
+        ("model".to_owned(), text(model)),
+        ("client".to_owned(), text("caller")),
+    ]);
+    let answer = calls
+        .call(name, request)
+        .await
+        .unwrap_or_else(|error| panic!("{name} failed with {error}"));
+    assert_answer(name, route, answer);
 }
 fn assert_answer(name: &str, route: CallRoute, answer: GenericOutcome) {
     match answer {
@@ -275,24 +391,19 @@ async fn container_decodes_before_call() {
     assert_eq!(args["custom_llm_provider"], text("azure"));
 }
 
+#[rstest]
+#[case::known("chat", "openai/gpt-4o", true)]
+#[case::unknown("unconfigured", "unconfigured", false)]
 #[tokio::test]
-async fn moderation_catalog() {
-    let calls = table();
-    for model in ["chat", "unconfigured"] {
-        let request = RequestMap::from([("model".to_owned(), text(model))]);
-        let result = calls.call("moderation", request).await.unwrap();
-        let GenericOutcome::Json(Json::Object(args)) = result else {
-            panic!("no moderation answer")
-        };
-        assert!(args.contains_key("litellm_trace_id"));
-        if model == "chat" {
-            assert!(args.contains_key("model_info"));
-            assert_eq!(args["model"], text("openai/gpt-4o"));
-        } else {
-            assert!(!args.contains_key("model_info"));
-            assert_eq!(args["model"], text(model));
-        }
-    }
+async fn moderation_catalog(#[case] model: &str, #[case] expected: &str, #[case] selected: bool) {
+    let request = RequestMap::from([("model".to_owned(), text(model))]);
+    let result = table().call("moderation", request).await.unwrap();
+    let GenericOutcome::Json(Json::Object(args)) = result else {
+        panic!("no moderation answer")
+    };
+    assert!(args.contains_key("litellm_trace_id"));
+    assert_eq!(args.contains_key("model_info"), selected);
+    assert_eq!(args["model"], text(expected));
 }
 
 #[test]
@@ -436,29 +547,30 @@ fn responses_whole() {
     assert_eq!(hidden_params["tag"], text("ok"));
 }
 
+#[rstest]
+#[case::consume(false)]
+#[case::close_before_read(true)]
 #[tokio::test]
-async fn responses_stream() {
+async fn responses_stream(#[case] close_early: bool) {
     let calls = table();
-    for close_early in [false, true] {
-        let args = RequestMap::from([
-            ("model".to_owned(), text("chat")),
-            ("stream".to_owned(), Json::Bool(true)),
-        ]);
-        let result = calls.call("aresponses", args).await.unwrap();
-        let GenericOutcome::Stream(mut stream) = result else {
-            panic!("missing stream")
-        };
-        assert_eq!(stream.model().as_deref(), Some("chat"));
-        assert_eq!(stream.hidden_params()["tag"], text("primary"));
-        assert!(!stream.has_buffered_provider_output());
-        assert_eq!(stream.chunks(), None);
-        assert_eq!(stream.messages(), None);
-        if !close_early {
-            assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
-        }
-        stream.close().await;
-        assert!(stream.next_chunk().await.unwrap().is_none());
+    let args = RequestMap::from([
+        ("model".to_owned(), text("chat")),
+        ("stream".to_owned(), Json::Bool(true)),
+    ]);
+    let result = calls.call("aresponses", args).await.unwrap();
+    let GenericOutcome::Stream(mut stream) = result else {
+        panic!("missing stream")
+    };
+    assert_eq!(stream.model().as_deref(), Some("chat"));
+    assert_eq!(stream.hidden_params()["tag"], text("primary"));
+    assert!(!stream.has_buffered_provider_output());
+    assert_eq!(stream.chunks(), None);
+    assert_eq!(stream.messages(), None);
+    if !close_early {
+        assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
     }
+    stream.close().await;
+    assert!(stream.next_chunk().await.unwrap().is_none());
 }
 
 struct Backup;
