@@ -49,6 +49,7 @@ use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -71,6 +72,8 @@ pub mod config_sync;
 pub struct Started {
     pub tasks: TaskTracker,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    // the read replica's store, filled right after the store slot; the guardrail rows read it
+    pub reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub proxy_state: Arc<ProxyState>,
@@ -98,6 +101,7 @@ pub struct Started {
     pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub plugins: Arc<PluginRegistry>,
     pub credentials: Arc<CredentialRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,

@@ -7,11 +7,10 @@ use betterlite_db::model_usage_reads::{DailyDeploymentUsage, DateUsage, Deployme
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
 
 use self::support::{
-    ADMIN, INTERNAL_USER, ORG_ADMIN, VIEWER, app, deployment, empty, fake, get, ranked_deployments,
-    send, sums, task, usage, window,
+    ADMIN, Detail, ErrorBody, INTERNAL_USER, InsightsBody, ModelRow, ORG_ADMIN, TasksBody, VIEWER,
+    Window, app, deployment, empty, fake, get, ranked_deployments, send, sums, task, usage, window,
 };
 
 const INSIGHTS: &str = "/model-insights";
@@ -21,13 +20,8 @@ const BAD_DATE: &str = "Dates must use YYYY-MM-DD";
 const BAD_RANGE: &str = "Date range must be between 1 and 365 days";
 const WINDOW: &str = "start_date=2026-01-10&end_date=2026-01-11";
 
-fn names(models: &Value) -> Vec<String> {
-    models
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["model"].as_str().unwrap().to_owned())
-        .collect()
+fn names(models: &[ModelRow]) -> Vec<&str> {
+    models.iter().map(|row| row.model.as_str()).collect()
 }
 
 #[rstest]
@@ -57,7 +51,7 @@ async fn route_needs_an_authenticated_caller(#[case] path: &str) {
     let reads = empty();
     let reply = get(Some(&reads), path, None).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(reply.json()["error"]["type"], "auth_error");
+    assert_eq!(reply.read::<ErrorBody>().error.kind, "auth_error");
     assert_eq!(reads.windows(), Vec::<UsageWindow>::new());
 }
 
@@ -74,7 +68,7 @@ async fn route_refuses_every_role_but_the_two_admins(
     let reads = empty();
     let reply = get(Some(&reads), path, role).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(reply.json(), json!({"detail": FORBIDDEN}));
+    assert_eq!(reply.read::<Detail>().detail, FORBIDDEN);
     assert_eq!(reads.windows(), Vec::<UsageWindow>::new());
 }
 
@@ -150,7 +144,7 @@ async fn route_tasks_body_keeps_litellm_field_order_and_floats() {
 async fn window_role_check_comes_before_the_database_check(#[case] path: &str) {
     let reply = get(None, path, INTERNAL_USER).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(reply.json(), json!({"detail": FORBIDDEN}));
+    assert_eq!(reply.read::<Detail>().detail, FORBIDDEN);
 }
 
 #[rstest]
@@ -163,8 +157,8 @@ async fn window_without_a_database_answers_db_not_connected_before_the_dates(#[c
     let reply = get(None, uri, VIEWER).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
-        reply.json(),
-        json!({"detail": CommonProxyErrors::DbNotConnectedError.as_str()})
+        reply.read::<Detail>().detail,
+        CommonProxyErrors::DbNotConnectedError.as_str()
     );
 }
 
@@ -185,7 +179,7 @@ async fn window_refuses_a_date_fromisoformat_rejects(#[case] query: &str) {
     let reads = empty();
     let reply = get(Some(&reads), &format!("{INSIGHTS}?{query}"), ADMIN).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.json(), json!({"detail": BAD_DATE}));
+    assert_eq!(reply.read::<Detail>().detail, BAD_DATE);
     assert_eq!(reads.windows(), Vec::<UsageWindow>::new());
 }
 
@@ -203,7 +197,7 @@ async fn window_reads_the_basic_and_week_forms_fromisoformat_accepts(
     let uri = format!("{TASKS}?start_date={start}&end_date=2026-01-11");
     let reply = get(Some(&reads), &uri, ADMIN).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()["start_date"], expected);
+    assert_eq!(reply.read::<Window>().start_date, expected);
     assert_eq!(reads.windows(), [window(expected, "2026-01-11")]);
 }
 
@@ -216,7 +210,7 @@ async fn window_refuses_a_reversed_or_365_day_range(#[case] query: &str) {
     let reads = empty();
     let reply = get(Some(&reads), &format!("{INSIGHTS}?{query}"), ADMIN).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.json(), json!({"detail": BAD_RANGE}));
+    assert_eq!(reply.read::<Detail>().detail, BAD_RANGE);
 }
 
 #[rstest]
@@ -228,8 +222,9 @@ async fn window_accepts_a_single_day_and_a_364_day_span(#[case] start: &str, #[c
     let uri = format!("{INSIGHTS}?start_date={start}&end_date={end}");
     let reply = get(Some(&reads), &uri, ADMIN).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()["start_date"], start);
-    assert_eq!(reply.json()["end_date"], end);
+    let dates = reply.read::<Window>();
+    assert_eq!(dates.start_date, start);
+    assert_eq!(dates.end_date, end);
     assert_eq!(reads.windows(), [window(start, end)]);
 }
 
@@ -259,10 +254,9 @@ async fn window_default_start_before_year_one_is_an_unhandled_error() {
     let reads = empty();
     let reply = get(Some(&reads), "/model-insights?end_date=0001-06-01", ADMIN).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        reply.json(),
-        json!({"error": {"message": "Internal server error", "type": "internal_server_error"}})
-    );
+    let error = reply.read::<ErrorBody>().error;
+    assert_eq!(error.message, "Internal server error");
+    assert_eq!(error.kind, "internal_server_error");
     let explicit = get(
         Some(&reads),
         "/model-insights?start_date=0001-01-01&end_date=0001-06-01",
@@ -306,15 +300,21 @@ async fn window_metric_defaults_to_tokens_for_models_and_spend_for_tasks() {
             task("summarization", spender, spend_heavy),
         ],
     );
-    let models = get(Some(&reads), INSIGHTS, ADMIN).await.json();
-    assert_eq!(names(&models["top_models"]), ["big-talker", "big-spender"]);
-    let tasks = get(Some(&reads), TASKS, ADMIN).await.json();
-    assert_eq!(tasks["tasks"][0]["task_type"], "summarization");
-    assert_eq!(tasks["tasks"][0]["value"], json!(9.0));
+    let models = get(Some(&reads), INSIGHTS, ADMIN)
+        .await
+        .read::<InsightsBody>();
+    assert_eq!(names(&models.top_models), ["big-talker", "big-spender"]);
+    let tasks = get(Some(&reads), TASKS, ADMIN)
+        .await
+        .read::<TasksBody>()
+        .tasks;
+    assert_eq!(tasks[0].task_type, "summarization");
+    assert_eq!(tasks[0].value.to_string(), "9.0");
     let by_tokens = get(Some(&reads), "/model-insights/tasks?metric=tokens", ADMIN)
         .await
-        .json();
-    assert_eq!(by_tokens["tasks"][0]["task_type"], "translation");
+        .read::<TasksBody>()
+        .tasks;
+    assert_eq!(by_tokens[0].task_type, "translation");
 }
 
 #[rstest]
@@ -328,8 +328,8 @@ async fn insights_keep_the_ten_top_models_by_the_metric(
 ) {
     let reads = fake(ranked_deployments(), Vec::new(), Vec::new(), Vec::new());
     let uri = format!("{INSIGHTS}?{WINDOW}&metric={metric}");
-    let body = get(Some(&reads), &uri, ADMIN).await.json();
-    assert_eq!(names(&body["top_models"]), expected);
+    let body = get(Some(&reads), &uri, ADMIN).await.read::<InsightsBody>();
+    assert_eq!(names(&body.top_models), expected);
     let asked: Vec<Vec<String>> = reads
         .daily_requests()
         .iter()
@@ -355,11 +355,10 @@ async fn insights_ties_keep_the_order_of_the_read() {
         Vec::new(),
         Vec::new(),
     );
-    let body = get(Some(&reads), INSIGHTS, ADMIN).await.json();
-    assert_eq!(
-        names(&body["top_models"]),
-        ["top", "first", "second", "third"]
-    );
+    let body = get(Some(&reads), INSIGHTS, ADMIN)
+        .await
+        .read::<InsightsBody>();
+    assert_eq!(names(&body.top_models), ["top", "first", "second", "third"]);
 }
 
 #[tokio::test]
@@ -397,19 +396,11 @@ async fn insights_skip_the_daily_read_without_models_and_still_total_each_day() 
         }],
         Vec::new(),
     );
-    let body = get(Some(&reads), &format!("{INSIGHTS}?{WINDOW}"), ADMIN)
-        .await
-        .json();
+    let reply = get(Some(&reads), &format!("{INSIGHTS}?{WINDOW}"), ADMIN).await;
     assert_eq!(reads.daily_requests(), Vec::<Vec<Deployment>>::new());
     assert_eq!(
-        body,
-        json!({
-            "start_date": "2026-01-10",
-            "end_date": "2026-01-11",
-            "daily": [],
-            "daily_totals": [{"date": "2026-01-10", "spend": 0.75, "prompt_tokens": 30, "completion_tokens": 4, "requests": 6}],
-            "top_models": [],
-        })
+        reply.body,
+        r#"{"start_date":"2026-01-10","end_date":"2026-01-11","daily":[],"daily_totals":[{"date":"2026-01-10","spend":0.75,"prompt_tokens":30,"completion_tokens":4,"requests":6}],"top_models":[]}"#
     );
 }
 
@@ -432,12 +423,12 @@ async fn insights_daily_totals_come_from_their_own_read() {
     );
     let body = get(Some(&reads), &format!("{INSIGHTS}?metric=requests"), ADMIN)
         .await
-        .json();
-    assert_eq!(body["daily"].as_array().unwrap().len(), 1);
-    assert_eq!(body["daily"][0]["model"], "m11");
-    assert_eq!(body["daily"][0]["date"], "2026-01-10");
-    assert_eq!(body["daily_totals"][0]["requests"], json!(66));
-    assert_eq!(body["daily_totals"][0]["spend"], json!(66.0));
+        .read::<InsightsBody>();
+    assert_eq!(body.daily.len(), 1);
+    assert_eq!(body.daily[0].model, "m11");
+    assert_eq!(body.daily[0].date.as_deref(), Some("2026-01-10"));
+    assert_eq!(body.daily_totals[0].requests, 66);
+    assert_eq!(body.daily_totals[0].spend.to_string(), "66.0");
 }
 
 #[tokio::test]
@@ -466,16 +457,16 @@ async fn tasks_order_by_total_with_share_leader_and_provider() {
             ),
         ],
     );
-    let body = get(Some(&reads), &format!("{TASKS}?{WINDOW}"), ADMIN)
-        .await
-        .json();
+    let reply = get(Some(&reads), &format!("{TASKS}?{WINDOW}"), ADMIN).await;
+    let tasks = [
+        r#"{"task_type":"data_extraction","label":"Data Extraction","category":"Data","value":6.0,"share":60.0,"leader":"code","provider":"anthropic"}"#,
+        r#"{"task_type":"classification","label":"Classification","category":"General","value":4.0,"share":40.0,"leader":"chat","provider":"azure"}"#,
+        r#"{"task_type":"custom-work","label":"Uncategorized","category":"General","value":0.0,"share":0.0,"leader":"misc","provider":"ollama"}"#,
+    ]
+    .join(",");
     assert_eq!(
-        body["tasks"],
-        json!([
-            {"task_type": "data_extraction", "label": "Data Extraction", "category": "Data", "value": 6.0, "share": 60.0, "leader": "code", "provider": "anthropic"},
-            {"task_type": "classification", "label": "Classification", "category": "General", "value": 4.0, "share": 40.0, "leader": "chat", "provider": "azure"},
-            {"task_type": "custom-work", "label": "Uncategorized", "category": "General", "value": 0.0, "share": 0.0, "leader": "misc", "provider": "ollama"},
-        ])
+        reply.body,
+        format!(r#"{{"start_date":"2026-01-10","end_date":"2026-01-11","tasks":[{tasks}]}}"#)
     );
 }
 
@@ -491,10 +482,10 @@ async fn tasks_with_a_zero_grand_total_share_nothing() {
             task("uncategorized", deployment("idle", "second", "azure"), idle),
         ],
     );
-    let body = get(Some(&reads), TASKS, ADMIN).await.json();
+    let reply = get(Some(&reads), &format!("{TASKS}?{WINDOW}"), ADMIN).await;
     assert_eq!(
-        body["tasks"],
-        json!([{"task_type": "uncategorized", "label": "Uncategorized", "category": "General", "value": 0.0, "share": 0.0, "leader": "idle", "provider": "openai"}])
+        reply.body,
+        r#"{"start_date":"2026-01-10","end_date":"2026-01-11","tasks":[{"task_type":"uncategorized","label":"Uncategorized","category":"General","value":0.0,"share":0.0,"leader":"idle","provider":"openai"}]}"#
     );
 }
 
@@ -515,20 +506,23 @@ async fn tasks_ties_keep_first_seen_order_and_the_first_leader() {
             task("translation", deployment("later-group", "c", "azure"), one),
         ],
     );
-    let body = get(Some(&reads), TASKS, ADMIN).await.json();
-    assert_eq!(body["tasks"][0]["task_type"], "translation");
-    assert_eq!(body["tasks"][0]["leader"], "first-group");
-    assert_eq!(body["tasks"][0]["provider"], "openai");
-    assert_eq!(body["tasks"][1]["task_type"], "summarization");
-    assert_eq!(body["tasks"][1]["share"], json!(50.0));
+    let tasks = get(Some(&reads), TASKS, ADMIN)
+        .await
+        .read::<TasksBody>()
+        .tasks;
+    assert_eq!(tasks[0].task_type, "translation");
+    assert_eq!(tasks[0].leader, "first-group");
+    assert_eq!(tasks[0].provider, "openai");
+    assert_eq!(tasks[1].task_type, "summarization");
+    assert_eq!(tasks[1].share.to_string(), "50.0");
 }
 
 #[rstest]
-#[case::requests("requests", json!(4.0))]
-#[case::spend("spend", json!(1.25))]
-#[case::tokens("tokens", json!(10.0))]
+#[case::requests("requests", "4.0")]
+#[case::spend("spend", "1.25")]
+#[case::tokens("tokens", "10.0")]
 #[tokio::test]
-async fn tasks_value_follows_the_metric(#[case] metric: &str, #[case] expected: Value) {
+async fn tasks_value_follows_the_metric(#[case] metric: &str, #[case] expected: &str) {
     let reads = fake(
         Vec::new(),
         Vec::new(),
@@ -539,11 +533,12 @@ async fn tasks_value_follows_the_metric(#[case] metric: &str, #[case] expected: 
             sums(Decimal::new(125, 2), (7, 3), (4, 3, 1)),
         )],
     );
-    let body = get(Some(&reads), &format!("{TASKS}?metric={metric}"), ADMIN)
+    let tasks = get(Some(&reads), &format!("{TASKS}?metric={metric}"), ADMIN)
         .await
-        .json();
-    assert_eq!(body["tasks"][0]["value"], expected);
-    assert_eq!(body["tasks"][0]["share"], json!(100.0));
+        .read::<TasksBody>()
+        .tasks;
+    assert_eq!(tasks[0].value.to_string(), expected);
+    assert_eq!(tasks[0].share.to_string(), "100.0");
 }
 
 #[tokio::test]
@@ -564,7 +559,10 @@ async fn oneshot_serves_both_routes_over_the_module_router_and_fake_reads() {
     )
     .await;
     assert_eq!(insights.status, StatusCode::OK);
-    assert_eq!(names(&insights.json()["top_models"]), ["gpt-4o"]);
+    assert_eq!(
+        names(&insights.read::<InsightsBody>().top_models),
+        ["gpt-4o"]
+    );
     let tasks = send(
         app(Some(&reads)),
         "GET",
@@ -573,7 +571,7 @@ async fn oneshot_serves_both_routes_over_the_module_router_and_fake_reads() {
     )
     .await;
     assert_eq!(tasks.status, StatusCode::OK);
-    assert_eq!(tasks.json()["tasks"][0]["label"], "Conversation");
+    assert_eq!(tasks.read::<TasksBody>().tasks[0].label, "Conversation");
     assert_eq!(
         reads.windows(),
         [

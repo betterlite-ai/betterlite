@@ -1,0 +1,54 @@
+name: compatible-embeddings
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: llamafile-embedding
+      litellm_params: {model: llamafile/test-embed, api_base: "{{upstream}}/llamafile/v1", api_key: llamafile-embed-key}
+      model_info: {id: llamafile-embedding-id}
+    - model_name: lm-studio-embedding
+      litellm_params: {model: lm_studio/test-embed, api_base: "{{upstream}}/lm-studio/v1", api_key: lm-studio-embed-key}
+      model_info: {id: lm-studio-embedding-id}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-llamafile-embedding-1}
+    body:
+      object: list
+      data:
+        - {object: embedding, embedding: [0.1, 0.2], index: 0}
+      model: test-embed
+      usage: {prompt_tokens: 2, total_tokens: 2}
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-lm-studio-embedding-1}
+    body:
+      object: list
+      data:
+        - {object: embedding, embedding: [0.3, 0.4], index: 0}
+        - {object: embedding, embedding: [0.5, 0.6], index: 1}
+      model: test-embed
+      usage: {prompt_tokens: 4, total_tokens: 4}
+steps:
+  # both members take B1440's shared openai_like embedding call, not their chat defaults
+  - request:
+      method: POST
+      path: /engines/llamafile-embedding/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: llamafile-embedding-call}
+      body:
+        model: llamafile-embedding
+        input: one local sentence
+        extra_headers: {x-embedding-tag: llamafile}
+    compare: &vectors
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-embedding-tag]
+      ignore: []
+  - request:
+      method: POST
+      path: /openai/deployments/lm-studio-embedding/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: lm-studio-embedding-call}
+      body:
+        model: lm-studio-embedding
+        input: [first local sentence, second local sentence]
+        extra_headers: {x-embedding-tag: lm-studio}
+    compare: *vectors

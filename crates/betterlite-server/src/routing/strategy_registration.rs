@@ -28,7 +28,7 @@ use crate::state::ServerState;
 
 // the one router's strategy registries; the state is weak because Shared holds this registration
 pub struct LiveStrategies {
-    pub registration: StrategyRegistration<RouterRouteEmbedder>,
+    pub(crate) registration: StrategyRegistration<RouterRouteEmbedder>,
     state: Weak<ServerState>,
     // each adaptive router's _state_loaded flag, so an entry adopts its persisted cells once
     loaded: AsyncMutex<BTreeSet<StrategyKey>>,
@@ -42,24 +42,27 @@ impl LiveStrategies {
         };
         let mut loaded = self.loaded.lock().await;
         let published = self.registration.published.load_full();
-        for (model_name, tagged) in &published.adaptive.entries {
-            for entry in tagged {
-                let key = StrategyKey {
-                    model_name: model_name.clone(),
-                    tags: entry.tags.clone(),
-                };
-                if loaded.contains(&key) {
-                    continue;
-                }
-                let sampler = (self.registration.ports.sampler)();
-                let Some(parts) = entry.strategy.persistence_parts(sampler) else {
-                    continue;
-                };
-                if let Some(service) = state.adaptive_persistence.service(&state, parts).await? {
-                    entry.strategy.adopt_cells(&cells_snapshot(&service));
-                }
-                loaded.insert(key);
+        let entries = published
+            .adaptive
+            .entries
+            .iter()
+            .flat_map(|(model_name, tagged)| tagged.iter().map(move |entry| (model_name, entry)));
+        for (model_name, entry) in entries {
+            let key = StrategyKey {
+                model_name: model_name.clone(),
+                tags: entry.tags.clone(),
+            };
+            if loaded.contains(&key) {
+                continue;
             }
+            let sampler = (self.registration.ports.sampler)();
+            let Some(parts) = entry.strategy.persistence_parts(sampler) else {
+                continue;
+            };
+            if let Some(service) = state.adaptive_persistence.service(&state, parts).await? {
+                entry.strategy.adopt_cells(&cells_snapshot(&service));
+            }
+            loaded.insert(key);
         }
         drop(loaded);
         Ok(())

@@ -23,7 +23,8 @@ use betterlite_server_spend::model_metrics_routes::{
     EXCEPTIONS_PATH, METRICS_PATH, SLOW_RESPONSES_PATH, STREAMING_METRICS_PATH,
 };
 use rstest::rstest;
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
 use super::mount_models;
@@ -64,9 +65,40 @@ struct Reply {
 }
 
 impl Reply {
-    fn json(&self) -> Value {
+    fn read<T: DeserializeOwned>(&self) -> T {
         serde_json::from_slice(&self.body).unwrap()
     }
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    detail: String,
+}
+
+#[derive(Deserialize)]
+struct ErrorDetail {
+    detail: ErrorText,
+}
+
+#[derive(Deserialize)]
+struct ErrorText {
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct RouterStates {
+    routers: Vec<RouterState>,
+}
+
+#[derive(Deserialize)]
+struct RouterState {
+    router_name: String,
+    available_models: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CostMapSource {
+    model_count: usize,
 }
 
 fn config(yaml: &str) -> Config {
@@ -160,7 +192,7 @@ async fn home_answers_while_the_docs_leave_the_root_free() {
     let app = mount_models(Router::new(), &state, &DocsUrls::default());
     let reply = call(&app, "GET", HOME_PATH, None).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json(), "LiteLLM: RUNNING");
+    assert_eq!(reply.read::<String>(), "LiteLLM: RUNNING");
 }
 
 #[tokio::test]
@@ -190,7 +222,7 @@ async fn the_booted_proxy_answers_home_without_a_key_when_the_docs_leave_the_roo
     let app = booted(&[override_pair]);
     let reply = call(&app, "GET", HOME_PATH, None).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json(), "LiteLLM: RUNNING");
+    assert_eq!(reply.read::<String>(), "LiteLLM: RUNNING");
 }
 
 #[tokio::test]
@@ -206,7 +238,7 @@ async fn the_adaptive_router_state_needs_the_strategy_slot() {
     let reply = call(&app, "GET", ADAPTIVE_ROUTER_STATE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(
-        reply.json()["detail"]["error"],
+        reply.read::<ErrorDetail>().detail.error,
         "No adaptive_router is configured on this proxy."
     );
 }
@@ -226,14 +258,10 @@ async fn the_adaptive_router_state_reads_the_router_handle_per_request() {
     assert!(installed);
     let after = call(&app, "GET", ADAPTIVE_ROUTER_STATE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(after.status, StatusCode::OK);
-    let body = after.json();
-    let routers = body["routers"].as_array().unwrap();
+    let routers = after.read::<RouterStates>().routers;
     assert_eq!(routers.len(), 1);
-    assert_eq!(routers[0]["router_name"], "smart-router");
-    assert_eq!(
-        routers[0]["available_models"],
-        serde_json::json!(["fast", "strong"])
-    );
+    assert_eq!(routers[0].router_name, "smart-router");
+    assert_eq!(routers[0].available_models, ["fast", "strong"]);
 }
 
 #[tokio::test]
@@ -250,7 +278,7 @@ async fn the_cost_map_source_counts_the_shared_cost_map() {
     let app = routes::router(Arc::clone(&state), Router::new(), Router::new());
     let reply = call(&app, "GET", COST_MAP_SOURCE_PATH, Some(MASTER_KEY)).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()["model_count"], expected);
+    assert_eq!(reply.read::<CostMapSource>().model_count, expected);
 }
 
 #[rstest]
@@ -264,7 +292,7 @@ async fn the_booted_proxy_answers_the_model_insights_without_a_database(#[case] 
     let reply = call(&app, "GET", path, Some(MASTER_KEY)).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
-        reply.json()["detail"],
+        reply.read::<Detail>().detail,
         CommonProxyErrors::DbNotConnectedError.as_str()
     );
     assert_eq!(reply.content_type.as_deref(), Some("application/json"));

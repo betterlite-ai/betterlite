@@ -8,6 +8,7 @@ use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use betterlite_server_mcp::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
 use betterlite_server_mcp::search_tool_routes::state::PortFuture;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use tokio::sync::Mutex;
 
 use self::objects::sync_objects;
@@ -27,9 +28,12 @@ mod json;
 mod objects;
 mod settings;
 mod tests;
+mod vector_loaders;
 
 const GUARDRAILS: &str = "guardrails";
 const POLICIES: &str = "policies";
+const VECTOR_STORES: &str = "vector_stores";
+const VECTOR_STORE_INDEXES: &str = "vector_store_indexes";
 const MCP: &str = "mcp";
 const AGENTS: &str = "agents";
 const PASS_THROUGH_ENDPOINTS: &str = "pass_through_endpoints";
@@ -48,6 +52,7 @@ pub struct DbObjectSync {
     pub overlay: Arc<Mutex<OverlayState>>,
     pub environment: Arc<Mutex<BTreeMap<String, String>>>,
     pub agents: Arc<AgentRegistry>,
+    pub vector_stores: Arc<VectorStores>,
     pub prompts: Prompts,
     pub search_tool_router: Option<Arc<SearchToolList>>,
     // reload_search_tools_from_db is called without a database handle, so the store it refreshes from is held here

@@ -25,7 +25,10 @@ pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginEr
     let hashing = Arc::clone(&state.hashing);
     let breach = Arc::clone(&state.breach);
     Ok(PostgresUserUpdates {
-        store: state.store.as_ref().map(Arc::clone),
+        store: state
+            .database
+            .as_ref()
+            .map(|stores| Arc::clone(&stores.writer)),
         policy: state.server.config.sections.password_policy.clone(),
         hashing,
         breach,
@@ -38,9 +41,9 @@ pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginEr
             diagnostics: TracingDiagnostics,
         },
         availability: Availability::default(),
-        sessions: state.store.as_ref().map(|store| {
+        sessions: state.database.as_ref().map(|stores| {
             Arc::new(PostgresUiSessions {
-                store: Arc::clone(store),
+                store: Arc::clone(&stores.writer),
             })
         }),
         caller_auth,

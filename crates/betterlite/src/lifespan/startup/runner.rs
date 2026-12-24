@@ -179,7 +179,7 @@ impl Booting<'_, '_> {
                 .await?;
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
-        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await?;
+        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
         let handover = Handover {
             overlay: &assembled.config_sync.overlay,
             cleanup: &loaded.values.cleanup_scheduler,

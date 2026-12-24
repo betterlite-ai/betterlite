@@ -136,6 +136,7 @@ impl ConfigDatabase {
         let pool = serving.store().pool.expect("the native pool keeps a pool");
         let handle = DatabaseHandle {
             store: Arc::new(serving.store()),
+            reader: Arc::new(serving.store()),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         };
@@ -226,8 +227,10 @@ pub(super) fn stalled_handle() -> DatabaseHandle {
         .max_size(0)
         .build()
         .unwrap();
+    let store = Arc::new(PostgresStore { pool: Some(pool) });
     DatabaseHandle {
-        store: Arc::new(PostgresStore { pool: Some(pool) }),
+        reader: Arc::clone(&store),
+        store,
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
@@ -281,6 +284,24 @@ async fn open_fixture(
     .unwrap()
     .expect("the database opens");
     (fixture, opened)
+}
+
+// open_database over a writer fixture and the replica URL the reader pool opens from; an empty URL opens none
+async fn open_with_replica(writer: &PostgresFixture, replica_url: &str) -> OpenDatabase {
+    let environment = environment_map(&[
+        ("DATABASE_URL", writer.options.url.expose_secret()),
+        ("DATABASE_URL_READ_REPLICA", replica_url),
+    ]);
+    open_database(
+        &load_config("", &[]),
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap()
+    .expect("the database opens")
 }
 
 async fn close_opened(opened: OpenDatabase, fixture: PostgresFixture) {
@@ -559,6 +580,7 @@ async fn migrate_agent_grants_reports_rewritten_and_missed() {
 async fn migrations_are_skipped_without_both_keys() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -579,6 +601,7 @@ async fn migrations_are_skipped_without_both_keys() {
 async fn run_migrations_needs_a_session() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -600,6 +623,7 @@ async fn run_migrations_needs_a_session() {
 async fn run_migrations_returns_the_runner_outcome() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -629,6 +653,7 @@ async fn run_migrations_returns_the_runner_outcome() {
 async fn identical_master_keys_skip_storage() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };

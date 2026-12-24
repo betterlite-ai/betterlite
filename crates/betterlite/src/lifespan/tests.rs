@@ -47,6 +47,7 @@ mod agent_grants;
 mod config_source_cases;
 mod failure_alerts;
 mod fakes;
+mod handoff_registries;
 pub(super) mod handoff_support;
 mod initialize_cases;
 mod lifecycle_cases;
