@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
 use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughSecrets, ProviderResolver,
@@ -34,6 +35,8 @@ pub struct NonLlmInputs<'config> {
 
 pub struct LoadedNonLlm {
     pub agents: Arc<AgentRegistry>,
+    // the one VectorStores config boot fills, handed on to the database loaders, Started and Shared
+    pub vector_stores: Arc<VectorStores>,
     pub pass_through: Arc<PassThroughState>,
 }
 
@@ -74,6 +77,7 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         credential_list(&raw).map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     let snapshot = CredentialSnapshot::new(credential_entries(items));
     let agents = Arc::new(AgentRegistry::default());
+    let vector_stores = Arc::new(VectorStores::default());
     let vertex = vertex_config(inputs.config)?;
     let environment = inputs.secrets.environment.lock().await.clone();
     let lookup = Arc::clone(&inputs.secrets.lookup);
@@ -94,12 +98,13 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .set_default_vertex_config(record);
-    let registries = BootRegistries::new(Arc::clone(&agents));
+    let registries = BootRegistries::new(Arc::clone(&agents), Arc::clone(&vector_stores));
     load_non_llm_configs(&raw, inputs.config_file_path, &registries)
         .await
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     Ok(LoadedNonLlm {
         agents,
+        vector_stores,
         pass_through: state,
     })
 }
