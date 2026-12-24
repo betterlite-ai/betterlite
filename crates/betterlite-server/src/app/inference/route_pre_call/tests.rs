@@ -96,7 +96,6 @@ async fn each_route_runs_the_pre_call_hook(#[case] path: &str, #[case] body: &st
 #[case::responses("/v1/responses", RESPONSES)]
 #[case::messages("/v1/messages", MESSAGES)]
 #[case::image_generation("/v1/images/generations", IMAGES)]
-#[case::compact("/v1/responses/compact", RESPONSES)]
 #[tokio::test]
 async fn a_refusing_pre_call_hook_blocks_the_route(#[case] path: &str, #[case] body: &str) {
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);

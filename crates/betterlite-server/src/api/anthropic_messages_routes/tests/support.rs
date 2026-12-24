@@ -577,7 +577,7 @@ impl MessagesHooks for FakeHooks {
     async fn post_call_response_headers_hook(
         &self,
         _key: &MessagesKey,
-        _route_type: &str,
+        _data: &JsonMap,
         body: Option<&JsonMap>,
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {

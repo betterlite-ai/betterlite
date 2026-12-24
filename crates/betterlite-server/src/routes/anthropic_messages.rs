@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
-use crate::api::anthropic_messages_routes::hooks::PassThroughHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
@@ -28,6 +27,7 @@ use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
+use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::standalone::standalone_routing;
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -49,7 +49,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         MessagesCallParts {
             dispatch,
             routing: routing.clone(),
-            read_through: None,
+            read_through: state.model_read_through.read_through.clone(),
             mock: config.sections.mock_testing_params,
             user_model: None,
         },
@@ -62,7 +62,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         generator,
         calls,
         routing,
-        hooks: Arc::new(PassThroughHooks),
+        hooks: Arc::new(ProxyMessagesHooks {
+            logging: Arc::clone(&state.shared.proxy_logging),
+            tasks: state.shared.http.tracker.clone(),
+        }),
     };
     let route_services = MessagesRouteServices::new(
         parts,

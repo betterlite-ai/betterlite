@@ -30,7 +30,7 @@ pub(super) async fn stream_answer(
 ) -> ProducedResponse {
     let callback = match pipeline
         .hooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, None, &parts.headers)
+        .post_call_response_headers_hook(&key, &inputs.data, None, &parts.headers)
         .await
     {
         Ok(headers) => headers,
@@ -163,7 +163,7 @@ async fn finish_message(
 ) -> ProducedResponse {
     match pipeline
         .hooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, Some(&answer.body), &parts.headers)
+        .post_call_response_headers_hook(&key, &data, Some(&answer.body), &parts.headers)
         .await
     {
         Ok(Some(callback)) => answer.headers.extend(callback),

@@ -1,3 +1,4 @@
+pub(crate) mod messages_hooks;
 pub(crate) mod tests;
 
 use std::sync::Arc;

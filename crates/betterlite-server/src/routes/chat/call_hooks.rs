@@ -140,18 +140,12 @@ impl RouteHooks {
                 default_management_auth(None).map_err(|source| HookSetupError::Key { source })?
             }
         };
-        let mut request_headers = BTreeMap::new();
-        for (name, value) in &caller.headers {
-            if let Ok(text) = value.to_str() {
-                request_headers.insert(name.as_str().to_owned(), text.to_owned());
-            }
-        }
         Ok(Self {
             logging: Arc::clone(&server.shared.proxy_logging),
             key,
             call_type,
             tasks: server.shared.http.tracker.clone(),
-            request_headers,
+            request_headers: header_texts(&caller.headers),
         })
     }
 
@@ -241,6 +235,17 @@ pub(crate) fn request_data(body: &[u8]) -> Option<JsonMap> {
         return Some(JsonMap::new());
     }
     serde_json::from_slice(body).ok()
+}
+
+// dict(request.headers): a value that is no visible ASCII text is left out
+pub(crate) fn header_texts(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let mut texts = BTreeMap::new();
+    for (name, value) in headers {
+        if let Ok(text) = value.to_str() {
+            texts.insert(name.as_str().to_owned(), text.to_owned());
+        }
+    }
+    texts
 }
 
 pub(crate) fn overlay(headers: &mut HeaderMap, added: BTreeMap<String, String>) {

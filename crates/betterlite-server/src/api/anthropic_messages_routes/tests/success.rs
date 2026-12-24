@@ -346,7 +346,7 @@ async fn pass_through_hooks_keep_the_body_and_add_no_headers() {
         .unwrap();
     assert_eq!(returned, body);
     let headers = PassThroughHooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, Some(&body), &HeaderMap::new())
+        .post_call_response_headers_hook(&key, &data, Some(&body), &HeaderMap::new())
         .await
         .unwrap();
     assert!(headers.is_none());
