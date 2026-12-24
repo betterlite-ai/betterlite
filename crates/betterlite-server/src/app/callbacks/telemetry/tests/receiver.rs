@@ -142,14 +142,14 @@ async fn send(
     app: Router,
     method: Method,
     path: &str,
-    content_type: &str,
+    request_type: &str,
     body: &'static str,
 ) -> Reply {
     let request = Request::builder()
         .method(method)
         .uri(path)
         .header(header::AUTHORIZATION, "Bearer sk-master")
-        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_TYPE, request_type)
         .body(Body::from(body))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
