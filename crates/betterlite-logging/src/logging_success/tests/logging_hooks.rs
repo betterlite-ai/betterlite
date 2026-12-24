@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -55,23 +55,27 @@ impl HookLogger {
     }
 
     fn hook(&self, call: LoggingHookCall<'_>) -> Result<(), LoggerError> {
+        let LoggingHookCall {
+            kwargs,
+            result,
+            call_type: _,
+        } = call;
         self.trail
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{}.hook", self.name));
         self.seen
             .lock()
-            .unwrap()
-            .push((call.kwargs.clone(), call.result.clone()));
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((kwargs.clone(), result.clone()));
         if self.fail {
             return Err(LoggerError::Delivery {
                 callback: self.name.to_owned(),
                 message: "the hook raised".to_owned(),
             });
         }
-        call.kwargs
-            .insert(format!("{}_hooked", self.name), Json::Bool(true));
-        if let Json::Object(fields) = call.result {
+        kwargs.insert(format!("{}_hooked", self.name), Json::Bool(true));
+        if let Json::Object(fields) = result {
             fields.insert("hooked_by".to_owned(), Json::Text(self.name.to_owned()));
         }
         Ok(())
