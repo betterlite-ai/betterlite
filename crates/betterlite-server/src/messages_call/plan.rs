@@ -98,6 +98,7 @@ pub fn team_id_from_data(data: &JsonMap) -> Option<String> {
     source?.get(TEAM_ID_KEY)?.as_str().map(str::to_owned)
 }
 
+// The request facts the route plan branches on
 #[must_use]
 pub fn route_input(
     route_type: &str,
