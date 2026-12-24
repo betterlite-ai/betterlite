@@ -137,13 +137,12 @@ impl<Cache: AccessGroupCache + TeamObjectCache> Service<'_, Cache> {
             .await?
             .ok_or(Failure::Missing)?;
         let row = ProxyModelTable::try_from(removed)?;
-        {
-            // A reconcile that read the row before deletion must finish before either eviction.
-            let _held = self.lock.lock().await;
-            self.eviction
-                .remove_catalog_entries(&BTreeSet::from([id.to_owned()]));
-            self.eviction.delete_deployment(id)
-        };
+        // A reconcile that read the row before deletion must finish before either eviction.
+        let guard = self.lock.lock().await;
+        self.eviction
+            .remove_catalog_entries(&BTreeSet::from([id.to_owned()]));
+        self.eviction.delete_deployment(id);
+        drop(guard);
         self.cleanup(&stored, team).await?;
         self.audit(id, &dump(&row)?, None)?;
         Ok(Deleted {

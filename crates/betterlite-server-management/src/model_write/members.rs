@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -123,7 +123,7 @@ impl Members<'_> {
 struct Recheck<'check, 'db> {
     edit: &'check MemberEdit<'check>,
     transaction: &'check Transaction<'db>,
-    denial: OnceLock<MemberRouterError>,
+    denial: &'check Mutex<Option<MemberRouterError>>,
 }
 
 #[async_trait]
@@ -153,7 +153,7 @@ impl MemberPolicy for Recheck<'_, '_> {
             .map_err(|error| {
                 // SlotError cannot carry the model access exception's type and parameter.
                 if matches!(error, MemberRouterError::Denied(_)) {
-                    self.denial.get_or_init(|| error);
+                    *self.denial.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
                     return SlotError::Unavailable;
                 }
                 SlotError::Refused {
@@ -220,10 +220,11 @@ impl MemberEdit<'_> {
             router_aliases: Vec::new(),
             global_aliases: Vec::new(),
         };
+        let denial = Mutex::new(None);
         let policy = Recheck {
             edit: self,
             transaction: &transaction,
-            denial: OnceLock::new(),
+            denial: &denial,
         };
         let member = SlotWrite {
             backend: slot,
@@ -239,7 +240,7 @@ impl MemberEdit<'_> {
             transaction: &transaction,
         };
         let outcome = coordinate(&pinned, &member, mutation).await;
-        if let Some(error) = policy.denial.into_inner() {
+        if let Some(error) = denial.into_inner().unwrap_or_else(PoisonError::into_inner) {
             return Err(Failure::Member(MemberCallError::Refused(error)));
         }
         let row = outcome?;

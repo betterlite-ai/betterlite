@@ -76,6 +76,8 @@ struct World {
     events: Mutex<Vec<String>>,
     audits: Mutex<Vec<Audit>>,
     catalog: DeploymentCatalog,
+    aliases: AliasMap,
+    groups: RoutingGroupIndex,
     live: BTreeSet<String>,
     enabled: bool,
     marker: Option<bool>,
@@ -129,6 +131,8 @@ impl World {
             events: Mutex::default(),
             audits: Mutex::default(),
             catalog: DeploymentCatalog::default(),
+            aliases: AliasMap::default(),
+            groups: RoutingGroupIndex::default(),
             live: BTreeSet::from(["saved".to_owned()]),
             enabled: true,
             marker: None,
@@ -180,6 +184,64 @@ impl World {
     async fn team_model(&mut self) {
         self.db.execute(r#"UPDATE "LiteLLM_ProxyModelTable" SET model_name='model_name_team_saved',model_info='{"id":"saved","team_id":"team","team_public_model_name":"original"}'"#).await;
         self.caller.user_role = Some(UserRole::InternalUser);
+    }
+
+    async fn member_router() -> (Self, UserAPIKeyAuth) {
+        let mut world = Self::new().await;
+        world.team_model().await;
+        world.db.execute(MEMBER).await;
+        world
+            .catalog
+            .push(deployment("target", "openai/gpt-4o").unwrap());
+        world.live.insert("generated-id".to_owned());
+        let auth = r#"{"user_id":"actor","team_id":"team","user_role":"internal_user"}"#;
+        let actor = caller(&serde_json::from_str(auth).unwrap()).unwrap();
+        (world, actor)
+    }
+
+    fn catalog(&self) -> MemberCatalog<'_> {
+        MemberCatalog {
+            catalog: &self.catalog,
+            model_group_alias: &self.aliases,
+            routing_groups: &self.groups,
+            inferred_provider: &|_: &str| None,
+        }
+    }
+
+    fn members<'request>(
+        &'request self,
+        actor: &'request UserAPIKeyAuth,
+        catalog: &'request MemberCatalog<'request>,
+        checks: &'request TeamAdmission<'request>,
+        cipher: &'request DbCipher,
+    ) -> Members<'request> {
+        Members {
+            actor,
+            catalog,
+            admission: checks,
+            lookup: None,
+            cipher,
+            store: &self.db.store,
+        }
+    }
+
+    async fn approved<'request>(
+        &self,
+        members: &Members<'request>,
+        raw: &JsonObject,
+    ) -> (MemberEdit<'request>, PreparedUpdate, JsonObject) {
+        let team = self.teams.find_team("team").await.unwrap().unwrap();
+        let row = self.service().find("saved").await.unwrap();
+        let existing = dump(&row).unwrap();
+        let write = MemberWrite::Update {
+            patch: raw,
+            existing: &existing,
+        };
+        let edit = members.authorize(&self.caller, &team, write).await.unwrap();
+        let model = deployment_from_row(&row).unwrap();
+        let request = decode(TUNE.as_bytes()).unwrap();
+        let update = params::prepare(&request, &model, members.cipher, Some(true)).unwrap();
+        (edit, update, existing)
     }
 }
 
@@ -656,90 +718,15 @@ team_member_permissions=ARRAY['/auto_router/manage'], models=ARRAY['target','ori
 UPDATE "LiteLLM_ProxyModelTable" SET created_by='actor', litellm_params='{"model":"auto_router/complexity_router"}';"#;
 const TUNE: &str = r#"{"model_info":{"id":"saved"},"litellm_params":{"complexity_router_config":{"tiers":{"SIMPLE":"target"}}}}"#;
 
-struct RouterFixture {
-    world: World,
-    actor: UserAPIKeyAuth,
-    aliases: AliasMap,
-    groups: RoutingGroupIndex,
-}
-
-impl RouterFixture {
-    async fn new() -> Self {
-        let mut world = World::new().await;
-        world.team_model().await;
-        world.db.execute(MEMBER).await;
-        world
-            .catalog
-            .push(deployment("target", "openai/gpt-4o").unwrap());
-        world.live.insert("generated-id".to_owned());
-        let auth = r#"{"user_id":"actor","team_id":"team","user_role":"internal_user"}"#;
-        Self {
-            world,
-            actor: caller(&serde_json::from_str(auth).unwrap()).unwrap(),
-            aliases: AliasMap::default(),
-            groups: RoutingGroupIndex::default(),
-        }
-    }
-
-    fn catalog(&self) -> MemberCatalog<'_> {
-        MemberCatalog {
-            catalog: &self.world.catalog,
-            model_group_alias: &self.aliases,
-            routing_groups: &self.groups,
-            inferred_provider: &|_: &str| None,
-        }
-    }
-
-    fn members<'request>(
-        &'request self,
-        catalog: &'request MemberCatalog<'request>,
-        checks: &'request TeamAdmission<'request>,
-        cipher: &'request DbCipher,
-    ) -> Members<'request> {
-        Members {
-            actor: &self.actor,
-            catalog,
-            admission: checks,
-            lookup: None,
-            cipher,
-            store: &self.world.db.store,
-        }
-    }
-
-    async fn approved<'request>(
-        &self,
-        members: &Members<'request>,
-        raw: &JsonObject,
-    ) -> (MemberEdit<'request>, PreparedUpdate, JsonObject) {
-        let world = &self.world;
-        let team = world.teams.find_team("team").await.unwrap().unwrap();
-        let row = world.service().find("saved").await.unwrap();
-        let existing = dump(&row).unwrap();
-        let write = MemberWrite::Update {
-            patch: raw,
-            existing: &existing,
-        };
-        let edit = members
-            .authorize(&world.caller, &team, write)
-            .await
-            .unwrap();
-        let model = deployment_from_row(&row).unwrap();
-        let request = decode(TUNE.as_bytes()).unwrap();
-        let update = params::prepare(&request, &model, members.cipher, Some(true)).unwrap();
-        (edit, update, existing)
-    }
-}
-
 #[tokio::test]
 async fn member_retunes_own_router() {
-    let fixture = RouterFixture::new().await;
-    let world = &fixture.world;
+    let (world, actor) = World::member_router().await;
     let service = world.service();
     let aliases = BTreeMap::new();
     let view = model_context(&aliases);
-    let catalog = fixture.catalog();
+    let catalog = world.catalog();
     let checks = admission(&view);
-    let members = fixture.members(&catalog, &checks, &service.cipher);
+    let members = world.members(&actor, &catalog, &checks, &service.cipher);
     let request = decode(TUNE.as_bytes()).unwrap();
     let raw = decode_body(TUNE.as_bytes()).unwrap();
     let updated = service.update(&request, &raw, Some(&members)).await;
@@ -752,16 +739,15 @@ async fn member_retunes_own_router() {
 
 #[tokio::test]
 async fn revoked_team_model_at_commit() {
-    let fixture = RouterFixture::new().await;
-    let world = &fixture.world;
+    let (world, actor) = World::member_router().await;
     let service = world.service();
     let aliases = BTreeMap::new();
     let view = model_context(&aliases);
-    let catalog = fixture.catalog();
+    let catalog = world.catalog();
     let checks = admission(&view);
-    let members = fixture.members(&catalog, &checks, &service.cipher);
+    let members = world.members(&actor, &catalog, &checks, &service.cipher);
     let raw = decode_body(TUNE.as_bytes()).unwrap();
-    let (edit, update, existing) = fixture.approved(&members, &raw).await;
+    let (edit, update, existing) = world.approved(&members, &raw).await;
     world
         .db
         .execute(r#"UPDATE "LiteLLM_TeamTable" SET models=ARRAY['original']"#)
@@ -786,16 +772,15 @@ async fn revoked_team_model_at_commit() {
 
 #[tokio::test]
 async fn locked_team_checks_prevent_writes() {
-    let fixture = RouterFixture::new().await;
-    let world = &fixture.world;
+    let (world, actor) = World::member_router().await;
     let service = world.service();
     let aliases = BTreeMap::new();
     let view = model_context(&aliases);
-    let catalog = fixture.catalog();
+    let catalog = world.catalog();
     let checks = admission(&view);
-    let members = fixture.members(&catalog, &checks, &service.cipher);
+    let members = world.members(&actor, &catalog, &checks, &service.cipher);
     let raw = decode_body(TUNE.as_bytes()).unwrap();
-    let (edit, update, existing) = fixture.approved(&members, &raw).await;
+    let (edit, update, existing) = world.approved(&members, &raw).await;
     world
         .db
         .execute(r#"UPDATE "LiteLLM_TeamTable" SET blocked=true"#)
