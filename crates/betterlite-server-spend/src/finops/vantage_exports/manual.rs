@@ -69,7 +69,7 @@ async fn local_logger(
     let row = read_settings_row(Some(client), VANTAGE_SETTINGS_PARAM_NAME)
         .await
         .map_err(VantageStoreError::from)?;
-    if !row.is_some_and(|fields| !fields.is_empty()) {
+    if row.is_none_or(|fields| fields.is_empty()) {
         return Err(VantageExportError::Unconfigured);
     }
     build_logger(state, settings, database)

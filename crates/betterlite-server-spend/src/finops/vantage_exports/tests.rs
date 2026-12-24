@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::future::{Future, ready};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, io, str};
 
@@ -134,7 +135,7 @@ struct Samples {
     normalized_data: Vec<BTreeMap<String, Json>>,
 }
 
-fn samples(response: VantageExportResponse) -> Samples {
+fn samples(response: &VantageExportResponse) -> Samples {
     assert_eq!(
         response.message,
         "Vantage dry run export completed successfully."
@@ -150,7 +151,7 @@ fn samples(response: VantageExportResponse) -> Samples {
 
 #[test]
 fn preview_empty() {
-    let result = samples(preview::response(Vec::new()).unwrap());
+    let result = samples(&preview::response(Vec::new()).unwrap());
     assert!(result.usage_data.is_empty());
     assert!(result.normalized_data.is_empty());
     assert_eq!(
@@ -176,7 +177,7 @@ fn preview_full_summary() {
     );
     let previous_day = r#"{"api_key":"omitted","date":"2024-12-31","api_requests":1,"spend":2,"team_id":"blue","model":"test"}"#;
     rows.push(serde_json::from_str(previous_day).unwrap());
-    let data = samples(preview::response(rows).unwrap());
+    let data = samples(&preview::response(rows).unwrap());
     assert_eq!(
         data.summary,
         Summary {
@@ -227,7 +228,7 @@ fn preview_raw_timestamps_use_prisma_offset() {
         r#"[{"api_key":"hash","date":"2025-01-01","api_requests":1,"spend":1,"created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00.789Z"}]"#,
     )
     .unwrap();
-    let data = samples(preview::response(rows).unwrap());
+    let data = samples(&preview::response(rows).unwrap());
     let raw = data.usage_data.first().unwrap();
     assert_eq!(
         serde_json::to_string(&raw["created_at"]).unwrap(),
@@ -255,7 +256,7 @@ fn preview_raw_spend_integer_gets_decimal_point() {
         r#"[{"api_key":"hash","date":"2025-01-01","api_requests":1,"spend":1}]"#,
     )
     .unwrap();
-    let data = samples(preview::response(rows).unwrap());
+    let data = samples(&preview::response(rows).unwrap());
     let raw = data.usage_data.first().unwrap();
     assert_eq!(serde_json::to_string(&raw["spend"]).unwrap(), "1.0");
     assert_eq!(
@@ -270,7 +271,7 @@ fn preview_present_tokens() {
         r#"[{"api_key":"hash","date":"2025-01-01","api_requests":3,"spend":1,"total_tokens":13}]"#,
     )
     .unwrap();
-    let result = samples(preview::response(rows).unwrap());
+    let result = samples(&preview::response(rows).unwrap());
     assert_eq!(
         result.summary.total_tokens,
         "13.0".parse::<Number>().unwrap()
@@ -430,21 +431,33 @@ impl FocusEngineFactory for DeliveryLog {
 
 impl FocusExporter for DeliveryLog {
     type Error = io::Error;
-    async fn export_all(&self, limit: Option<i64>) -> Result<(), Self::Error> {
-        self.0.lock().unwrap().push((limit, None));
-        Ok(())
+
+    fn export_all(
+        &self,
+        limit: Option<i64>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.record((limit, None));
+        ready(Ok(()))
     }
-    async fn export_window(
+
+    fn export_window(
         &self,
         window: &FocusTimeWindow,
         limit: Option<i64>,
-    ) -> Result<(), Self::Error> {
-        self.0.lock().unwrap().push((limit, Some(window.clone())));
-        Ok(())
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.record((limit, Some(window.clone())));
+        ready(Ok(()))
     }
 }
 
 impl DeliveryLog {
+    fn record(&self, call: ExportCall) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+
     fn logger(&self) -> Arc<dyn VantageExportLogger> {
         let deps = FocusLoggerDeps {
             factory: self.clone(),
@@ -472,7 +485,8 @@ impl VantageScheduler for Scheduled {
         logger: Arc<dyn VantageExportLogger>,
         _trigger: ScheduleTrigger,
     ) -> Result<(), Self::Error> {
-        *self.0.lock().unwrap() = Some(logger);
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(logger);
         Ok(())
     }
 }
@@ -507,7 +521,7 @@ async fn export_live_first_and_window() {
     assert_eq!(range.start_time.to_rfc3339(), "2025-01-01T00:00:00+00:00");
     assert_eq!(range.end_time.to_rfc3339(), "2025-01-02T00:00:00+00:00");
     assert_eq!(range.frequency, "hourly");
-    list.remove_from_list(VantageCallbackList::Callbacks);
+    assert_eq!(list.remove_from_list(VantageCallbackList::Callbacks), 1);
     send(app, "POST", EXPORT, "{}", StatusCode::OK).await;
     let (all_limit, all_window) = next.0.lock().unwrap().pop().unwrap();
     assert!(all_limit.is_none());
@@ -602,7 +616,7 @@ async fn preview_without_credentials() {
     let path = "/vantage/dry-run";
     let reply = send(app.clone(), "POST", path, "{}", StatusCode::OK).await;
     assert_eq!(
-        samples(serde_json::from_slice(&reply).unwrap())
+        samples(&serde_json::from_slice::<VantageExportResponse>(&reply).unwrap())
             .summary
             .total_records,
         0

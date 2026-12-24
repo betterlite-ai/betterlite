@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_server_base::json_body::json_error_position;
 use serde::Serialize;
@@ -10,7 +10,10 @@ use serde_path_to_error::Segment;
 
 use super::VantageExportError;
 
-pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, VantageExportError> {
+pub(super) fn decode<T>(bytes: &[u8]) -> Result<T, VantageExportError>
+where
+    T: DeserializeOwned,
+{
     if bytes.is_empty() {
         return Err(VantageExportError::Missing);
     }
