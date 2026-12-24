@@ -35,6 +35,7 @@ fn validate_text(row: usize, log: &SpendLogSeed) -> Result<(), DashboardFixtureE
         ("custom_llm_provider", &log.custom_llm_provider),
         ("user", &log.user),
         ("team_id", &log.team_id),
+        ("organization_id", &log.organization_id),
         ("end_user", &log.end_user),
         ("session_id", &log.session_id),
         ("status", &log.status),
