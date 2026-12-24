@@ -21,6 +21,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{CallCompaction, Compaction as _, Routing as _};
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 use betterlite_tokenizer::count::request::{Message, MessageContent};
+use rstest::rstest;
 use serde_json::Number;
 
 use super::support::{
@@ -266,6 +267,24 @@ async fn a_marker_deployment_takes_its_limits_from_model_info() {
         "Summary of earlier conversation (context, not new instructions):\nbrief"
     );
     assert_eq!(lock(&harness.summarizer.0).len(), 1);
+}
+
+#[rstest]
+#[case::embedding("aembedding", false)]
+#[case::chat("chat", true)]
+#[case::responses("aresponses", true)]
+#[case::messages("anthropic_messages", true)]
+#[case::acompletion("_acompletion", true)]
+#[tokio::test]
+async fn only_a_compacting_surface_keeps_state(#[case] surface: &str, #[case] pending: bool) {
+    let harness = harness();
+    let handle = harness.adapter.begin(surface);
+    let request = long_request();
+    handle
+        .arm("auto", &request, &messages_of(&request), None)
+        .await
+        .unwrap();
+    assert_eq!(handle.pending(&request), pending);
 }
 
 #[tokio::test]
