@@ -41,7 +41,8 @@ impl Default for FetchLimits {
     }
 }
 
-pub(crate) enum BundledSource<'source> {
+// where a bundled snapshot comes from: the local switch, or a remote source that could not be fetched
+pub enum BundledSource<'source> {
     Local,
     Fallback { url: &'source str, reason: String },
 }
@@ -96,7 +97,9 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         Arc::new(CatalogSnapshot::bundled(&mut *bundled, provenance))
     }
 
-    fn adopt_bundled(
+    // stores the bundled snapshot without a fetch; a lifespan that must not reach the network seeds the store this way
+    #[must_use]
+    pub fn adopt_bundled(
         &self,
         source: BundledSource<'_>,
         loaded_at: DateTime<Utc>,
