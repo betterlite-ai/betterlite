@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::search_tools::convert::tool::SearchTool as StoredSearchTool;
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
+use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
 use thiserror::Error;
 
@@ -23,6 +25,15 @@ pub trait DbObjectStore: Send + Sync {
     async fn sync_policies_from_db(&self) -> Result<(), DbObjectStoreError>;
 
     async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError>;
+
+    // B1062's _get_vector_stores_from_db and _get_vector_store_indexes_from_db over B726's repository
+    async fn vector_stores_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStore>, DbObjectStoreError>;
+
+    async fn vector_indexes_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, DbObjectStoreError>;
 
     async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError>;
 

@@ -183,12 +183,12 @@ pub(crate) async fn application(
 }
 
 pub(crate) fn start_logging_empty(
-    config: &Config,
+    state: &ServerState,
     stream_assembler: Arc<dyn StreamAssembler>,
 ) -> Result<LoggingWiring, ServerError> {
     start_logging(
-        config,
-        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
+        state,
+        CallbackRegistry::new(state.config.sections.callback_settings.max_callbacks),
         stream_assembler,
     )
 }

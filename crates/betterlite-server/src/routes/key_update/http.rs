@@ -10,7 +10,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
@@ -98,8 +97,7 @@ pub(super) async fn update(
 
 #[cfg_attr(test, mutants::skip)]
 async fn run_update(call: UpdateCall<'_>, data: UpdateKeyRequest) -> Result<Row, Box<Response>> {
-    let availability = Availability::default();
-    let context = build_context(call.state, call.python, call.tasks, &availability).await;
+    let context = build_context(call.state, call.python, call.tasks).await;
     let checks = build_checks(call.state, &context);
     let effects = build_effects(&call, &context, &checks);
     Box::pin(run_wrapped(call.auth, &effects, data)).await

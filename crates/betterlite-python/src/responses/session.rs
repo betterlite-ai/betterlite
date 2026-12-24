@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::{ConfigLoader, startup::process_environment};
 use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
@@ -62,6 +63,7 @@ pub(crate) struct SessionState {
     pub(crate) executor: ChatExecutor,
     pub(crate) mcp: ResponsesMcpPorts,
     pub(crate) searches: RagSearcher,
+    pub(crate) tool_calls: Arc<DualLocalCache>,
 }
 
 // The vector store session's own settings text, so both families resolve the same module credentials.
@@ -78,7 +80,7 @@ struct SearchSession<'wire> {
 
 impl SessionState {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
+    pub(crate) fn build(text: &str, tool_calls: Arc<DualLocalCache>) -> Result<Self, SessionError> {
         let mut wire: SessionWire =
             serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
         let pinned = wire.environment.take();
@@ -116,6 +118,7 @@ impl SessionState {
             executor,
             mcp,
             searches,
+            tool_calls,
         })
     }
 

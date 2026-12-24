@@ -1,0 +1,9 @@
+kind: helper
+name: a2a-forwarding-push-url-http-rejected
+call:
+  b4788:
+    operation: validate_push_url
+    url: http://example.com/hook
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,18 @@
+name: policies-compliance-agent-unknown-model-error
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: agent
+      litellm_params: {model: openai/compliance-agent-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /utils/test_policies_and_guardrails
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {inputs_list: [{texts: [Say hello.]}], agent_id: missing-agent}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

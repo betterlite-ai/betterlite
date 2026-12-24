@@ -1,0 +1,11 @@
+name: policies-attachment-impact-no-database-500
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policies/attachments/estimate-impact
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {policy_name: hipaa-compliance, tags: [healthcare, health-*]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

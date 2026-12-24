@@ -1,0 +1,40 @@
+name: router-preview-config-valid-or-error-no-save
+config: |
+  model_list: [{model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-fake}}]
+  general_settings: {master_key: sk-test, store_model_in_db: true}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /auto_router/validate_complexity_router_config
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {complexity_router_config: {tiers: {SIMPLE: [fast]}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /auto_router/validate_complexity_router_config
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {complexity_router_config: {semantic_keyword_matching: true}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /auto_router/availability
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {saved_model_id: availability-new-router}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

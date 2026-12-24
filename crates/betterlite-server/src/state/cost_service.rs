@@ -32,9 +32,9 @@ pub struct CostInputs<'run> {
     pub http: &'run ProxiedClient,
 }
 
-// The shared cost resource, built once from the bundled price map, the configured model names and the cost adjustments.
+// The shared cost resource, built once from the bundled price map, the configured model names and the cost adjustments; the router attempt's metadata step holds the same service.
 pub struct Slot {
-    pub service: Result<CostService<ProviderFormulas>, SlotError>,
+    pub service: Result<Arc<CostService<ProviderFormulas>>, SlotError>,
 }
 
 impl Slot {
@@ -50,13 +50,14 @@ impl Slot {
                     http: &shared.http,
                 },
                 TimeZoneDatabase::from_env(),
-            ),
+            )
+            .map(Arc::new),
         }
     }
 
     // No router is bound to this resource, so savings prices by the public lookup alone.
     #[must_use]
-    pub const fn savings(&self) -> Option<Context<'_>> {
+    pub fn savings(&self) -> Option<Context<'_>> {
         let Ok(service) = &self.service else {
             return None;
         };
