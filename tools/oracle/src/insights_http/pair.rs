@@ -38,23 +38,28 @@ impl ProxyPair {
         };
         let litellm_dir = tempdir().map_err(InsightsHttpError::Io)?;
         let betterlite_dir = tempdir().map_err(InsightsHttpError::Io)?;
-        let litellm_input = GatewayInput {
-            options: &options,
-            group_dir: litellm_dir.path(),
-            config_path: litellm.config_path,
-            case_env: litellm.env,
-        };
-        let litellm_gateway = gateway::start(&litellm_input, true)
-            .map_err(|source| InsightsHttpError::Startup(Box::new(source)))?;
-        let betterlite_input = GatewayInput {
-            options: &options,
-            group_dir: betterlite_dir.path(),
-            config_path: betterlite.config_path,
-            case_env: betterlite.env,
-        };
+        // each input drops after its start call so the folders can move into the pair, and insights peers stage no dashboard fixture for its Drop to clean
+        let litellm_gateway = gateway::start(
+            &GatewayInput {
+                options: &options,
+                group_dir: litellm_dir.path(),
+                config_path: litellm.config_path,
+                case_env: litellm.env,
+            },
+            true,
+        )
+        .map_err(|source| InsightsHttpError::Startup(Box::new(source)))?;
         // a betterlite that fails to start drops the running LiteLLM gateway, and its Drop stops the process
-        let betterlite_gateway = gateway::start(&betterlite_input, false)
-            .map_err(|source| InsightsHttpError::Startup(Box::new(source)))?;
+        let betterlite_gateway = gateway::start(
+            &GatewayInput {
+                options: &options,
+                group_dir: betterlite_dir.path(),
+                config_path: betterlite.config_path,
+                case_env: betterlite.env,
+            },
+            false,
+        )
+        .map_err(|source| InsightsHttpError::Startup(Box::new(source)))?;
         Ok(Self {
             litellm: litellm_gateway,
             betterlite: betterlite_gateway,

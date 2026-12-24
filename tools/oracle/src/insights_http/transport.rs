@@ -195,9 +195,9 @@ async fn open_tunnel(
     let Ok(upgrade) = granted.try_recv() else {
         return Ok(None);
     };
-    let upgraded = upgrade.await.map_err(InsightsHttpError::Http)?;
+    let socket = upgrade.await.map_err(InsightsHttpError::Http)?;
     let tls = acceptor
-        .accept(TokioIo::new(upgraded))
+        .accept(TokioIo::new(socket))
         .await
         .map_err(InsightsHttpError::Io)?;
     Ok(Some(tls))

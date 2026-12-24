@@ -22,10 +22,10 @@ const PRINCIPALS: &str = r#""users": [{"user_id": "search-internal"}, {"user_id"
     ]"#;
 
 fn search_seed(dataset: Option<&str>) -> FixtureSeed {
-    let document = match dataset {
-        Some(name) => format!(r#"{{{PRINCIPALS}, "search_tools": "{name}"}}"#),
-        None => format!("{{{PRINCIPALS}}}"),
-    };
+    let document = dataset.map_or_else(
+        || format!("{{{PRINCIPALS}}}"),
+        |name| format!(r#"{{{PRINCIPALS}, "search_tools": "{name}"}}"#),
+    );
     serde_json::from_str(&document).unwrap()
 }
 
