@@ -18,6 +18,7 @@ use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
@@ -494,8 +495,8 @@ impl StartupSteps for RecordingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
-        _config: &'run Config,
+        _scheduler: &'run AsyncMutex<ProxyScheduler>,
+        _roi: Arc<RoiSlot>,
     ) -> StepFuture<'run, ()> {
         self.record_step("RoiScheduledSync")
     }

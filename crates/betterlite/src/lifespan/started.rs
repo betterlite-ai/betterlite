@@ -31,6 +31,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -113,6 +114,8 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    // the ROI slot the refresh job reads and mount_roi fills
+    pub roi: Arc<RoiSlot>,
     // the slot the deployment sync reads the scheduler from, set once with the Arc stop keeps
     pub cleanup_scheduler: Arc<CleanupSchedulerSlot>,
     pub tool_calls: Arc<ToolCallStore>,

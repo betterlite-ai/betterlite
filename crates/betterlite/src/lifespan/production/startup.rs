@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
@@ -20,12 +21,15 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::ProductionStartup;
+use super::roi::register_roi_refresh;
 use super::{RngSeedFailure, config_json};
 use crate::background_jobs::{
     BackgroundJobInputs, ModelInfoRefresh, ModelInfoRefreshInputs, RegisteredJobs,
     register_background_jobs, register_model_info_refresh,
 };
-use crate::job_scheduler::{JobFn, SystemClock as JobSystemClock, env::JobDefaults};
+use crate::job_scheduler::{
+    JobFn, ProxyScheduler, SystemClock as JobSystemClock, env::JobDefaults,
+};
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::StepError;
 use crate::lifespan::initialize::CliModelConfig;
@@ -247,8 +251,15 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("model_info_refresh", error))
         })
     }
-    fn roi_scheduled_sync<'run>(&'run self, _db: Db<'run>, _cfg: &'run Config) -> StepUnit<'run> {
-        Box::pin(async { Ok::<(), StepError>(()) })
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
+    ) -> StepUnit<'run> {
+        Box::pin(async move {
+            register_roi_refresh(&mut *scheduler.lock().await, roi)
+                .map_err(|error| StepError::new("roi_scheduled_sync", error))
+        })
     }
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
         Box::pin(async { Ok::<Option<Box<dyn TracingSession>>, StepError>(None) })

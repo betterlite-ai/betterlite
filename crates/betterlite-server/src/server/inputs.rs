@@ -43,6 +43,7 @@ use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::admin::roi::RoiSlot;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
@@ -91,6 +92,8 @@ pub struct StartupOutputs {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    // the ROI routes' state: mount_roi sets it once and the lifespan's refresh job reads it
+    pub roi: Arc<RoiSlot>,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     pub proxy_config: Arc<ProxyConfigState>,

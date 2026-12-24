@@ -15,6 +15,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -515,9 +516,10 @@ impl StartupSteps for RecordingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
-        _config: &'run Config,
+        _scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.point("roi_scheduled_sync roi", address(&roi));
         self.log_step(StartupStep::RoiScheduledSync)
     }
 

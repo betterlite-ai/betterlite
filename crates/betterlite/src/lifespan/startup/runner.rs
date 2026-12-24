@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
@@ -183,7 +184,8 @@ impl Booting<'_, '_> {
             overlay: &assembled.config_sync.overlay,
             cleanup: &loaded.values.cleanup_scheduler,
         };
-        let (model_info, scheduler) = runtime(self.runner, database, &handover).await?;
+        let (model_info, scheduler) =
+            runtime(self.runner, database, &handover, &shared.roi).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
             model_info,
@@ -213,6 +215,7 @@ async fn runtime(
     runner: &Runner<'_>,
     database: Option<&DatabaseHandle>,
     handover: &Handover<'_>,
+    roi: &Arc<RoiSlot>,
 ) -> Result<(Option<ModelInfoRefresh>, Option<SharedScheduler>), LifespanError> {
     let (startup, config) = (runner.inputs.startup.as_ref(), &runner.inputs.config);
     let mut scheduler = None;
@@ -242,8 +245,9 @@ async fn runtime(
         ModelInfoRefresh::Disabled => None,
         other @ (ModelInfoRefresh::Proxy | ModelInfoRefresh::Private(_)) => Some(other),
     };
-    if let Some(handle) = database {
-        startup.roi_scheduled_sync(handle, config).await?;
+    // register_jobs runs only with a database, so a scheduler here meets both of LiteLLM's conditions
+    if let Some(live) = scheduler.as_deref() {
+        startup.roi_scheduled_sync(live, Arc::clone(roi)).await?;
     }
     Ok((model_info, scheduler))
 }

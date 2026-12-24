@@ -145,6 +145,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         spend_producer: Arc::new(OnceLock::new()),
         spend_runtime: Arc::new(OnceLock::new()),
         cleanup_scheduler: Arc::clone(&booted.loaded.values.cleanup_scheduler),
+        roi: shared.roi,
         stop: booted.stop,
     }
 }

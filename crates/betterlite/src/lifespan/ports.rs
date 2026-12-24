@@ -13,6 +13,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -264,6 +265,11 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         request: ModelInfoRefreshRequest<'run>,
     ) -> StepFuture<'run, ModelInfoRefresh>;
-    fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    // register_scheduled_sync: proxy_startup_event adds it only with a scheduler and a database
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
+    ) -> StepUnit<'run>;
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
 }

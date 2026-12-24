@@ -30,6 +30,7 @@ use self::router::SharedModelListCache;
 mod budget;
 mod health;
 mod redis;
+mod roi;
 mod router;
 pub mod shutdown;
 mod shutdown_ports;

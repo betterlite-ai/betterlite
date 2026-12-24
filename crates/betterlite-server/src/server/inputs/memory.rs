@@ -128,6 +128,7 @@ impl StartupOutputs {
             gateway_requests: Arc::default(),
             vantage_loggers: Arc::default(),
             spend_producer: Arc::default(),
+            roi: Arc::default(),
             failure_alerts: Arc::default(),
             spend_counter_cache: values.spend_counter_cache,
             proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),

@@ -11,6 +11,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -227,15 +228,23 @@ fn general_settings_store_omits_secret_values_from_the_live_projection() {
 }
 
 #[tokio::test]
-async fn adaptive_router_flusher_and_roi_sync_are_no_ops() {
+async fn adaptive_router_flusher_and_tracing_are_no_ops() {
     let startup = detached_startup();
     startup.adaptive_router_flusher().await.unwrap();
-    let handle = empty_handle();
+    assert!(startup.start_tracing().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn roi_sync_adds_the_refresh_job_to_the_shared_scheduler() {
+    let startup = detached_startup();
+    let locked = AsyncMutex::new(scheduler());
     startup
-        .roi_scheduled_sync(&handle, &load_config("", &[]))
+        .roi_scheduled_sync(&locked, Arc::new(RoiSlot::new()))
         .await
         .unwrap();
-    assert!(startup.start_tracing().await.unwrap().is_none());
+    let held = locked.lock().await;
+    let job = held.get_job("roi_calculator_refresh").unwrap();
+    assert_eq!(job.period_seconds, Some(30));
 }
 
 async fn wait_for_health_rows(store: &PostgresStore) -> i64 {
