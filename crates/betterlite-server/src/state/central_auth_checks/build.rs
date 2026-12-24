@@ -26,6 +26,8 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_management::key_info::spend::OwnedDurations;
+use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use self::stores::{invalidation_writer, org_lookup, permission_store};
@@ -38,6 +40,7 @@ use super::{CentralPorts, PortsInstall};
 use crate::auth::auth_common_checks::ports::CoreMetadata;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::budget_admission_handoff::counters::ReservationCounters;
 use crate::state::end_user_identity::{
     ResolverSettings, production_cache, production_end_users, user_lookup, wall_clock,
 };
@@ -114,6 +117,15 @@ fn central_ports(parts: &BuildParts<'_>) -> CentralPorts {
         metadata: Arc::new(CoreMetadata),
         counters: Arc::<SpendCounterScope>::clone(&parts.state.virtual_key_auth.counters),
         member_checks: Arc::clone(&collaborators.teams),
+        reservation_counters: Arc::new(ReservationCounters {
+            cache: Arc::<GatewayCache>::clone(&parts.cache),
+            tags: Arc::clone(&collaborators.tags),
+            groups: Arc::clone(&collaborators.groups),
+            durations: OwnedDurations {
+                zones: TimeZoneDatabase::from_env(),
+            },
+            database: parts.store.is_some(),
+        }),
         collaborators,
     }
 }
