@@ -171,7 +171,7 @@ fn semantic_guard(
     let router = LazyRouter::load(args, base.clone(), Arc::clone(&ports.embedder))?;
     Ok(LiveGuardrail::SemanticGuard(Box::new((
         router,
-        Arc::clone(&ports.tool_cache),
+        Arc::clone(&ports.tool_calls),
     ))))
 }
 fn conduct_not_built(args: &ConductArgs) -> Result<LiveGuardrail, ClassBuildError> {

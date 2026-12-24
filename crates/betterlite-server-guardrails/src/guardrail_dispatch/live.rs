@@ -4,7 +4,6 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -28,7 +27,7 @@ use betterlite_guardrails::vigil_runtime::VigilGuard;
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 
 use super::builtin_kinds;
-use super::ports::ClassPorts;
+use super::ports::{CallerToolCalls, ClassPorts};
 use super::responses::presidio_response;
 use super::semantic::LazyRouter;
 use super::stream::{StreamCall, tool_failure};
@@ -41,7 +40,7 @@ pub enum LiveGuardrail {
     ToolPolicy(Box<ToolPolicyGuardrail>),
     Compression,
     Presidio(Box<PresidioGuard>),
-    SemanticGuard(Box<(SemanticGuardrail<LazyRouter>, Arc<DualLocalCache>)>),
+    SemanticGuard(Box<(SemanticGuardrail<LazyRouter>, Arc<dyn CallerToolCalls>)>),
     VigilGuard(Box<VigilGuard>),
     Typesafe(Box<TypeSafeGuard>),
     Xecguard(Box<XecGuardGuard>),
@@ -117,7 +116,7 @@ impl LiveGuardrail {
             Self::SemanticGuard(guard) => {
                 guard
                     .0
-                    .async_pre_call_hook(data, call_type, &guard.1)
+                    .async_pre_call_hook(data, call_type, &guard.1.for_key(Some(key)))
                     .await?;
                 Ok(PreCallOutcome::Unchanged)
             }
