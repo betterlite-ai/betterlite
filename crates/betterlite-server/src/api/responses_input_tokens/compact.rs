@@ -13,7 +13,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::passthrough_route_helpers::body::read_failure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
 // compact_response: the pre-call step first, then B014's processor with route_type acompact_responses and no model
 pub(super) async fn responses_compact(

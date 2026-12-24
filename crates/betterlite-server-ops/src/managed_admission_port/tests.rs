@@ -397,12 +397,12 @@ async fn admit_forwards_the_store_registry_and_resolver(
     let mut through_port = actor(agent_id, context);
     let mut direct = through_port.clone();
     let ported = admission.admit(&mut through_port).await;
-    let called = admit_managed_actor(
+    let called = Box::pin(admit_managed_actor(
         &mut direct,
         admission.store.as_ref(),
         &admission.registry,
         &admission.access,
-    )
+    ))
     .await;
     assert_eq!(decision(ported, &through_port), expected);
     assert_eq!(decision(called, &direct), expected);
@@ -429,13 +429,13 @@ async fn prepare_forwards_the_target_billable_flag_and_sources(
         store: admission.store.as_ref(),
         read_through: &admission.read_through,
     };
-    let called = prepare_agent_invocation(
+    let called = Box::pin(prepare_agent_invocation(
         &mut direct,
         "managed-agent",
         billable,
         &sources,
         &admission.access,
-    )
+    ))
     .await;
     assert_eq!(decision(ported, &through_port), expected);
     assert_eq!(decision(called, &direct), expected);
