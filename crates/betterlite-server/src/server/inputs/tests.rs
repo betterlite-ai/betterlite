@@ -362,13 +362,13 @@ async fn inputs_config_sync_in_memory_group_is_empty() {
     {
         let pass_through = group.pass_through.routes.lock().unwrap();
         assert!(pass_through.table.order().is_empty());
-        assert!(pass_through.endpoints.is_empty());
-    }
+        assert!(pass_through.endpoints.is_empty())
+    };
     {
         let router = group.pass_through.credentials.read().unwrap();
         assert!(router.deployments.is_empty());
-        assert!(router.vertex_by_deployment_key.is_empty());
-    }
+        assert!(router.vertex_by_deployment_key.is_empty())
+    };
     assert!(group.runtime_overrides.get("default_team_params").is_none());
     let reloaded = group.config_overlay.reload_config().await.unwrap();
     assert_eq!(reloaded, ConfigWithBaseline::default());
