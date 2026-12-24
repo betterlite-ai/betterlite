@@ -274,11 +274,11 @@ fn master_state() -> Arc<ServerState> {
     state_for(&config)
 }
 
-fn vertex_request(authorization: &str) -> Request {
+fn vertex_request(name: &str, value: &str) -> Request {
     Request::builder()
         .method("POST")
         .uri("/vertex_ai/v1/projects/p/locations/l/publishers/google/models/gemini:generateContent")
-        .header("authorization", authorization)
+        .header(name, value)
         .header("content-type", "application/json")
         .body(Body::from(VERTEX_BODY))
         .unwrap()
@@ -289,7 +289,7 @@ async fn vertex_key_auth_reads_the_explicit_key_and_keeps_the_request() {
     let adapter = KeyAuthAdapter {
         state: master_state(),
     };
-    let mut request = vertex_request("Bearer google-access-token");
+    let mut request = vertex_request("authorization", "Bearer google-access-token");
 
     let token = adapter
         .authenticate(&SecretString::from("Bearer sk-master"), &mut request)
@@ -313,7 +313,7 @@ async fn vertex_key_auth_passes_the_key_failure_through() {
     let adapter = KeyAuthAdapter {
         state: master_state(),
     };
-    let mut request = vertex_request("Bearer sk-master");
+    let mut request = vertex_request("authorization", "Bearer sk-master");
 
     let failure = adapter
         .authenticate(&SecretString::from("Bearer sk-wrong"), &mut request)
@@ -324,4 +324,43 @@ async fn vertex_key_auth_passes_the_key_failure_through() {
         panic!("an unknown key without a database is the validation's ProxyException");
     };
     assert_eq!(exception.message, "No connected db.");
+}
+
+// LiteLLM's direct call leaves these Security parameters unset, so a provider or custom key header never stands in for an empty explicit key
+#[rstest]
+#[case::custom_key("x-litellm-api-key")]
+#[case::azure("api-key")]
+#[case::anthropic("x-api-key")]
+#[case::google("x-goog-api-key")]
+#[case::apim("ocp-apim-subscription-key")]
+#[tokio::test]
+async fn vertex_key_auth_ignores_the_request_key_headers(#[case] name: &str) {
+    let adapter = KeyAuthAdapter {
+        state: master_state(),
+    };
+    let mut request = vertex_request(name, "sk-master");
+
+    let checked = adapter
+        .authenticate(&SecretString::from(""), &mut request)
+        .await;
+
+    assert!(checked.is_err());
+    assert_eq!(request.headers()[name], "sk-master");
+}
+
+#[tokio::test]
+async fn vertex_key_auth_reads_the_explicit_key_past_an_empty_custom_key_header() {
+    let adapter = KeyAuthAdapter {
+        state: master_state(),
+    };
+    let mut request = vertex_request("x-litellm-api-key", "");
+
+    let token = adapter
+        .authenticate(&SecretString::from("Bearer sk-master"), &mut request)
+        .await
+        .unwrap();
+
+    let seen: SeenKey = serde_json::from_slice(&serde_json::to_vec(&token).unwrap()).unwrap();
+    assert_eq!(seen.api_key.as_deref(), Some("litellm_proxy_master_key"));
+    assert_eq!(request.headers()["x-litellm-api-key"], "");
 }

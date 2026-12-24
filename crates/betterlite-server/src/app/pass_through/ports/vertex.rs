@@ -7,6 +7,7 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, header};
 use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -23,7 +24,7 @@ use crate::vertex_passthrough_routes::deps::{
 };
 use crate::virtual_key_auth::{Denied, authorize};
 
-// user_api_key_auth(request=request, api_key=...): the key check reads a copy that carries the explicit key, so the route keeps its own headers
+// user_api_key_auth(request=request, api_key=...): the key check reads a copy that carries only the explicit key, so the route keeps its own headers
 pub struct KeyAuthAdapter {
     pub state: Arc<ServerState>,
 }
@@ -45,9 +46,11 @@ impl VertexKeyAuth for KeyAuthAdapter {
         })?;
         let (parts, body) = mem::take(request).into_parts();
         let mut keyed = Request::from_parts(parts.clone(), body);
-        keyed
-            .headers_mut()
-            .insert(header::AUTHORIZATION, credential);
+        let headers = keyed.headers_mut();
+        for name in SECURITY_KEY_HEADERS {
+            headers.remove(name);
+        }
+        headers.insert(header::AUTHORIZATION, credential);
         keyed.extensions_mut().remove::<AuthContext>();
         keyed.extensions_mut().insert(Arc::clone(&self.state));
         let master = self.state.config.general_settings.master_key.clone();
