@@ -1,13 +1,13 @@
 id: B10620
 milestone: M8 platform
 title: Boot resolves the config file's model_list, search_tools and cache_params references against the environment from before environment_variables applies
-status: todo
+status: done
 depends_on: [B10366]
 file: tasks/B10620-boot-references-before-overlay.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4440

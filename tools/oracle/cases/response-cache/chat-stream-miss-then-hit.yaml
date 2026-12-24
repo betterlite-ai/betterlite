@@ -1,0 +1,53 @@
+kind: http_scenario
+name: response-cache-chat-stream-miss-then-hit
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cache-stream
+      litellm_params: {model: openai/cache-up, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+steps:
+  - name: streamed-call-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-stream, messages: [{role: user, content: Say hello.}], stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"id":"chatcmpl-oracle-stream","object":"chat.completion.chunk","created":1700000000,"model":"cache-up","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+          - '{"id":"chatcmpl-oracle-stream","object":"chat.completion.chunk","created":1700000000,"model":"cache-up","choices":[{"index":0,"delta":{"content":"Cached stream."},"finish_reason":null}]}'
+          - '{"id":"chatcmpl-oracle-stream","object":"chat.completion.chunk","created":1700000000,"model":"cache-up","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+          - '[DONE]'
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/id, why: LiteLLM generates a stream id for each gateway process.}
+        - {pointer: /0/created, why: LiteLLM timestamps stream chunks.}
+        - {pointer: /1/id, why: LiteLLM repeats its generated stream id.}
+        - {pointer: /1/created, why: LiteLLM timestamps stream chunks.}
+        - {pointer: /2/id, why: LiteLLM repeats its generated stream id.}
+        - {pointer: /2/created, why: LiteLLM timestamps stream chunks.}
+  - name: streamed-repeat-replays-the-cached-answer
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-stream, messages: [{role: user, content: Say hello.}], stream: true}
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-cache-key, x-litellm-model-id, x-litellm-model-api-base]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/id, why: the cached answer keeps the stream id LiteLLM generated on the first step.}
+        - {pointer: /0/created, why: a replayed chunk is timestamped when it is replayed.}
+        - {pointer: /1/id, why: the cached answer keeps the stream id LiteLLM generated on the first step.}
+        - {pointer: /1/created, why: a replayed chunk is timestamped when it is replayed.}

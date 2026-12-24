@@ -1,0 +1,53 @@
+# The team view's spend-per-user card and the admin's gateway request counts for 2026-01-14 to 2026-01-16. The card sends the picked teams as one comma-joined team_ids value and reads the spend logs: the admin and a view-only admin see every user of both teams, while tara, a plain member of team-north, sees only her own row. The spend logs from 2026-01-13 and 2026-01-17 stay out. The gateway table has no seeded rows, so both admins read empty day counts.
+name: ui-usage-team-user-and-gateway
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-usage-team-user-and-gateway}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: tara, user_email: tara@example.org}
+      - {user_id: nora, user_email: nora@example.org}
+      - {user_id: tom, user_email: tom@example.org}
+      - {user_id: usage-viewer}
+    teams:
+      - {team_id: litellm-dashboard}
+      - {team_id: team-north, team_alias: North}
+      - {team_id: team-south, team_alias: South}
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-tara-north, user_id: tara, team_id: team-north, role: internal_user}
+      - {token: sk-nora-north, user_id: nora, team_id: team-north, role: internal_user}
+      - {token: sk-tom-south, user_id: tom, team_id: team-south, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+    scim:
+      users:
+        - {user_id: tara, teams: [team-north], user_role: internal_user}
+      teams:
+        - {team_id: team-north, members_with_roles: [{user_id: tara, role: user}, {user_id: nora, role: user}]}
+    # the dashboard seed applies the pinned migrations, the only schema with LiteLLM_DailyGatewayRequests
+    dashboard:
+      logs:
+        - {request_id: req-north-before, call_type: acompletion, start_time: "2026-01-13 12:00:00", end_time: "2026-01-13 12:00:01", key_index: 1, user: tara, team_id: team-north, status: success, spend: 6.0, prompt_tokens: 60, completion_tokens: 6, total_tokens: 66}
+        - {request_id: req-north-tara, call_type: acompletion, start_time: "2026-01-14 09:00:00", end_time: "2026-01-14 09:00:01", key_index: 1, user: tara, team_id: team-north, status: success, spend: 2.0, prompt_tokens: 20, completion_tokens: 5, total_tokens: 25}
+        - {request_id: req-north-nora, call_type: acompletion, start_time: "2026-01-15 10:00:00", end_time: "2026-01-15 10:00:01", key_index: 2, user: nora, team_id: team-north, status: success, spend: 0.75, prompt_tokens: 7, completion_tokens: 3, total_tokens: 10}
+        - {request_id: req-south-tom, call_type: acompletion, start_time: "2026-01-16 11:00:00", end_time: "2026-01-16 11:00:01", key_index: 3, user: tom, team_id: team-south, status: failure, spend: 1.5, prompt_tokens: 15, completion_tokens: 0, total_tokens: 15}
+        - {request_id: req-south-after, call_type: acompletion, start_time: "2026-01-17 12:00:00", end_time: "2026-01-17 12:00:01", key_index: 3, user: tom, team_id: team-south, status: success, spend: 4.0, prompt_tokens: 40, completion_tokens: 4, total_tokens: 44}
+steps:
+  - request: {method: GET, path: "/team/spend/by_user?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north%2Cteam-south",
+      headers: {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/team/spend/by_user?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north%2Cteam-south",
+      headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/team/spend/by_user?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north",
+      headers: {authorization: Bearer sk-tara-north}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/gateway/daily/activity?start_date=2026-01-14&end_date=2026-01-16",
+      headers: {authorization: Bearer sk-usage-admin}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/gateway/daily/activity?start_date=2026-01-14&end_date=2026-01-16",
+      headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json

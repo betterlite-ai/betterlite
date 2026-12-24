@@ -9,9 +9,9 @@ use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use betterlite_server_spend::budget_api::store::BudgetStore;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::budget::TagBudgetTable;
 use self::state::{NoopTagCache, TagWriteState};
@@ -72,15 +72,15 @@ impl DeploymentLookup for ConfiguredDeployments {
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let store = cli_writer_store(state);
-    let tag_store: Option<Arc<dyn TagStore>> = store
-        .as_ref()
-        .map(|writer| -> Arc<dyn TagStore> { Arc::new(PostgresTagStore::new(Arc::clone(writer))) });
+    let stores = routed_stores(state);
+    let tag_store: Option<Arc<dyn TagStore>> = stores.as_ref().map(|routed| -> Arc<dyn TagStore> {
+        Arc::new(PostgresTagStore::new(Arc::clone(&routed.writer)))
+    });
     let budgets: Option<Arc<dyn BudgetStore>> =
-        store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
+        stores.as_ref().map(|routed| -> Arc<dyn BudgetStore> {
+            Arc::new(PostgresBudgetStore::new(Arc::clone(&routed.writer)))
         });
-    let budget_table = Arc::new(TagBudgetTable::new(store));
+    let budget_table = Arc::new(TagBudgetTable { stores });
     let deployments = DeploymentSet::from_config(&state.config)
         .inspect_err(
             |error| tracing::warn!(%error, "tag writes: the model_list could not be indexed"),
