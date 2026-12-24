@@ -16,7 +16,9 @@ use betterlite_core::api::assistant_run_sdk::error::{
 };
 use betterlite_core::api::assistant_run_sdk::service::RunOutcome;
 use betterlite_error::envelope::WireField;
-use betterlite_error::error::details::{ApiDetails, RateLimitDetails, ResponseDetails as Details};
+use betterlite_error::error::details::{
+    ApiDetails, RateLimitDetails, ResponseDetails as Details, TimeoutDetails, TimeoutStatus,
+};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_http::proxy::ProxiedClient;
@@ -206,25 +208,48 @@ fn provider_error(failure: AssistantFailure) -> ErrorClass {
         body_param: text(failure.param),
         body_code: text(failure.code),
     };
-    // Only use a specialized family when its fixed fields match the exception B2489 returned.
-    match (
-        status,
-        context.body_type.as_deref(),
-        context.body_param.as_deref(),
-        context.body_code.as_deref(),
-    ) {
-        (400, ..) => ErrorClass::BadRequest(Box::new(Details::from(context))),
-        (401, None, None, None) => ErrorClass::Authentication(Box::new(Details::from(context))),
-        (403, None, None, None) => ErrorClass::PermissionDenied(Box::new(Details::from(context))),
-        (404, None, None, None) => ErrorClass::NotFound(Box::new(Details::from(context))),
-        (429, Some("throttling_error"), _, Some("429")) => {
-            ErrorClass::RateLimit(Box::new(RateLimitDetails {
-                context,
-                category: RateLimitCategory::VendorRateLimit,
-                dimension: None,
-                headers: BTreeMap::new(),
-            }))
+    family(&failure.class, status, context)
+}
+
+// B2489 already ran exception_type, so its class name picks the family and the status stays as it mapped it
+fn family(class: &str, status: u16, context: ErrorContext) -> ErrorClass {
+    let carried = Some(status);
+    match class {
+        "AuthenticationError" => {
+            ErrorClass::Authentication(Box::new(Details::with_status(context, carried)))
         }
+        "NotFoundError" => ErrorClass::NotFound(Box::new(Details::with_status(context, carried))),
+        "PermissionDeniedError" => {
+            ErrorClass::PermissionDenied(Box::new(Details::with_status(context, carried)))
+        }
+        "BadRequestError" => {
+            ErrorClass::BadRequest(Box::new(Details::with_status(context, carried)))
+        }
+        "UnprocessableEntityError" => {
+            ErrorClass::UnprocessableEntity(Box::new(Details::with_status(context, carried)))
+        }
+        "ContextWindowExceededError" => {
+            ErrorClass::ContextWindowExceeded(Box::new(Details::with_status(context, carried)))
+        }
+        "ContentPolicyViolationError" => {
+            ErrorClass::ContentPolicyViolation(Box::new(Details::with_status(context, carried)))
+        }
+        "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(context)),
+        "BadGatewayError" => ErrorClass::BadGateway(Box::new(context)),
+        "InternalServerError" => ErrorClass::InternalServer(Box::new(context)),
+        "APIConnectionError" => ErrorClass::ApiConnection(Box::new(context)),
+        "APIResponseValidationError" => ErrorClass::ApiResponseValidation(Box::new(context)),
+        "UnsupportedParamsError" => ErrorClass::UnsupportedParams(Box::new(context)),
+        "Timeout" => ErrorClass::Timeout(Box::new(TimeoutDetails {
+            context,
+            original_status: TimeoutStatus(status),
+        })),
+        "RateLimitError" => ErrorClass::RateLimit(Box::new(RateLimitDetails {
+            context,
+            category: RateLimitCategory::VendorRateLimit,
+            dimension: None,
+            headers: BTreeMap::new(),
+        })),
         _ => ErrorClass::Api(Box::new(ApiDetails { status, context })),
     }
 }

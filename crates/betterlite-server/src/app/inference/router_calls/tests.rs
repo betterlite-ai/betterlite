@@ -17,8 +17,8 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::GuardrailDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -883,50 +883,102 @@ async fn call_types_assistants_stream() {
 }
 
 use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFailure};
+use betterlite_core::api::assistant_records::error::{Entry, Raised, raised};
 use betterlite_error::envelope::WireField;
+use betterlite_error::error::details::{ApiDetails, RateLimitDetails, ResponseDetails};
+use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_openai::assistants::error::AssistantsError;
 use betterlite_sdk::call_wrapper::error::class_name;
 
-#[rstest]
-#[case::authentication(401, "AuthenticationError", None, None, None)]
-#[case::forbidden(403, "PermissionDeniedError", None, None, None)]
-#[case::missing(404, "NotFoundError", None, None, None)]
-#[case::rate_limit(429, "RateLimitError", Some("throttling_error"), None, Some("429"))]
-#[case::body(
-    400,
-    "BadRequestError",
-    Some("invalid_request"),
-    Some("model"),
-    Some("missing")
-)]
-#[case::custom(401, "APIError", Some("auth"), Some("token"), Some("invalid"))]
-fn call_types_assistants_failure_fields(
-    #[case] status: u16,
-    #[case] class: &str,
-    #[case] kind: Option<&str>,
-    #[case] param: Option<&str>,
-    #[case] code: Option<&str>,
-) {
-    let field =
-        |value: Option<&str>| value.map_or(WireField::Null, |s| WireField::Text(s.to_owned()));
-    let failure = AssistantFailure {
-        status: Some(status),
-        class: class.to_owned(),
-        kind: field(kind),
-        param: field(param),
-        code: field(code),
+fn bare() -> ErrorContext {
+    ErrorContext {
         message: String::from("provider failed"),
-    };
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    }
+}
+
+fn answered<const CODE: u16>(context: ErrorContext, status: u16) -> Box<ResponseDetails<CODE>> {
+    Box::new(ResponseDetails::with_status(context, Some(status)))
+}
+
+fn mapped_failure(failure: AssistantFailure) -> ErrorClass {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let error = AssistantDispatchError::Failure {
         failure: Box::new(failure),
     };
+    dispatch_error(error, &redactor)
+}
+
+// each source is a class B2489's exception_type can raise, carried the way assistant_records carries it
+#[rstest]
+#[case::forbidden(ErrorClass::Api(Box::new(ApiDetails { status: 403, context: bare() })))]
+#[case::custom(ErrorClass::Api(Box::new(ApiDetails { status: 401, context: ErrorContext { body_type: Some(String::from("auth")), body_param: Some(String::from("token")), body_code: Some(String::from("invalid")), ..bare() } })))]
+#[case::permission(ErrorClass::PermissionDenied(answered(bare(), 403)))]
+#[case::authentication(ErrorClass::Authentication(answered(bare(), 401)))]
+#[case::missing(ErrorClass::NotFound(answered(bare(), 404)))]
+#[case::body(ErrorClass::BadRequest(answered(ErrorContext { body_type: Some(String::from("invalid")), body_param: Some(String::from("model")), ..bare() }, 400)))]
+#[case::unprocessable(ErrorClass::BadRequest(answered(bare(), 422)))]
+#[case::entity(ErrorClass::UnprocessableEntity(answered(bare(), 422)))]
+#[case::policy(ErrorClass::ContentPolicyViolation(answered(ErrorContext { body_code: Some(String::from("content_policy_violation")), ..bare() }, 400)))]
+#[case::window(ErrorClass::ContextWindowExceeded(answered(bare(), 400)))]
+#[case::unavailable(ErrorClass::ServiceUnavailable(Box::new(bare())))]
+#[case::bad_gateway(ErrorClass::BadGateway(Box::new(bare())))]
+#[case::internal(ErrorClass::InternalServer(Box::new(bare())))]
+#[case::connection(ErrorClass::ApiConnection(Box::new(bare())))]
+#[case::validation(ErrorClass::ApiResponseValidation(Box::new(bare())))]
+#[case::unsupported(ErrorClass::UnsupportedParams(Box::new(bare())))]
+#[case::request_timeout(ErrorClass::Timeout(Box::new(TimeoutDetails { context: bare(), original_status: TimeoutStatus(408) })))]
+#[case::gateway_timeout(ErrorClass::Timeout(Box::new(TimeoutDetails { context: bare(), original_status: TimeoutStatus(504) })))]
+#[case::rate_limit(ErrorClass::RateLimit(Box::new(RateLimitDetails { context: bare(), category: RateLimitCategory::VendorRateLimit, dimension: None, headers: BTreeMap::new() })))]
+fn call_types_assistants_failure_fields(#[case] source: ErrorClass) {
+    let fields = source.metadata();
+    let code = fields
+        .openai_code
+        .clone()
+        .map_or(WireField::Null, WireField::Text);
+    let failure = AssistantFailure {
+        class: class_name(&source).to_owned(),
+        status: Some(fields.status_code),
+        kind: fields.error_type.clone(),
+        param: fields.param.clone(),
+        code,
+        message: String::from("provider failed"),
+    };
+    let mapped = mapped_failure(failure);
+    assert_eq!(class_name(&mapped), class_name(&source));
+    assert_eq!(mapped.metadata(), fields);
+}
+
+#[rstest]
+#[case::forbidden(403, br#"{"error":{"message":"denied"}}"#)]
+#[case::server(500, b"{}")]
+#[case::bad_gateway(502, b"{}")]
+#[case::unavailable(503, b"{}")]
+#[case::timeout(504, b"{}")]
+#[case::unprocessable(422, br#"{"error":{"param":"model"}}"#)]
+#[case::policy(400, br#"{"error":{"code":"content_policy_violation"}}"#)]
+fn call_types_assistants_failure_keeps_class(#[case] status: u16, #[case] body: &[u8]) {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let mapped = dispatch_error(error, &redactor);
-    let metadata = mapped.metadata();
-    assert_eq!(class_name(&mapped), class);
-    assert_eq!(metadata.status_code, status);
-    assert_eq!(metadata.error_type, field(kind));
-    assert_eq!(metadata.param, field(param));
-    assert_eq!(metadata.openai_code.as_deref(), code);
+    let source = Raised::Assistants(AssistantsError::Status {
+        status,
+        body: body.to_vec(),
+    });
+    let failure =
+        AssistantFailure::from(raised(&source, "gpt-4o", "openai", Entry::Async, &redactor));
+    let mapped = mapped_failure(failure.clone());
+    let fields = mapped.metadata();
+    assert_eq!(class_name(&mapped), failure.class);
+    assert_eq!(
+        (Some(fields.status_code), fields.error_type, fields.param),
+        (failure.status, failure.kind, failure.param)
+    );
 }
 
 #[tokio::test]
