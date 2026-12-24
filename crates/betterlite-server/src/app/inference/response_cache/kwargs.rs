@@ -10,7 +10,7 @@ const MODEL_GROUP: &str = "model_group";
 pub(crate) fn call_kwargs(
     deployment: &ChatDeployment,
     data: &JsonMap,
-    prompt_field: &str,
+    prompt_field: Option<&str>,
     cache_responses: bool,
 ) -> Result<KeyObject, serde_json::Error> {
     let mut kwargs = KeyObject::new();
@@ -18,9 +18,11 @@ pub(crate) fn call_kwargs(
     kwargs.insert("model".to_owned(), model);
     let api_base = KeyValue::String(deployment.api_base.clone());
     kwargs.insert("api_base".to_owned(), api_base);
-    if let Some(prompt) = data.get(prompt_field) {
+    if let Some(prompt_name) = prompt_field
+        && let Some(prompt) = data.get(prompt_name)
+    {
         let value = serde_json::from_value::<KeyValue>(JsonValue::clone(prompt))?;
-        kwargs.insert(prompt_field.to_owned(), value);
+        kwargs.insert(prompt_name.to_owned(), value);
     }
     kwargs.insert("caching".to_owned(), KeyValue::Bool(cache_responses));
     for (name, field) in data {

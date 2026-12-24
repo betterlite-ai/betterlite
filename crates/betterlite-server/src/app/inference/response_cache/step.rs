@@ -3,11 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::cache_key::value::KeyObject;
 use betterlite_cache::dual_cache::DualCacheSettings;
 use betterlite_cache::handler::call_types::call_type_name;
 use betterlite_cache::handler::state::{CachingHandler, HandlerDependencies, OriginalFunction};
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -42,37 +44,45 @@ pub(crate) struct ResponseCacheStep {
     counter: Arc<CollectedCounter>,
 }
 
-// what one call hands the step: the routed deployment, the request data the hooks left, and the call's logging object
+// who makes the call: a router attempt on one deployment, or the SDK function a route calls without a router
+#[derive(Clone, Copy)]
+pub(crate) enum CallTarget<'input> {
+    Routed(&'input ChatDeployment),
+    Direct { model: &'input str },
+}
+
+// what one call hands the step: who makes the call, the request data the hooks left, and the call's logging object
 pub(crate) struct AttemptInput<'input> {
     pub(crate) call_type: CachingSupportedCallType,
-    pub(crate) deployment: &'input ChatDeployment,
+    pub(crate) target: CallTarget<'input>,
     pub(crate) data: &'input JsonMap,
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
-fn epoch_now() -> f64 {
+pub(super) fn epoch_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
 
-// the router names the prompt input for an embedding call and messages for the chat calls
-const fn prompt_field(call_type: CachingSupportedCallType) -> &'static str {
+// the argument each router attempt passes ahead of caching; the rerank attempt passes none
+const fn prompt_field(call_type: CachingSupportedCallType) -> Option<&'static str> {
     match call_type {
-        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => "input",
+        CachingSupportedCallType::Aembedding | CachingSupportedCallType::Embedding => Some("input"),
+        CachingSupportedCallType::AtextCompletion | CachingSupportedCallType::TextCompletion => {
+            Some("prompt")
+        }
+        CachingSupportedCallType::Atranscription | CachingSupportedCallType::Transcription => {
+            Some("file")
+        }
+        CachingSupportedCallType::Arerank | CachingSupportedCallType::Rerank => None,
         CachingSupportedCallType::Completion
         | CachingSupportedCallType::Acompletion
-        | CachingSupportedCallType::Atranscription
-        | CachingSupportedCallType::Transcription
-        | CachingSupportedCallType::AtextCompletion
-        | CachingSupportedCallType::TextCompletion
-        | CachingSupportedCallType::Arerank
-        | CachingSupportedCallType::Rerank
         | CachingSupportedCallType::Responses
         | CachingSupportedCallType::Aresponses
         | CachingSupportedCallType::AnthropicMessages
-        | CachingSupportedCallType::AanthropicMessages => "messages",
+        | CachingSupportedCallType::AanthropicMessages => Some("messages"),
     }
 }
 
@@ -110,12 +120,7 @@ impl ResponseCacheStep {
             return Ok(None);
         };
         let facade = slot_facade(&cache).map_err(|source| ResponseCacheError::Facade { source })?;
-        let cache_responses = self
-            .router
-            .get()
-            .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
-        let prompt = prompt_field(input.call_type);
-        let kwargs = call_kwargs(input.deployment, input.data, prompt, cache_responses)?;
+        let (model, kwargs) = self.kwargs_for(&input)?;
         let dependencies = HandlerDependencies {
             original_function: OriginalFunction {
                 name: call_type_name(input.call_type).to_owned(),
@@ -132,12 +137,36 @@ impl ResponseCacheStep {
             cache,
             facade: Arc::new(facade),
             call_type: input.call_type,
-            model: input.deployment.litellm_model.clone(),
+            model,
             kwargs,
             started: Utc::now(),
             writes: Arc::clone(&self.writes),
             counter: Arc::clone(&self.counter),
             logging: input.logging,
         })))
+    }
+
+    // the model the hit is replayed for and the kwargs the client decorator reads
+    fn kwargs_for(
+        &self,
+        input: &AttemptInput<'_>,
+    ) -> Result<(String, KeyObject), serde_json::Error> {
+        match input.target {
+            CallTarget::Routed(deployment) => {
+                let cache_responses = self
+                    .router
+                    .get()
+                    .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
+                let prompt = prompt_field(input.call_type);
+                let routed = call_kwargs(deployment, input.data, prompt, cache_responses)?;
+                Ok((deployment.litellm_model.clone(), routed))
+            }
+            // litellm.arerank(**data) without a router: the request data alone, with no caching flag
+            CallTarget::Direct { model } => {
+                let request = JsonValue::Object(input.data.clone());
+                let direct = serde_json::from_value::<KeyObject>(request)?;
+                Ok((model.to_owned(), direct))
+            }
+        }
     }
 }

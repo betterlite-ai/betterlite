@@ -19,6 +19,7 @@ use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_cache::write_completion::store::{
     CacheContext, StoreRequest, WriteContext, store_response,
 };
+use betterlite_cache::write_completion::stream::add_async_streaming_to_cache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -26,15 +27,19 @@ use betterlite_core::caching::hit_callbacks::context::{CacheHitContext, record_c
 use betterlite_core::caching::lookup::eligibility::async_cache_enabled;
 use betterlite_core::caching::lookup::json::{cache_value_json, key_value_json, kwargs_json};
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::embedding::EmbeddingInput;
+use betterlite_server_ops::cache_routes::test_write::{ErrorLogger, SilentConsole};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::assembled::CollectedChunks;
 use super::embedding::EmbeddingHits;
 use super::facade::StepCache;
 use super::replay::GatewayReplay;
+use super::step::epoch_now;
 use super::{Found, ResponseCacheError};
 
 // one wrapper call's LLMCachingHandler over the cache the slot held when the call began
@@ -199,20 +204,8 @@ impl CacheAttempt {
 
     // async_set_cache under the kwargs the lookup read: the write runs on the tracker and the call returns at once
     fn write(&self, result: &CacheableResult) -> Result<(), ResponseCacheError> {
-        let call = CallContext::start(CallInputs {
-            now: SystemTime::now,
-            id: Uuid::new_v4,
-            deadline: None,
-            privacy: false,
-        });
-        let context = WriteContext {
-            cache: CacheContext {
-                cache: Some(Arc::clone(&self.facade)),
-                supported_call_types: Some(self.cache.supported_call_types.clone()),
-            },
-            tracker: Arc::clone(&self.writes),
-            call: &call,
-        };
+        let call = write_call();
+        let context = self.write_context(&call);
         let request = StoreRequest {
             result,
             original_function: &self.handler.original_function,
@@ -222,4 +215,45 @@ impl CacheAttempt {
         store_response(&context, self.handler.dual_cache.as_ref(), &request)?;
         Ok(())
     }
+
+    // _add_streaming_response_to_cache on every chunk of a missed stream: B4304 buffers them and stores the assembled answer once
+    pub(crate) fn stream_chunk(&mut self, chunk: Json) {
+        let call = write_call();
+        let context = self.write_context(&call);
+        let assembler = CollectedChunks {
+            counter: self.counter.as_ref(),
+        };
+        let result = SuccessResult::Chunk(chunk);
+        let handler = &mut self.handler;
+        let stored =
+            add_async_streaming_to_cache(&result, handler, &assembler, epoch_now(), &context);
+        if let Err(error) = stored {
+            tracing::warn!(%error, "the streamed answer was not stored in the response cache");
+        }
+    }
+
+    // the held cache, the call types it supports and the tracker the write runs on
+    fn write_context<'call>(
+        &self,
+        call: &'call CallContext<'call>,
+    ) -> WriteContext<'call, ErrorLogger, SilentConsole> {
+        WriteContext {
+            cache: CacheContext {
+                cache: Some(Arc::clone(&self.facade)),
+                supported_call_types: Some(self.cache.supported_call_types.clone()),
+            },
+            tracker: Arc::clone(&self.writes),
+            call,
+        }
+    }
+}
+
+// a cache write starts its own call context, since it runs past the request
+fn write_call() -> CallContext<'static> {
+    CallContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    })
 }

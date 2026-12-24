@@ -13,7 +13,7 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::response_cache::step::AttemptInput;
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
 
 use super::answer::completion_response;
@@ -103,7 +103,7 @@ async fn chat_attempt(
     let step = cache_step(&state.cache, &stepped.server).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
-        deployment,
+        target: CallTarget::Routed(deployment),
         data: &stepped.hooked.data,
         logging: Some(Arc::clone(&stepped.hooked.logging)),
     })

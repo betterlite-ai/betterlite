@@ -15,6 +15,7 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::rewrites::resolve_call_id;
 
+use super::cached::direct_rerank;
 use super::failure::RerankFailure;
 use super::success::answered;
 use super::{RerankRouteState, decode::decode_rerank_route};
@@ -79,7 +80,7 @@ async fn execute(
     let args = rerank_args(&hooked).map_err(|failure| Box::new((failure, hooked.clone())))?;
     let outcome = match &state.router {
         Some(router) => router.arerank(args).await,
-        None => state.sdk.arerank(args).await,
+        None => direct_rerank(state, args, &hooked).await,
     };
     let response = outcome.map_err(|exception| {
         Box::new((RerankFailure::from_exception(exception), hooked.clone()))

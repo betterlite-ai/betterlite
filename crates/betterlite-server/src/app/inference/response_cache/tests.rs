@@ -64,7 +64,7 @@ fn text(value: &str) -> KeyValue {
 fn kwargs_put_the_group_in_metadata_and_keep_the_deployment_model() {
     let body =
         data(r#"{"model":"cached-group","messages":[],"metadata":{"user_api_key":"hashed"}}"#);
-    let kwargs = call_kwargs(&deployment(), &body, "messages", true).unwrap();
+    let kwargs = call_kwargs(&deployment(), &body, Some("messages"), true).unwrap();
     assert_eq!(kwargs.get("model"), Some(&text("openai/up")));
     assert_eq!(kwargs.get("caching"), Some(&KeyValue::Bool(true)));
     let Some(KeyValue::Object(metadata)) = kwargs.get("metadata") else {
@@ -83,14 +83,14 @@ fn kwargs_let_the_client_caching_win(
     #[case] router: bool,
     #[case] expected: bool,
 ) {
-    let kwargs = call_kwargs(&deployment(), &data(body), "messages", router).unwrap();
+    let kwargs = call_kwargs(&deployment(), &data(body), Some("messages"), router).unwrap();
     assert_eq!(kwargs.get("caching"), Some(&KeyValue::Bool(expected)));
 }
 
 #[test]
 fn kwargs_keep_the_router_order_for_the_key() {
     let body = data(r#"{"model":"cached-group","temperature":0.5,"messages":[],"stream":true}"#);
-    let kwargs = call_kwargs(&deployment(), &body, "messages", false).unwrap();
+    let kwargs = call_kwargs(&deployment(), &body, Some("messages"), false).unwrap();
     let names: Vec<&str> = kwargs.keys().map(String::as_str).collect();
     assert_eq!(
         names,

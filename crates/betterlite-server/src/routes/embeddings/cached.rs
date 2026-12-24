@@ -12,7 +12,7 @@ use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::embedding::{
     client_answer, merged_answer, stored_embeddings,
 };
-use crate::app::inference::response_cache::step::AttemptInput;
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step};
 use crate::state::ServerState;
 
@@ -39,7 +39,7 @@ pub(super) async fn embedding_attempt(
     let step = cache_step(&state.cache, server).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Aembedding,
-        deployment,
+        target: CallTarget::Routed(deployment),
         data,
         // the embeddings route logs no success of its own yet, so a hit has no logging object to record on
         logging: None,
