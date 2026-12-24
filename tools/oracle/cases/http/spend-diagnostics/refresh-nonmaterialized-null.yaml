@@ -58,3 +58,23 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /error/message, why: "betterlite writes its own message for the route denial; the status, type, param and code are the contract"}
+  - request:
+      method: GET
+      path: /global/activity/exceptions?model_group=group-a&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-refresh}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/exceptions/deployment?model_group=group-a&start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-refresh}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

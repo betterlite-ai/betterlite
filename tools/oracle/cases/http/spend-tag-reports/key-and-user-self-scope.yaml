@@ -101,3 +101,23 @@ steps:
         - {pointer: /0/created_at, why: "the row's creation time is the moment each server's database was seeded"}
         - {pointer: /0/updated_at, why: "the row's update time is the moment each server's database was seeded"}
         - {pointer: /0/last_active, why: "each server stamps the key's last use when it authenticates the request"}
+  - request:
+      method: GET
+      path: /spend/users?user_id=u-missing
+      headers: {authorization: Bearer oracle-b8662-tags-scope}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /spend/users?user_id=u-missing
+      headers: {authorization: Bearer sk-b8662-tags-scope-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
