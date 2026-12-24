@@ -19,6 +19,7 @@ use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -65,6 +66,7 @@ impl Database {
         if let Some(pool) = self.store.pool.as_ref() {
             pool.close();
         }
+        yield_now().await;
         self.postgres.close_async().await.unwrap();
     }
 }

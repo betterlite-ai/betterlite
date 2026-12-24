@@ -37,6 +37,7 @@ use deadpool_postgres::{Manager, Pool};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -431,6 +432,7 @@ impl Database {
         if let Some(pool) = self.store.pool.as_ref() {
             pool.close();
         }
+        yield_now().await;
         self.postgres.close_async().await.unwrap();
     }
 }
