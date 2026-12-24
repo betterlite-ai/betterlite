@@ -84,7 +84,7 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
                         uploads: Vec::new(),
                         view: None,
                         user_model: Some("user".to_owned()),
-                        direct: Arc::clone(&calls),
+                        direct: Arc::<Recorder>::clone(&calls),
                         router: None,
                         team_id: None,
                         admin_without_team: false,

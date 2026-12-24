@@ -72,12 +72,16 @@ impl Direct for Trace {
 
 type Answer = Result<VideoReply, VideoRouterError>;
 
-fn routed(trace: &Trace, label: &str, model: &str, args: &VideoCallArgs) -> Answer {
+fn record(trace: &Trace, label: &str, model: &str, args: &VideoCallArgs) {
     trace.push(label);
     assert_eq!(args.fields.get("video_id").unwrap(), "video_123");
     assert_eq!(args.specific_deployment, model == "sora");
     assert!(args.uploads.is_empty());
     trace.push(model);
+}
+
+fn routed(trace: &Trace, label: &str, model: &str, args: &VideoCallArgs) -> Answer {
+    record(trace, label, model, args);
     if model == "fails" {
         return Err(VideoRouterError::Mapped {
             class: ErrorClass::NotFound(Box::new(ResponseDetails::for_provider(
