@@ -1,8 +1,10 @@
 use betterlite_core::api::response_id_traversal::record::Record;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::message_content::Message;
 
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::responses_affinity::error::error_type_name;
 
 // request_kwargs["litellm_metadata"] the way Python sees it: absent, assignable, or a value it cannot assign into.
 pub enum MetadataSlot<'metadata> {
@@ -47,4 +49,38 @@ pub struct FilterRequest<'request> {
     pub model: &'request str,
     pub deployments: &'request [DeploymentSpec],
     pub history: History<'request>,
+}
+
+// The parts of one request the check rewrites, owned so a route can lend them to the filter behind a lock.
+pub struct AffinityRequest {
+    // request_kwargs["input"], parsed once so the marker scan and the strip share one tree
+    pub input: Option<Record>,
+    // the messages argument
+    pub messages: Option<Vec<Message>>,
+    // request_kwargs["messages"]
+    pub request_messages: Option<Vec<Message>>,
+    // request_kwargs["litellm_metadata"] as the caller sent it, which may be no object at all
+    pub metadata: Option<Json>,
+    // request_kwargs["_encrypted_content_affinity_pinned"]
+    pub pinned: bool,
+}
+
+impl AffinityRequest {
+    // The borrowed view the filter edits, so every edit lands in these owned parts.
+    pub fn history(&mut self) -> History<'_> {
+        let metadata = match self.metadata.as_mut() {
+            None => MetadataSlot::Absent,
+            Some(Json::Object(fields)) => MetadataSlot::Object(fields),
+            Some(value) => MetadataSlot::NotAnObject {
+                python_type: error_type_name(value),
+            },
+        };
+        History {
+            input: self.input.as_mut(),
+            messages: self.messages.as_mut(),
+            request_messages: self.request_messages.as_mut(),
+            metadata,
+            pinned: &mut self.pinned,
+        }
+    }
 }
