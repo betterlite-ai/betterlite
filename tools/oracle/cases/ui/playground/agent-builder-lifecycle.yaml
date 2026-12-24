@@ -1,4 +1,4 @@
-# The agent builder saves an agent as a stored model whose litellm_params.model is litellm_agent/<underlying model group>, reads it back, makes a key named after it and patches it with the stored model_info.
+# The agent builder saves an agent as a stored model whose litellm_params.model is litellm_agent/<underlying model group>, reads it back, makes a key named after it, patches it with the stored model_info and deletes it.
 name: ui-playground-agent-builder-lifecycle
 config: |
   general_settings:
@@ -9,7 +9,7 @@ config: |
         model: openai/playground-upstream
         api_base: "{{upstream}}"
         api_key: oracle-key
-# The agent row stays inactive for this pod's environment, as in model-create-success: betterlite's /model/new reload has no serving router yet, so the chat through the agent and the picker's page listing wait for it and for B117's prompt runtime, and the delete for B838.
+# The agent row stays inactive for this pod's environment, as in model-create-success: betterlite's /model/new reload has no serving router yet, so the chat through the agent and the picker's page listing wait for it and for B117's prompt runtime.
 env:
   STORE_MODEL_IN_DB: "true"
   LITELLM_ENVIRONMENT: production
@@ -89,3 +89,16 @@ steps:
     compare: *row
   - request: {method: GET, path: *readback, headers: *session, body: null}
     compare: *read
+  # Delete agent: the stored row goes by its id, and the picker's read finds nothing
+  - request:
+      method: POST
+      path: /model/delete
+      headers: *session
+      body: {id: "{{capture:agent:raw}}"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the deployment id each gateway minted on create}]
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
