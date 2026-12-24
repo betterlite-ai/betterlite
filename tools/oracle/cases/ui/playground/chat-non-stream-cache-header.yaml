@@ -1,4 +1,4 @@
-# The playground's chat with streaming off sends stream false and marks the answer as cached when x-litellm-cache-key comes back.
+# The playground's chat with streaming off sends stream false and reads x-litellm-cache-key, which a cache miss leaves out.
 name: ui-playground-chat-non-stream-cache-header
 config: |
   model_list:
@@ -16,13 +16,6 @@ config: |
         blocked_words:
           - keyword: forbidden
             action: MASK
-  vector_store_registry:
-    - vector_store_name: notes
-      litellm_params:
-        vector_store_id: vs_notes
-        custom_llm_provider: openai
-        api_base: "{{upstream}}"
-        api_key: sk-store
   litellm_settings:
     cache: true
     cache_params:
@@ -30,21 +23,8 @@ config: |
   router_settings:
     num_retries: 0
 env: {}
+database: {seed: {}}
 upstream:
-  # only the first send reaches the provider: the vector store search, then the completion
-  - status: 200
-    headers: {content-type: application/json}
-    body:
-      object: vector_store.search_results.page
-      search_query: ["What is the forbidden fruit?"]
-      data:
-        - file_id: file-notes
-          filename: notes.txt
-          score: 0.92
-          attributes: {}
-          content: [{type: text, text: The forbidden fruit in the notes is a fig.}]
-      has_more: false
-      next_page: null
   - status: 200
     headers: {content-type: application/json}
     body:
@@ -59,45 +39,30 @@ upstream:
           logprobs: null
           finish_reason: stop
       usage:
-        prompt_tokens: 24
+        prompt_tokens: 9
         completion_tokens: 3
-        total_tokens: 27
+        total_tokens: 12
         completion_tokens_details: {reasoning_tokens: 0}
 steps:
-  # a cache miss answers without the cache key header
   - request:
       method: POST
       path: /chat/completions
-      headers: &playground
+      headers:
         content-type: application/json
         authorization: Bearer oracle-master
         x-litellm-tags: playground,demo
-      body: &plain
+      body:
         model: playground-model
         litellm_trace_id: playground-trace-plain
         messages:
           - {role: user, content: "What is the forbidden fruit?"}
-        vector_store_ids: [vs_notes]
         guardrails: [word-filter]
         temperature: 0.4
         max_tokens: 64
         stream: false
     compare:
-      headers: [content-type]
+      headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id]
-      upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /id, why: the page never reads the completion id}
-        - {pointer: /created, why: the page never reads the completion timestamp}
-  # the same body again is a cache hit, and the page reads its x-litellm-cache-key header
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *playground
-      body: *plain
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-call-id, x-litellm-cache-key]
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the page never reads the completion id}

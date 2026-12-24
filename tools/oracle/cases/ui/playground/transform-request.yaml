@@ -9,6 +9,7 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
 env: {}
+database: {seed: {}}
 upstream: []
 steps:
   # the page's default messages and options on a model the cost map resolves; the raw request is captured and never sent

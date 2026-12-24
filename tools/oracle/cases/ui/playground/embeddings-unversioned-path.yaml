@@ -5,6 +5,7 @@ config: |
     - model_name: playground-embed
       litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}", api_key: oracle-key}
 env: {}
+database: {seed: {}}
 request:
   method: POST
   path: /embeddings

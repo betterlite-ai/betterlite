@@ -10,6 +10,7 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
 env: {}
+database: {seed: {}}
 upstream:
   - status: 200
     headers: {content-type: text/event-stream}

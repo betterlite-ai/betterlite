@@ -28,7 +28,9 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
-      ignore: []
+      ignore:
+        - {pointer: /created, why: the page never reads the image timestamp}
+      body: whole
   - name: first-uploaded-image-is-its-own-edit
     request:
       method: POST
@@ -48,7 +50,9 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
-      ignore: []
+      ignore:
+        - {pointer: /created, why: the page never reads the image timestamp}
+      body: whole
   - name: second-uploaded-image-is-its-own-edit
     request:
       method: POST
@@ -68,4 +72,6 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
-      ignore: []
+      ignore:
+        - {pointer: /created, why: the page never reads the image timestamp}
+      body: whole

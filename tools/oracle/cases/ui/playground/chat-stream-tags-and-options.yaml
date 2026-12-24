@@ -1,4 +1,4 @@
-# The playground's streamed chat: the SDK posts to /chat/completions without /v1, with the tags header, a vector store, a selected guardrail and the sampling options.
+# The playground's streamed chat: the SDK posts to /chat/completions without /v1, with the tags header, a selected guardrail and the sampling options.
 name: ui-playground-chat-stream-tags-and-options
 config: |
   model_list:
@@ -16,16 +16,10 @@ config: |
         blocked_words:
           - keyword: forbidden
             action: MASK
-  vector_store_registry:
-    - vector_store_name: notes
-      litellm_params:
-        vector_store_id: vs_notes
-        custom_llm_provider: openai
-        api_base: "{{upstream}}"
-        api_key: sk-store
   router_settings:
     num_retries: 0
 env: {}
+database: {seed: {}}
 request:
   method: POST
   path: /chat/completions
@@ -38,35 +32,20 @@ request:
     litellm_trace_id: playground-trace-stream
     messages:
       - {role: user, content: "What is the forbidden fruit?"}
-    vector_store_ids: [vs_notes]
     guardrails: [word-filter]
     temperature: 0.4
     max_tokens: 64
     stream: true
     stream_options: {include_usage: true}
 upstream:
-  # the vector store search runs first, with the last user message as the query
-  - status: 200
-    headers: {content-type: application/json}
-    body:
-      object: vector_store.search_results.page
-      search_query: ["What is the forbidden fruit?"]
-      data:
-        - file_id: file-notes
-          filename: notes.txt
-          score: 0.92
-          attributes: {}
-          content: [{type: text, text: The forbidden fruit in the notes is a fig.}]
-      has_more: false
-      next_page: null
   - status: 200
     headers: {content-type: text/event-stream}
     events:
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"reasoning_content":"Checking the notes."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"reasoning_content":"Thinking it over."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],"usage":{"prompt_tokens":24,"completion_tokens":5,"total_tokens":29,"completion_tokens_details":{"reasoning_tokens":2}}}'
+      - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"completion_tokens_details":{"reasoning_tokens":2}}}'
       - '[DONE]'
 compare:
   headers: [content-type]

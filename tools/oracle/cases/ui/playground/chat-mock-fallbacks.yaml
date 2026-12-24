@@ -19,6 +19,7 @@ config: |
     fallbacks:
       - playground-primary: [playground-backup]
 env: {}
+database: {seed: {}}
 request:
   method: POST
   path: /chat/completions
