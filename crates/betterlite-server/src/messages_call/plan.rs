@@ -54,8 +54,8 @@ pub fn team_id_from_data(data: &JsonMap) -> Option<String> {
     source?.get(TEAM_ID_KEY)?.as_str().map(str::to_owned)
 }
 
-#[must_use]
-pub fn route_input(
+// The request facts the route plan branches on
+pub(super) fn route_input(
     route_type: &str,
     data: &JsonMap,
     is_proxy_admin: bool,

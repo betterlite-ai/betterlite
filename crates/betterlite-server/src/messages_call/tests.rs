@@ -911,6 +911,7 @@ fn a_call_failure_keeps_its_status_and_a_context_keeps_its_own() {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     };
     let error = MessagesCallError::Call(Box::new(failure));
     assert_eq!(error.status(), 429);
@@ -924,6 +925,7 @@ fn a_call_failure_keeps_its_status_and_a_context_keeps_its_own() {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     };
     assert_eq!(MessagesCallError::Call(Box::new(stateless)).status(), 500);
     let context = Context {
