@@ -27,11 +27,10 @@ pub struct RedisClaims {
 impl ClaimBackend for RedisClaims {
     // RedisCache logs the fault itself, and the guard's error carries no cause
     async fn increment(&self, key: &str, ttl_seconds: i64) -> Result<u64, ClaimBackendError> {
-        let count = self
+        let pending = self
             .redis
-            .async_increment(key, CLAIM_STEP, Some(ttl_seconds), false)
-            .await
-            .map_err(|_error| ClaimBackendError)?;
+            .async_increment(key, CLAIM_STEP, Some(ttl_seconds), false);
+        let count = pending.await.map_err(|_error| ClaimBackendError)?;
         count.to_u64().ok_or(ClaimBackendError)
     }
 
