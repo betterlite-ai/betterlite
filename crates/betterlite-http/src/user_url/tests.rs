@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use reqwest::header::{AUTHORIZATION, COOKIE, HOST, HeaderMap, HeaderValue, LOCATION};
@@ -26,7 +27,7 @@ use crate::user_url::httpx_url::HttpxUrl;
 use crate::user_url::join::urljoin;
 use crate::user_url::redirect::{location, redirect_headers, redirect_url};
 use crate::user_url::split::{Parsed, urlparse};
-use crate::user_url::validate::{Resolve, SystemResolver, UrlValidator};
+use crate::user_url::validate::{Resolve, SystemResolver, UrlValidator, UserUrlPolicySource};
 
 const HINT: &str = ". If this is a legitimate internal service, add the host to `user_url_allowed_hosts` in litellm_settings.";
 
@@ -885,4 +886,104 @@ async fn unvalidated_fetch_follows_redirects(
                 .collect::<Vec<_>>()
         )
     );
+}
+
+// a stored policy a test changes between two checks of the same validator
+struct StoredPolicy {
+    policy: Mutex<UserUrlPolicy>,
+}
+
+impl UserUrlPolicySource for StoredPolicy {
+    fn current(&self) -> UserUrlPolicy {
+        self.policy.lock().unwrap().clone()
+    }
+}
+
+fn url_policy(validation: bool, hosts: &[&str]) -> UserUrlPolicy {
+    UserUrlPolicy {
+        user_url_validation: validation,
+        user_url_allowed_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+    }
+}
+
+fn stored(policy: UserUrlPolicy) -> (Arc<StoredPolicy>, Arc<dyn UserUrlPolicySource>) {
+    let store = Arc::new(StoredPolicy {
+        policy: Mutex::new(policy),
+    });
+    let source: Arc<dyn UserUrlPolicySource> = Arc::<StoredPolicy>::clone(&store);
+    (store, source)
+}
+
+async fn checked(validator: &UrlValidator<FakeResolver>, url: &str) -> String {
+    match validator.validate_url(url).await {
+        Ok(validated) => validated.url,
+        Err(error) => error.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn live_validator_reads_the_host_list_on_every_check() {
+    let (store, source) = stored(url_policy(true, &[]));
+    let validator = UrlValidator::live(FakeResolver, source, &Verification::Enabled);
+    let blocked = "URL targets a blocked address (10.1.2.3)";
+    assert!(
+        checked(&validator, "http://internal.test/a")
+            .await
+            .contains(blocked)
+    );
+    *store.policy.lock().unwrap() = url_policy(true, &["INTERNAL.test."]);
+    assert_eq!(
+        checked(&validator, "http://internal.test/a").await,
+        "http://10.1.2.3/a"
+    );
+    *store.policy.lock().unwrap() = url_policy(true, &["", "internal.test:8080"]);
+    assert!(
+        checked(&validator, "http://internal.test/a")
+            .await
+            .contains(blocked)
+    );
+    assert_eq!(
+        checked(&validator, "http://internal.test:8080/a").await,
+        "http://10.1.2.3:8080/a"
+    );
+}
+
+#[rstest]
+#[case::stored_off_over_a_fixed_on(false, true)]
+#[case::stored_on_over_a_fixed_off(true, false)]
+fn live_validation_on_answers_the_source_flag(#[case] stored_flag: bool, #[case] fixed: bool) {
+    let source: Arc<dyn UserUrlPolicySource> = Arc::new(url_policy(stored_flag, &[]));
+    let validator = UrlValidator::live(FakeResolver, source, &Verification::Enabled);
+    assert_eq!(validator.validation_on(fixed), stored_flag);
+}
+
+#[rstest]
+#[case::on(true)]
+#[case::off(false)]
+fn live_validation_on_of_a_fixed_validator_answers_the_given_flag(#[case] fixed: bool) {
+    let validator = UrlValidator::new(FakeResolver, &[], &Verification::Enabled);
+    assert_eq!(validator.validation_on(fixed), fixed);
+}
+
+#[tokio::test]
+async fn live_fetch_reads_the_validation_flag_on_every_call() {
+    let servers = Servers::start(&["/ 200 OK"], &[]).await;
+    let (store, source) = stored(url_policy(true, &[]));
+    let fetcher = UserUrlFetcher {
+        validator: UrlValidator::live(FakeResolver, source, &Verification::Enabled),
+        validation: true,
+    };
+    let url = servers.fill("http://<first>/");
+    let blocked = match fetcher.fetch(&client(), &url, &HeaderMap::new()).await {
+        Ok(streamed) => streamed.response.status().as_u16().to_string(),
+        Err(error) => error.to_string(),
+    };
+    assert!(blocked.contains("URL targets a blocked address (127.0.0.1)"));
+    assert!(servers.seen().is_empty());
+    *store.policy.lock().unwrap() = url_policy(false, &[]);
+    let fetched = fetcher
+        .fetch(&client(), &url, &HeaderMap::new())
+        .await
+        .unwrap();
+    assert_eq!(fetched.response.status().as_u16(), 200);
 }

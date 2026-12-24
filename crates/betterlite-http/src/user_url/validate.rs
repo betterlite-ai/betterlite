@@ -1,7 +1,11 @@
+use std::borrow::Cow;
+use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::tls::Verification;
 use tokio::net::lookup_host;
 
@@ -31,10 +35,37 @@ pub struct Validated {
     pub host_header: String,
 }
 
+// LiteLLM reads user_url_allowed_hosts and user_url_validation off the module on every fetch, so a stored row reaches the next one
+pub trait UserUrlPolicySource: Send + Sync {
+    fn current(&self) -> UserUrlPolicy;
+}
+
+// a policy read once at startup is a source that never changes
+impl UserUrlPolicySource for UserUrlPolicy {
+    fn current(&self) -> UserUrlPolicy {
+        self.clone()
+    }
+}
+
+#[derive(Clone)]
+enum AllowedHosts {
+    Fixed(Vec<String>),
+    Live(Arc<dyn UserUrlPolicySource>),
+}
+
+impl fmt::Debug for AllowedHosts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed(hosts) => f.debug_tuple("Fixed").field(hosts).finish(),
+            Self::Live(_source) => f.write_str("Live"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UrlValidator<R> {
     resolver: R,
-    allowed_hosts: Vec<String>,
+    allowed_hosts: AllowedHosts,
     keep_https: bool,
 }
 
@@ -53,6 +84,15 @@ fn bracketed(host: &str) -> String {
     } else {
         host.to_owned()
     }
+}
+
+// an entry matches lowercased and without its trailing dot, and an empty entry matches nothing
+fn normalized(hosts: &[String]) -> Vec<String> {
+    hosts
+        .iter()
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.to_lowercase().trim_end_matches('.').to_owned())
+        .collect()
 }
 
 fn format_host_header(hostname: &str, port: u16, default_port: u16) -> String {
@@ -94,19 +134,43 @@ where
     pub fn new(resolver: R, allowed_hosts: &[String], verification: &Verification) -> Self {
         Self {
             resolver,
-            allowed_hosts: allowed_hosts
-                .iter()
-                .filter(|entry| !entry.is_empty())
-                .map(|entry| entry.to_lowercase().trim_end_matches('.').to_owned())
-                .collect(),
+            allowed_hosts: AllowedHosts::Fixed(normalized(allowed_hosts)),
             keep_https: *verification != Verification::Disabled,
+        }
+    }
+
+    // every check reads the source again, so a stored host list or validation flag reaches the next fetch
+    pub fn live(
+        resolver: R,
+        source: Arc<dyn UserUrlPolicySource>,
+        verification: &Verification,
+    ) -> Self {
+        Self {
+            resolver,
+            allowed_hosts: AllowedHosts::Live(source),
+            keep_https: *verification != Verification::Disabled,
+        }
+    }
+
+    // a live validator answers its source's flag; a fixed one answers the flag its caller holds
+    #[must_use]
+    pub fn validation_on(&self, fixed: bool) -> bool {
+        match &self.allowed_hosts {
+            AllowedHosts::Fixed(_hosts) => fixed,
+            AllowedHosts::Live(source) => source.current().user_url_validation,
         }
     }
 
     fn is_allowlisted(&self, hostname: &str, port: u16) -> bool {
         let shown = bracketed(hostname.to_lowercase().trim_end_matches('.'));
         let with_port = format!("{shown}:{port}");
-        self.allowed_hosts
+        let hosts = match &self.allowed_hosts {
+            AllowedHosts::Fixed(hosts) => Cow::Borrowed(hosts.as_slice()),
+            AllowedHosts::Live(source) => {
+                Cow::Owned(normalized(&source.current().user_url_allowed_hosts))
+            }
+        };
+        hosts
             .iter()
             .any(|entry| *entry == shown || *entry == with_port)
     }

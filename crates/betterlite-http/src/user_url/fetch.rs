@@ -92,7 +92,7 @@ where
         url: &str,
         headers: &HeaderMap,
     ) -> Result<StreamResponse, UserUrlError> {
-        if !self.validation {
+        if !self.validator.validation_on(self.validation) {
             return follow_redirects(client, url, headers).await;
         }
         let mut current = url.to_owned();
