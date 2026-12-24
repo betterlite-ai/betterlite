@@ -1,0 +1,19 @@
+name: config-precedence
+# Top-level search_tools win over general_settings.search_tools: only the top-level tool is listed and callable.
+config: |
+  general_settings:
+    master_key: search-parity
+    background_health_checks: false
+    search_tools:
+      - {search_tool_name: precedence-general, litellm_params: {search_provider: tavily, api_key: sk-precedence-general, api_base: "{{upstream}}/general"}}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: precedence-top, litellm_params: {search_provider: perplexity, api_key: sk-precedence-top, api_base: "{{upstream}}/top"}}
+env: {}
+steps:
+  - request: {method: GET, path: /v1/search/tools, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /v1/search/precedence-top, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: top level wins}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Top-level tool, url: "https://precedence.example.test/top", snippet: Top.}]}}
