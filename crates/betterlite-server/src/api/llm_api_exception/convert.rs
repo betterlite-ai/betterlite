@@ -35,15 +35,7 @@ impl From<Raised> for LlmApiFailure {
         Self::Other(Box::new(PlainFailure {
             status: raised.status,
             message: raised.message,
-            error_type: None,
-            param: None,
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
-            headers: BTreeMap::new(),
-            response_headers: BTreeMap::new(),
-            timeout: None,
-            attribute_error: false,
-            cooldown_seconds: None,
+            ..PlainFailure::default()
         }))
     }
 }
@@ -55,14 +47,11 @@ impl From<CallFailure> for LlmApiFailure {
             message: failure.message,
             error_type: failure.error_type,
             param: failure.param,
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
             // the class's own headers, already through allowed_response_headers
             headers: failure.headers,
-            response_headers: BTreeMap::new(),
             timeout: failure.timeout,
-            attribute_error: false,
             cooldown_seconds: failure.cooldown,
+            ..PlainFailure::default()
         }))
     }
 }

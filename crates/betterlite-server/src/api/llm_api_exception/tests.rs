@@ -633,12 +633,12 @@ fn a_pre_call_failure_keeps_its_kind() {
 #[test]
 fn a_raised_failure_is_a_plain_failure_with_its_status_and_text() {
     let failure = LlmApiFailure::from(Raised {
-        status: None,
+        status: Some(418),
         message: "boom".to_owned(),
     });
     let LlmApiFailure::Other(plain) = failure else {
         panic!("a raised failure is no plain failure");
     };
-    assert_eq!(plain.status, None);
+    assert_eq!(plain.status, Some(418));
     assert_eq!(plain.message, "boom");
 }

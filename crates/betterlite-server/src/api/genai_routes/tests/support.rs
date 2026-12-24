@@ -350,12 +350,9 @@ pub(super) fn get(path: &str) -> Request<Body> {
 
 // the same POST without the key B003's key auth middleware inserts
 pub(super) fn unauthenticated(path: &str, body: &str) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri(path)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_owned()))
-        .unwrap()
+    let mut request = post(path, body);
+    request.extensions_mut().remove::<TestKey>();
+    request
 }
 
 fn authorised(method: &str, path: &str, body: Body) -> Request<Body> {

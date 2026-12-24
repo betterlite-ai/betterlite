@@ -60,7 +60,7 @@ pub enum LlmApiFailure {
 }
 
 // Any other exception: the attributes _handle_llm_api_exception reads off it with getattr
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlainFailure {
     // None when the exception carries no status_code, which is what lets the bug report notice fire
     pub status: Option<u16>,
@@ -114,9 +114,31 @@ pub async fn handle_llm_api_exception(
             if text == CLIENT_DISCONNECT_DETAIL
     );
     TracingDiagnostics.log_exception(call.call_id, &caught.to_string(), disconnected);
-    let path = request_path(&call.data);
+    // urlparse(str(proxy_server_request["url"])).path
+    let path = call
+        .data
+        .get("proxy_server_request")
+        .and_then(|request| request.get("url"))
+        .and_then(JsonValue::as_str)
+        .and_then(|url| url.parse::<Uri>().ok())
+        .map(|uri| uri.path().to_owned());
     let failure = replaced(caught, &mut call, path.as_deref(), proxy_logging).await;
     let mut headers = failure_headers(&failure, &call);
+    with_hook_headers(&mut headers, &call, proxy_logging).await;
+    if let LlmApiFailure::Other(plain) = &failure
+        && let Some(seconds) = plain.cooldown_seconds.filter(|seconds| *seconds > 0.0_f64)
+    {
+        headers.insert(RETRY_AFTER.to_owned(), seconds.ceil().to_string());
+    }
+    answer(failure, headers, &call, path.as_deref())
+}
+
+// post_call_response_headers_hook's headers over the custom headers, then every unsafe name dropped
+async fn with_hook_headers(
+    headers: &mut BTreeMap<String, String>,
+    call: &FailureCall<'_>,
+    proxy_logging: &ProxyLogging,
+) {
     let snapshot = call
         .data
         .get("proxy_server_request")
@@ -134,18 +156,6 @@ pub async fn handle_llm_api_exception(
     .await;
     headers.extend(callback);
     headers.retain(|name, _| !is_unsafe_header_name(name));
-    if let LlmApiFailure::Other(plain) = &failure
-        && let Some(seconds) = plain.cooldown_seconds.filter(|seconds| *seconds > 0.0_f64)
-    {
-        headers.insert(RETRY_AFTER.to_owned(), seconds.ceil().to_string());
-    }
-    answer(failure, headers, &call, path.as_deref())
-}
-
-// urlparse(str(proxy_server_request["url"])).path
-fn request_path(data: &JsonMap) -> Option<String> {
-    let url = data.get("proxy_server_request")?.get("url")?.as_str()?;
-    url.parse::<Uri>().ok().map(|uri| uri.path().to_owned())
 }
 
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception
