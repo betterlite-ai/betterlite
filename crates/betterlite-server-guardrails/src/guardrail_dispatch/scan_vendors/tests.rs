@@ -326,12 +326,14 @@ fn scan_restore_inputs_drops_only_empty_lists_the_caller_did_not_send() {
     assert_eq!(kept.structured_messages, Some(Vec::new()));
 }
 
-#[test]
-fn scan_build_refuses_a_kind_that_is_not_a_scan_vendor() {
+#[tokio::test]
+async fn scan_build_refuses_a_kind_that_is_not_a_scan_vendor() {
     let params: LitellmParams =
         serde_json::from_str(r#"{"guardrail": "noma", "mode": "pre_call"}"#).unwrap();
     let base = GuardrailBase::new(GuardrailSettings::default(), false).unwrap();
-    let refused = super::build(&ports(), &HookKind::Noma(Box::new(params)), &base).err();
+    let refused = super::build(&ports(), &HookKind::Noma(Box::new(params)), &base)
+        .await
+        .err();
     assert!(matches!(
         refused,
         Some(ClassBuildError::ScanVendor(ScanVendorError::NotScanVendor))

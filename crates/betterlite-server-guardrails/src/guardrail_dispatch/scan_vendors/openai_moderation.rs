@@ -12,8 +12,8 @@ use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanV
 use betterlite_guardrails::hook_initializers::openai::OpenAiArgs;
 use betterlite_guardrails::openai_moderation::error::ModerationError;
 use betterlite_guardrails::openai_moderation::{
-    Inputs as ModerationInputs, ModerationModel, ModerationParams, OpenAiModerationGuardrail,
-    RequestData as ModerationRequestData,
+    Inputs as ModerationInputs, KeySources, ModerationModel, ModerationParams,
+    OpenAiModerationGuardrail, RequestData as ModerationRequestData,
 };
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{base_builder, policy_builder};
@@ -113,7 +113,7 @@ pub(super) fn sampling_rate(value: Option<i64>) -> Result<Option<u32>, ScanVendo
         })
 }
 
-pub(in crate::guardrail_dispatch) fn build(
+pub(in crate::guardrail_dispatch) async fn build(
     ports: &ClassPorts,
     args: &OpenAiArgs,
     _base: &GuardrailBase,
@@ -133,14 +133,14 @@ pub(in crate::guardrail_dispatch) fn build(
         &ports.client.policy,
         TransportLimits::DEFAULT,
     );
-    let guard = OpenAiModerationGuardrail::new(
-        params,
-        ports.global_keys.clone(),
-        &environment,
-        builder,
-        unix_now,
-    )
-    .map_err(ScanVendorError::from)?;
+    let keys = KeySources {
+        environment: &environment,
+        global_keys: ports.global_keys.clone(),
+        secrets: &ports.secrets,
+    };
+    let guard = OpenAiModerationGuardrail::new(params, keys, builder, unix_now)
+        .await
+        .map_err(ScanVendorError::from)?;
     Ok(LiveGuardrail::Vendor(Box::new(VendorApply(
         ModerationHook(guard),
     ))))

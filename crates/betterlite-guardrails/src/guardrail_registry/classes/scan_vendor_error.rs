@@ -71,7 +71,10 @@ impl ScanVendorError {
                     | OnyxGuardrailError::TimeoutNegative(_, _)
                     | OnyxGuardrailError::UnrepresentableTimeout { .. }
             ),
-            Self::Moderation(error) => matches!(error, ModerationError::MissingApiKey),
+            Self::Moderation(error) => matches!(
+                error,
+                ModerationError::MissingApiKey | ModerationError::Secret(_)
+            ),
             Self::NomaV2(error) => matches!(
                 error,
                 NomaV2Error::MissingApiKey
@@ -89,6 +92,7 @@ impl ScanVendorError {
             Self::PromptShield(error) => matches!(
                 error,
                 PromptShieldError::UnsetSecret { .. }
+                    | PromptShieldError::Secret(_)
                     | PromptShieldError::InvalidCostTier { .. }
                     | PromptShieldError::PaidTierWithoutPrice
                     | PromptShieldError::PriceNotANumber { .. }

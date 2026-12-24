@@ -71,7 +71,7 @@ pub fn boot_guardrails(
 ) -> Result<GuardrailBoot, GuardrailBootError> {
     let stream_parts = super::guardrail_classes::stream_parts()?;
     let hooks = HookPorts {
-        secrets: Arc::clone(&inputs.class_ports.secrets),
+        secrets: inputs.class_ports.secrets.clone(),
         environment: Arc::clone(&inputs.class_ports.environment),
         client: inputs.class_ports.client.client.clone(),
         slot: inputs.jwt_signer,

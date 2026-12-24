@@ -15,11 +15,14 @@ use betterlite_config::sections::guardrail_identity::config_models::GuardrailCon
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::{Content, Message};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
@@ -29,7 +32,6 @@ use super::{
     AppliedGuardrailsHeader, CallbackRegistry, JavelinConfigModel, JavelinEventHook,
     JavelinGuardrail, JavelinGuardrailParams, SUPPORTED_EVENT_HOOKS, initialize_guardrail,
 };
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 #[test]
 fn javelin_config_model_deserializes_empty_object_with_default_api_version() {
@@ -39,27 +41,22 @@ fn javelin_config_model_deserializes_empty_object_with_default_api_version() {
     assert_eq!(JavelinConfigModel::ui_friendly_name(), "Javelin Guardrails");
 }
 
-fn empty_env(_key: &str) -> String {
-    String::new()
+const ENV_WITH_BOTH: &[(&str, &str)] = &[
+    ("JAVELIN_API_KEY", "env-key"),
+    ("JAVELIN_API_BASE", "https://env.example"),
+];
+
+fn pairs_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
 }
 
-fn env_with_both(key: &str) -> String {
-    match key {
-        "JAVELIN_API_KEY" => "env-key".to_owned(),
-        "JAVELIN_API_BASE" => "https://env.example".to_owned(),
-        _ => String::new(),
-    }
-}
-
-struct FnSecrets(fn(&str) -> String);
-
-impl SecretLookup for FnSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let value = (self.0)(name);
-        if value.is_empty() {
-            return None;
-        }
-        Some(SecretString::from(value))
+fn secrets_of(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(pairs_map(pairs))),
     }
 }
 
@@ -72,13 +69,10 @@ fn user_message(text: &str) -> Message {
     }
 }
 
-fn javelin(params: JavelinGuardrailParams, client: reqwest::Client) -> JavelinGuardrail {
-    JavelinGuardrail::new(
-        params,
-        &FnSecrets(empty_env),
-        client,
-        Duration::from_millis(200),
-    )
+async fn javelin(params: JavelinGuardrailParams, client: reqwest::Client) -> JavelinGuardrail {
+    JavelinGuardrail::new(params, &secrets_of(&[]), client, Duration::from_millis(200))
+        .await
+        .unwrap()
 }
 
 #[derive(Default)]
@@ -103,16 +97,17 @@ impl AppliedGuardrailsHeader for FakeAppliedGuardrails {
     }
 }
 
-#[test]
-fn initialization_without_guard_name_raises_error() {
+#[tokio::test]
+async fn initialization_without_guard_name_raises_error() {
     let mut registry = FakeRegistry::default();
     let error = initialize_guardrail(
         JavelinGuardrailParams::default(),
-        &FnSecrets(empty_env),
+        &secrets_of(&[]),
         reqwest::Client::default(),
         super::DEFAULT_TIMEOUT,
         &mut registry,
     )
+    .await
     .expect_err("missing guard name must fail");
     assert!(matches!(
         error,
@@ -125,12 +120,12 @@ fn initialization_without_guard_name_raises_error() {
 #[rstest]
 #[case::empty_env_uses_defaults(
     JavelinGuardrailParams::default(),
-    empty_env,
+    &[],
     ("", "https://api-dev.javelin.live", "v1", true, "trustsafety", "trustsafety"),
 )]
 #[case::env_supplies_key_and_base(
     JavelinGuardrailParams::default(),
-    env_with_both,
+    ENV_WITH_BOTH,
     ("env-key", "https://env.example", "v1", true, "trustsafety", "trustsafety"),
 )]
 #[case::explicit_values_win_over_env(
@@ -145,7 +140,7 @@ fn initialization_without_guard_name_raises_error() {
         config: None,
         application: None,
     },
-    env_with_both,
+    ENV_WITH_BOTH,
     ("explicit-key", "https://explicit.example", "v2", false, "custom", "custom-guard"),
 )]
 #[case::javelin_guard_name_defaults_to_guardrail_name(
@@ -160,20 +155,23 @@ fn initialization_without_guard_name_raises_error() {
         config: None,
         application: None,
     },
-    empty_env,
+    &[],
     ("", "https://api-dev.javelin.live", "v1", true, "custom", "custom"),
 )]
-fn constructor_resolves_env_defaults_and_overrides(
+#[tokio::test]
+async fn constructor_resolves_env_defaults_and_overrides(
     #[case] params: JavelinGuardrailParams,
-    #[case] get_secret_str: fn(&str) -> String,
+    #[case] environment: &[(&str, &str)],
     #[case] expected: (&str, &str, &str, bool, &str, &str),
 ) {
     let guardrail = JavelinGuardrail::new(
         params,
-        &FnSecrets(get_secret_str),
+        &secrets_of(environment),
         reqwest::Client::default(),
         super::DEFAULT_TIMEOUT,
-    );
+    )
+    .await
+    .unwrap();
     assert_eq!(
         (
             guardrail.api_key.expose_secret(),
@@ -214,7 +212,8 @@ async fn hook_extraction_returns_early_without_messages_or_text(
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let result = guardrail
         .async_pre_call_hook(messages.as_deref(), &mut applied)
@@ -290,7 +289,8 @@ async fn api_call_sends_headers_to_versioned_guardrail_path(
             application: application.map(ToOwned::to_owned),
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let result = guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -358,7 +358,8 @@ async fn api_call_sends_config_and_metadata_without_the_logging_key() {
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -397,7 +398,8 @@ async fn api_call_trims_trailing_slash_from_api_base() {
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let result = guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -444,7 +446,8 @@ async fn rejection_stops_at_first_request_reject_assessment(
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let error = guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -516,7 +519,8 @@ async fn applied_header_records_guardrail_when_request_passes() {
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -542,7 +546,8 @@ async fn fail_open_returns_empty_assessments_on_connection_error() {
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let result = guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -586,7 +591,8 @@ async fn fail_open_returns_empty_assessments_on_timeout() {
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let result = guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -617,7 +623,8 @@ async fn fail_open_returns_empty_assessments_on_rejecting_server_error() {
             application: None,
         },
         reqwest::Client::default(),
-    );
+    )
+    .await;
     let mut applied = FakeAppliedGuardrails::default();
     let result = guardrail
         .async_pre_call_hook(Some(&[user_message("hello")]), &mut applied)
@@ -653,11 +660,12 @@ async fn registration_adds_guardrail_to_callback_registry(
             config: None,
             application: None,
         },
-        &FnSecrets(empty_env),
+        &secrets_of(&[]),
         reqwest::Client::default(),
         super::DEFAULT_TIMEOUT,
         &mut registry,
     )
+    .await
     .expect("guard name is present");
     assert_eq!(registry.registered.len(), 1);
     assert!(Arc::ptr_eq(&registry.registered[0], &guardrail));
@@ -673,4 +681,56 @@ fn javelin_guardrail_replays_the_javelin_wire_corpus() {
         let bytes = fs::read(entry.unwrap().path()).unwrap();
         serde_json::from_slice::<JavelinGuardResponse>(&bytes).is_ok()
     }));
+}
+
+const MANAGED_NAMES: [&str; 2] = ["JAVELIN_API_KEY", "JAVELIN_API_BASE"];
+
+async fn managed_build(params: JavelinGuardrailParams) -> (JavelinGuardrail, Vec<String>) {
+    let reader = Arc::new(RecordingReader::default());
+    reader.answers.lock().unwrap().extend(pairs_map(&[
+        ("JAVELIN_API_KEY", "vault-key"),
+        ("JAVELIN_API_BASE", "https://vault.example"),
+    ]));
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(MANAGED_NAMES.map(str::to_owned).to_vec()),
+        Arc::new(AsyncMutex::new(pairs_map(ENV_WITH_BOTH))),
+    );
+    let guardrail = JavelinGuardrail::new(
+        params,
+        &secrets,
+        reqwest::Client::default(),
+        super::DEFAULT_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    let reads = reader.reads.lock().unwrap().clone();
+    (guardrail, reads)
+}
+
+#[tokio::test]
+async fn managed_hosted_names_come_from_the_reader() {
+    let (guardrail, reads) = managed_build(JavelinGuardrailParams::default()).await;
+    assert_eq!(guardrail.api_key.expose_secret(), "vault-key");
+    assert_eq!(guardrail.api_base, "https://vault.example");
+    assert_eq!(reads, MANAGED_NAMES);
+}
+
+#[tokio::test]
+async fn managed_params_values_ask_the_reader_nothing() {
+    let params = JavelinGuardrailParams {
+        api_key: Some(SecretString::from("explicit-key")),
+        api_base: Some("https://explicit.example".to_owned()),
+        api_version: None,
+        default_on: None,
+        guardrail_name: None,
+        javelin_guard_name: None,
+        metadata: None,
+        config: None,
+        application: None,
+    };
+    let (guardrail, reads) = managed_build(params).await;
+    assert_eq!(guardrail.api_key.expose_secret(), "explicit-key");
+    assert_eq!(guardrail.api_base, "https://explicit.example");
+    assert!(reads.is_empty(), "{reads:?}");
 }

@@ -97,7 +97,7 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
     }
 }
 // a match here would need the other 45 HookKind variants named, since wildcard arms are denied
-pub(super) fn build(
+pub(super) async fn build(
     ports: &ClassPorts,
     kind: &HookKind,
     base: &GuardrailBase,
@@ -109,7 +109,7 @@ pub(super) fn build(
         return onyx::build(ports, args, base);
     }
     if let HookKind::OpenaiModeration(args) = kind {
-        return openai_moderation::build(ports, args, base);
+        return openai_moderation::build(ports, args, base).await;
     }
     if let HookKind::NomaV2(args) = kind {
         return noma_v2::build(ports, args, base);
@@ -124,7 +124,7 @@ pub(super) fn build(
         return rubrik::build(ports, args, base);
     }
     if let HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) = kind {
-        return azure::build(ports, args, base);
+        return azure::build(ports, args, base).await;
     }
     if let HookKind::Agent365(args) = kind {
         return agent_365::build(ports, args, base);

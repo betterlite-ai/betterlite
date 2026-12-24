@@ -1,10 +1,10 @@
-fn seeded(ids: &[(&str, GuardrailDefinitionLocation)]) -> InMemoryGuardrailHandler {
-    let mut store = handler();
+async fn seeded(ids: &[(&str, GuardrailDefinitionLocation)]) -> InMemoryGuardrailHandler {
+    let store = RwLock::new(handler());
     for &(id, source) in ids {
         let entry = guardrail(Some(id), id, BEDROCK_PRE);
-        store.initialize_guardrail(entry, source).unwrap();
+        initialize_guardrail(&store, entry, source).await.unwrap();
     }
-    store
+    store.into_inner()
 }
 
 #[tokio::test]
@@ -49,7 +49,8 @@ async fn poll_reconciles_stale_db_entries_and_leaves_config_ones() {
         ("stale", GuardrailDefinitionLocation::Db),
         ("from-file", GuardrailDefinitionLocation::Config),
         ("kept", GuardrailDefinitionLocation::Db),
-    ]);
+    ])
+    .await;
     let polls = vec![Ok(vec![row("kept", "kept", BEDROCK_PRE)])];
     let (runtime, _reads) = runtime_with(seed, polls);
     poll_database(&runtime).await;
@@ -58,7 +59,7 @@ async fn poll_reconciles_stale_db_entries_and_leaves_config_ones() {
 
 #[tokio::test]
 async fn poll_with_an_empty_table_purges_every_db_entry() {
-    let seed = seeded(&[("stale", GuardrailDefinitionLocation::Db)]);
+    let seed = seeded(&[("stale", GuardrailDefinitionLocation::Db)]).await;
     let (runtime, _reads) = runtime_with(seed, vec![Ok(Vec::new())]);
     poll_database(&runtime).await;
     assert!(runtime_ids(&runtime).await.is_empty());
@@ -70,7 +71,8 @@ async fn poll_failed_read_leaves_memory_alone_and_logs() {
     let seed = seeded(&[
         ("db-entry", GuardrailDefinitionLocation::Db),
         ("from-file", GuardrailDefinitionLocation::Config),
-    ]);
+    ])
+    .await;
     let (runtime, reads) = runtime_with(seed, vec![Err(RowsError::MissingRow)]);
     poll_database(&runtime).await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
@@ -82,7 +84,7 @@ async fn poll_failed_read_leaves_memory_alone_and_logs() {
 
 #[tokio::test]
 async fn poll_keeps_the_previous_entry_of_a_row_that_fails_to_sync() {
-    let seed = seeded(&[("row-1", GuardrailDefinitionLocation::Db)]);
+    let seed = seeded(&[("row-1", GuardrailDefinitionLocation::Db)]).await;
     let polls = vec![Ok(vec![row("row-1", "row-1", UNSUPPORTED)])];
     let (runtime, _reads) = runtime_with(seed, polls);
     poll_database(&runtime).await;

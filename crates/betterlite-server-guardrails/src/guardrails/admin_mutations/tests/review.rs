@@ -163,15 +163,13 @@ async fn review_approve_init_failure_answers_a_200_with_a_warning() {
 #[tokio::test]
 async fn review_approve_keeps_a_held_guardrail() {
     let harness = review_harness(Some(BEDROCK_PARAMS), "pending_review");
-    {
-        let mut handler = harness.runtime.handler().write().await;
-        handler
-            .initialize_guardrail(
-                guardrail_from_row(&stored_row("g1", "config-name", BEDROCK_PARAMS, "active")),
-                GuardrailDefinitionLocation::Config,
-            )
-            .expect("the config guardrail starts");
-    };
+    initialize_guardrail(
+        harness.runtime.handler(),
+        guardrail_from_row(&stored_row("g1", "config-name", BEDROCK_PARAMS, "active")),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .expect("the config guardrail starts");
     let (status, _body) = send(
         harness.router,
         request(
