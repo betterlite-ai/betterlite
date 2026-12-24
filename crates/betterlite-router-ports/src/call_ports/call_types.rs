@@ -152,10 +152,11 @@ impl Container for ContainerAdapter {
         let args = &mut request.args;
         let managed = container_model(args);
         let passthrough = managed.is_none();
+        if passthrough && text_of(args, "model").is_none_or(|model| model.trim().is_empty()) {
+            return executor.call(request).await;
+        }
         if let Some(model) = managed {
             args.insert("model".to_owned(), Json::Text(model));
-        } else if text_of(args, "model").is_none_or(|model| model.trim().is_empty()) {
-            return executor.call(request).await;
         }
         args.insert(
             "passthrough_on_no_deployment".to_owned(),

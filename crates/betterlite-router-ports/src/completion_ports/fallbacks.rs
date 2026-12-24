@@ -112,7 +112,7 @@ impl FallbacksAdapter {
         .map_err(|error| timeout_error(error.to_string(), error.status_code(), None, ""))
     }
 
-    pub(crate) fn engine_run<'plan>(
+    fn engine_run<'plan>(
         &'plan self,
         settings: &'plan Settings,
         names: &'plan ProviderNames<'plan>,

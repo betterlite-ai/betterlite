@@ -6,7 +6,8 @@ use betterlite_config::sections::fallback_plans::{Settings, chains::FallbackChai
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
-    ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
+    ChainHop, FailedHop, FallbackRun, FallbackSuccessors, RetrySettings, Walk,
+    attempts::run_async_fallback,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
@@ -74,8 +75,20 @@ impl Search for SearchAdapter {
         let tables = ProviderTables::new(&router);
         let plan = self.walk.timeout_plan().map_err(|error| error.class)?;
         let (settings, plans) = self.plans(&request.args)?;
-        let names = tables.provider_names();
-        let run = self.walk.engine_run(&settings, &names, &plan);
+        let config = &self.walk.config;
+        let run = FallbackRun {
+            settings: &settings,
+            names: &tables.provider_names(),
+            retry: RetrySettings {
+                router_num_retries: config.num_retries,
+                policies: &config.policies,
+                backoff: config.backoff,
+                plan: &plan,
+            },
+            access: config.access.as_deref(),
+            budget: config.budget.as_deref(),
+            observers: &[],
+        };
         let route = SearchRoute {
             list: &router.search_tools,
             search: &ToolCall(executor),
