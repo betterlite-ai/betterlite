@@ -235,6 +235,25 @@ async fn unbilled_get_responses_answer_costs_zero() {
 }
 
 #[tokio::test]
+async fn stream_seed_is_priced_as_an_answer_without_usage() {
+    let request = object(CHAT_REQUEST);
+    let mut hidden = object(r#"{"model_id":"dep-1","api_base":"https://api.openai.com"}"#);
+    let update = MetadataUpdate {
+        logging: None,
+        call_type: "acompletion",
+        model: Some("gpt-4o"),
+        request: &request,
+        times: times(),
+        answer: None,
+    };
+    step().update(Some(&mut hidden), update).await;
+    let Some(Json::Number(cost)) = hidden.get("response_cost") else {
+        panic!("the seed's cost is not a number");
+    };
+    assert_eq!(cost.as_f64(), Some(0.0_f64));
+}
+
+#[tokio::test]
 async fn additional_headers_come_back_prefixed_with_the_internal_ones_kept() {
     let call = Call {
         hidden: r#"{"additional_headers":{"x-request-id":"req-1","x-litellm-model-group":"group-1","llm_provider-date":"today"}}"#,

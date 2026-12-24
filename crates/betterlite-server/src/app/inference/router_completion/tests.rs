@@ -864,7 +864,7 @@ async fn metadata_keys_reach_the_assembled_answer() {
         Some(Json::Number(_))
     ));
     assert!(hidden.contains_key("litellm_call_id"));
-    assert!(hidden.contains_key("response_cost"));
+    assert!(matches!(hidden.get("response_cost"), Some(Json::Number(_))));
     assert_eq!(hidden_model_id(&body), Some("dep-one"));
 }
 
@@ -884,6 +884,7 @@ async fn metadata_keys_reach_the_stream_seed() {
         Some(&Json::Text(String::from("openai/gpt-4o")))
     );
     assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
+    assert!(matches!(hidden.get("response_cost"), Some(Json::Number(_))));
     assert_eq!(
         hidden.get("model_id"),
         Some(&Json::Text(String::from("dep-one")))

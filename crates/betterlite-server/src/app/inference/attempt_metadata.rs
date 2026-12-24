@@ -120,9 +120,12 @@ impl AttemptMetadata {
         {
             return stamped.clone();
         }
-        let (Some(service), Some(answer)) = (self.service.as_deref(), update.answer) else {
+        let Some(service) = self.service.as_deref() else {
             return Json::Null;
         };
+        // a stream seed has no body, and completion_cost reads its CustomStreamWrapper as an answer without usage
+        let unread = Json::Object(JsonObject::new());
+        let answer = update.answer.unwrap_or(&unread);
         let router_model_id =
             model_info_id(update.request).or_else(|| text(hidden.get("model_id")));
         let priced = match Priced::read(answer, hidden, update) {
