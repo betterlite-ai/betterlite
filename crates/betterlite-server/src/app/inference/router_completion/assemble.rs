@@ -61,6 +61,7 @@ fn base_adapters(
             handle: Arc::clone(&state.shared.router),
             services: Arc::clone(&inputs.router_services),
             state: Arc::downgrade(state),
+            runtime: Handle::current(),
         }),
         config: Arc::new(inputs.routing_config(state, runtime)?),
     });

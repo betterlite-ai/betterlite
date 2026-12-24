@@ -6,6 +6,7 @@ use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rust_decimal::Decimal;
+use tokio::runtime::Handle;
 
 use super::{config_ids, fill, period_inputs, read_windows};
 use crate::routing::budget_windows::PeriodParser;
@@ -13,7 +14,11 @@ use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 
 // set_optional_pre_call_checks builds RouterBudgetLimiting over the router's model_list of that moment, on the server's tracker since the router read is sync
-pub(crate) fn install_applied(state: &Arc<ServerState>, catalog: Arc<DeploymentCatalog>) {
+pub(crate) fn install_applied(
+    state: &Arc<ServerState>,
+    catalog: Arc<DeploymentCatalog>,
+    runtime: &Handle,
+) {
     let tasks = state
         .audit_sink
         .tasks
@@ -22,12 +27,13 @@ pub(crate) fn install_applied(state: &Arc<ServerState>, catalog: Arc<DeploymentC
         .clone();
     let server = Arc::clone(state);
     let tracker = tasks.clone();
-    let _install = tasks.spawn(async move {
+    let install = async move {
         let Some(windows) = applied_windows(&server, &catalog) else {
             return;
         };
         fill(&server, &tracker, windows, wall_clock()).await;
-    });
+    };
+    let _install = tasks.spawn_on(install, runtime);
 }
 
 // RouterBudgetLimiting(provider_budget_config=self.provider_budget_config, model_list=self.model_list): the config's provider and tag budgets, and the deployment budgets of the router's rows

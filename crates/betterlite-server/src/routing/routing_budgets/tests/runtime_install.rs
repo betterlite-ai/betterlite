@@ -86,7 +86,7 @@ async fn runtime_install_adds_the_limiter_once_for_a_list_naming_it() {
     let routing = &completion.parts.routing;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing
         .select(&selection)
         .await
@@ -121,7 +121,7 @@ async fn runtime_install_keeps_the_limiter_through_a_list_without_it() {
     let routing = &completion.parts.routing;
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     apply_checks(&state, &["router_budget_limiting"]);
     let _starting = routing.select(&selection).await;
     let first = installed_limiter(&state).await;
@@ -144,7 +144,7 @@ async fn runtime_install_never_builds_a_second_limiter() {
     let completion = router_completion(&state).unwrap();
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     apply_checks(&state, &["router_budget_limiting"]);
     // the startup limiter read the boot deployments, and register_deployment_budget is not part of this add
     completion

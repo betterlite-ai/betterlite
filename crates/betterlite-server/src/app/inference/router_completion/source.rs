@@ -2,6 +2,7 @@ use std::sync::{Arc, Weak};
 
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_source::{NoRouter, RouterSource};
+use tokio::runtime::Handle;
 
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::router_core::RouterServices;
@@ -20,6 +21,8 @@ pub(super) struct CheckedSource {
     pub(super) services: Arc<RouterServices>,
     // a list that adds router_budget_limiting builds the limiter over the server's caches and tracker
     pub(super) state: Weak<ServerState>,
+    // the sync completion path reads the router off the runtime too, so the install spawns on the runtime the assembly ran on
+    pub(super) runtime: Handle,
 }
 
 impl RouterSource for CheckedSource {
@@ -35,7 +38,7 @@ impl RouterSource for CheckedSource {
             .zip(self.services.budgets.as_ref())
             .is_some_and(|(listed, budgets)| budgets.wants_install(listed));
         if adds_budgets && let Some(state) = self.state.upgrade() {
-            install_applied(&state, router.catalog_snapshot());
+            install_applied(&state, router.catalog_snapshot(), &self.runtime);
         }
         Ok(router)
     }
