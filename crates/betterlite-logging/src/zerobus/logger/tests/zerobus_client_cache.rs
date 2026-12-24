@@ -1,21 +1,20 @@
 use std::sync::Arc;
 
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
 use crate::zerobus::logger::ZerobusLogger;
-use crate::zerobus::logger::connection::{ConnectionError, SecretSource};
+use crate::zerobus::logger::connection::ConnectionError;
 use crate::zerobus::logger::delivery::{RowIngest, same_connection};
 
 use super::support::{
-    FakeIngest, MapSecrets, as_row_ingest, as_secret_source, connection, connection_secrets, deps,
-    logger, params,
+    FakeIngest, SETTINGS, as_row_ingest, connection, connection_secrets, deps, logger, params, set,
 };
 
-fn cached_logger() -> (ZerobusLogger, Arc<MapSecrets>) {
-    let secrets = Arc::new(connection_secrets());
-    let source: Arc<dyn SecretSource> = as_secret_source(&secrets);
+fn cached_logger() -> (ZerobusLogger, LiveSecrets) {
+    let secrets = connection_secrets(&SETTINGS);
     let mut configured = deps(params(100, 3600, false), None);
-    configured.secrets = source;
+    configured.secrets = secrets.clone();
     let logger = ZerobusLogger::new(configured).expect("the connection resolves");
     (logger, secrets)
 }
@@ -25,43 +24,60 @@ async fn zerobus_client_cache_returns_the_given_client() {
     let ingest = FakeIngest::table("main.litellm.traces");
     let given: Arc<dyn RowIngest> = as_row_ingest(&ingest);
     let logger = logger(params(100, 3600, false), Arc::clone(&given));
-    let returned = logger.inner.client().expect("the given client is returned");
+    let returned = logger
+        .inner
+        .client()
+        .await
+        .expect("the given client is returned");
     assert!(Arc::ptr_eq(&returned, &given));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn zerobus_client_cache_reuses_the_client_for_the_same_connection() {
     let (logger, _secrets) = cached_logger();
-    let first = logger.inner.client().expect("the first client builds");
+    let first = logger
+        .inner
+        .client()
+        .await
+        .expect("the first client builds");
     let second = logger
         .inner
         .client()
+        .await
         .expect("the cached client is returned");
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(first.connection().table_name, "main.litellm.traces");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn zerobus_client_cache_rebuilds_when_the_table_changes() {
     let (logger, secrets) = cached_logger();
-    let first = logger.inner.client().expect("the first client builds");
-    secrets.set("ZEROBUS_TABLE_NAME", "main.litellm.other");
-    let second = logger.inner.client().expect("the client is rebuilt");
+    let first = logger
+        .inner
+        .client()
+        .await
+        .expect("the first client builds");
+    set(&secrets, "ZEROBUS_TABLE_NAME", "main.litellm.other").await;
+    let second = logger.inner.client().await.expect("the client is rebuilt");
     assert!(!Arc::ptr_eq(&first, &second));
     assert_eq!(first.connection().table_name, "main.litellm.traces");
     assert_eq!(second.connection().table_name, "main.litellm.other");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn zerobus_client_cache_rebuilds_when_the_secret_changes() {
     let (logger, secrets) = cached_logger();
-    let first = logger.inner.client().expect("the first client builds");
-    secrets.set("ZEROBUS_CLIENT_SECRET", "rotated-secret");
-    let second = logger.inner.client().expect("the client is rebuilt");
+    let first = logger
+        .inner
+        .client()
+        .await
+        .expect("the first client builds");
+    set(&secrets, "ZEROBUS_CLIENT_SECRET", "rotated-secret").await;
+    let second = logger.inner.client().await.expect("the client is rebuilt");
     assert!(!Arc::ptr_eq(&first, &second));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn zerobus_client_cache_reports_a_missing_setting_at_init() {
     let configured = deps(params(100, 3600, false), None);
     let error = ZerobusLogger::new(configured)
@@ -74,12 +90,34 @@ async fn zerobus_client_cache_reports_a_missing_setting_at_init() {
 }
 
 #[tokio::test]
+async fn zerobus_client_cache_refuses_the_init_read_on_a_current_thread_runtime() {
+    let mut configured = deps(params(100, 3600, false), None);
+    configured.secrets = connection_secrets(&SETTINGS);
+    let error = ZerobusLogger::new(configured)
+        .err()
+        .expect("block_in_place needs a multi-thread runtime");
+    assert!(error.to_string().contains("multi-thread"), "{error}");
+    assert!(matches!(error, ConnectionError::Runtime));
+}
+
+#[test]
+fn zerobus_client_cache_refuses_the_init_read_without_a_runtime() {
+    let mut configured = deps(params(100, 3600, false), None);
+    configured.secrets = connection_secrets(&SETTINGS);
+    let error = ZerobusLogger::new(configured)
+        .err()
+        .expect("the init read needs a runtime");
+    assert!(matches!(error, ConnectionError::Runtime));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn zerobus_client_cache_reports_a_setting_that_later_disappears() {
     let (logger, secrets) = cached_logger();
-    secrets.set("ZEROBUS_TABLE_NAME", "");
+    set(&secrets, "ZEROBUS_TABLE_NAME", "").await;
     let error = logger
         .inner
         .client()
+        .await
         .err()
         .expect("the table is missing now");
     assert!(matches!(

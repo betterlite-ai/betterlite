@@ -6,12 +6,11 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::zerobus::client::ZerobusIngestClient;
 use crate::zerobus::client::types::ZerobusIngestFailure;
 use crate::zerobus::logger::ZerobusLogger;
-use crate::zerobus::logger::connection::SecretSource;
 use crate::zerobus::logger::delivery::RowIngest;
 
 use super::support::{
-    Buffer, FakeIngest, as_row_ingest, as_secret_source, connection, connection_secrets, deps,
-    expected_ids, logger, params, proxied_client, push, queued_ids, row, subscribe,
+    Buffer, FakeIngest, SETTINGS, as_row_ingest, connection, connection_secrets, deps,
+    expected_ids, logger, params, proxied_client, push, queued_ids, row, set, subscribe,
 };
 
 #[tokio::test]
@@ -90,14 +89,13 @@ async fn zerobus_batch_send_drops_the_rows_on_a_permanent_failure() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn zerobus_batch_send_keeps_the_rows_when_the_connection_cannot_be_resolved() {
-    let secrets = Arc::new(connection_secrets());
-    let source: Arc<dyn SecretSource> = as_secret_source(&secrets);
+    let secrets = connection_secrets(&SETTINGS);
     let mut configured = deps(params(10, 3600, false), None);
-    configured.secrets = source;
+    configured.secrets = secrets.clone();
     let logger = ZerobusLogger::new(configured).expect("the connection resolves");
-    secrets.set("ZEROBUS_TABLE_NAME", "");
+    set(&secrets, "ZEROBUS_TABLE_NAME", "").await;
     let buffer = Buffer::default();
     let guard = subscribe(&buffer);
     assert_eq!(push(&logger, "a"), 1);

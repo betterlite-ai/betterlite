@@ -1,13 +1,11 @@
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::zerobus::logger::connection::{ConnectionError, connection_for};
 use crate::zerobus::logger::params::{ParamsError, configured_params};
 
-use super::support::{MapSecrets, connection_secrets, params};
-
-const ENDPOINT: &str = "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com";
-const WORKSPACE: &str = "https://dbc-1a2b3c4d.cloud.databricks.com";
+use super::support::{ENDPOINT, SETTINGS, WORKSPACE, connection_secrets, params};
 
 fn entry(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
     pairs
@@ -16,8 +14,8 @@ fn entry(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
         .collect()
 }
 
-fn secrets_with_table(table: &str) -> MapSecrets {
-    MapSecrets::new(&[
+fn secrets_with_table(table: &str) -> LiveSecrets {
+    connection_secrets(&[
         ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
         ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
         ("ZEROBUS_CLIENT_ID", "sp-client-id"),
@@ -26,11 +24,12 @@ fn secrets_with_table(table: &str) -> MapSecrets {
     ])
 }
 
-#[test]
-fn zerobus_connection_reads_every_variable_from_the_environment() {
-    let secrets = connection_secrets();
-    let connection =
-        connection_for(&params(100, 10, false), &secrets).expect("the connection resolves");
+#[tokio::test]
+async fn zerobus_connection_reads_every_variable_from_the_environment() {
+    let secrets = connection_secrets(&SETTINGS);
+    let connection = connection_for(&params(100, 10, false), &secrets)
+        .await
+        .expect("the connection resolves");
     assert_eq!(connection.server_endpoint, ENDPOINT);
     assert_eq!(connection.workspace_url, WORKSPACE);
     assert_eq!(connection.workspace_id, "1234567890123456");
@@ -39,15 +38,17 @@ fn zerobus_connection_reads_every_variable_from_the_environment() {
     assert_eq!(connection.table_name, "main.litellm.traces");
 }
 
-#[test]
-fn zerobus_connection_prefers_the_configured_values() {
-    let secrets = connection_secrets();
+#[tokio::test]
+async fn zerobus_connection_prefers_the_configured_values() {
+    let secrets = connection_secrets(&SETTINGS);
     let mut configured = params(100, 10, false);
     configured.server_endpoint =
         Some("https://999.zerobus.eu-central-1.cloud.databricks.com".to_owned());
     configured.table_name = Some("cfg.schema.table".to_owned());
     configured.client_secret = Some(SecretString::from("from-config"));
-    let connection = connection_for(&configured, &secrets).expect("the configured values win");
+    let connection = connection_for(&configured, &secrets)
+        .await
+        .expect("the configured values win");
     assert_eq!(
         connection.server_endpoint,
         "https://999.zerobus.eu-central-1.cloud.databricks.com"
@@ -57,46 +58,64 @@ fn zerobus_connection_prefers_the_configured_values() {
     assert_eq!(connection.client_secret.expose_secret(), "from-config");
 }
 
-#[test]
-fn zerobus_connection_resolves_an_environment_reference() {
-    let secrets = MapSecrets::new(&[("SECRET_TOKEN", "resolved-secret")]);
+#[tokio::test]
+async fn zerobus_connection_resolves_an_environment_reference() {
+    let secrets = connection_secrets(&[("SECRET_TOKEN", "resolved-secret")]);
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some(ENDPOINT.to_owned());
     configured.workspace_url = Some(WORKSPACE.to_owned());
     configured.client_id = Some("sp-client-id".to_owned());
     configured.client_secret = Some(SecretString::from("os.environ/SECRET_TOKEN"));
     configured.table_name = Some("main.litellm.traces".to_owned());
-    let connection = connection_for(&configured, &secrets).expect("the reference resolves");
+    let connection = connection_for(&configured, &secrets)
+        .await
+        .expect("the reference resolves");
     assert_eq!(connection.client_secret.expose_secret(), "resolved-secret");
 }
 
-#[test]
-fn zerobus_connection_keeps_a_plaintext_secret() {
-    let secrets = MapSecrets::new(&[]);
+#[tokio::test]
+async fn zerobus_connection_keeps_a_plaintext_secret() {
+    let secrets = connection_secrets(&[]);
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some(ENDPOINT.to_owned());
     configured.workspace_url = Some(WORKSPACE.to_owned());
     configured.client_id = Some("sp-client-id".to_owned());
     configured.client_secret = Some(SecretString::from("plain-secret"));
     configured.table_name = Some("main.litellm.traces".to_owned());
-    let connection = connection_for(&configured, &secrets).expect("the plaintext secret stays");
+    let connection = connection_for(&configured, &secrets)
+        .await
+        .expect("the plaintext secret stays");
     assert_eq!(connection.client_secret.expose_secret(), "plain-secret");
 }
 
-#[test]
-fn zerobus_connection_falls_back_when_a_reference_does_not_resolve() {
+#[tokio::test]
+async fn zerobus_connection_falls_back_when_a_reference_does_not_resolve() {
     let secrets = secrets_with_table("main.litellm.traces");
     let mut configured = params(100, 10, false);
     configured.client_secret = Some(SecretString::from("os.environ/MISSING_TOKEN"));
-    let connection = connection_for(&configured, &secrets).expect("the variable is the fallback");
+    let connection = connection_for(&configured, &secrets)
+        .await
+        .expect("the variable is the fallback");
     assert_eq!(connection.client_secret.expose_secret(), "sp-client-secret");
 }
 
-#[test]
-fn zerobus_connection_names_the_missing_setting() {
-    let secrets = MapSecrets::new(&[]);
-    let error =
-        connection_for(&params(100, 10, false), &secrets).expect_err("the endpoint is missing");
+#[tokio::test]
+async fn zerobus_connection_reads_the_variable_for_an_empty_configured_value() {
+    let secrets = connection_secrets(&SETTINGS);
+    let mut configured = params(100, 10, false);
+    configured.table_name = Some(String::new());
+    let connection = connection_for(&configured, &secrets)
+        .await
+        .expect("an empty value falls back");
+    assert_eq!(connection.table_name, "main.litellm.traces");
+}
+
+#[tokio::test]
+async fn zerobus_connection_names_the_missing_setting() {
+    let secrets = connection_secrets(&[]);
+    let error = connection_for(&params(100, 10, false), &secrets)
+        .await
+        .expect_err("the endpoint is missing");
     let text = error.to_string();
     assert!(text.contains("ZEROBUS_SERVER_ENDPOINT"), "{text}");
     assert!(
@@ -105,16 +124,17 @@ fn zerobus_connection_names_the_missing_setting() {
     );
 }
 
-#[test]
-fn zerobus_connection_names_the_config_key_for_a_missing_secret() {
-    let secrets = MapSecrets::new(&[
+#[tokio::test]
+async fn zerobus_connection_names_the_config_key_for_a_missing_secret() {
+    let secrets = connection_secrets(&[
         ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
         ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
         ("ZEROBUS_CLIENT_ID", "sp-client-id"),
         ("ZEROBUS_TABLE_NAME", "main.litellm.traces"),
     ]);
-    let error =
-        connection_for(&params(100, 10, false), &secrets).expect_err("the secret is missing");
+    let error = connection_for(&params(100, 10, false), &secrets)
+        .await
+        .expect_err("the secret is missing");
     let text = error.to_string();
     assert!(text.contains("ZEROBUS_CLIENT_SECRET"), "{text}");
     assert!(
@@ -123,28 +143,33 @@ fn zerobus_connection_names_the_config_key_for_a_missing_secret() {
     );
 }
 
-#[test]
-fn zerobus_connection_refuses_a_non_numeric_workspace_id() {
-    let secrets = connection_secrets();
+#[tokio::test]
+async fn zerobus_connection_refuses_a_non_numeric_workspace_id() {
+    let secrets = connection_secrets(&SETTINGS);
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some(WORKSPACE.to_owned());
-    let error = connection_for(&configured, &secrets).expect_err("the label is not numeric");
+    let error = connection_for(&configured, &secrets)
+        .await
+        .expect_err("the label is not numeric");
     assert!(matches!(error, ConnectionError::WorkspaceId { .. }));
 }
 
-#[test]
-fn zerobus_connection_refuses_a_malformed_endpoint() {
-    let secrets = connection_secrets();
+#[tokio::test]
+async fn zerobus_connection_refuses_a_malformed_endpoint() {
+    let secrets = connection_secrets(&SETTINGS);
     let mut configured = params(100, 10, false);
     configured.server_endpoint = Some("not a url".to_owned());
-    let error = connection_for(&configured, &secrets).expect_err("the endpoint cannot be parsed");
+    let error = connection_for(&configured, &secrets)
+        .await
+        .expect_err("the endpoint cannot be parsed");
     assert!(matches!(error, ConnectionError::WorkspaceId { .. }));
 }
 
-#[test]
-fn zerobus_connection_refuses_a_table_with_one_dot() {
+#[tokio::test]
+async fn zerobus_connection_refuses_a_table_with_one_dot() {
     let secrets = secrets_with_table("main.traces");
     let error = connection_for(&params(100, 10, false), &secrets)
+        .await
         .expect_err("the table is not fully qualified");
     let text = error.to_string();
     assert!(text.contains("catalog.schema.table"), "{text}");
@@ -153,10 +178,11 @@ fn zerobus_connection_refuses_a_table_with_one_dot() {
     );
 }
 
-#[test]
-fn zerobus_connection_refuses_a_table_with_three_dots() {
+#[tokio::test]
+async fn zerobus_connection_refuses_a_table_with_three_dots() {
     let secrets = secrets_with_table("main.litellm.traces.extra");
     let error = connection_for(&params(100, 10, false), &secrets)
+        .await
         .expect_err("the table has one part too many");
     assert!(matches!(error, ConnectionError::TableName { .. }));
 }

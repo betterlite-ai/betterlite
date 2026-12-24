@@ -106,15 +106,18 @@ impl Slot {
             None
         });
         let shutdown = CancellationToken::new();
-        let catalog = Arc::new(LoggerCatalog::new(CatalogInputs {
-            config: Arc::new(config.clone()),
-            http: shared.http.clone(),
-            env: Arc::new(shared.environment.clone()),
-            callback_settings: config.sections.callback_settings.callback_settings.clone(),
-            tracker: shared.http.tracker.clone(),
-            shutdown: shutdown.clone(),
-            aws: Arc::new(shared.aws_credentials.clone()),
-        }));
+        let catalog = Arc::new(
+            LoggerCatalog::new(CatalogInputs {
+                config: Arc::new(config.clone()),
+                http: shared.http.clone(),
+                env: Arc::new(shared.environment.clone()),
+                callback_settings: config.sections.callback_settings.callback_settings.clone(),
+                tracker: shared.http.tracker.clone(),
+                shutdown: shutdown.clone(),
+                aws: Arc::new(shared.aws_credentials.clone()),
+            })
+            .with_zerobus(shared.live_secrets.clone()),
+        );
         Self {
             management,
             otel_v2_enabled,

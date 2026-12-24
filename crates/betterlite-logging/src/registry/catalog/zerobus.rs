@@ -3,20 +3,31 @@ mod tests;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
+use betterlite_config::sections::callback_settings::CallbackEntry;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use super::otel::shared::SharedOtel;
 use super::{CatalogError, CatalogInputs};
 use crate::callback_logger::CallbackLogger;
-use crate::zerobus::logger::connection::EnvironmentSecrets;
+use crate::otel::logger_runtime::LoggerRuntime;
 use crate::zerobus::logger::params::configured_params;
 use crate::zerobus::logger::payload::RedactionSettings;
-use crate::zerobus::logger::{ZerobusDeps, ZerobusLogger};
+use crate::zerobus::logger::{CALLBACK_NAME, ZerobusDeps, ZerobusLogger};
 
-pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    let name = CallbackName::Zerobus.as_str();
+pub fn build(
+    inputs: &CatalogInputs,
+    _runtime: Option<&LoggerRuntime>,
+    _shared: &SharedOtel,
+    _in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
+    secrets: Option<&LiveSecrets>,
+) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
+    // only with_zerobus hands over the server's live reader, and a catalog without it has nothing to read the connection from
+    let live = secrets.ok_or_else(|| CatalogError::Unavailable {
+        name: CALLBACK_NAME.to_owned(),
+    })?;
     let variables = inputs
         .callback_settings
-        .get(name)
+        .get(CALLBACK_NAME)
         .map(CallbackEntry::exposed_variables);
     let params = configured_params(variables.as_ref()).map_err(|error| CatalogError::Init {
         message: error.to_string(),
@@ -25,9 +36,7 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
     let deps = ZerobusDeps {
         params,
         client: None,
-        secrets: Arc::new(EnvironmentSecrets {
-            environment: Arc::clone(&inputs.env),
-        }),
+        secrets: live.clone(),
         http: inputs.http.clone(),
         clock: Arc::new(|| {
             SystemTime::now()
