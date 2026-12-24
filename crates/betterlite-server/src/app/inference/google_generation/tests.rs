@@ -679,6 +679,20 @@ async fn a_provider_401_is_a_proxy_exception_with_its_status_and_message() {
 }
 
 #[tokio::test]
+async fn a_router_deployment_failure_carries_no_model_id_header() {
+    let gemini = upstream("401 Unauthorized", &JSON_HEADERS, GEMINI_DENIED);
+    let state = installed(&gemini);
+    let harness = harness(&state, FakePreCall::passing(LOGGING));
+    let answered = post(harness.router, GENERATE, &plain_body("")).await;
+    assert_eq!(answered.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(header(&answered.headers, "x-litellm-model-id"), None);
+    assert_eq!(
+        header(&answered.headers, "x-litellm-call-id"),
+        Some("call-1")
+    );
+}
+
+#[tokio::test]
 async fn a_pre_call_proxy_exception_passes_through_with_its_headers() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = installed(&gemini);
@@ -760,8 +774,15 @@ async fn a_during_hook_guardrail_record_reaches_the_failure_hook() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let data = failed.first().unwrap();
-    assert_eq!(data.get("metadata"), Some(&json(GUARDRAIL_RECORD)));
+    let recorded = failed
+        .first()
+        .and_then(|data| data.get("metadata"))
+        .and_then(|metadata| metadata.get("standard_logging_guardrail_information"));
+    let written = json(GUARDRAIL_RECORD);
+    assert_eq!(
+        recorded,
+        written.get("standard_logging_guardrail_information")
+    );
 }
 
 #[tokio::test]

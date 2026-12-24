@@ -77,7 +77,7 @@ pub struct PlainFailure {
 }
 
 // What the handler raises: a ProxyException, or the HTTPException an httpx.HTTPStatusError becomes
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmApiAnswer {
     Proxy(Box<ProxyException>),
     Status(StatusAnswer),

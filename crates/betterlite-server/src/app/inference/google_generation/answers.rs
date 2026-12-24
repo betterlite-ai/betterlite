@@ -101,7 +101,7 @@ pub(super) async fn json_answer(
     if let JsonValue::Object(fields) = &mut answered {
         finish_body(fields, &held.data);
     }
-    sized(generation, call, held, answered, headers).await
+    sized(generation, call, held, &answered, headers).await
 }
 
 // the headers hook over the finished body, then check_response_size_is_safe
@@ -109,7 +109,7 @@ async fn sized(
     generation: &GoogleGeneration,
     call: &GenerateContentCall<'_, UserAPIKeyAuth>,
     held: &Held,
-    answered: JsonValue,
+    answered: &JsonValue,
     mut headers: HeaderMap,
 ) -> Result<GenerationAnswer, LlmApiFailure> {
     let state = &generation.state;
@@ -118,12 +118,12 @@ async fn sized(
         &state.shared.proxy_logging,
         &held.data,
         call.key,
-        &answered,
+        answered,
         Some(&request_headers),
     )
     .await;
     overlay(&mut headers, callback);
-    let encoded = serde_json::to_vec(&answered).map_err(GenerationError::from)?;
+    let encoded = serde_json::to_vec(answered).map_err(GenerationError::from)?;
     let policy = &state.config.sections.auth_request_policy;
     check_response_size(&encoded, policy.max_response_size_mb)
         .map_err(|error| LlmApiFailure::Proxy(Box::new(error.into_proxy_exception())))?;
