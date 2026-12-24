@@ -1,0 +1,15 @@
+name: policies-compliance-bad-input-type-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /utils/test_policies_and_guardrails
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {inputs_list: [{texts: [hello]}], input_type: both}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: "", why: "the 422 detail carries pydantic's own error text, so only the status compares"}]

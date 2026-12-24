@@ -1,0 +1,15 @@
+name: policies-template-test-no-auth-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policy/templates/test
+  headers: {content-type: application/json}
+  body: {guardrail_definitions: [], text: Hello there.}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

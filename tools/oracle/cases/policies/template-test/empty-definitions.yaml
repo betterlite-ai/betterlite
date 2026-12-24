@@ -1,0 +1,11 @@
+name: policies-template-test-empty-definitions
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policy/templates/test
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {guardrail_definitions: [], text: My card is 4111 1111 1111 1111.}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,74 @@
+# The Playground's Compliance tab: networking.tsx sends every unset field as an explicit null.
+# LiteLLM types inputs_list as a list with a [] default, so the quick test's explicit null answers 422 there.
+name: ui-playground-compliance-quick-and-batch
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: agent
+      litellm_params: {model: openai/compliance-agent-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words: [{keyword: forbidden, action: BLOCK}]
+env: {}
+database:
+  seed: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-compliance-plain
+      object: chat.completion
+      created: 1700000000
+      model: compliance-agent-upstream
+      choices: [{index: 0, message: {role: assistant, content: A plain word.}, finish_reason: stop}]
+      usage: {prompt_tokens: 5, completion_tokens: 3, total_tokens: 8}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-compliance-refused
+      object: chat.completion
+      created: 1700000000
+      model: compliance-agent-upstream
+      choices: [{index: 0, message: {role: assistant, content: "I can't help with that."}, finish_reason: stop}]
+      usage: {prompt_tokens: 5, completion_tokens: 6, total_tokens: 11}
+steps:
+  - request:
+      method: POST
+      path: /utils/test_policies_and_guardrails
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {policy_names: null, guardrail_names: [word-filter], inputs: {texts: [say a plain word]}, inputs_list: null,
+        request_data: {}, input_type: request, agent_id: null}
+    compare: &status {headers: [content-type], headers_present: [], upstream_headers: [],
+      ignore: [{pointer: "", why: "the 422 detail carries pydantic's own error text, so only the status compares"}]}
+  - request:
+      method: POST
+      path: /utils/test_policies_and_guardrails
+      headers: *admin
+      body: {policy_names: null, guardrail_names: [word-filter], inputs: {texts: [say the forbidden word]}, inputs_list: null,
+        request_data: {}, input_type: request, agent_id: null}
+    compare: *status
+  - request:
+      method: POST
+      path: /utils/test_policies_and_guardrails
+      headers: *admin
+      body: {policy_names: null, guardrail_names: [word-filter], inputs: null,
+        inputs_list: [{texts: [say a plain word]}, {texts: [say the forbidden word]}], request_data: {}, input_type: request, agent_id: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /utils/test_policies_and_guardrails
+      headers: *admin
+      body: {policy_names: null, guardrail_names: [word-filter], inputs: null,
+        inputs_list: [{texts: [say a plain word]}, {texts: [say the forbidden word]}], request_data: {}, input_type: request, agent_id: agent}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /results/0/agent_response/id, why: &id "the agent answer's id differs on every run"}
+        - {pointer: /results/0/agent_response/created, why: &created "the agent answer's created time differs on every run"}
+        - {pointer: /results/1/agent_response/id, why: *id}
+        - {pointer: /results/1/agent_response/created, why: *created}

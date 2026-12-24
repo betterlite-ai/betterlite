@@ -1,0 +1,11 @@
+name: policies-compliance-empty-inputs-list
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /utils/test_policies_and_guardrails
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {guardrail_names: [missing], inputs_list: []}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
