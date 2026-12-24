@@ -142,6 +142,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         shutdown: values.startup.shutdown,
         db: values.startup.db,
         redis: values.startup.redis,
+        model_sync: values.startup.model_sync,
         auth_cache: values.startup.auth_cache,
         cache: derived.cache,
         tool_calls: derived.tool_calls,

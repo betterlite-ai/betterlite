@@ -10,7 +10,7 @@ use super::super::{
 };
 use super::catalog;
 use super::requests::with_params;
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
@@ -87,8 +87,13 @@ fn configured_deployment(source: &str, environment: BTreeMap<String, String>) ->
         Arc::new(SecretLookup::environment_only()),
     )
     .unwrap();
-    let mut shared =
-        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let mut shared = AnthropicRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(beta_config(&config, &client)),
+    )
+    .unwrap();
     let deployments = resolved_deployments(&config);
     let mut inputs = Deployment::from_chat(deployments.first().unwrap());
     install(&mut shared, config, client, credentials, &deployments);

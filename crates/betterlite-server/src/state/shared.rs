@@ -33,23 +33,31 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::queues::pod_lock::PodLockManager;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::reload::CatalogService;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
+use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
@@ -78,6 +86,19 @@ pub struct SharedRedis {
     pub buffer: Option<Arc<RedisCache>>,
 }
 
+// the lifespan's model sync values: the one deployment sync, read-through, cost map and beta loader every route reads
+#[derive(Clone)]
+pub struct SharedModelSync {
+    pub deployment_sync: Arc<dyn DeploymentSyncPort>,
+    pub auto_router_catalog: Arc<dyn AutoRouterCatalog>,
+    pub model_read_through: Option<Arc<dyn ModelReadThrough>>,
+    pub cost_map: Arc<CatalogService>,
+    pub beta_headers: Arc<BetaConfigLoader>,
+    pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
+    // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
+    pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
+}
+
 pub struct SharedGuardrails {
     pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_list: Arc<Vec<RouterGuardrail>>,
@@ -97,6 +118,7 @@ pub struct Shared {
     pub shutdown: Arc<ShutdownState>,
     pub db: Option<Arc<PostgresStore>>,
     pub redis: SharedRedis,
+    pub model_sync: SharedModelSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
     pub tool_calls: Arc<ToolCallStore>,

@@ -28,6 +28,13 @@ impl Slot {
             .installed
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&stored));
+        let events = &state.shared.model_sync.lock_events;
+        if events.set(Arc::clone(&stored.pipeline)).is_err() {
+            tracing::warn!(
+                slot = "model_sync.lock_events",
+                "the lock events already hold a service pipeline, so this install keeps it and the PodLockManager events stay split from the new one"
+            );
+        }
         stored
     }
 
@@ -50,3 +57,5 @@ impl Slot {
         Ok(built)
     }
 }
+
+mod tests;
