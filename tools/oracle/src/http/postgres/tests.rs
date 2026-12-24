@@ -31,7 +31,7 @@ use betterlite_server::api::genai_routes::ports::{
 };
 use betterlite_server::api::genai_routes::routes;
 use betterlite_server::api::llm_api_exception::LlmApiAnswer;
-use futures_util::stream;
+use futures_util::stream::{self, StreamExt as _};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
@@ -164,6 +164,60 @@ enum Counted {
 async fn replay_genai_seed(result: Result<HttpCase, OracleError>, counted: Counted) {
     let case = result.expect("a genai corpus seed decodes");
     replay_genai_case(&case, counted).await;
+}
+
+// the genai seeds of the shared corpus, each driven through the routes this file builds
+#[tokio::test]
+async fn replays_the_http_case_corpus() {
+    let seeds: [(&[u8], Counted); 8] = [
+        (
+            include_bytes!("../../../fuzz/corpus/http_case/genai-generate-content.yaml").as_slice(),
+            Counted::Original,
+        ),
+        (
+            include_bytes!("../../../fuzz/corpus/http_case/genai-generate-content-body-model.yaml")
+                .as_slice(),
+            Counted::Original,
+        ),
+        (
+            include_bytes!(
+                "../../../fuzz/corpus/http_case/genai-generate-content-provider-error.yaml"
+            )
+            .as_slice(),
+            Counted::Original,
+        ),
+        (
+            include_bytes!("../../../fuzz/corpus/http_case/genai-stream-generate-content.yaml")
+                .as_slice(),
+            Counted::Original,
+        ),
+        (
+            include_bytes!("../../../fuzz/corpus/http_case/genai-count-tokens.yaml").as_slice(),
+            Counted::Original,
+        ),
+        (
+            include_bytes!(
+                "../../../fuzz/corpus/http_case/genai-count-tokens-unauthenticated.yaml"
+            )
+            .as_slice(),
+            Counted::Original,
+        ),
+        (
+            include_bytes!("../../../fuzz/corpus/http_case/genai-count-tokens-total.yaml")
+                .as_slice(),
+            Counted::Total(41_i64),
+        ),
+        (
+            include_bytes!("../../../fuzz/corpus/http_case/genai-count-tokens-no-reply.yaml")
+                .as_slice(),
+            Counted::None,
+        ),
+    ];
+    stream::iter(seeds)
+        .for_each(|(bytes, counted)| {
+            replay_genai_seed(decode_case(Path::new("<bytes>"), bytes), counted)
+        })
+        .await;
 }
 
 #[test]
