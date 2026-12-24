@@ -1,0 +1,18 @@
+task: B073
+deviations:
+  - what: A Vantage preview or export body carrying a field the request model does not declare is rejected with 422 extra_forbidden at ["body", field], where pydantic ignores the extra field and the route proceeds.
+    why: B3079's VantageDryRunRequest and VantageExportRequest deny unknown fields, and an unmodelled field should not be silently dropped.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/vantage_endpoints.py#L36-L50
+  - what: A malformed JSON validation issue reports loc ["body"], where LiteLLM's public validation handler keeps FastAPI's byte position as a second loc element.
+    why: betterlite's decoder reports body-level syntax failures without a byte position; the issue type, loc and msg fields otherwise match LiteLLM's public validation error shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2034-L2046
+  - what: An invalid UTF-8 request body is answered with 422 json_invalid, where FastAPI's parser catches only JSONDecodeError and turns the UnicodeDecodeError into 400 "There was an error parsing the body".
+    why: betterlite's body decoder maps every undecodable body to the validation envelope instead of reproducing FastAPI's generic parse-error branch.
+    link: ""
+  - what: A non-empty stored Vantage settings row holding an explicit empty credential string fails destination creation with 500, where LiteLLM's "api_key or os.getenv(...)" and "integration_token or os.getenv(...)" treat the empty string as unset and fall back to the environment.
+    why: docs/compatibility.md says an explicit value, "" included, is used as given rather than read as Python truthiness, and a working setup cannot store an empty credential through /vantage/init or PUT /vantage/settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vantage/vantage_logger.py#L46-L48
+  - what: CloudZero dry-run raw usage rows serialize created_at and updated_at with a Z suffix, where LiteLLM's Prisma raw query writes a +00:00 UTC offset; cloudzero-preview-ten.yaml ignores only those timestamp pointers while comparing every other usage, CBF and summary field.
+    why: CloudZero's raw row serializer belongs to B3060 and B3076 and is outside B073's scope; both spellings are RFC 3339 UTC timestamps and the deviation is masked only in that preview case.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/cloudzero/database.py#L68-L69
+kept_bugs: []

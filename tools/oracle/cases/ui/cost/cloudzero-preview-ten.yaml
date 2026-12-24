@@ -37,4 +37,28 @@ steps:
       path: /cloudzero/dry-run
       headers: {authorization: Bearer oracle-master, content-type: application/json}
       body: {limit: 10}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /dry_run_data/usage_data/0/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/0/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/1/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/1/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/2/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/2/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/3/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/3/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/4/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/4/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/5/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/5/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/6/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/6/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/7/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/7/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/8/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/8/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/9/created_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
+        - {pointer: /dry_run_data/usage_data/9/updated_at, why: "LiteLLM Prisma raw rows write UTC timestamps with +00:00; betterlite's CloudZero row serializer writes Z"}
