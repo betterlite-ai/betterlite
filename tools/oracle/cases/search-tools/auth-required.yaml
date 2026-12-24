@@ -11,40 +11,82 @@ steps:
       path: /search_tools/list
       headers: {}
       body: null
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
   - request:
       method: POST
       path: /search_tools
       headers: {Content-Type: application/json}
       body: {search_tool: {search_tool_name: web, litellm_params: {search_provider: tavily}}}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
   - request:
       method: PUT
       path: /search_tools/tool-1
       headers: {Content-Type: application/json}
       body: {search_tool: {search_tool_name: web, litellm_params: {search_provider: tavily}}}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
   - request:
       method: DELETE
       path: /search_tools/tool-1
       headers: {}
       body: null
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
   - request:
       method: GET
       path: /search_tools/tool-1
       headers: {}
       body: null
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
   - request:
       method: POST
       path: /search_tools/test_connection
       headers: {Content-Type: application/json}
       body: {litellm_params: {search_provider: tavily}}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
   - request:
       method: GET
       path: /search_tools/ui/available_providers
       headers: {}
       body: null
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the authentication diagnostic text is not part of the error contract
