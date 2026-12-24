@@ -237,6 +237,7 @@ fn harness() -> Harness {
         registry,
         redactor: redactor(),
         pre_call: PreCallSettings::default(),
+        input_callbacks: Vec::new(),
         state: realtime_state(),
         correlation: CorrelationContext::default(),
     });

@@ -5,9 +5,7 @@ use std::time::Duration;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::realtime_transport::runtime::SdkRuntime;
 use betterlite_config::api::realtime_connect::RealtimeConnectionSettings;
-use betterlite_config::api::realtime_http_calls::{
-    RealtimeHttpCallSettings, load_settings as load_http_settings,
-};
+use betterlite_config::api::realtime_http_calls::RealtimeHttpCallSettings;
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
@@ -22,6 +20,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
+use betterlite_logging::logging_pre_post::hooks::ApiCallLogger;
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -54,6 +53,7 @@ use crate::completion::setup::runtime_config;
 use super::error::SessionError;
 use super::wiring::{self, ChainCredentials, SessionSections};
 use crate::cost::settings::SettingsWire;
+use crate::python_callbacks::registered::RegisteredCallbacks;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -79,6 +79,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) tokens: Arc<VertexTokenSource>,
     pub(crate) lifecycle: Arc<LoggingLifecycle>,
     pub(crate) callbacks: Arc<CallbackRegistry>,
+    pub(crate) input_callbacks: Vec<Arc<dyn ApiCallLogger>>,
     pub(crate) worker: Arc<LoggingWorker<RealtimeLogJob>>,
     pub(crate) logged_event_types: LoggedEventTypes,
     pub(crate) max_message_size_bytes: usize,
@@ -97,19 +98,22 @@ pub(crate) struct LoggedCall {
 }
 
 // the TLS check, the pooled client, the dialer, the catalog, the AWS chain and the configs one session builds over them
-struct SessionTransport {
+pub(crate) struct SessionTransport {
     verification: Verification,
-    client: ProxiedClient,
+    pub(crate) client: ProxiedClient,
     dialer: Arc<dyn RealtimeWebSocketDialer>,
     catalog: Arc<ModelCatalog>,
-    chain: Arc<AwsCredentialChain>,
+    pub(crate) chain: Arc<AwsCredentialChain>,
     configs: Arc<ProviderRealtimeConfigs>,
     tokens: Arc<VertexTokenSource>,
     bedrock_runtime: SdkRuntime,
 }
 
 impl RealtimeSession {
-    pub(crate) fn build(settings: &str) -> Result<Self, SessionError> {
+    pub(crate) fn build(
+        settings: &str,
+        registered: Option<&RegisteredCallbacks>,
+    ) -> Result<Self, SessionError> {
         let wire: SessionWire = serde_json::from_str(settings)?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let document = serde_json::to_string(&BTreeMap::from([(
@@ -117,14 +121,13 @@ impl RealtimeSession {
             wire.litellm_settings
                 .unwrap_or(Json::Object(IndexMap::new())),
         )]))?;
-        let http_settings = load_http_settings(&document, environment.clone())
-            .map_err(SessionError::HttpSettings)?;
         let sections = SessionSections::load(&document, &environment)?;
         let pieces = transport(&environment, &sections)?;
-        let logging = wiring::logging_pieces(&sections, wire.cost)?;
+        let callbacks = wiring::callbacks(registered, &sections, &environment, &pieces)?;
+        let logging = wiring::logging_pieces(&sections, wire.cost, Arc::new(callbacks.registry))?;
         Ok(Self {
             environment,
-            http_settings,
+            http_settings: sections.http,
             connection: sections.connection,
             catalog: pieces.catalog,
             known_model_names: BTreeSet::new(),
@@ -137,6 +140,7 @@ impl RealtimeSession {
             tokens: pieces.tokens,
             lifecycle: logging.lifecycle,
             callbacks: logging.callbacks,
+            input_callbacks: callbacks.input,
             worker: worker()?,
             logged_event_types: sections.logged_event_types,
             max_message_size_bytes: sections.max_message_size_bytes,

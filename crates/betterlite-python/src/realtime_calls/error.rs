@@ -78,4 +78,6 @@ pub(crate) enum SessionError {
     Worker(#[source] WorkerError),
     #[error("the realtime cost settings are invalid: {0}")]
     Cost(#[source] CostSettingsError),
+    #[error("the registered callbacks could not be read: {0}")]
+    Callbacks(#[source] PyErr),
 }

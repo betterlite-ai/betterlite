@@ -1,0 +1,27 @@
+task: B10528
+deviations:
+  - what: >-
+      The entries of a callbacks kwarg run for the call that passed them, where function_setup
+      appends them to litellm's global input, success and failure lists, so every later call runs
+      them too.
+    why: >-
+      The global lists only grow from a kwarg that names one call, and no working setup can rely on
+      a callback it passed once running for calls that never named it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1012-L1038
+  - what: >-
+      A sync function's failure_handler call runs on a blocking thread right after that object's
+      async failure handler and is awaited, where dispatch_failure_handlers submits failure_handler
+      to its executor once every async failure handler has run and does not wait for it.
+    why: >-
+      The registry dispatches failure one logger at a time, so each Python object carries both of
+      its handlers; the arguments and the order between the two handlers of one object are
+      LiteLLM's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2217-L2246
+  - what: >-
+      An integration name in input_callback, such as supabase or sentry, is skipped, where pre_call
+      sends those clients the call's input.
+    why: >-
+      No catalog arm builds the supabase or sentry clients, so the pre-call phase has no logger to
+      run; the same names in the success and failure lists resolve through the catalog.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1420-L1450
+kept_bugs: []

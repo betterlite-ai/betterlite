@@ -27,6 +27,7 @@ use super::http;
 use super::http::Prepared;
 use super::session::RealtimeSession;
 use super::socket::PythonClientSocket;
+use crate::python_callbacks::registered::RegisteredCallbacks;
 
 type Blobs = Vec<Vec<u8>>;
 type Pending = PyResult<Py<PyAny>>;
@@ -38,9 +39,16 @@ pub(crate) struct NativeRealtimeSession {
 
 #[pymethods]
 impl NativeRealtimeSession {
+    // function_setup reads the registered lists at every call and adds the callbacks kwarg _arealtime hands on
     #[new]
-    fn new(settings: &str) -> PyResult<Self> {
-        let session = RealtimeSession::build(settings)
+    #[pyo3(signature = (settings, dynamic_callbacks = None))]
+    fn new(
+        py: Python<'_>,
+        settings: &str,
+        dynamic_callbacks: Option<Vec<Py<PyAny>>>,
+    ) -> PyResult<Self> {
+        let registered = RegisteredCallbacks::read(py, dynamic_callbacks.unwrap_or_default())?;
+        let session = RealtimeSession::build(settings, Some(&registered))
             .map_err(|error| CallFailure::class("ValueError", error.to_string()).exception())?;
         Ok(Self {
             session: Arc::new(session),
