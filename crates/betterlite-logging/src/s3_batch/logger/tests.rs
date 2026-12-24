@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use http::Method;
 use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::time::{advance, timeout};
 use tokio_util::sync::CancellationToken;
@@ -26,12 +28,14 @@ use crate::s3_batch::Element;
 use crate::s3_batch::flush::SystemMonotonic;
 use crate::s3_batch::logger::{S3BatchDeps, S3BatchLogger};
 use crate::s3_transport::batch_element::ContentType;
+use crate::s3_transport::download::EMPTY_SHA256;
 use crate::s3_transport::error::S3TransportError;
 use crate::s3_transport::options::PartitionGranularity;
 use crate::s3_transport::signing::Clock;
 use crate::s3_transport::transport::{S3HttpClient, S3Request, S3Response};
 use crate::s3_v2::parameters::resolve_s3_parameters;
 use crate::s3_v2::source::Source;
+use crate::spend_bodies::support::Fields;
 use betterlite_models::decisions::Json;
 
 const PAYLOAD: &str = r#"{
@@ -62,6 +66,7 @@ const PAYLOAD: &str = r#"{
 #[derive(Debug, Default)]
 struct ScriptedClient {
     replies: Mutex<VecDeque<u16>>,
+    bodies: Mutex<VecDeque<Vec<u8>>>,
     sent: Mutex<Vec<S3Request>>,
 }
 
@@ -69,6 +74,15 @@ impl ScriptedClient {
     fn with_replies(replies: &[u16]) -> Arc<Self> {
         Arc::new(Self {
             replies: Mutex::new(replies.iter().copied().collect()),
+            bodies: Mutex::new(VecDeque::new()),
+            sent: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn with_object(status: u16, body: &str) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(VecDeque::from([status])),
+            bodies: Mutex::new(VecDeque::from([body.as_bytes().to_vec()])),
             sent: Mutex::new(Vec::new()),
         })
     }
@@ -109,12 +123,13 @@ impl S3HttpClient for ScriptedClient {
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .unwrap_or(200);
-        Box::pin(async move {
-            Ok(S3Response {
-                status,
-                body: Vec::new(),
-            })
-        })
+        let body = self
+            .bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_default();
+        Box::pin(async move { Ok(S3Response { status, body }) })
     }
 }
 
@@ -721,4 +736,56 @@ async fn callback_logger_reuses_the_cold_storage_key_only_when_cold_storage_is_o
         "2009-02-13/23/time-23-31-30-000000_s3-model-event.json"
     );
     drop((enabled, disabled));
+}
+
+const COLD_KEY: &str = "2026-01-02/time-03-04-05-000000_req-1.json";
+
+#[tokio::test]
+async fn cold_storage_read_downloads_the_object_key() {
+    let stored =
+        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"temperature":0.25}"#;
+    let client = ScriptedClient::with_object(200, stored);
+    let logger = logger(Arc::clone(&client), "", BTreeMap::new(), None, None);
+    let found = logger
+        .cold_storage_request(COLD_KEY)
+        .await
+        .expect("a cold storage read never fails");
+    let expected: Fields = serde_json::from_str(stored).expect("the stored object parses");
+    assert_eq!(found, Some(expected));
+    assert_eq!(
+        client.requests(),
+        [format!("http://127.0.0.1:9000/logs/{COLD_KEY}")]
+    );
+    let methods: Vec<Method> = client
+        .sent
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|request| request.method.clone())
+        .collect();
+    assert_eq!(methods, [Method::GET]);
+    assert_eq!(
+        client.header("x-amz-content-sha256").as_deref(),
+        Some(EMPTY_SHA256)
+    );
+    let authorization = client.header("authorization").expect("the read is signed");
+    assert!(authorization.contains("Credential=DEFAULTKEYID/"));
+    drop(logger);
+}
+
+#[rstest]
+#[case::not_found(404, r#"{"model":"gpt-4o"}"#)]
+#[case::not_json(200, "not json")]
+#[case::list(200, r#"[{"model":"gpt-4o"}]"#)]
+#[tokio::test]
+async fn cold_storage_read_answers_none(#[case] status: u16, #[case] body: &str) {
+    let client = ScriptedClient::with_object(status, body);
+    let logger = logger(Arc::clone(&client), "", BTreeMap::new(), None, None);
+    let found = logger
+        .cold_storage_request(COLD_KEY)
+        .await
+        .expect("a missing object is no error");
+    assert_eq!(found, None);
+    assert_eq!(client.requests().len(), 1);
+    drop(logger);
 }

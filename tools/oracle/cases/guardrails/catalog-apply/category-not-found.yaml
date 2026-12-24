@@ -1,0 +1,15 @@
+name: guardrails-catalog-category-not-found
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-catalog-empty}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/ui/category_yaml/no_such_category
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

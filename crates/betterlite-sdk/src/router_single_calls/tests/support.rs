@@ -115,6 +115,7 @@ pub(crate) fn executor_failure() -> GenericError {
         },
         failed_deployment_id: Some(String::from("dep-failed")),
         retry_skip_deployment_id: None,
+        response_headers: None,
     }))
 }
 
