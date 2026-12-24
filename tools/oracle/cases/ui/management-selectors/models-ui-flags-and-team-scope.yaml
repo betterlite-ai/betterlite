@@ -1,7 +1,8 @@
 # modelAvailableCall always sends include_model_access_groups=True, adds return_wildcard_routes=True for the
 # key and team pickers, team_id for a team-scoped picker, scope=expand for the admin expansion and
-# only_model_access_groups=True only when asked. The selectors read data[].id. beta-group is an access group
-# over alpha and gamma, so the include flag lists its name and a grant naming it expands to its members.
+# only_model_access_groups=True only when asked; the router settings team picker sends team_id alone. The
+# selectors read data[].id. beta-group is an access group over alpha and gamma, so the include flag lists
+# its name and a grant naming it expands to its members.
 # Not covered here: an admin session sending another team's team_id (LiteLLM lists that team's models, the
 # Rust /models still lists the caller's; B10491 ports the team lookup), and scope=expand for an admin, whose
 # LiteLLM branch builds list(set(...)) and so answers in hash order.
@@ -144,3 +145,19 @@ steps:
           rust: gamma
           why: the team's access group expands to its members after the group name
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L141-L180
+  - request:
+      method: GET
+      path: "/models?include_model_access_groups=True&team_id=core"
+      headers: {authorization: Bearer sk-team}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data/1/id
+          reference: alpha
+          rust: alpha
+          why: the router settings team picker sends team_id without the wildcard flag and reads the same ids
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/llm_calls/fetch_models.tsx#L37-L43
