@@ -72,6 +72,7 @@ async fn direct_leg_calls_target_once() {
     assert_eq!(model_of(sent), Some("group"));
     assert!(lock(&harness.routing.selections).is_empty());
     assert!(lock(&harness.fallbacks.runs).is_empty());
+    assert_eq!(*lock(&harness.compaction.begun), vec!["chat"]);
     let AsyncAnswer::Response(body) = answer else {
         panic!("the direct leg answers with the target's response");
     };
@@ -100,6 +101,8 @@ async fn routed_leg_takes_second_pick() {
     assert_eq!(called_models(&harness), vec![first, then]);
     assert_eq!(*lock(&harness.routing.selections), vec!["group", "backup"]);
     assert_eq!(*lock(&harness.stamps.stamped), vec!["group"]);
+    // both attempts of the walk share the one handle the call began
+    assert_eq!(*lock(&harness.compaction.begun), vec!["chat"]);
     let AsyncAnswer::Response(body) = answer else {
         panic!("the routed leg answers with the second deployment's response");
     };

@@ -8,6 +8,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::local_ttl_cache::dual::{DualLocalCache, Ttl};
 use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -18,7 +19,7 @@ use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{CallCompaction, Compaction as _, Routing as _};
-use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 use betterlite_tokenizer::count::request::{Message, MessageContent};
 use serde_json::Number;
 
@@ -27,6 +28,7 @@ use super::support::{
 };
 use crate::completion_ports::compaction::CompactionAdapter;
 use crate::completion_ports::compaction::error::CompactionPortError;
+use crate::completion_ports::compaction::summary::RouterSummary;
 use crate::completion_ports::routing::{RoutingAdapter, ToolCallViews};
 use crate::completion_ports::routing_helpers::facts_for;
 use crate::proxy_router::router::ProxyRouter;
@@ -386,4 +388,14 @@ async fn a_native_child_whose_group_is_a_strategy_marker_is_refused() {
         "Context compaction: The compactor must be a regular model group, not an auto-router"
     );
     assert_eq!(found.model.as_deref(), Some("meaning"));
+}
+
+#[test]
+fn only_a_child_window_error_exceeds_the_window() {
+    let summary = RouterSummary::default();
+    let details = ResponseDetails::for_provider(String::from("full"), None, "openai");
+    let window = RouterError::from(ErrorClass::ContextWindowExceeded(Box::new(details)));
+    assert!(summary.exceeds_window(&CompactionPortError::Summary(window)));
+    let other = RouterError::from("plain failure");
+    assert!(!summary.exceeds_window(&CompactionPortError::Summary(other)));
 }

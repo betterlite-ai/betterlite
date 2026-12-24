@@ -4,18 +4,22 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::router_compaction::{ContextCompaction, ContextCompactionConfig};
 use rstest::rstest;
 
-use crate::router_compaction::armings::{Arming, Armings, ComplexityArming};
+use crate::router_compaction::armings::{Arming, Armings, ArmingsError, ComplexityArming};
 use crate::strategy_router_kind::StrategyRouterKind;
 
 const COMPLEXITY: &str = "auto_router/complexity_router";
 
-fn armings(rows: &str) -> Armings {
+fn built(rows: &str) -> Result<Armings, ArmingsError> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(&format!("model_list:\n{rows}"))
     .unwrap();
-    Armings::from_config(&config).unwrap()
+    Armings::from_config(&config)
+}
+
+fn armings(rows: &str) -> Armings {
+    built(rows).unwrap()
 }
 
 fn row(name: &str, model: &str, router_config: &str) -> String {
@@ -110,4 +114,27 @@ fn the_first_of_two_rows_with_one_model_name_wins() {
         complexity_of(&table, "auto").compaction,
         ContextCompaction::Off
     );
+}
+
+const CUSTOM_TIERS: &str = "        tier_definitions:
+          - name: ECO
+        tier_models: {ECO: eco-mini}
+";
+
+#[test]
+fn custom_tiers_arm_their_pool_with_a_classifier_that_emits_them() {
+    let config = format!("{CUSTOM_TIERS}        classifier_type: llm\n");
+    let table = armings(&row("auto", COMPLEXITY, &config));
+    assert_eq!(complexity_of(&table, "auto").candidates, ["eco-mini"]);
+}
+
+#[rstest]
+#[case::heuristic_classifier("")]
+#[case::default_model_fallback(
+    "        classifier_type: llm\n        classifier_fallback: default_model\n"
+)]
+fn custom_tiers_the_classifier_settings_forbid_are_refused(#[case] classifier: &str) {
+    let config = format!("{CUSTOM_TIERS}{classifier}");
+    let outcome = built(&row("auto", COMPLEXITY, &config));
+    assert!(matches!(outcome, Err(ArmingsError::Tiers { .. })));
 }

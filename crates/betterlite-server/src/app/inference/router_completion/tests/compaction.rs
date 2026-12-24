@@ -1,9 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_anthropic::native_compaction::protocol::{CompactionProtocol, Mapping};
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::decisions::Json;
+use betterlite_router::router_compaction::port::SummaryDispatch as _;
+use betterlite_router_ports::completion_ports::compaction::error::CompactionPortError;
+use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
@@ -325,4 +330,47 @@ async fn compaction_answers_the_summary_error() {
     };
     assert!(matches!(error.class, ErrorClass::BadRequest(_)));
     assert_eq!(target.seen_models(), vec![String::from(COMPACTOR)]);
+}
+
+#[tokio::test]
+async fn the_summary_router_answers_an_error_until_bound_and_after_its_router_is_gone() {
+    let state = router_state("");
+    let target = compacting(0, false);
+    let completion = assembled(&state, &target);
+    let summary = RouterSummary::default();
+    let payload = Mapping::new();
+    let privacy = PrivacyContext::default();
+    let Err(CompactionPortError::Summary(unbound)) = summary
+        .dispatch(CompactionProtocol::Chat, &payload, privacy)
+        .await
+    else {
+        panic!("an unbound summary router answered");
+    };
+    assert_eq!(
+        unbound.to_string(),
+        "the compaction summary router is not bound"
+    );
+    summary.bind(&completion);
+    let Err(CompactionPortError::Summary(messages)) = summary
+        .dispatch(CompactionProtocol::Messages, &payload, privacy)
+        .await
+    else {
+        panic!("the summary router answered a messages summary");
+    };
+    assert_eq!(
+        messages.to_string(),
+        "RouterCompletion compacts through its chat completion only"
+    );
+    drop(completion);
+    let Err(CompactionPortError::Summary(gone)) = summary
+        .dispatch(CompactionProtocol::Chat, &payload, privacy)
+        .await
+    else {
+        panic!("the summary router answered after its router was dropped");
+    };
+    assert_eq!(
+        gone.to_string(),
+        "the compaction summary router was dropped"
+    );
+    assert!(target.seen().is_empty());
 }
