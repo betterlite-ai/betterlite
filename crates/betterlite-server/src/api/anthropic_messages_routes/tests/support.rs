@@ -456,7 +456,7 @@ impl MessagesRouting for FakeRouting {
         false
     }
 
-    async fn anthropic_messages(
+    async fn route_call(
         &self,
         _data: JsonMap,
         _specific_deployment: bool,
