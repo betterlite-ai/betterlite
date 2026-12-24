@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_auth::auth_cache::gateway_cache;
@@ -31,12 +32,16 @@ use tokio_postgres::NoTls;
 
 use crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL;
 use crate::member_request_contracts::team::DeleteTeamRequest;
+use crate::model_reconcile_lock::ModelReconcileLock;
+use crate::model_team_assignment::types::ModelEviction;
 use crate::team_delete::archive::{DeletedTeam, deleted_records};
 use crate::team_delete::error::TeamDeleteError;
 use crate::team_delete::fixtures::decode::team_from_json;
 use crate::team_delete::fixtures::run::{FixedClock, Outcome, run, run_with_tables};
 use crate::team_delete::fixtures::world::{CallerSpec, Spec, Stage};
+use crate::team_delete::models::PostgresModelDeletion;
 use crate::team_delete::ports::TeamDeleteTables as _;
+use crate::team_delete::ports::TeamModelDeletion as _;
 use crate::team_delete::postgres::PostgresTeamDelete;
 use crate::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 
@@ -805,29 +810,18 @@ async fn assert_failure_effects(case: &FailureCase) {
     db.execute(&trigger(case.stage, case.table)).await;
     let outcome = run_pg(&db, &pg_spec()).await;
     assert_eq!(outcome.status, 500);
-    assert_failure_team_rows(&db, case).await;
-    assert_failure_key_rows(&db, case).await;
-    assert_failure_member_rows(&db, case).await;
+    assert_failure_rows(&db, case).await;
     db.close().await;
 }
 
-async fn assert_failure_team_rows(db: &Db, case: &FailureCase) {
+async fn assert_failure_rows(db: &Db, case: &FailureCase) {
     assert_eq!(db.scalar_i64(TEAM_COUNT).await, case.team_rows);
     assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, case.archived_teams);
-}
-
-async fn assert_failure_key_rows(db: &Db, case: &FailureCase) {
     assert_eq!(db.scalar_i64(ARCHIVED_KEY_COUNT).await, case.archived_keys);
     assert_eq!(db.scalar_i64(TOKEN_COUNT).await, case.token_rows);
-}
-
-async fn assert_failure_member_rows(db: &Db, case: &FailureCase) {
     assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, case.membership_rows);
-    assert_eq!(
-        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        case.user_teams
-    );
+    let teams = r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#;
+    assert_eq!(db.scalar_text(teams).await, case.user_teams);
 }
 
 const ARCHIVE_FAILURE: FailureCase = FailureCase {
@@ -873,6 +867,42 @@ const FINAL_FAILURE: FailureCase = FailureCase {
     membership_rows: 0,
     user_teams: "{team-keep}",
 };
+
+struct Recorder(Mutex<Vec<String>>);
+
+impl ModelEviction for Recorder {
+    fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>) {
+        let seen = format!("catalog:{model_ids:?}");
+        self.0.lock().unwrap().push(seen);
+    }
+
+    fn delete_deployment(&self, model_id: &str) {
+        self.0.lock().unwrap().push(format!("router:{model_id}"));
+    }
+}
+
+const MODEL_SEED: &str = r#"INSERT INTO "LiteLLM_ProxyModelTable" (model_id, model_name, litellm_params, model_info, created_by, updated_by) VALUES ('m-a', 'model_name_team-a_gpt', '{}', '{"team_id":"team-a"}', 'seed', 'seed'), ('m-b', 'model_name_team-b_gpt', '{}', '{"team_id":"team-b"}', 'seed', 'seed');"#;
+
+#[tokio::test]
+async fn postgres_model_deletion_evicts_through_the_port() {
+    let db = database(MODEL_SEED).await;
+    let eviction = Recorder(Mutex::new(Vec::new()));
+    let models = PostgresModelDeletion {
+        store: &db.store,
+        cache: None,
+        lock: &ModelReconcileLock::default(),
+        eviction: &eviction,
+    };
+    models
+        .delete_team_models(&[String::from("team-a")])
+        .await
+        .unwrap();
+    assert_eq!(
+        *eviction.0.lock().unwrap(),
+        ["catalog:{\"m-a\"}", "router:m-a"]
+    );
+    db.close().await;
+}
 
 #[tokio::test]
 async fn postgres_failure_effects() {
