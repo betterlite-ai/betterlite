@@ -30,41 +30,38 @@ fn pair(first: &str, second: &str) -> (String, String) {
     (first.to_owned(), second.to_owned())
 }
 
-fn store_names(fixture: &Fixture) -> Option<Vec<(String, String)>> {
-    let stores = fixture
-        .sync
-        .vector_stores
+type Pairs = Option<Vec<(String, String)>>;
+
+fn held(fixture: &Fixture) -> (Pairs, Pairs) {
+    let vectors = &fixture.sync.vector_stores;
+    let stores = vectors
         .stores
         .read()
         .unwrap_or_else(PoisonError::into_inner);
-    stores.as_ref().map(|registry| {
-        registry
-            .stores
-            .iter()
-            .map(|held| {
-                (
-                    held.vector_store_id.clone().unwrap_or_default(),
-                    held.vector_store_name.clone().unwrap_or_default(),
-                )
-            })
-            .collect()
-    })
-}
-
-fn index_ids(fixture: &Fixture) -> Option<Vec<(String, String)>> {
-    let indexes = fixture
-        .sync
-        .vector_stores
+    let indexes = vectors
         .indexes
         .read()
         .unwrap_or_else(PoisonError::into_inner);
-    indexes.as_ref().map(|registry| {
+    let store_pairs = stores.as_ref().map(|registry| {
+        registry
+            .stores
+            .iter()
+            .map(|entry| {
+                (
+                    entry.vector_store_id.clone().unwrap_or_default(),
+                    entry.vector_store_name.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
+    });
+    let index_pairs = indexes.as_ref().map(|registry| {
         registry
             .indexes
             .iter()
-            .map(|held| (held.index_name.clone(), held.id.clone()))
+            .map(|entry| (entry.index_name.clone(), entry.id.clone()))
             .collect()
-    })
+    });
+    (store_pairs, index_pairs)
 }
 
 fn preset_registries(fixture: &Fixture) {
@@ -83,8 +80,7 @@ async fn vector_db_empty_tables_leave_both_registries_none() {
     let calls = fixture.calls();
     assert!(calls.contains(&"vector_stores"));
     assert!(calls.contains(&"vector_store_indexes"));
-    assert_eq!(store_names(&fixture), None);
-    assert_eq!(index_ids(&fixture), None);
+    assert_eq!(held(&fixture), (None, None));
 }
 
 #[tokio::test]
@@ -92,8 +88,13 @@ async fn vector_db_empty_tables_never_clear_an_existing_registry() {
     let fixture = fixture(&general_settings("{}"));
     preset_registries(&fixture);
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
-    assert_eq!(store_names(&fixture), Some(vec![pair("vs-1", "first")]));
-    assert_eq!(index_ids(&fixture), Some(vec![pair("docs", "old")]));
+    assert_eq!(
+        held(&fixture),
+        (
+            Some(vec![pair("vs-1", "first")]),
+            Some(vec![pair("docs", "old")])
+        )
+    );
 }
 
 #[tokio::test]
@@ -107,12 +108,11 @@ async fn vector_db_rows_create_both_registries() {
         .seed_vector_indexes(vec![index("docs", "new"), index("wiki", "other")]);
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert_eq!(
-        store_names(&fixture),
-        Some(vec![pair("vs-1", "first"), pair("vs-1", "again")])
-    );
-    assert_eq!(
-        index_ids(&fixture),
-        Some(vec![pair("docs", "new"), pair("wiki", "other")])
+        held(&fixture),
+        (
+            Some(vec![pair("vs-1", "first"), pair("vs-1", "again")]),
+            Some(vec![pair("docs", "new"), pair("wiki", "other")])
+        )
     );
 }
 
@@ -128,12 +128,11 @@ async fn vector_db_existing_registry_keeps_a_known_store_and_upserts_an_index() 
         .seed_vector_indexes(vec![index("docs", "new"), index("wiki", "other")]);
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert_eq!(
-        store_names(&fixture),
-        Some(vec![pair("vs-1", "first"), pair("vs-2", "wiki")])
-    );
-    assert_eq!(
-        index_ids(&fixture),
-        Some(vec![pair("docs", "new"), pair("wiki", "other")])
+        held(&fixture),
+        (
+            Some(vec![pair("vs-1", "first"), pair("vs-2", "wiki")]),
+            Some(vec![pair("docs", "new"), pair("wiki", "other")])
+        )
     );
 }
 
@@ -150,8 +149,7 @@ async fn vector_db_failing_store_read_is_logged_and_the_index_loader_still_runs(
         logs.contents()
             .contains(&format!("{STORE_LOG}vector_stores failed"))
     );
-    assert_eq!(store_names(&fixture), None);
-    assert_eq!(index_ids(&fixture), Some(vec![pair("docs", "new")]));
+    assert_eq!(held(&fixture), (None, Some(vec![pair("docs", "new")])));
     assert!(fixture.calls().contains(&"agents"));
 }
 
@@ -167,8 +165,7 @@ async fn vector_db_failing_index_read_logs_the_store_loader_text() {
     let text = logs.contents();
     assert!(text.contains(&format!("{STORE_LOG}vector_store_indexes failed")));
     assert!(!text.contains("_init_vector_store_indexes_in_db"));
-    assert_eq!(store_names(&fixture), Some(vec![pair("vs-1", "first")]));
-    assert_eq!(index_ids(&fixture), None);
+    assert_eq!(held(&fixture), (Some(vec![pair("vs-1", "first")]), None));
     assert!(fixture.calls().contains(&"agents"));
 }
 
@@ -187,8 +184,7 @@ async fn vector_db_closed_gates_load_nothing() {
     let calls = fixture.calls();
     assert!(!calls.contains(&"vector_stores"));
     assert!(!calls.contains(&"vector_store_indexes"));
-    assert_eq!(store_names(&fixture), None);
-    assert_eq!(index_ids(&fixture), None);
+    assert_eq!(held(&fixture), (None, None));
 }
 
 #[tokio::test]
@@ -207,6 +203,5 @@ async fn vector_db_each_gate_opens_only_its_own_loader() {
         fixture.calls(),
         vec!["vector_store_indexes", "config_param"]
     );
-    assert_eq!(store_names(&fixture), None);
-    assert_eq!(index_ids(&fixture), Some(vec![pair("docs", "new")]));
+    assert_eq!(held(&fixture), (None, Some(vec![pair("docs", "new")])));
 }
