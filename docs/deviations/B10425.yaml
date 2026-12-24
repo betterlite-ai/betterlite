@@ -1,0 +1,6 @@
+task: B10425
+deviations:
+  - what: The router's simple shuffle ignores a _router_weights value that does not decode into weight groups and logs a warning, where LiteLLM's validate_router_weights raises a ValidationError out of the deployment pick.
+    why: The proxy's pre-call step writes only weights it already validated and drops a client-sent _router_weights, so a value that does not decode never came from a key or team and should not fail the call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/simple_shuffle.py#L27-L33
+kept_bugs: []

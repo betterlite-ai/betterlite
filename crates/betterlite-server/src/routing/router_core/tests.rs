@@ -234,6 +234,7 @@ fn request(facts: &RequestFacts) -> RouteRequest<'_> {
         affinity_pinned: false,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 

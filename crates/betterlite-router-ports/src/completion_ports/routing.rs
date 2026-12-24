@@ -207,6 +207,7 @@ impl Routing for RoutingAdapter {
         let snapshot = router.catalog_snapshot();
         let facts = self.route_facts(&snapshot, selection).await;
         let skipped = routing_helpers::skipped_ids(selection.3);
+        let scoped = routing_helpers::scoped_weights(&router, selection);
         let route_request = RouteRequest {
             model: selection.0,
             facts: &facts,
@@ -216,6 +217,7 @@ impl Routing for RoutingAdapter {
             affinity_pinned: false,
             excluded_deployment_ids: &[],
             retry_skipped_deployment_ids: &skipped,
+            scoped_weights: scoped.as_ref(),
         };
         let (dispatch, resolved) = self.prepare_route(&router, &snapshot, &route_request)?;
         let attempt = self.route_with(&route_request, dispatch, resolved).await?;

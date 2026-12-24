@@ -1,3 +1,4 @@
+use betterlite_config::sections::router_weights::Group;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 
@@ -25,6 +26,8 @@ pub struct RouteRequest<'request> {
     pub affinity_pinned: bool,
     pub excluded_deployment_ids: &'request [String],
     pub retry_skipped_deployment_ids: &'request [String],
+    // the _router_weights entry of the group the requested name resolves to, which simple-shuffle weighs first
+    pub scoped_weights: Option<&'request Group>,
 }
 
 // The prompt and request arguments the prompt caching check hashes, absent on a route that carries none.

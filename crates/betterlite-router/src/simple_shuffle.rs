@@ -1,4 +1,5 @@
 pub mod error;
+pub mod scoped;
 
 use rand::distr::Distribution as _;
 use rand::distr::weighted::{self, WeightedIndex};
