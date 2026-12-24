@@ -1,0 +1,73 @@
+name: policy-config-http-validate-pipeline-membership
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policy/validate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        policies:
+          proposed:
+            guardrails:
+              add: []
+            pipeline:
+              mode: pre_call
+              steps:
+                - guardrail: privacy
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /errors/0/message
+          why: betterlite writes its own pipeline membership error
+  - request:
+      method: POST
+      path: /policy/validate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        policies:
+          proposed:
+            guardrails:
+              add: [privacy]
+            pipeline:
+              mode: pre_call
+              steps:
+                - guardrail: privacy
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/validate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        policies:
+          proposed:
+            guardrails:
+              add: [unknown-check]
+            pipeline:
+              mode: pre_call
+              steps:
+                - guardrail: unknown-check
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /errors/0/message
+          why: betterlite writes its own unknown guardrail error
+        - pointer: /errors/1/message
+          why: betterlite writes its own pipeline registry error

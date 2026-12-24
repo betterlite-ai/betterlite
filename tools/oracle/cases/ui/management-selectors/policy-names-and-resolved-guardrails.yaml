@@ -1,0 +1,31 @@
+name: ui-management-selectors-policy-names-and-resolved-guardrails
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: guard-key
+  policies:
+    baseline:
+      guardrails: {add: [privacy]}
+    support:
+      inherit: baseline
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /policies/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /policy/info/support
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

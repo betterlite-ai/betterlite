@@ -13,6 +13,7 @@ use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -36,6 +37,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use betterlite_server::state::shared::SharedRedis;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
@@ -71,6 +73,7 @@ pub struct Started {
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub proxy_state: Arc<ProxyState>,
     pub database: Option<DatabaseHandle>,
+    pub redis: Arc<SharedRedis>,
     pub redis_factory: Arc<LiveClientFactory>,
     pub usage_redis: Option<Arc<RedisCache>>,
     pub buffer_redis: Option<Arc<RedisCache>>,
@@ -109,6 +112,7 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    pub tool_calls: Arc<ToolCallStore>,
     pub stop: StopParts,
 }
 
