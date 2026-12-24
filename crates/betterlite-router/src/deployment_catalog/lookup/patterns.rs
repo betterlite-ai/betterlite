@@ -28,7 +28,7 @@ fn pattern_rows(
 }
 
 // Router._try_early_resolve_deployments_for_model_not_in_names for a read-only caller: team rows, then patterns, then the team's patterns; default_deployment is commented out at the pin.
-pub fn early_deployments(
+pub(crate) fn early_deployments(
     catalog: &DeploymentCatalog,
     inferred_provider: &dyn Fn(&str) -> Option<String>,
     model: &str,
@@ -57,7 +57,7 @@ pub fn early_deployments(
 }
 
 // get_deployments_by_pattern's rows from the global router and the caller's team router, each carrying the requested provider model.
-pub fn pattern_deployments(
+pub(crate) fn pattern_deployments(
     catalog: &DeploymentCatalog,
     inferred_provider: &dyn Fn(&str) -> Option<String>,
     model: &str,
