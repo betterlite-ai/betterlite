@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use betterlite_core::api::realtime_backend_transport::error::DialError;
 use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
-use betterlite_core::api::realtime_connect::RealtimeConnectCall;
 use betterlite_core::api::realtime_connect::RealtimeConnectError;
 use betterlite_core::api::realtime_connect::dispatch::arealtime as connect_realtime;
 use betterlite_core::api::realtime_connect::token::VertexTokenError;
+use betterlite_core::api::realtime_connect::{ConnectSources, RealtimeConnectCall};
 use betterlite_core::api::realtime_contracts::transport::WebSocketScope;
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::UpstreamResponse;
@@ -157,15 +157,13 @@ async fn run_session(
         litellm_params: &arguments.litellm_params,
     };
     let mut logging = logged.state;
-    let connection = connect_realtime(
-        &dispatch,
-        &session.connection,
-        &mut logging,
-        &resolution,
-        &call,
-    )
-    .await
-    .map_err(|error| connect_failure(&error).exception())?;
+    let sources = ConnectSources {
+        settings: &session.connection,
+        secrets: &session.secrets,
+    };
+    let connection = connect_realtime(&dispatch, sources, &mut logging, &resolution, &call)
+        .await
+        .map_err(|error| connect_failure(&error).exception())?;
     let logging_session_id = logging.litellm_trace_id.clone();
     let ports = logging_ports(&session, logging, logged.correlation);
     let deps = session_deps(&session, handle, &logging_session_id, ports, cancellation);
@@ -211,6 +209,7 @@ fn connect_failure(error: &RealtimeConnectError<VertexTokenError>) -> CallFailur
         | RealtimeConnectError::Token(_)
         | RealtimeConnectError::Dispatch(_)
         | RealtimeConnectError::NotBuilt(_)
+        | RealtimeConnectError::Secret(_)
         | RealtimeConnectError::Logging { .. } => {
             CallFailure::class("ValueError", error.to_string())
         }

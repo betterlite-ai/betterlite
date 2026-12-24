@@ -49,9 +49,6 @@ fn assert_no_default_globals(defaults: &RealtimeConnectionSettings) {
 }
 
 fn assert_no_default_environment_values(defaults: &RealtimeConnectionSettings) {
-    assert_eq!(defaults.azure_api_base, None);
-    assert_eq!(exposed(defaults.azure_api_key.as_ref()), None);
-    assert_eq!(exposed(defaults.openai_api_key.as_ref()), None);
     assert_eq!(defaults.xai_api_base, None);
     assert_eq!(exposed(defaults.xai_api_key.as_ref()), None);
     assert_eq!(defaults.vertexai_credentials, None);
@@ -82,9 +79,6 @@ fn configured_settings() -> RealtimeConnectionSettings {
     load_settings(
         CONFIGURED,
         lookup(&[
-            ("AZURE_API_BASE", "https://azure.example"),
-            ("AZURE_API_KEY", "azure-key"),
-            ("OPENAI_API_KEY", "openai-key"),
             ("XAI_API_BASE", "https://xai.example/v1"),
             ("XAI_API_KEY", "xai-key"),
             ("VERTEXAI_CREDENTIALS", SERVICE_ACCOUNT),
@@ -123,18 +117,6 @@ fn assert_configured_file_values(configured: &RealtimeConnectionSettings) {
 
 fn assert_configured_environment_values(configured: &RealtimeConnectionSettings) {
     assert_eq!(
-        configured.azure_api_base.as_deref(),
-        Some("https://azure.example")
-    );
-    assert_eq!(
-        exposed(configured.azure_api_key.as_ref()),
-        Some("azure-key")
-    );
-    assert_eq!(
-        exposed(configured.openai_api_key.as_ref()),
-        Some("openai-key")
-    );
-    assert_eq!(
         configured.xai_api_base.as_deref(),
         Some("https://xai.example/v1")
     );
@@ -157,9 +139,6 @@ fn loads_realtime_connection_settings_treats_empty_environment_values_as_unset()
     let empty = load_settings(
         DEFAULTS,
         lookup(&[
-            ("AZURE_API_BASE", ""),
-            ("AZURE_API_KEY", ""),
-            ("OPENAI_API_KEY", ""),
             ("XAI_API_BASE", ""),
             ("XAI_API_KEY", ""),
             ("VERTEXAI_CREDENTIALS", ""),
@@ -170,9 +149,6 @@ fn loads_realtime_connection_settings_treats_empty_environment_values_as_unset()
         ]),
     )
     .unwrap();
-    assert_eq!(empty.azure_api_base, None);
-    assert_eq!(exposed(empty.azure_api_key.as_ref()), None);
-    assert_eq!(exposed(empty.openai_api_key.as_ref()), None);
     assert_eq!(empty.xai_api_base, None);
     assert_eq!(exposed(empty.xai_api_key.as_ref()), None);
     assert_eq!(empty.vertexai_credentials, None);

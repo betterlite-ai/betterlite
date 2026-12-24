@@ -41,7 +41,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_provider_configs::ProviderRealtimeConfigs;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use indexmap::IndexMap;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -66,6 +66,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) http_settings: RealtimeHttpCallSettings,
     pub(crate) connection: RealtimeConnectionSettings,
+    pub(crate) secrets: LiveSecrets,
     pub(crate) catalog: Arc<ModelCatalog>,
     pub(crate) known_model_names: BTreeSet<String>,
     pub(crate) custom_providers: BTreeSet<String>,
@@ -131,6 +132,7 @@ impl RealtimeSession {
             environment,
             http_settings,
             connection: sections.connection,
+            secrets: sections.secrets,
             catalog: pieces.catalog,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
@@ -241,7 +243,7 @@ fn transport(
         proxy: Arc::clone(&proxy),
     });
     let catalog = BundledCatalog::default().get();
-    let secrets = Arc::new(SecretLookup::environment_only());
+    let secrets = Arc::clone(&sections.secrets.lookup);
     let chain = Arc::new(
         AwsCredentialChain::from_environment(environment.clone(), &client, secrets)
             .map_err(SessionError::AwsCredentials)?,

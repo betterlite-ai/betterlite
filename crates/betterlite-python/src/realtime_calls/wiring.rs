@@ -35,17 +35,21 @@ use betterlite_provider::api::realtime_provider_configs::{
     ProviderRealtimeConfigs, ProviderRealtimeSettings,
 };
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
 };
 use betterlite_vertex::genai::session::provider::LookupParts;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::error::SessionError;
 
-// Every section one session reads, from the single document its settings wire builds
+// Every section one session reads, from the single document its settings wire builds, and the lookup its provider names go through
 pub(crate) struct SessionSections {
     pub(crate) connection: RealtimeConnectionSettings,
+    pub(crate) secrets: LiveSecrets,
     pub(crate) max_message_size_bytes: usize,
     pub(crate) logged_event_types: LoggedEventTypes,
     pub(crate) refresh_enabled: bool,
@@ -68,8 +72,14 @@ impl SessionSections {
         }
         .load(document)
         .map_err(SessionError::Config)?;
+        // environment-only, which is what the SDK reads its provider names through with no secret manager
+        let secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        };
         Ok(Self {
             connection,
+            secrets,
             max_message_size_bytes: config.sections.openai_realtime.max_message_size_bytes,
             logged_event_types: (*config
                 .sections
