@@ -660,10 +660,10 @@ impl MaxTokensModifier for FakeTokens {
     }
 }
 
-#[derive(Default)]
 // each update's call type, whether hidden params were handed, and the answer handed beside them
 type MetadataRecord = (String, bool, Option<Json>);
 
+#[derive(Default)]
 pub(crate) struct RecordingMetadata {
     updates: Mutex<Vec<MetadataRecord>>,
 }
