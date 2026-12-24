@@ -31,6 +31,13 @@ use super::routes::database::Database;
 use crate::shared_ports::agents::ProxyDbObjects;
 use crate::state::ServerState;
 
+// The other paths of these routes already match a route table or the ADMIN_PATHS templates.
+pub(crate) const PATHS: [&str; 3] = [
+    "/apply_guardrail",
+    "/guardrails/ui/major_airlines",
+    "/guardrails/ui/category_yaml/{category_name}",
+];
+
 type Catalog = CatalogApplyState<
     RuntimeGuardrailLookup<DatabaseGuardrailRows>,
     RuntimeGuardrailResync<DatabaseGuardrailRows, ProxyDbObjects>,
