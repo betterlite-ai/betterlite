@@ -7,7 +7,9 @@ use std::sync::{Arc, PoisonError};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::Settings;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
+use betterlite_guardrails::custom_code::config::CustomCodeGuardrailParams;
 use betterlite_guardrails::custom_code::runtime::CallArguments;
+use betterlite_guardrails::custom_code::{CustomCodeGuardrail, initialize_guardrail};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
@@ -21,10 +23,11 @@ use rstest::rstest;
 
 use super::super::apply_vendors::APPLY_ONLY;
 use super::super::classes::GuardrailClasses;
+use super::super::collected::Collected;
 use super::super::live::LiveGuardrail;
 use super::super::tests::test_ports::{RecordingModuleHost, code_hosts, ports};
 use super::super::tests::{install, row, runtime};
-use super::build;
+use super::{build, unix_now};
 
 const SOURCE: &str = "def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n";
 const PARAMS: &str = r#"{"guardrail":"custom_code","mode":"pre_call","custom_code":"def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n"}"#;
@@ -289,4 +292,20 @@ async fn code_kind_classes_hand_the_test_route_the_kind_hosts() {
             .unwrap_or_else(PoisonError::into_inner),
         [SOURCE]
     );
+}
+
+#[test]
+fn code_kind_collected_registers_the_guardrail_the_initializer_returns() {
+    let (_host, hosts) = code_hosts(GuardrailValue::Null);
+    let params = CustomCodeGuardrailParams {
+        custom_code: Some(SOURCE.to_owned()),
+        guardrail_name: Some("guard-code".to_owned()),
+        timeout: None,
+    };
+    let mut collected = Collected::<CustomCodeGuardrail>(None);
+    let Ok(guard) = initialize_guardrail(params, hosts.module, unix_now, &mut collected) else {
+        panic!("the guardrail must build");
+    };
+    let registered = collected.0.unwrap();
+    assert!(Arc::ptr_eq(&registered, &guard));
 }
