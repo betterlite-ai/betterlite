@@ -34,10 +34,10 @@ use crate::stream_chunks::StreamItem;
 const HIDDEN_PARAMS: &str = "_hidden_params";
 
 // factory_function's agenerate_content and agenerate_content_stream, with litellm.agenerate_content as the callable
-struct GenaiExecutor {
-    call: Arc<GoogleSdkCall>,
-    entry: Entry,
-    runtime: Arc<SdkRuntime>,
+pub(super) struct GenaiExecutor {
+    pub(super) call: Arc<GoogleSdkCall>,
+    pub(super) entry: Entry,
+    pub(super) runtime: Arc<SdkRuntime>,
 }
 
 #[must_use]
@@ -98,7 +98,7 @@ impl GenaiExecutor {
     }
 
     // the call type from the request's name, the call id from litellm_call_id, the metadata from litellm_metadata
-    fn logging_init(&self, request: &GenericRequest) -> LoggingInit {
+    pub(super) fn logging_init(&self, request: &GenericRequest) -> LoggingInit {
         let args = &request.args;
         let call_id = text(args, "litellm_call_id").unwrap_or_else(|| self.runtime.next_call_id());
         let mut litellm_params = IndexMap::new();

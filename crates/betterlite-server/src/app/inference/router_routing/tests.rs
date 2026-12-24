@@ -401,6 +401,7 @@ fn class_failure_keeps_the_status_text_and_type() {
     let failure = class_failure(&api_class(429, Some("rate_limit_error"), COOLDOWN_MESSAGE));
     assert_eq!(failure.status, Some(429));
     assert_eq!(failure.message, COOLDOWN_MESSAGE);
+    assert_eq!(failure.error_type.as_deref(), Some("rate_limit_error"));
     let plain = class_failure(&plain_error("broke"));
     assert_eq!(plain.status, Some(500));
     assert_eq!(plain.message, "broke");

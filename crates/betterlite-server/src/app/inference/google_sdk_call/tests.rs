@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::str;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
@@ -20,7 +20,9 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream as _};
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use betterlite_vertex::genai::session::Entry;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -30,7 +32,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 
 use super::adapter::{AdapterError, ChatAdapter};
-use super::executors::{SourceStream, genai_executors};
+use super::executors::{GenaiExecutor, SourceStream, genai_executors};
 use super::{GoogleSdkCall, genai_call};
 use crate::app::inference::router_routing::failure::stream_failure;
 use crate::messages_call::MessagesCallError;
@@ -383,6 +385,39 @@ async fn agenerate_content_executor_answers_json_with_the_router_model_id() {
     );
     assert!(body.contains_key("candidates"));
     parts.gemini.finish().unwrap();
+}
+
+#[rstest]
+#[case::await_call(Entry::Await, Some(false))]
+#[case::stream_call(Entry::AwaitStream, Some(true))]
+#[tokio::test]
+async fn logging_init_takes_the_call_id_model_trace_and_metadata(
+    #[case] entry: Entry,
+    #[case] stream: Option<bool>,
+) {
+    let parts = upstreams(idle(), idle());
+    let executor = GenaiExecutor {
+        call: Arc::new(parts.call),
+        entry,
+        runtime: Arc::new(SdkRuntime {
+            start: Instant::now(),
+        }),
+    };
+    let args: RequestMap = serde_json::from_str(
+        r#"{"model":"gemini/gemini-2.0-flash","litellm_call_id":"call-7","litellm_trace_id":"trace-7","litellm_metadata":{"user_api_key_alias":"alias"}}"#,
+    )
+    .unwrap();
+    let init = executor.logging_init(&GenericRequest {
+        call_type: "agenerate_content".to_owned(),
+        args,
+    });
+    assert_eq!(init.litellm_call_id, "call-7");
+    assert_eq!(init.model, "gemini/gemini-2.0-flash");
+    assert_eq!(init.call_type, "agenerate_content");
+    assert_eq!(init.litellm_trace_id.as_deref(), Some("trace-7"));
+    assert_eq!(init.stream, stream);
+    assert!(init.litellm_params.contains_key("metadata"));
+    assert!(init.kwargs.contains_key("litellm_call_id"));
 }
 
 #[tokio::test]
