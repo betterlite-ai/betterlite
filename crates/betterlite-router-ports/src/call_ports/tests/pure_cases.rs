@@ -161,6 +161,7 @@ fn router_from_generic_causes() {
         cause: FailureCause::Class(bad_request("boom")),
         failed_deployment_id: Some(String::from("dep-a")),
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     let from_class = router_from_generic(failed);
     assert_eq!(class_name(&from_class.class), "BadRequestError");
@@ -169,6 +170,7 @@ fn router_from_generic_causes() {
         cause: FailureCause::Class(bad_request("boom")),
         failed_deployment_id: Some(String::from("dep-a")),
         retry_skip_deployment_id: Some(String::from("dep-b")),
+        response_headers: None,
     }));
     assert_eq!(
         router_from_generic(skipped).failed_deployment_id.as_deref(),
@@ -185,6 +187,7 @@ fn generic_cause_messages_hop() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     let from_messages = router_from_generic(messages);
     assert_eq!(class_name(&from_messages.class), "BadRequestError");
@@ -198,6 +201,7 @@ fn generic_cause_messages_hop() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     assert_eq!(class_message(&router_from_generic(hop).class), "hop broke");
 }
@@ -210,6 +214,7 @@ fn generic_cause_arguments() {
         ))),
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     assert_eq!(
         class_message(&router_from_generic(passthrough).class),
@@ -222,6 +227,7 @@ fn generic_cause_arguments() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     assert_eq!(
         class_message(&router_from_generic(argument).class),

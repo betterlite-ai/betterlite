@@ -33,6 +33,7 @@ pub(super) async fn blocking_call(
         specific_deployment_name(specific, group),
         request,
         None,
+        None,
     );
     let deployment = parts
         .completion
