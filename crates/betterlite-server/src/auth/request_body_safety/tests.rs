@@ -13,11 +13,13 @@ use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use futures_util::stream::once;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::{RequestBodySafetyStageInput, run_stage};
+use super::{RequestBodySafetyStageInput, run_stage, scan_object};
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
@@ -113,6 +115,29 @@ fn non_text_model_cannot_use_the_deployment_grant() {
         "{}",
         non_text.message
     );
+}
+
+#[test]
+fn a_merged_object_gets_the_stage_scan_unless_client_credentials_are_allowed() {
+    let mut body = JsonObject::new();
+    body.insert(
+        "api_base".to_owned(),
+        Json::Text("https://upstream.invalid".to_owned()),
+    );
+    let strict = state_for(&config(""));
+    let refused = scan_object(&strict.request_body_safety, &body)
+        .expect_err("a merged api_base is refused like a body one");
+    assert_eq!(refused.error_type, "auth_error");
+    assert_eq!(refused.code, "401");
+    assert!(
+        refused
+            .message
+            .contains("api_base is not allowed in request body"),
+        "{}",
+        refused.message
+    );
+    let opted_in = state_for(&config("  allow_client_side_credentials: true\n"));
+    assert!(scan_object(&opted_in.request_body_safety, &body).is_ok());
 }
 
 #[test]

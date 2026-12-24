@@ -3,7 +3,16 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::outcome::MessagesRouting;
 
-// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares three
+// _route_request_single_attempt's managed agents list (route_llm_request.py L607-L615)
+const AGENT_ROUTE_TYPES: [&str; 5] = [
+    "acreate_agent",
+    "alist_agents",
+    "aget_agent",
+    "adelete_agent",
+    "alist_agent_versions",
+];
+
+// A bool in the route input; the newtype keeps struct_excessive_bools off a record that declares four
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RouteFlag(pub bool);
 
@@ -16,6 +25,7 @@ pub struct MessagesRouteInput {
     pub has_api_key_or_base: RouteFlag,
     pub has_user_config: RouteFlag,
     pub has_override: RouteFlag,
+    pub skips_model_routing: RouteFlag,
     pub user_model: Option<String>,
 }
 
@@ -42,6 +52,31 @@ pub fn team_id_from_data(data: &JsonMap) -> Option<String> {
         data.get("litellm_metadata").and_then(JsonValue::as_object)
     };
     source?.get(TEAM_ID_KEY)?.as_str().map(str::to_owned)
+}
+
+#[must_use]
+pub fn route_input(
+    route_type: &str,
+    data: &JsonMap,
+    is_proxy_admin: bool,
+    user_model: Option<&str>,
+) -> MessagesRouteInput {
+    MessagesRouteInput {
+        model: data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        has_model: data.contains_key("model"),
+        team_id: team_id_from_data(data),
+        is_proxy_admin,
+        has_api_key_or_base: RouteFlag(
+            data.contains_key("api_key") || data.contains_key("api_base"),
+        ),
+        has_user_config: RouteFlag(data.contains_key("user_config")),
+        has_override: RouteFlag(data.contains_key("router_settings_override")),
+        skips_model_routing: RouteFlag(AGENT_ROUTE_TYPES.contains(&route_type)),
+        user_model: user_model.map(str::to_owned),
+    }
 }
 
 // _route_request_single_attempt's anthropic_messages branches in LiteLLM's order
@@ -85,6 +120,12 @@ fn plan_with_router(input: &MessagesRouteInput, routing: &dyn MessagesRouting) -
         && routing.all_blocked(model, input.team_id.as_deref())
     {
         return MessagesRoute::Blocked;
+    }
+    // the router's agent methods call the SDK function before data["model"] is read
+    if input.skips_model_routing.0 {
+        return MessagesRoute::Router {
+            specific_deployment: false,
+        };
     }
     // LiteLLM reads data["model"] past here, which is a KeyError on a body without one
     if !input.has_model {

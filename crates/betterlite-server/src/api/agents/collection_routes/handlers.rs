@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Extension, MatchedPath, Path, Request, State};
@@ -6,41 +7,28 @@ use axum::http::Method;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::agents::json::AgentJson as JsonValue;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::auth::request_body_safety::scan_object;
+use crate::error_body::denial_response;
 use crate::pre_call::key::PreCallKey;
-use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::state::ServerState;
 
-use super::processing::AgentCall;
+use super::processing::{AgentCall, AgentOperation};
 use super::{AGENT_VERSIONS_PATH, AgentCollectionState, body, guards, merge};
 
-// which LiteLLM handler a request reached; the fixed provider and the path name are the only per-route data
-enum AgentRoute {
-    Create,
-    List,
-    Get(String),
-    Delete(String),
-    ListVersions(String),
+// which LiteLLM handler a request reached, with the path name the item routes carry
+struct AgentRoute {
+    operation: AgentOperation,
+    name: Option<String>,
 }
 
-impl AgentRoute {
-    // each of the five LiteLLM handlers reports its own route_type to base_process_llm_request
-    const fn route_type(&self) -> RouteType {
-        match self {
-            Self::Create => RouteType::CreateAgent,
-            Self::List => RouteType::ListAgents,
-            Self::Get(_) => RouteType::GetAgent,
-            Self::Delete(_) => RouteType::DeleteAgent,
-            Self::ListVersions(_) => RouteType::ListAgentVersions,
-        }
-    }
-}
-
-// the five agent routes share one handler; the path name, the matched pattern and the method pick the route type
+// the five agent routes share one handler; the path name, the matched pattern and the method pick the operation
 pub(super) async fn agent<K>(
     State(state): State<AgentCollectionState<K>>,
     Extension(context): Extension<AuthContext>,
@@ -55,19 +43,21 @@ where
         .extensions()
         .get::<MatchedPath>()
         .is_some_and(|matched| matched.as_str() == AGENT_VERSIONS_PATH);
-    let route = match (name, versions) {
-        (Some(Path(segment)), true) => AgentRoute::ListVersions(segment),
-        (Some(Path(segment)), false) if request.method() == Method::DELETE => {
-            AgentRoute::Delete(segment)
-        }
-        (Some(Path(segment)), false) => AgentRoute::Get(segment),
-        (None, _) if request.method() == Method::POST => AgentRoute::Create,
-        (None, _) => AgentRoute::List,
+    let operation = match (&name, versions) {
+        (Some(_), true) => AgentOperation::ListVersions,
+        (Some(_), false) if request.method() == Method::DELETE => AgentOperation::Delete,
+        (Some(_), false) => AgentOperation::Get,
+        (None, _) if request.method() == Method::POST => AgentOperation::Create,
+        (None, _) => AgentOperation::List,
+    };
+    let route = AgentRoute {
+        operation,
+        name: name.map(|Path(segment)| segment),
     };
     serve(&state, &context, &key, &route, request).await
 }
 
-// the shared tail of every route: read the body the create route carries, build the data, then guard and process
+// the shared tail of every route: read the body the create route carries, build the data, then scan, guard and process
 async fn serve<K>(
     state: &AgentCollectionState<K>,
     context: &AuthContext,
@@ -80,7 +70,7 @@ where
 {
     let (parts, request_body) = request.into_parts();
     let query_params = merge::query_values(parts.uri.query());
-    let data = if matches!(route, AgentRoute::Create) {
+    let data = if route.operation == AgentOperation::Create {
         match create_data(request_body, &parts, &query_params, state).await {
             Ok(data) => data,
             Err(response) => return *response,
@@ -88,12 +78,15 @@ where
     } else {
         route_data(route, &query_params)
     };
+    if let Some(refused) = template_refusal(&parts, &data) {
+        return refused;
+    }
     let call = Guarded {
         state,
         context,
         key,
         parts: &parts,
-        route_type: route.route_type(),
+        operation: route.operation,
     };
     guarded(call, data).await
 }
@@ -136,8 +129,7 @@ where
 // the list and item routes start from the fixed provider and the path name, then merge the query template
 fn route_data(route: &AgentRoute, query_params: &BTreeMap<String, String>) -> JsonMap {
     let mut data = JsonMap::new();
-    if let AgentRoute::Get(name) | AgentRoute::Delete(name) | AgentRoute::ListVersions(name) = route
-    {
+    if let Some(name) = &route.name {
         data.insert(String::from("name"), JsonValue::String(name.clone()));
     }
     data.insert(
@@ -148,13 +140,24 @@ fn route_data(route: &AgentRoute, query_params: &BTreeMap<String, String>) -> Js
     data
 }
 
+// LiteLLM scans only the body root, so the keys a litellm_params_template merged in get the auth stage's scan here
+fn template_refusal(parts: &Parts, data: &JsonMap) -> Option<Response> {
+    let server = parts.extensions.get::<Arc<ServerState>>()?;
+    let Ok(merged) = serde_json::from_value::<JsonObject>(JsonValue::Object(data.clone())) else {
+        // every JSON value fits the scan's object, so this branch only keeps the scan closed
+        return Some(unreadable_body_response());
+    };
+    let refused = scan_object(&server.request_body_safety, &merged).err()?;
+    Some(denial_response(&refused))
+}
+
 // everything the guarded part of a route reads once its data is built
 struct Guarded<'call, K: PreCallKey> {
     state: &'call AgentCollectionState<K>,
     context: &'call AuthContext,
     key: &'call K,
     parts: &'call Parts,
-    route_type: RouteType,
+    operation: AgentOperation,
 }
 
 // the guard runs before the pre-call and the call, so its 401 never enters the exception mapping
@@ -167,7 +170,7 @@ where
         context,
         key,
         parts,
-        route_type,
+        operation,
     } = call;
     if let Err(missing) = guards::enforce_provider_key(&data, &context.principal) {
         return missing.into_response();
@@ -176,7 +179,7 @@ where
         data,
         request: parts,
         key,
-        route_type,
+        route_type: operation.route_type(),
         version: Some(state.version.as_str()),
         model: None,
         skip_guardrails: false,
@@ -190,14 +193,14 @@ where
                 .await;
         }
     };
-    processed(state, key, parts, route_type, output).await
+    processed(state, key, parts, operation, output).await
 }
 
 async fn processed<K>(
     state: &AgentCollectionState<K>,
     key: &K,
     parts: &Parts,
-    route_type: RouteType,
+    operation: AgentOperation,
     output: PreCallOutput,
 ) -> Response
 where
@@ -209,7 +212,7 @@ where
         logging,
         request: parts,
         key,
-        route_type,
+        operation,
         version: state.version.as_str(),
     };
     match state.processing.process(call).await {

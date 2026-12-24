@@ -10,6 +10,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 
 use crate::api::agents::collection_routes::AGENTS_PATH;
 use crate::api::agents::collection_routes::merge::TEMPLATE_FIELD;
+use crate::api::agents::collection_routes::processing::AgentOperation;
 use crate::api::agents::collection_routes::tests::support::{
     FakePreCall, FakeProcessing, TEAM, VERSION, admin, call, json_map, json_object, json_text, key,
     query, request, router,
@@ -62,7 +63,7 @@ async fn create_runs_the_pre_call_with_the_body_and_the_call_after_it() {
     let calls = processing.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].data, pre_calls[0].data);
-    assert_eq!(calls[0].route_type, RouteType::CreateAgent);
+    assert_eq!(calls[0].operation, AgentOperation::Create);
     assert_eq!(calls[0].version, VERSION);
     assert_eq!(calls[0].method, "POST");
     assert_eq!(calls[0].path, AGENTS_PATH);
@@ -239,7 +240,7 @@ async fn list_starts_from_the_provider_and_merges_the_query_template() {
         pre_calls[0].data,
         json_map(r#"{"custom_llm_provider": "gemini", "api_key": "AIza", "page": "2"}"#)
     );
-    assert_eq!(processing.calls()[0].route_type, RouteType::ListAgents);
+    assert_eq!(processing.calls()[0].operation, AgentOperation::List);
     assert_eq!(processing.calls()[0].method, "GET");
 }
 

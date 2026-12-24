@@ -29,7 +29,9 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
-use crate::api::agents::collection_routes::processing::{AgentCall, AgentRequestProcessing};
+use crate::api::agents::collection_routes::processing::{
+    AgentCall, AgentOperation, AgentRequestProcessing,
+};
 use crate::api::agents::collection_routes::{AgentCollectionState, routes};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
@@ -260,7 +262,7 @@ enum ProcessReply {
 #[derive(Clone)]
 pub(crate) struct RecordedCall {
     pub(crate) data: JsonMap,
-    pub(crate) route_type: RouteType,
+    pub(crate) operation: AgentOperation,
     pub(crate) version: String,
     pub(crate) method: String,
     pub(crate) path: String,
@@ -327,7 +329,7 @@ impl AgentRequestProcessing<TestKey> for FakeProcessing {
             .unwrap_or_else(PoisonError::into_inner)
             .push(RecordedCall {
                 data: call.data.clone(),
-                route_type: call.route_type,
+                operation: call.operation,
                 version: call.version.to_owned(),
                 method: call.request.method.as_str().to_owned(),
                 path: call.request.uri.path().to_owned(),
