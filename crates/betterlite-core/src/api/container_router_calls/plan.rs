@@ -76,14 +76,14 @@ fn decoded_model(fields: &mut Object, decoder: &dyn ContainerIdDecoder) -> Optio
     let Some(JsonValue::String(container_id)) = fields.get(CONTAINER_ID).cloned() else {
         return None;
     };
-    let decoded = decoder.decode(&container_id);
-    if decoded.response_id != container_id {
+    let split = decoder.decode(&container_id);
+    if split.response_id != container_id {
         fields.insert(
             String::from(CONTAINER_ID),
-            JsonValue::String(decoded.response_id),
+            JsonValue::String(split.response_id),
         );
     }
-    if let Some(provider) = decoded.provider.filter(|provider| !provider.is_empty())
+    if let Some(provider) = split.provider.filter(|provider| !provider.is_empty())
         && fields.get(CUSTOM_LLM_PROVIDER) == Some(&JsonValue::String(String::from(OPENAI)))
     {
         fields.insert(
@@ -105,7 +105,7 @@ fn decoded_model(fields: &mut Object, decoder: &dyn ContainerIdDecoder) -> Optio
         )
         | None => None,
     };
-    decoded
+    split
         .model_id
         .filter(|model_id| !model_id.is_empty())
         .or(forwarded)
