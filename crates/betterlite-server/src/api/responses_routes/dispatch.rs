@@ -1,4 +1,6 @@
+use super::answer::RequestLog;
 use super::provider::Provider;
+use crate::app::inference::success_logging::SuccessExit;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::responses_create::{call::ResponsesCreateCall, error::CreateError};
@@ -15,7 +17,7 @@ use betterlite_logging::logging_pre_post::{
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -24,32 +26,60 @@ struct Pipeline {
     logging: Mutex<Option<LoggingState>>,
 }
 
-pub(super) async fn execute(
-    provider: Provider,
-    call: ResponsesCreateCall,
-    logging: LoggingState,
-) -> Result<ResponsesResult, DispatchError> {
-    let dispatch = Arc::new(Dispatch::new(
-        Vec::new(),
-        Arc::new(NoRules),
-        Arc::new(TracingCallLog),
-    ));
-    let request = ResponsesRequest {
-        call_id: logging.litellm_call_id.clone(),
-        dispatch,
-        call: Box::new(call),
-        calls: Arc::new(Pipeline {
+// one create through the core dispatch, and the request's logging state the pipeline hands back after it
+pub(super) struct Dispatched {
+    pipeline: Arc<Pipeline>,
+    call_id: String,
+}
+
+impl Dispatched {
+    pub(super) fn new(provider: Provider, logging: LoggingState) -> Self {
+        let call_id = logging.litellm_call_id.clone();
+        let pipeline = Arc::new(Pipeline {
             provider,
             logging: Mutex::new(Some(logging)),
-        }),
-    };
-    let context = CallContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    responses::execute(request, &context).await
+        });
+        Self { pipeline, call_id }
+    }
+
+    pub(super) async fn execute(
+        &self,
+        call: ResponsesCreateCall,
+    ) -> Result<ResponsesResult, DispatchError> {
+        let dispatch = Arc::new(Dispatch::new(
+            Vec::new(),
+            Arc::new(NoRules),
+            Arc::new(TracingCallLog),
+        ));
+        let request = ResponsesRequest {
+            call_id: self.call_id.clone(),
+            dispatch,
+            call: Box::new(call),
+            calls: Arc::<Pipeline>::clone(&self.pipeline),
+        };
+        let context = CallContext::start(CallInputs {
+            now: SystemTime::now,
+            id: Uuid::new_v4,
+            deadline: None,
+            privacy: false,
+        });
+        responses::execute(request, &context).await
+    }
+
+    // the state the pipeline put back, or None when the call was dropped while it held it, beside the chat answer a bridged call recorded
+    pub(super) fn logged(self, exit: SuccessExit) -> Option<RequestLog> {
+        let logging = self
+            .pipeline
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        Some(RequestLog {
+            state: Arc::new(Mutex::new(logging)),
+            exit,
+            bridged: Arc::clone(&self.pipeline.provider.bridged),
+        })
+    }
 }
 
 #[async_trait]
@@ -82,10 +112,10 @@ impl ResponsesCall for Pipeline {
             state: &mut logging,
             env: &env,
         };
-        self.provider
-            .invoke(call, &mut log)
-            .await
-            .map_err(|error| self.error(&error))
+        let answered = self.provider.invoke(call, &mut log).await;
+        // the route's exits log on this state after the call, a failed call's included
+        *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
+        answered.map_err(|error| self.error(&error))
     }
 }
 

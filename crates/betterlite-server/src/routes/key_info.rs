@@ -13,10 +13,8 @@ use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
@@ -27,7 +25,6 @@ use tokio_util::task::TaskTracker;
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::denial_response;
 use crate::key_info::access_support::team_lookup;
@@ -42,6 +39,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 const GET_PATH: &str = "/key/info";
@@ -52,7 +50,7 @@ const NO_DATABASE: &str = "Database not connected. Connect a database to your pr
 #[derive(Clone)]
 struct RouteState {
     server: Arc<ServerState>,
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -61,7 +59,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route(V2_PATH, post(post_info_v2))
         .with_state(RouteState {
             server: Arc::clone(state),
-            database: cli_writer_store(state),
+            database: routed_stores(state),
         })
 }
 
@@ -121,19 +119,19 @@ fn management_call(source_key: Option<&UserAPIKeyAuth>) -> ManagementCall<'_> {
 }
 
 // the database handle, team lookup and spend read, built with the tracker the server drains at shutdown
-fn request_sources(
-    database: Option<&Arc<PostgresStore>>,
+fn request_sources<'db>(
+    database: Option<&'db RoutedStores>,
     tasks: &TaskTracker,
     durations: &Arc<OwnedDurations>,
-) -> Result<(Arc<PostgresStore>, TeamLookup, DatabaseSpend), KeyInfoError> {
-    let Some(store) = database.as_ref() else {
+) -> Result<(&'db RoutedStores, TeamLookup, DatabaseSpend), KeyInfoError> {
+    let Some(stores) = database else {
         return Err(KeyInfoError::Unavailable {
             message: String::from(NO_DATABASE),
         });
     };
-    let teams = team_lookup(store.as_ref(), 5.0_f64, tasks.clone());
+    let teams = team_lookup(stores.writer.as_ref(), 5.0_f64, tasks.clone());
     let parser: Arc<dyn DurationParser + Send + Sync> = Arc::<OwnedDurations>::clone(durations);
-    let spend = match DatabaseSpend::new(store.as_ref().clone(), parser, tasks.clone()) {
+    let spend = match DatabaseSpend::new(stores.writer.as_ref().clone(), parser, tasks.clone()) {
         Ok(spend) => spend,
         Err(error) => {
             tracing::error!(%error, "the key info spend cache cannot be built");
@@ -142,7 +140,7 @@ fn request_sources(
             });
         }
     };
-    Ok((Arc::clone(store), teams, spend))
+    Ok((stores, teams, spend))
 }
 
 // the key set an info read answers for: one key on GET, the request's keys on POST v2
@@ -152,7 +150,7 @@ enum KeyInfoLookup<'request> {
 }
 
 async fn outcome(
-    database: Option<&Arc<PostgresStore>>,
+    database: Option<&RoutedStores>,
     tasks: &TaskTracker,
     auth: &UserAPIKeyAuth,
     lookup: KeyInfoLookup<'_>,
@@ -160,13 +158,8 @@ async fn outcome(
     let durations = Arc::new(OwnedDurations {
         zones: TimeZoneDatabase::from_env(),
     });
-    let (store, teams, spend) = request_sources(database, tasks, &durations)?;
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
-        availability: &availability,
-    };
+    let (stores, teams, spend) = request_sources(database, tasks, &durations)?;
+    let client = stores.client();
     let context = KeyInfoContext {
         teams: &teams,
         now: Utc::now(),
