@@ -1,0 +1,39 @@
+name: policy-config-http-validate-empty-registry
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policy/validate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        policies:
+          proposed:
+            guardrails:
+              add: [unknown-check]
+              remove: [retired-check]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/validate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        policies:
+          proposed:
+            guardrails:
+              add: [unknown-check]
+            pipeline:
+              mode: pre_call
+              steps:
+                - guardrail: unknown-check
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
