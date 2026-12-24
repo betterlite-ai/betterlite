@@ -5,6 +5,7 @@ use betterlite_config::sections::mock_testing_params::Settings as MockTestingPar
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
@@ -195,6 +196,7 @@ fn routing_missing() -> MessagesCallError {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
 
@@ -207,6 +209,8 @@ pub struct CallFailure {
     pub headers: BTreeMap<String, String>,
     pub timeout: Option<f64>,
     pub cooldown: Option<f64>,
+    // the provider's response headers, which the answer falls back to when the failure has no headers of its own
+    pub provider_headers: Option<Box<ResponseHeaders>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -34,6 +34,7 @@ use self::end_of_stream::StreamEnd;
 use self::logging::{ChatRequestLogging, LoggedRequest};
 use self::parking::chat_parking;
 use self::snapshot::ChunkLog;
+use super::response_cache::attempt::CacheAttempt;
 use super::stream_generator::stream_generator;
 use crate::api::proxy_endpoint_support::release_parallel_slot;
 use crate::api::request_intake::IntakeCaller;
@@ -80,6 +81,8 @@ pub(crate) struct StreamCaller {
     pub(crate) parts: Parts,
     // the pre-call's logging object the end-of-stream dispatch logs on; a route without the step has none
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
+    // a cache miss stores the assembled stream once it ends; a hit or an uncached route has none
+    pub(crate) cache: Option<Box<CacheAttempt>>,
 }
 
 pub(crate) struct ChatStreamInput<'input> {
@@ -143,6 +146,7 @@ pub(crate) fn stream_caller(
         data,
         parts,
         logging: None,
+        cache: None,
     })
 }
 
@@ -228,6 +232,7 @@ fn stream_source(
             log,
             request_data: input.caller.data,
             tracker,
+            cache: input.caller.cache,
         },
     };
     let generated = StreamSource {

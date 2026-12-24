@@ -131,8 +131,10 @@ pub async fn open_database(
     if connected && let Some(reader_error) = &reader.failure {
         report_reader_failure(reader_error);
     }
+    let store = Arc::new(serving.writer.store());
     let handle = DatabaseHandle {
-        store: Arc::new(serving.writer.store()),
+        reader: open::reader_store(serving, &store),
+        store,
         availability,
         reconnect: None,
     };
