@@ -53,10 +53,10 @@ struct Preview {
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    // When scheduled jobs haven't loaded the catalog, start the configured deployment
-    // sync at assembly. No preview request registers a deployment or retries a failed load.
     let shared = &state.shared;
     let mut initial_sync = None;
+
+    // Start the configured sync at setup so preview requests never trigger a reload.
     if state.config.sections.model_patch.store_model_in_db
         && shared.db.is_some()
         && shared.router.get().is_some()
