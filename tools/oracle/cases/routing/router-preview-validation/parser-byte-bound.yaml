@@ -1,0 +1,17 @@
+kind: probe
+name: router-preview-parser-byte-bound
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      router_preview_validation:
+        body: "{\"complexity_router_config\":{}}"
+        pad: true
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/router_preview_validation
+      why: The native parser stops before decoding any document over 1 MiB.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L361-L387
+      reference: {status: 200, verdict: {valid: true, error: null}, view: null}
+      rust: {status: 422, verdict: null, view: null}

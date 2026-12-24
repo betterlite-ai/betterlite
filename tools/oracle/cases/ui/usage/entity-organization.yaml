@@ -1,0 +1,53 @@
+# The Usage page's organization view from a UTC+1 browser for 2026-01-14 to 2026-01-16. The fixture cannot seed organization spend rows, so the reads come back empty and the case checks the requests, the scope rules and the empty shapes. The admin reads two picked organizations, their key page, the model leaders by model name and the per-key JSON export. olga administers only org-north: she reads it, gets a 403 once org-south is picked too, and with nothing picked gets her own organizations. A view-only admin reads both.
+name: ui-usage-entity-organization
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-usage-entity-organization}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: olga, user_email: olga@example.org}
+      - {user_id: usage-viewer}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-org-lead, user_id: olga, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+    budgets:
+      - {budget_id: budget-north, user_id: usage-admin}
+      - {budget_id: budget-south, user_id: usage-admin}
+    finops:
+      organizations:
+        - {organization_id: org-north, organization_alias: North Org, budget_id: budget-north, created_by: usage-admin, updated_by: usage-admin}
+        - {organization_id: org-south, organization_alias: South Org, budget_id: budget-south, created_by: usage-admin, updated_by: usage-admin}
+    organization_memberships:
+      - {user_id: olga, organization_id: org-north, user_role: org_admin}
+      - {user_id: olga, organization_id: org-south, user_role: internal_user}
+steps:
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60",
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/organization/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60&model_group=gpt-4o-mini&by_model_group=false",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60&export_type=daily_with_keys&format=json",
+      headers: *admin, body: null}
+    compare: {headers: [content-type, content-disposition, cache-control], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north&timezone=-60",
+      headers: &olga {authorization: Bearer sk-org-lead}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60",
+      headers: *olga, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&timezone=-60",
+      headers: *olga, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60",
+      headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json

@@ -1,0 +1,15 @@
+name: spend-storage-config-http-spend-keys-load
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_prompts_in_spend_logs: true
+    disable_spend_logs: true
+    maximum_spend_logs_retention_period: 7d
+    maximum_spend_logs_cleanup_cron: "0 3 * * *"
+  litellm_settings:
+    cold_storage_custom_logger: s3_v2
+    disable_end_user_cost_tracking: true
+env: {}
+request: {"method": "GET", "path": "/v1/models", "headers": {"Authorization": "Bearer oracle-master"}, "body": null}
+upstream: []
+compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": []}

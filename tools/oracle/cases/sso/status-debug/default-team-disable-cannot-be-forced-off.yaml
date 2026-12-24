@@ -1,0 +1,11 @@
+# PROXY_DEFAULT_TEAM_DISABLED can only force the flag on, so "false" leaves a configured default_team_disabled true.
+name: sso-status-debug-default-team-disable-cannot-be-forced-off
+config: |
+  general_settings:
+    master_key: sk-b8771-default-team
+    default_team_disabled: true
+env:
+  PROXY_DEFAULT_TEAM_DISABLED: "false"
+upstream: []
+request: {method: GET, path: /sso/get/ui_settings, headers: {authorization: Bearer sk-b8771-default-team}, body: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
