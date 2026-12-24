@@ -14,6 +14,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_sdk::router_completion::types::CallCounts;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 
 use super::batch_create;
 use crate::server::chat_setup::chat_executor;
@@ -146,15 +147,17 @@ async fn built_from_shared_router() {
     );
 }
 
+#[rstest]
+#[case::disabled(r#"{"disable_fallbacks":true}"#)]
+#[case::file_scoped(r#"{"input_file_id":"file-1"}"#)]
 #[tokio::test]
-async fn executor_error_reaches_caller() {
+async fn executor_error_reaches_caller(#[case] request: &str) {
     let state = installed();
     let recorder = Arc::new(Recorder::default());
     *recorder.error.lock().unwrap() = Some(rejected());
     let executor = Arc::clone(&recorder);
     let router = batch_create(&state, executor).unwrap();
-    let input =
-        serde_json::from_str(r#"{"disable_fallbacks":true,"input_file_id":"file-1"}"#).unwrap();
+    let input = serde_json::from_str(request).unwrap();
     let result = router.acreate_batch("jobs", input).await;
     let Err(GenericError::Failed(error)) = result else {
         panic!("expected batch error");
@@ -185,4 +188,34 @@ async fn fallback_selects_backup_group() {
     let counts = shared_router.counters.lock().unwrap();
     assert_eq!(counts.get("jobs").unwrap().fail, 1);
     assert_eq!(counts.get("openai/gpt-4o-mini").unwrap().success, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retries_file_in_original_group() {
+    let state = installed();
+    let recorder = Arc::new(Recorder::default());
+    *recorder.error.lock().unwrap() = Some(rejected());
+    let executor = Arc::clone(&recorder);
+    let router = batch_create(&state, executor).unwrap();
+    let request = serde_json::from_str(r#"{"num_retries":1,"input_file_id":"file-1"}"#).unwrap();
+    router.acreate_batch("jobs", request).await.unwrap();
+    let calls = recorder.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_deployment(&calls[0], "openai/gpt-4o", "first");
+    assert_deployment(&calls[1], "openai/gpt-4o", "first");
+    assert_eq!(
+        calls[1].args.get("input_file_id"),
+        Some(&Json::Text(String::from("file-1")))
+    );
+    let shared_router = state.shared.router_completion.get().unwrap();
+    let counts = shared_router.counters.lock().unwrap();
+    assert_eq!(counts.get("jobs").unwrap().fail, 1);
+    assert_eq!(
+        counts.get("openai/gpt-4o"),
+        Some(&CallCounts {
+            total: 2,
+            success: 1,
+            fail: 0
+        })
+    );
 }
