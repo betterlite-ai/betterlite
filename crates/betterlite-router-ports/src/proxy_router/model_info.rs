@@ -3,60 +3,116 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
-use betterlite_models::entry::ModelFields;
-use betterlite_models::fireworks_catalog_metadata::{
-    Catalog as FireworksCatalog, MODEL_COST_KEY_PREFIX,
-};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
-use betterlite_models::full_model_metadata::record::ModelInfoHandle;
 use betterlite_models::full_model_metadata::{FullMetadataSources, HelperSources, get_model_info};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
+use betterlite_models::model_metadata_resolution::dynamic::{
+    DynamicMetadataSource, NoDynamicMetadata,
+};
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_metadata_resolution::{MetadataEnvironment, MetadataRequest};
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
+use betterlite_models::ollama_model_metadata::KnownModelNames;
 use betterlite_models::provider_metadata_factory::selection::MetadataQuery;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
-use betterlite_router::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
+use betterlite_router::deployment_model_info::metadata::{
+    ModelMetadataSource, RouterMetadata as InstalledRouterMetadata,
+};
 use futures_util::FutureExt as _;
+use indexmap::IndexMap;
+use serde_json::value::RawValue;
 
-use super::parameters::OpenAiParameters;
 use super::router::ProxyRouter;
+use live_snapshot::LiveCostSnapshot;
+use parameters::RouterParameters;
+use tables::{fireworks_catalog, static_cost_entries};
+
+pub mod live_snapshot;
+mod parameters;
+pub mod tables;
 
 mod tests;
 
+// The self-hosted servers a live router asks for dynamic model info, and the credentials they read.
+#[derive(Clone, Debug)]
+pub struct SelfHostedLookups {
+    pub client: ProxiedClient,
+    pub credentials: SelfHostedCredentials,
+}
+// Whether a router reads self-hosted metadata or only its cost map.
+#[derive(Debug)]
+pub enum RouterMetadata {
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    SelfHosted(Box<SelfHostedLookups>),
+    CostMapOnly,
+}
+
+// The full and helper metadata caches, both sized to one capacity.
+pub(super) fn model_info_caches(capacity: i64) -> MetadataCaches {
+    MetadataCaches {
+        full: ModelInfoCache::new(capacity),
+        helper: ModelInfoCache::new(capacity),
+    }
+}
+
+// The tables one model info read borrows: the cost map, the live entries the static lookup reads, the resolver, the Hugging Face port and the metadata source.
+struct ModelInfoTables<'call, 'resolution> {
+    cost_map: &'call ModelCostMap,
+    model_cost: &'call IndexMap<String, Box<RawValue>>,
+    resolution: &'call ResolutionContext<'resolution>,
+    hf: &'call HfConfigClient<NoHfConfig>,
+    metadata: &'call RouterMetadata,
+    known: &'call dyn KnownModelNames,
+}
 // litellm.get_model_info for the deployments being built, over the bundled cost map a request would read.
 pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
-    pub(super) cache: &'call ModelInfoCache,
+    pub(super) snapshot: &'call LiveCostSnapshot,
+    pub(super) metadata: &'call RouterMetadata,
 }
 
 impl ModelInfoLookup for RouterModelInfo<'_, '_> {
     async fn get_model_info(
         &self,
         model: &str,
-        _model_cost: &JsonObject,
+        model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
+        keys.lowercase_index = None;
         let request = MetadataRequest {
             model,
             custom_llm_provider: None,
             api_base: None,
             api_key: None,
         };
-        full_model_info(self.cost_map, self.resolution, self.hf, &request, keys).await
+        let static_cost =
+            static_cost_entries(model, None, self.resolution, self.cost_map, model_cost);
+        let tables = ModelInfoTables {
+            cost_map: self.cost_map,
+            model_cost: &static_cost,
+            resolution: self.resolution,
+            hf: self.hf,
+            metadata: self.metadata,
+            known: model_cost,
+        };
+        // registration reads keep their own empty caches; each registration clears the router's read caches
+        let cache = model_info_caches(0);
+        let result = model_info_from_tables(&tables, &request, keys, &cache).await;
+        keys.lowercase_index = None;
+        result
     }
 
-    // registration calls this after every deployment; the read above caches nothing, so no pre-build record survives it
-    #[cfg_attr(test, mutants::skip)]
+    // registration calls this after every deployment so no record looked up before it is served after
     fn clear_caches(&self) {
-        self.cache.cache_clear();
+        self.snapshot.clear_caches();
     }
 }
 
@@ -90,8 +146,8 @@ impl<'router> InstalledRouter<'router> {
     pub fn metadata<'read, 'catalog>(
         &'read self,
         catalog: &'read CatalogSnapshot<'catalog>,
-    ) -> RouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
-        RouterMetadata {
+    ) -> InstalledRouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
+        InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
             registry: &self.registry,
@@ -148,28 +204,72 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    full_model_info(&router.cost_map, &resolution, &router.hf, &request, keys).await
+    let snapshot = router.live_snapshot();
+    let static_cost = snapshot
+        .entries
+        .as_deref()
+        .unwrap_or(&router.cost_map.entries);
+    let tables = ModelInfoTables {
+        cost_map: &router.cost_map,
+        model_cost: static_cost,
+        resolution: &resolution,
+        hf: &router.hf,
+        metadata: &router.metadata,
+        known: static_cost,
+    };
+    model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await
+}
+
+// The full record from one table set, over the router's self-hosted source or no dynamic source at all.
+async fn model_info_from_tables(
+    tables: &ModelInfoTables<'_, '_>,
+    request: &MetadataRequest<'_>,
+    keys: &mut ModelCostKeys,
+    caches: &MetadataCaches,
+) -> Option<JsonObject> {
+    match tables.metadata {
+        RouterMetadata::SelfHosted(lookups) => {
+            let dynamic = SelfHostedMetadata {
+                client: &lookups.client,
+                credentials: &lookups.credentials,
+                known: tables.known,
+            };
+            full_model_info(tables, &dynamic, request, keys, caches).await
+        }
+        RouterMetadata::CostMapOnly => {
+            full_model_info(tables, &NoDynamicMetadata, request, keys, caches).await
+        }
+    }
 }
 
 // B2225's get_model_info: the parameters, the helper metadata and the provider overlay as one record.
-async fn full_model_info(
-    cost_map: &ModelCostMap,
-    resolution: &ResolutionContext<'_>,
-    hf: &HfConfigClient<NoHfConfig>,
+async fn full_model_info<Source>(
+    tables: &ModelInfoTables<'_, '_>,
+    dynamic: &Source,
     request: &MetadataRequest<'_>,
     keys: &mut ModelCostKeys,
-) -> Option<JsonObject> {
-    let environment = model_metadata_environment(cost_map, resolution);
+    caches: &MetadataCaches,
+) -> Option<JsonObject>
+where
+    Source: DynamicMetadataSource,
+{
+    let environment = MetadataEnvironment {
+        model_cost: tables.model_cost,
+        vertex: &tables.cost_map.vertex,
+        generalizations: &tables.resolution.catalog.generalizations,
+        resolution: tables.resolution,
+        normalizers: name_normalizers(),
+    };
     let helper = HelperSources {
         environment: &environment,
-        dynamic: &NoDynamicMetadata,
-        hf,
+        dynamic,
+        hf: tables.hf,
     };
-    let fireworks = fireworks_catalog(cost_map, request.custom_llm_provider, request.model);
+    let fireworks = fireworks_catalog(tables.cost_map, request.custom_llm_provider, request.model);
     let generation = keys.generation;
-    let parameters = OpenAiParameters {
-        resolution,
-        cost_map,
+    let parameters = RouterParameters {
+        resolution: tables.resolution,
+        cost_map: tables.cost_map,
     };
     let sources = FullMetadataSources {
         helper,
@@ -179,59 +279,7 @@ async fn full_model_info(
         },
         parameters: &parameters,
     };
-    // MetadataCaches owns its caches, so a disabled cache stands in for the router's and serves no pre-build record
-    let caches = MetadataCaches {
-        full: ModelInfoCache::new(0),
-        helper: ModelInfoCache::new(0),
-    };
-    get_model_info(request, &sources, keys, &caches)
-        .await
-        .ok()
-        .as_ref()
-        .map(record_fields)
-}
-
-// The B205 tables litellm.get_model_info reads: the cost map, the catalog's generalizations and the resolver.
-fn model_metadata_environment<'environment>(
-    cost_map: &'environment ModelCostMap,
-    resolution: &'environment ResolutionContext<'environment>,
-) -> MetadataEnvironment<'environment> {
-    MetadataEnvironment {
-        model_cost: &cost_map.entries,
-        vertex: &cost_map.vertex,
-        generalizations: &resolution.catalog.generalizations,
-        resolution,
-        normalizers: name_normalizers(),
-    }
-}
-
-// the record a caller reads, after the cache handle hands it over
-fn record_fields(handle: &ModelInfoHandle) -> JsonObject {
-    handle
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .fields
-        .clone()
-}
-
-// B175's provider overlays read a catalog only for fireworks_ai, and only its prefixed keys and this model
-fn fireworks_catalog(
-    cost_map: &ModelCostMap,
-    custom_llm_provider: Option<&str>,
-    model: &str,
-) -> FireworksCatalog {
-    let mut catalog = FireworksCatalog::new();
-    if custom_llm_provider != Some("fireworks_ai") {
-        return catalog;
-    }
-    for (key, raw) in &cost_map.entries {
-        if !key.starts_with(MODEL_COST_KEY_PREFIX) && key.as_str() != model {
-            continue;
-        }
-        let Ok(fields) = serde_json::from_str::<ModelFields>(raw.get()) else {
-            continue;
-        };
-        catalog.insert(key.clone(), fields);
-    }
-    catalog
+    let handle = get_model_info(request, &sources, keys, caches).await.ok()?;
+    let record = handle.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(record.fields.clone())
 }

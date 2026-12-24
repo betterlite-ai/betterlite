@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -22,6 +23,7 @@ pub(super) fn build_router(
     build: RouterBuild,
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
+    lookups: &SelfHostedLookups,
 ) {
     if handle.get().is_some() {
         tracing::debug!("the router is already installed; deployments are updated in place");
@@ -45,7 +47,7 @@ pub(super) fn build_router(
         construction,
         timezones: TimeZoneDatabase::from_env(),
     };
-    match ProxyRouter::build(parts) {
+    match ProxyRouter::build_live(parts, lookups.clone()) {
         Ok(router) => {
             if !handle.install(router) {
                 tracing::debug!("another load installed the router first");

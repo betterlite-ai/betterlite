@@ -8,12 +8,17 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::pipeline::Effects as _;
 use betterlite_server_management::model_team_assignment::json::object_field;
 use rstest::rstest;
@@ -424,7 +429,10 @@ fn router_ports_read_the_router_discovery_cache() {
             },
         },
     );
-    let ports = RouterPorts { router };
+    let ports = RouterPorts {
+        router,
+        live_router: Arc::clone(&state.shared.router),
+    };
     assert_eq!(
         ports
             .discovered_model_info(Some("id-first"))
@@ -660,4 +668,36 @@ async fn callback_filters_hide_the_names_they_return() {
             .await
             .expect("row visibility")
     );
+}
+
+// The world reads the router handle on each enrichment after it was built, so the live router's metadata answers.
+#[tokio::test]
+async fn live_router_model_info_answers_enrichment() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    let row = deployment(
+        "first",
+        &[("model", "openai/gpt-4o")],
+        &[("id", "id-first")],
+    );
+    let before = world
+        .enrich(row.clone())
+        .await
+        .expect("enriched before install");
+    let limit = Json::Number(Number::from(4096_u64));
+    let before_info = object_field(&before, "model_info").expect("model_info object");
+    assert_ne!(before_info.get("max_input_tokens"), Some(&limit));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries[0]
+        .model_info
+        .insert("max_input_tokens".to_owned(), limit.clone());
+    let lookups = SelfHostedLookups {
+        client: state.shared.client.clone(),
+        credentials: SelfHostedCredentials::from_config(&state.config),
+    };
+    let live = ProxyRouter::build_live(parts, lookups).expect("the live router builds");
+    assert!(state.shared.router.install(live));
+    let after = world.enrich(row).await.expect("enriched after install");
+    let after_info = object_field(&after, "model_info").expect("model_info object");
+    assert_eq!(after_info.get("max_input_tokens"), Some(&limit));
 }

@@ -69,8 +69,7 @@ pub(super) async fn load(
     fill_alerts(runner, first, shared)?;
     let timezones = runner.inputs.startup.timezones();
     let file = config_path.map(Path::new);
-    let hooks = shared.python_hooks.as_ref();
-    let plugins = resolve_plugins(&runner.inputs.config, hooks, file)
+    let plugins = resolve_plugins(&runner.inputs.config, shared.python_hooks.as_ref(), file)
         .await
         .map_err(RouterBootError::from)?;
     boot_router(RouterBootInputs {
@@ -78,6 +77,7 @@ pub(super) async fn load(
         secrets: shared.secrets.as_ref(),
         environment: &runner.inputs.environment,
         timezones: &timezones,
+        client: &startup.resolved.chat.client,
         cache: &cache,
         handle: shared.router.as_ref(),
         plugins,

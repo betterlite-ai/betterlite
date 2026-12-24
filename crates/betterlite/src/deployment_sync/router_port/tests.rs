@@ -7,13 +7,15 @@ use std::convert::Infallible;
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -26,21 +28,29 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
+use serde_json::value::RawValue;
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
-use super::catalog::LiveRuntime;
+use super::catalog::{LiveLookup, LiveRuntime};
 use super::{HandleRouter, split_deployment};
 use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
 use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
+use crate::lifespan::router_boot::tests::support::{
+    held_ollama_server, ollama_lookups, ollama_server, test_client,
+};
 
-fn deployment(model_name: &str, id: &str) -> JsonObject {
+pub(super) fn deployment(model_name: &str, id: &str) -> JsonObject {
     let mut litellm_params = JsonObject::new();
     litellm_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     let mut model_info = JsonObject::new();
@@ -59,7 +69,7 @@ fn set_info(entry: &mut JsonObject, key: &str, value: Json) {
     info.insert(key.to_owned(), value);
 }
 
-fn build(deployments: Vec<JsonObject>) -> RouterBuild {
+pub(super) fn build(deployments: Vec<JsonObject>) -> RouterBuild {
     RouterBuild {
         deployments,
         search_tools: None,
@@ -74,6 +84,17 @@ fn router() -> (Arc<RouterHandle>, HandleRouter) {
 fn router_with_environment(
     variables: BTreeMap<String, String>,
 ) -> (Arc<RouterHandle>, HandleRouter) {
+    let lookups = SelfHostedLookups {
+        client: test_client(),
+        credentials: SelfHostedCredentials::default(),
+    };
+    port_with_lookups(variables, lookups)
+}
+
+pub(super) fn port_with_lookups(
+    variables: BTreeMap<String, String>,
+    lookups: SelfHostedLookups,
+) -> (Arc<RouterHandle>, HandleRouter) {
     let handle = Arc::new(RouterHandle::new(None));
     let environment = Arc::new(Mutex::new(variables));
     let port = HandleRouter::new(
@@ -81,6 +102,7 @@ fn router_with_environment(
         environment,
         SecretLookup::environment_only(),
         TimeZoneDatabase::from_env(),
+        lookups,
     );
     (handle, port)
 }
@@ -751,5 +773,139 @@ async fn routing_group_updates_invalidate_the_model_group_info_cache() {
 
     apply_ok(&port, &[("routing_groups", "[]")]);
     assert!(group_info_present(&installed, &info));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+fn seed_read_caches(router: &ProxyRouter) {
+    let record =
+        RawValue::from_string(r#"{"key":"probe"}"#.to_owned()).expect("the probe record parses");
+    let snapshot = router.live_snapshot();
+    snapshot.model_info_cache.remember("probe", None, &record);
+    snapshot
+        .metadata_caches
+        .full
+        .remember("probe", None, &record);
+    snapshot
+        .metadata_caches
+        .helper
+        .remember("probe", None, &record);
+}
+
+fn read_cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
+    let snapshot = router.live_snapshot();
+    (
+        snapshot.model_info_cache.cache_info().currsize,
+        snapshot.metadata_caches.full.cache_info().currsize,
+        snapshot.metadata_caches.helper.cache_info().currsize,
+    )
+}
+
+#[test]
+fn live_lookup_clears_the_router_read_caches() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    let installed = handle.get().expect("the router is installed");
+    seed_read_caches(&installed);
+    assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
+    let lookup = LiveLookup {
+        router: installed.as_ref(),
+    };
+    lookup.clear_caches();
+    assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
+}
+
+#[test]
+fn settings_update_clears_the_router_read_caches() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("gpt-4o", "dep-1")]));
+    let installed = handle.get().expect("the router is installed");
+    seed_read_caches(&installed);
+    assert_eq!(read_cache_sizes(&installed), (1, 1, 1));
+    apply_ok(&port, &[("routing_groups", "[]")]);
+    assert_eq!(read_cache_sizes(&installed), (0, 0, 0));
+}
+
+fn ollama_deployment(id: &str) -> JsonObject {
+    let mut entry = deployment("runtime", id);
+    let Some(Json::Object(params)) = entry.get_mut("litellm_params") else {
+        panic!("missing deployment parameters");
+    };
+    params.insert(
+        "model".to_owned(),
+        Json::Text("ollama/test-runtime".to_owned()),
+    );
+    entry
+}
+
+fn assert_ollama_metadata(info: &JsonObject, context: i64) {
+    assert_eq!(
+        info.get("key"),
+        Some(&Json::Text("test-runtime".to_owned()))
+    );
+    assert_eq!(
+        info.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(context)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_ollama_metadata_stays_static() {
+    let (base, calls, _tasks) = ollama_server().await;
+    let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
+    port.build(build(Vec::new()));
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let installed = handle.get().expect("the live router is installed");
+    let first = installed
+        .model_info("ollama/test-runtime", None)
+        .expect("the registered model info");
+    assert_ollama_metadata(&first, 8192);
+    LiveLookup { router: &installed }.clear_caches();
+    assert_eq!(
+        installed.model_info("ollama/test-runtime", None),
+        Some(first)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_read_avoids_stale_cache() {
+    let (base, calls, received, release, _tasks) = held_ollama_server().await;
+    let (handle, port) = port_with_lookups(BTreeMap::new(), ollama_lookups(base));
+    port.build(build(Vec::new()));
+    let installed = handle.get().expect("the live router is installed");
+    let mut reads = JoinSet::new();
+    let reading = Arc::clone(&installed);
+    reads.spawn(async move { reading.model_info("ollama/test-runtime", None) });
+    assert!(
+        timeout(Duration::from_secs(5), received.notified())
+            .await
+            .is_ok(),
+        "the in-flight model info read reaches Ollama"
+    );
+    assert!(port.upsert_deployment(ollama_deployment("ollama-db")));
+    release.notify_one();
+    let stale = reads
+        .join_next()
+        .await
+        .expect("the in-flight read finishes")
+        .expect("the in-flight task succeeds")
+        .expect("the old-snapshot read resolves");
+    assert_eq!(
+        stale.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2048_i64)))
+    );
+    let fresh = installed
+        .model_info("ollama/test-runtime", None)
+        .expect("the stored snapshot read resolves");
+    assert_eq!(
+        fresh.get("key"),
+        Some(&Json::Text("test-runtime".to_owned()))
+    );
+    assert_eq!(
+        fresh.get("max_input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(8192_i64)))
+    );
+    assert_eq!(fresh.get("supports_vision"), Some(&Json::Null));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
