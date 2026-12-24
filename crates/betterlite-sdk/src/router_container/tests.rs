@@ -170,7 +170,7 @@ fn upload() -> ContainerFileUpload {
 }
 
 fn executor(route: ContainerRouteType, sdk: &Arc<FakeSdk>) -> Arc<dyn GenericCallExecutor> {
-    let port: Arc<dyn ContainerSdk> = Arc::clone(sdk);
+    let port: Arc<dyn ContainerSdk> = Arc::<FakeSdk>::clone(sdk);
     let executors = container_executors(&port);
     executors
         .into_iter()
@@ -180,8 +180,8 @@ fn executor(route: ContainerRouteType, sdk: &Arc<FakeSdk>) -> Arc<dyn GenericCal
 }
 
 fn wrapper(dispatch: &Arc<FakeDispatch>, sdk: &Arc<FakeSdk>) -> RouterContainer {
-    let generic: Arc<dyn GenericDispatch> = Arc::clone(dispatch);
-    let port: Arc<dyn ContainerSdk> = Arc::clone(sdk);
+    let generic: Arc<dyn GenericDispatch> = Arc::<FakeDispatch>::clone(dispatch);
+    let port: Arc<dyn ContainerSdk> = Arc::<FakeSdk>::clone(sdk);
     RouterContainer {
         generic,
         decoder: Arc::new(FakeDecoder),
@@ -526,7 +526,7 @@ async fn direct_calls_the_module_function(
     #[case] function: &str,
 ) {
     let sdk = Arc::new(FakeSdk::default());
-    let port: Arc<dyn ContainerSdk> = Arc::clone(&sdk);
+    let port: Arc<dyn ContainerSdk> = Arc::<FakeSdk>::clone(&sdk);
     let mut args = call_args(json!({"container_id": "cntr_1", "name": "box"}));
     args.file = Some(upload());
     DirectContainer { sdk: port }
@@ -555,7 +555,7 @@ async fn direct_calls_the_module_function(
 #[tokio::test]
 async fn direct_answers_unavailable_for_the_missing_three(#[case] route: ContainerRouteType) {
     let sdk = Arc::new(FakeSdk::default());
-    let port: Arc<dyn ContainerSdk> = Arc::clone(&sdk);
+    let port: Arc<dyn ContainerSdk> = Arc::<FakeSdk>::clone(&sdk);
     let error = DirectContainer { sdk: port }
         .call(route, call_args(json!({"container_id": "cntr_1"})))
         .await

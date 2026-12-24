@@ -77,11 +77,9 @@ fn request(
     router: Option<&Arc<Recorder>>,
     direct: &Arc<Recorder>,
 ) -> ContainerCallRequest {
-    let router_port: Option<Arc<dyn ContainerCalls>> = router.map(|calls| {
-        let port: Arc<dyn ContainerCalls> = Arc::clone(calls);
-        port
-    });
-    let direct_port: Arc<dyn ContainerCalls> = Arc::clone(direct);
+    let router_port: Option<Arc<dyn ContainerCalls>> =
+        router.map(|calls| -> Arc<dyn ContainerCalls> { Arc::<Recorder>::clone(calls) });
+    let direct_port: Arc<dyn ContainerCalls> = Arc::<Recorder>::clone(direct);
     ContainerCallRequest {
         route: ContainerRouteType::Retrieve,
         args: args(fields),
