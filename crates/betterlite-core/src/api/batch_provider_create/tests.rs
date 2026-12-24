@@ -18,7 +18,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
 
 use super::error::BatchProviderCreateError;
 use super::timeout::{DEFAULT_TIMEOUT_SECONDS, HttpTimeout, RequestTimeout};
@@ -115,8 +115,7 @@ fn run_with(
         limits: ApiLimits::default(),
         secrets,
     };
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    let outcome = runtime.block_on(service.create(input));
+    let outcome = runtime().block_on(service.create(input));
     let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
     (outcome, recorded)
 }
@@ -368,8 +367,11 @@ fn create_outcome(
         },
         secrets: environment_only(&[]),
     };
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(service.create(request))
+    runtime().block_on(service.create(request))
+}
+
+fn runtime() -> Runtime {
+    Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 fn outcome_is_overflow(

@@ -4,7 +4,11 @@ use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, 
 const HOSTED: [&str; 2] = ["AZURE_API_KEY", "OPENAI_API_KEY"];
 
 fn azure_key(read: &FileContentStream<'_, FakeDispatch>) -> Option<String> {
-    let Seen::Azure { api_key, .. } = sent(read).pop().unwrap().target else {
+    let Some(Sent {
+        target: Seen::Azure { api_key, .. },
+        ..
+    }) = sent(read).pop()
+    else {
         panic!("azure takes its branch");
     };
     api_key

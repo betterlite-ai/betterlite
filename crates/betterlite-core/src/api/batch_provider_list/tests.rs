@@ -5,7 +5,7 @@ use betterlite_openai::batches::sdk::{Timeout, TimeoutPhases};
 use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Runtime};
 
 use crate::api::batch_provider_list::call::{
     AzureBatchListCall, BatchListProviderCall, OpenAiBatchListCall, VertexBatchListCall,
@@ -34,14 +34,17 @@ fn service_with(settings: ConfiguredSettings) -> BatchProviderList {
         ("AZURE_API_VERSION", settings.azure_api_version.clone()),
         (
             "AZURE_OPENAI_API_KEY",
-            revealed(settings.azure_openai_api_key.as_ref()),
+            settings.azure_openai_api_key.as_ref().map(revealed),
         ),
-        ("AZURE_API_KEY", revealed(settings.azure_api_key.as_ref())),
+        (
+            "AZURE_API_KEY",
+            settings.azure_api_key.as_ref().map(revealed),
+        ),
         ("VERTEXAI_PROJECT", settings.vertexai_project.clone()),
         ("VERTEXAI_LOCATION", settings.vertexai_location.clone()),
         (
             "VERTEXAI_CREDENTIALS",
-            revealed(settings.vertexai_credentials.as_ref()),
+            settings.vertexai_credentials.as_ref().map(revealed),
         ),
     ];
     let owned: Vec<(&str, String)> = moved
@@ -58,16 +61,19 @@ fn service_with(settings: ConfiguredSettings) -> BatchProviderList {
     }
 }
 
-fn revealed(value: Option<&SecretString>) -> Option<String> {
-    value.map(|secret| secret.expose_secret().to_owned())
+fn revealed(secret: &SecretString) -> String {
+    secret.expose_secret().to_owned()
+}
+
+fn runtime() -> Runtime {
+    Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 fn ran(
     service: &BatchProviderList,
     input: &BatchProviderListInput,
 ) -> Result<BatchProviderListResult, BatchProviderListError> {
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(service.run(input))
+    runtime().block_on(service.run(input))
 }
 
 fn configured() -> ConfiguredSettings {

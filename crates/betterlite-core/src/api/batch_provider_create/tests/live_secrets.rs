@@ -35,11 +35,11 @@ fn live_azure_key_comes_from_the_manager_on_every_call() {
         &[("AZURE_API_BASE", "https://azure.example")],
     );
     let request = input(BatchProvider::Azure);
-    let (first, _calls) = run_with(&request, &Settings::default(), secrets.clone());
+    let (first, _) = run_with(&request, &Settings::default(), secrets.clone());
     let first_call = first.expect("the batch is created").call;
     assert_eq!(azure_key(&first_call).as_deref(), Some("vault-key"));
     answer(&fake, "AZURE_API_KEY", "rotated-key");
-    let (second, _calls) = run_with(&request, &Settings::default(), secrets);
+    let (second, _) = run_with(&request, &Settings::default(), secrets);
     let second_call = second.expect("the batch is created").call;
     assert_eq!(azure_key(&second_call).as_deref(), Some("rotated-key"));
 }

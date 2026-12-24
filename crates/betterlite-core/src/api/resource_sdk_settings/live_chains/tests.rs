@@ -17,6 +17,47 @@ fn live(fake: &Arc<RecordingReader>, pairs: &[(&str, &str)]) -> LiveSecrets {
     managed(fake, &HOSTED, pairs)
 }
 
+fn settings(
+    api_key: Option<&str>,
+    azure_key: Option<&str>,
+    vertex_location: Option<&str>,
+) -> ResourceSdkSettings {
+    ResourceSdkSettings {
+        api_base: None,
+        api_version: None,
+        api_key: api_key.map(SecretString::from),
+        openai_key: None,
+        azure_key: azure_key.map(SecretString::from),
+        azure_ad_token: None,
+        organization: None,
+        vertex_project: None,
+        vertex_location: vertex_location.map(str::to_owned),
+        openai_base_url: None,
+        openai_api_base: None,
+        openai_api_key: None,
+        openai_organization: None,
+        azure_api_base: None,
+        azure_api_version: None,
+        azure_openai_api_key: None,
+        azure_api_key: None,
+        vertexai_project: None,
+        vertexai_location: None,
+        vertexai_credentials: None,
+    }
+}
+
+fn request(api_key: Option<&str>, vertex_credentials: Option<&str>) -> ResourceSdkRequestOptions {
+    ResourceSdkRequestOptions {
+        api_base: None,
+        api_version: None,
+        api_key: api_key.map(SecretString::from),
+        organization: None,
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: vertex_credentials.map(SecretString::from),
+    }
+}
+
 async fn azure_key(settings: &ResourceSdkSettings, secrets: &LiveSecrets) -> Option<String> {
     let found = settings
         .azure_credentials(&ResourceSdkRequestOptions::default(), secrets)
@@ -45,13 +86,8 @@ async fn live_chain_azure_key_reads_the_manager_only_after_every_tier(
 ) {
     let fake = recording(&[("AZURE_API_KEY", "vault-key")]);
     let secrets = live(&fake, &[]);
-    let mut settings = ResourceSdkSettings::default();
-    settings.api_key = api_key.map(SecretString::from);
-    settings.azure_key = settings_azure_key.map(SecretString::from);
-    let mut request = ResourceSdkRequestOptions::default();
-    request.api_key = call.map(SecretString::from);
-    let found = settings
-        .azure_credentials(&request, &secrets)
+    let found = settings(api_key, settings_azure_key, None)
+        .azure_credentials(&request(call, None), &secrets)
         .await
         .unwrap();
     assert_eq!(
@@ -117,9 +153,7 @@ async fn live_chain_a_changed_manager_answer_reaches_the_next_call() {
 async fn live_chain_vertex_target_reads_the_project_from_the_manager() {
     let fake = recording(&[("VERTEXAI_PROJECT", "vault-project")]);
     let secrets = live(&fake, &[("VERTEXAI_LOCATION", "map-location")]);
-    let mut settings = ResourceSdkSettings::default();
-    settings.vertex_location = Some("settings-location".to_owned());
-    let target = settings
+    let target = settings(None, None, Some("settings-location"))
         .vertex_target(&ResourceSdkRequestOptions::default(), &secrets)
         .await
         .unwrap();
@@ -144,9 +178,7 @@ async fn live_chain_vertex_credentials_fall_back_to_the_name(
 ) {
     let fake = recording(&[]);
     let secrets = live(&fake, &[("VERTEXAI_CREDENTIALS", "map-credentials")]);
-    let mut request = ResourceSdkRequestOptions::default();
-    request.vertex_credentials = call.map(SecretString::from);
-    let found = ResourceSdkSettings::vertex_credential_text(&request, &secrets)
+    let found = ResourceSdkSettings::vertex_credential_text(&request(None, call), &secrets)
         .await
         .unwrap();
     assert_eq!(
