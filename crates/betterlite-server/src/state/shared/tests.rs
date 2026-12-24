@@ -357,7 +357,7 @@ async fn shared_classes_offline_ports() {
         &logging.internal_usage_cache()
     ));
     assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
-    assert!(ports.secrets.get_secret_str("UNSET").is_none());
+    assert!(ports.secrets.secret_str("UNSET").await.unwrap().is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);
     assert!(!ports.add_function_to_prompt);
