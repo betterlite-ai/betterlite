@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::resource_repository::credential::CredentialsRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
@@ -50,14 +50,10 @@ impl<'db> Ports<'db> {
     #[cfg_attr(test, mutants::skip)]
     pub(super) fn new(
         state: &'db ModelPatchState,
-        database: &'db Arc<PostgresStore>,
+        database: &'db RoutedStores,
         identity: CallerIdentity,
     ) -> Self {
-        let client = PrismaClient {
-            writer: database.as_ref(),
-            reader: database.as_ref(),
-            availability: &state.availability,
-        };
+        let client = database.client();
         let (store, repository) = row_stores(client, &state.cipher);
         let (credentials, rename) = credential_stores(client);
         Self {
@@ -65,10 +61,10 @@ impl<'db> Ports<'db> {
             settings: ConfigRepository::new(Some(client), false),
             repository,
             team_store: PostgresTeamModels {
-                store: database.as_ref(),
+                store: database.writer.as_ref(),
             },
             team_rows: WriterTeamRows {
-                writer: Arc::clone(database),
+                writer: Arc::clone(&database.writer),
             },
             cache: UnwiredModelCache,
             credentials,

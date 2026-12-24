@@ -53,12 +53,12 @@ async fn a_malformed_available_teams_setting_answers_internal_error() {
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let mut engine = build(&state);
     engine.available_teams = AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
-    let store = engine.store.clone().expect("a database store");
+    let stores = engine.stores.clone().expect("a database store");
     let request: TeamMemberAddRequest =
         serde_json::from_str(r#"{"team_id":"team-a","member":{"role":"user","user_id":"user-1"}}"#)
             .expect("the member add request");
     let auth = actor_auth().expect("the caller");
-    let error = AddWiring::new(&engine, &store)
+    let error = AddWiring::new(&engine, &stores)
         .expect("the add route is wired")
         .add(&request, &auth)
         .await

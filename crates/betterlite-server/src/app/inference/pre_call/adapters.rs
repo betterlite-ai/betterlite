@@ -16,12 +16,12 @@ use tokio_util::task::TaskTracker;
 
 use super::key::StepKey;
 use crate::api::vector_search_routes::registry::{RegistryError, Stores};
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{RouterSettingsSource, StreamOptionsCheck, VectorStoreAccess};
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 // the refusal bodies the store check writes are a detail string or a small error envelope
 const REFUSAL_BODY_LIMIT: usize = 0x0001_0000;
@@ -83,7 +83,7 @@ impl RouterSettingsSource<StepKey> for HierarchicalSettings {
         let state = &self.state;
         let ports = state.virtual_key_auth.central_ports.install(
             state,
-            || cli_writer_store(state),
+            || routed_stores(state),
             &self.tasks,
         );
         let resolved = match ports {

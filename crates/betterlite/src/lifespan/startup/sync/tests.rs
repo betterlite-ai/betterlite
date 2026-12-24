@@ -219,6 +219,7 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
