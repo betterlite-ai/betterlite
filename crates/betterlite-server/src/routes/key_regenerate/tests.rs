@@ -10,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -25,6 +26,7 @@ use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
+use crate::state::shared::routed_stores;
 
 const SEED_DUE_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "models", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at") VALUES ('hash-due', ARRAY[]::TEXT[], true, '30d', 0, NULL)"#;
 const AUDIT_ROWS_SQL: &str = r#"SELECT "action", "object_id" FROM "LiteLLM_AuditLog""#;
@@ -130,7 +132,8 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    super::scheduler::rotation_tick(&state, &store, tasks.clone())
+    let stores = RoutedStores::writer_only(Arc::clone(&store));
+    super::scheduler::rotation_tick(&state, &stores, tasks.clone())
         .run()
         .await;
     tasks.close();
@@ -147,8 +150,8 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
 #[tokio::test]
 async fn rotation_locks_with_the_shared_spend_lock() {
     let state = state_for(&shared_config());
-    let store = cli_writer_store(&state).expect("the writer store builds");
-    let tick = super::scheduler::rotation_tick(&state, &store, TaskTracker::new());
+    let stores = routed_stores(&state).expect("the writer store builds");
+    let tick = super::scheduler::rotation_tick(&state, &stores, TaskTracker::new());
     assert!(ptr::addr_eq(
         tick.lock,
         Arc::as_ptr(&state.shared.model_sync.spend_lock)

@@ -36,7 +36,7 @@ impl Deletion<'_> {
     ) -> Result<Vec<UserDeleteResult>, Failure<BackendError>> {
         let labels = PrometheusLabelSettings::with_defaults();
         let session = PostgresUserBatch {
-            store: &self.backend.store,
+            store: &self.backend.stores.writer,
             clock: &SystemArchiveClock,
             timeout: Duration::from_secs(60),
         };

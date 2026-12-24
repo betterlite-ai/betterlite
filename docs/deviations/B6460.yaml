@@ -1,0 +1,18 @@
+task: B6460
+deviations:
+  - what: >-
+      A router video call carries its uploaded files through the generic call as base64 text inside the JSON
+      argument map, one object with filename, content_type and data_base64 under the file's field, and the
+      video executor turns each object back into the named buffer before the SDK call.
+    why: >-
+      B10154's GenericRequest is a JSON map and cannot hold raw buffers. The provider receives the same
+      filename, content type and bytes, so no client can tell the difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6835-L6935
+  - what: >-
+      The nine synchronous Router.video_generation, video_list, video_status, video_content, video_remix,
+      video_create_character, video_get_character, video_edit and video_extension methods are not built.
+    why: >-
+      Nothing calls them at the pin: the proxy only calls the a-prefixed names, and the gateway has no
+      blocking SDK surface.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2122-L2141
+kept_bugs: []
