@@ -13,6 +13,7 @@ pub mod auxiliary;
 pub mod bytez;
 mod bytez_reply;
 mod chat;
+mod credentials;
 pub mod dispatch;
 pub mod error;
 mod execution;
@@ -135,6 +136,15 @@ impl Adapter for Compatible {
             provider: self.provider,
             inner: Box::new(inner),
         }))
+    }
+
+    // GDC, Bytez, CometAPI and Compactifai read their provider variables here; with no gateway runtime nothing is read
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        credentials::stage(self.provider, request, deployment).await
     }
 
     async fn execute(

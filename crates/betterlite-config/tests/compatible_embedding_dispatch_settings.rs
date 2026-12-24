@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::compatible_embedding_settings::{
-    DEFAULT_COMETAPI_API_BASE, EmbeddingFamily, Globals, Settings,
+    EmbeddingFamily, Globals, Settings,
 };
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -28,28 +28,16 @@ fn secret(text: &str) -> SecretString {
 const ENVIRONMENT: &[(&str, &str)] = &[
     ("OPENAI_LIKE_API_BASE", "http://openai-like/v1"),
     ("OPENAI_LIKE_API_KEY", "sk-openai-like"),
-    ("COMETAPI_API_BASE", "https://comet.example/v1"),
-    ("COMETAPI_KEY", "sk-cometapi"),
 ];
 
 #[rstest]
-#[case::all_four(
-    ENVIRONMENT,
-    Some("http://openai-like/v1"),
-    Some("sk-openai-like"),
-    Some("https://comet.example/v1"),
-    Some("sk-cometapi")
-)]
-#[case::openai_like_only(&[("OPENAI_LIKE_API_BASE", "http://openai-like/v1"), ("OPENAI_LIKE_API_KEY", "sk-openai-like")], Some("http://openai-like/v1"), Some("sk-openai-like"), None, None)]
-#[case::cometapi_only(&[("COMETAPI_API_BASE", "https://comet.example/v1"), ("COMETAPI_KEY", "sk-cometapi")], None, None, Some("https://comet.example/v1"), Some("sk-cometapi"))]
-#[case::empty_values_count_as_unset(&[("OPENAI_LIKE_API_BASE", ""), ("OPENAI_LIKE_API_KEY", ""), ("COMETAPI_API_BASE", ""), ("COMETAPI_KEY", "")], None, None, None, None)]
-#[case::absent(&[], None, None, None, None)]
+#[case::openai_like(ENVIRONMENT, Some("http://openai-like/v1"), Some("sk-openai-like"))]
+#[case::empty_values_count_as_unset(&[("OPENAI_LIKE_API_BASE", ""), ("OPENAI_LIKE_API_KEY", "")], None, None)]
+#[case::absent(&[], None, None)]
 fn loads_every_environment_alias(
     #[case] environment: &[(&str, &str)],
     #[case] openai_like_base: Option<&str>,
     #[case] openai_like_key: Option<&str>,
-    #[case] cometapi_base: Option<&str>,
-    #[case] cometapi_key: Option<&str>,
 ) {
     let loaded = settings(environment);
     assert_eq!(loaded.openai_like.api_base.as_deref(), openai_like_base);
@@ -61,16 +49,6 @@ fn loads_every_environment_alias(
             .map(|secret| secret.expose_secret().to_owned())
             .as_deref(),
         openai_like_key
-    );
-    assert_eq!(loaded.cometapi_api_base.as_deref(), cometapi_base);
-    assert_eq!(
-        loaded
-            .cometapi_credentials
-            .api_key
-            .as_ref()
-            .map(|secret| secret.expose_secret().to_owned())
-            .as_deref(),
-        cometapi_key
     );
 }
 
@@ -133,67 +111,6 @@ fn loads_every_environment_alias(
 )]
 #[case::openai_like_explicit_empty_base_is_used_as_given(
     EmbeddingFamily::OpenAiLike,
-    &[],
-    globals(None, None, None, None),
-    (Some(""), None),
-    (Some(""), None)
-)]
-#[case::cometapi_explicit_wins(
-    EmbeddingFamily::Cometapi,
-    ENVIRONMENT,
-    globals(None, None, None, None),
-    (Some("https://explicit/v1"), Some("sk-explicit")),
-    (Some("https://explicit/v1"), Some("sk-explicit"))
-)]
-#[case::cometapi_global_base_and_cometapi_key(
-    EmbeddingFamily::Cometapi,
-    ENVIRONMENT,
-    globals(
-        Some("https://global/v1"),
-        Some("sk-api"),
-        Some("sk-like"),
-        Some("sk-cometapi-global")
-    ),
-    (None, None),
-    (Some("https://global/v1"), Some("sk-cometapi-global"))
-)]
-#[case::cometapi_environment(
-    EmbeddingFamily::Cometapi,
-    ENVIRONMENT,
-    globals(None, None, None, None),
-    (None, None),
-    (Some("https://comet.example/v1"), Some("sk-cometapi"))
-)]
-#[case::cometapi_general_global_key_comes_last(
-    EmbeddingFamily::Cometapi,
-    ENVIRONMENT,
-    globals(None, Some("sk-api"), None, None),
-    (None, None),
-    (Some("https://comet.example/v1"), Some("sk-cometapi"))
-)]
-#[case::cometapi_general_global_key_without_environment(
-    EmbeddingFamily::Cometapi,
-    &[],
-    globals(None, Some("sk-api"), None, None),
-    (None, None),
-    (Some(DEFAULT_COMETAPI_API_BASE), Some("sk-api"))
-)]
-#[case::cometapi_default_base_and_no_key(
-    EmbeddingFamily::Cometapi,
-    &[],
-    globals(None, None, None, None),
-    (None, None),
-    (Some(DEFAULT_COMETAPI_API_BASE), None)
-)]
-#[case::cometapi_explicit_empty_key_suppresses(
-    EmbeddingFamily::Cometapi,
-    ENVIRONMENT,
-    globals(None, Some("sk-api"), None, Some("sk-cometapi-global")),
-    (None, Some("")),
-    (Some("https://comet.example/v1"), Some(""))
-)]
-#[case::cometapi_explicit_empty_base_is_used_as_given(
-    EmbeddingFamily::Cometapi,
     &[],
     globals(None, None, None, None),
     (Some(""), None),

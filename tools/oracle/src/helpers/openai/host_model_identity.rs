@@ -153,7 +153,8 @@ fn identity(
             })
         }
         IdentityHost::Compactifai => {
-            let (resolved, key) = settings.resolve_compactifai(api_base, explicit.as_ref());
+            let staged = staged_compactifai_key(api_key, env);
+            let (resolved, key) = settings.resolve_compactifai(api_base, staged.as_ref());
             json!({"host": "compactifai", "api_base": resolved, "api_key": key.expose_secret()})
         }
         IdentityHost::Datarobot => {
@@ -167,6 +168,21 @@ fn identity(
             })
         }
     })
+}
+
+// the case's env stands in for the credential stage's COMPACTIFAI_API_KEY read, reached only when the call's key is unset or empty
+fn staged_compactifai_key(
+    api_key: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Option<SecretString> {
+    let environment_key = env
+        .get("COMPACTIFAI_API_KEY")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+    api_key
+        .filter(|text| !text.is_empty())
+        .or(environment_key)
+        .map(SecretString::from)
 }
 
 fn clarifai_model(model: Option<&str>) -> Value {

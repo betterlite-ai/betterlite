@@ -1,7 +1,9 @@
 use betterlite_config::sections::compatible_embedding_settings::{
     EmbeddingFamily, Globals as EmbeddingGlobals,
 };
-use betterlite_config::sections::compatible_provider_settings::{CompatibleIdentity, Settings};
+use betterlite_config::sections::compatible_provider_settings::{
+    DEFAULT_COMETAPI_API_BASE, DEFAULT_COMPACTIFAI_API_BASE, Settings,
+};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::{
@@ -27,26 +29,22 @@ use crate::compatible_embedding_call::CometapiEmbedding;
 use crate::operation::{EmbeddingOperation, OperationError};
 use crate::prepared::PreparedRequest;
 use crate::prepared::body::convert;
-use crate::prepared::deployment::Deployment;
+use crate::prepared::deployment::{DEFAULT_OPENAI_BASE, Deployment};
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use std::io::Error as IoError;
 
-const DISPATCHERS: [(ProviderId, CompatibleIdentity); 4] = [
-    (ProviderId::Cometapi, CompatibleIdentity::Cometapi),
-    (ProviderId::Compactifai, CompatibleIdentity::Compactifai),
-    (ProviderId::Gdc, CompatibleIdentity::Gdc),
-    (ProviderId::Bytez, CompatibleIdentity::Bytez),
+// the four hosts whose provider variables the credential stage reads, each with the public base an empty one takes
+const DISPATCHERS: [(ProviderId, Option<&str>); 4] = [
+    (ProviderId::Cometapi, Some(DEFAULT_COMETAPI_API_BASE)),
+    (ProviderId::Compactifai, Some(DEFAULT_COMPACTIFAI_API_BASE)),
+    (ProviderId::Gdc, None),
+    (ProviderId::Bytez, None),
 ];
 
 pub(super) fn cometapi_embedding(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let fallback = Settings::default();
-    let settings = deployment
-        .regional
-        .as_deref()
-        .map_or(&fallback, |runtime| &runtime.compatible);
     let input = convert(&embedding.request.input)?;
     let mut optional_params: Object = convert(&embedding.request)?;
     optional_params.shift_remove("model");
@@ -58,13 +56,6 @@ pub(super) fn cometapi_embedding(
         api_base: Some(deployment.api_base.as_str()),
         api_key: deployment.api_key.as_ref(),
         timeout: deployment.timeout,
-        globals: &EmbeddingGlobals {
-            api_base: settings.api_base.clone(),
-            api_key: settings.api_key.clone(),
-            openai_like_key: settings.openai_like_key.clone(),
-            cometapi_key: settings.cometapi_key.clone(),
-        },
-        settings: &settings.compatible_embedding,
     }
     .prepared()
     .map_err(|error| OperationError::Encode {
@@ -84,7 +75,7 @@ pub(super) fn effective_deployment(
     let request = OtherRequest {
         provider: compatible.provider,
         model: deployment.model.clone(),
-        api_base: (deployment.api_base != "https://api.openai.com/v1")
+        api_base: (deployment.api_base != DEFAULT_OPENAI_BASE)
             .then(|| deployment.api_base.clone())
             .filter(|base| !base.is_empty()),
         api_key: deployment.api_key.clone(),
@@ -118,8 +109,9 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
     let provider = request.provider;
     let base = request.api_base.as_deref();
     let key = request.api_key.as_ref();
-    if let Some((_, identity)) = DISPATCHERS.iter().find(|(id, _)| *id == provider) {
-        return settings.resolve_identity(*identity, base, key);
+    if let Some((_, public_base)) = DISPATCHERS.iter().find(|(id, _)| *id == provider) {
+        let api_key = key.filter(|secret| !secret.expose_secret().is_empty());
+        return (base.or(*public_base).map(str::to_owned), api_key.cloned());
     }
     if let Some(host) = agent(provider) {
         let preferred = if host == AgentHost::Gradient {

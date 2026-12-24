@@ -3,9 +3,8 @@ use std::collections::BTreeMap;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::{
-    agent_host_settings, cometapi_embedding_credentials, compatible_embedding_settings,
-    deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
-    openai_like_settings, resource_sdk_settings,
+    agent_host_settings, compatible_embedding_settings, deepseek_identity, gdc_settings,
+    host_identity_settings, hosted_chat_settings, openai_like_settings, resource_sdk_settings,
 };
 use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -94,12 +93,7 @@ pub struct Settings {
     pub host_identity: host_identity_settings::Settings,
     pub hosted_chat: hosted_chat_settings::Settings,
     pub deepseek: deepseek_identity::Settings,
-    pub cometapi_credentials: cometapi_embedding_credentials::Settings,
     pub compatible_embedding: compatible_embedding_settings::Settings,
-    pub cometapi_api_base: Option<String>,
-    pub gdc_api_base_environment: Option<String>,
-    pub gdc_api_key_environment: Option<SecretString>,
-    pub bytez_api_key_environment: Option<SecretString>,
     pub provider_environment: BTreeMap<String, SecretString>,
     pub json_provider_credentials: BTreeMap<ProviderId, JsonProviderCredentials>,
 }
@@ -110,61 +104,7 @@ pub struct JsonProviderCredentials {
     pub api_key: Option<SecretString>,
 }
 
-// Which compatible dispatcher resolves its request, and so which litellm globals it reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompatibleIdentity {
-    Cometapi,
-    Compactifai,
-    Gdc,
-    Bytez,
-}
-
 impl Settings {
-    // LiteLLM's chains fall through empty values: explicit, global or leaf setting, environment alias.
-    #[must_use]
-    pub fn resolve_identity(
-        &self,
-        identity: CompatibleIdentity,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (Option<String>, Option<SecretString>) {
-        let (base, own, environment) = match identity {
-            CompatibleIdentity::Bytez => (
-                None,
-                self.bytez_key.as_ref(),
-                self.bytez_api_key_environment.as_ref(),
-            ),
-            CompatibleIdentity::Gdc => (
-                first_text([
-                    api_base,
-                    self.gdc_api_base
-                        .as_deref()
-                        .or(self.gdc.global.gdc_api_base.as_deref()),
-                    self.gdc_api_base_environment.as_deref(),
-                    self.api_base.as_deref(),
-                ]),
-                self.gdc_key.as_ref(),
-                self.gdc_api_key_environment.as_ref(),
-            ),
-            CompatibleIdentity::Cometapi => (
-                Some(self.cometapi_base(api_base)),
-                self.cometapi_key.as_ref(),
-                self.cometapi_credentials.api_key.as_ref(),
-            ),
-            CompatibleIdentity::Compactifai => {
-                let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
-                return (
-                    Some(base),
-                    first_secret([Some(&host_key), self.api_key.as_ref(), None, None]),
-                );
-            }
-        };
-        (
-            base,
-            first_secret([api_key, own, environment, self.api_key.as_ref()]),
-        )
-    }
-
     #[must_use]
     pub fn resolve_json_provider(
         &self,
@@ -187,16 +127,6 @@ impl Settings {
                 None,
             ]),
         }
-    }
-
-    fn cometapi_base(&self, api_base: Option<&str>) -> String {
-        first_text([
-            api_base,
-            self.api_base.as_deref(),
-            self.cometapi_api_base.as_deref(),
-            None,
-        ])
-        .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned())
     }
 }
 
@@ -237,13 +167,6 @@ impl Section for Raw {
             },
         }
         .convert(lookup)?;
-        let (agent_hosts, hosted_chat) = settings_loader::host_components(&raw, lookup)?;
-        let (gdc, gdc_models) = settings_loader::gdc_components(self.model_list, &raw, lookup)?;
-        let mut settings = settings_loader::build_settings(raw, resource, lookup)?;
-        settings.agent_hosts = agent_hosts;
-        settings.hosted_chat = hosted_chat;
-        settings.gdc = gdc;
-        settings.gdc_models = gdc_models;
-        Ok(settings)
+        settings_loader::build_settings(raw, self.model_list, resource, lookup)
     }
 }

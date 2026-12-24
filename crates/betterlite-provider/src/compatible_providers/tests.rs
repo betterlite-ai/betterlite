@@ -90,6 +90,7 @@ mod bytez;
 mod dispatch;
 mod fim;
 mod fim_transport;
+mod live_credentials;
 mod replies;
 
 #[rstest]

@@ -1,9 +1,7 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
-use crate::sections::{cometapi_embedding_credentials, openai_like_settings};
+use crate::sections::openai_like_settings;
 use secrecy::SecretString;
-
-pub const DEFAULT_COMETAPI_API_BASE: &str = "https://api.cometapi.com/v1";
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Raw {
@@ -23,14 +21,11 @@ pub struct Globals {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub openai_like: openai_like_settings::Settings,
-    pub cometapi_credentials: cometapi_embedding_credentials::Settings,
-    pub cometapi_api_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddingFamily {
     OpenAiLike,
-    Cometapi,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -61,18 +56,6 @@ impl Settings {
                     .or_else(|| globals.openai_like_key.clone())
                     .or_else(|| self.openai_like.api_key.clone()),
             },
-            // CometAPI puts the general global key last, after its own alias and the environment
-            EmbeddingFamily::Cometapi => Identity {
-                api_base: Some(
-                    supplied_base
-                        .or_else(|| self.cometapi_api_base.clone())
-                        .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned()),
-                ),
-                api_key: supplied_key
-                    .or_else(|| globals.cometapi_key.clone())
-                    .or_else(|| self.cometapi_credentials.api_key.clone())
-                    .or_else(|| globals.api_key.clone()),
-            },
         }
     }
 }
@@ -85,14 +68,6 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let openai_like = openai_like_settings::Raw::default().convert(lookup)?;
-        let cometapi_credentials =
-            cometapi_embedding_credentials::Raw::default().convert(lookup)?;
-        Ok(Settings {
-            openai_like,
-            cometapi_credentials,
-            cometapi_api_base: lookup
-                .lookup("COMETAPI_API_BASE")
-                .filter(|value| !value.is_empty()),
-        })
+        Ok(Settings { openai_like })
     }
 }

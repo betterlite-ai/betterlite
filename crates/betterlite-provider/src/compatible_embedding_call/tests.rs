@@ -81,8 +81,6 @@ async fn serve(listener: &TcpListener) -> String {
 const ENVIRONMENT: &[(&str, &str)] = &[
     ("OPENAI_LIKE_API_BASE", "http://env.example/v1"),
     ("OPENAI_LIKE_API_KEY", "sk-env"),
-    ("COMETAPI_API_BASE", "https://comet.example/v1"),
-    ("COMETAPI_KEY", "sk-cometapi-env"),
 ];
 
 fn settings(environment: &[(&str, &str)]) -> Settings {
@@ -223,17 +221,14 @@ fn prepared_cometapi_with_optional_params() -> Box<PreparedChat> {
         ),
         (String::from("user"), PromptJson::Text(String::new())),
     ]);
-    let globals = Globals::default();
-    let settings = settings(ENVIRONMENT);
+    let key = SecretString::from(String::from("sk-cometapi-stage"));
     let embedding = CometapiEmbedding {
         model: "m",
         input: &input,
         optional_params: &options,
-        api_base: None,
-        api_key: None,
+        api_base: Some("https://comet.example/v1"),
+        api_key: Some(&key),
         timeout: Duration::from_secs(5),
-        globals: &globals,
-        settings: &settings,
     };
     let request = embedding.prepared().unwrap();
     let PreparedRequest::Embedding(chat) = request else {
@@ -243,7 +238,7 @@ fn prepared_cometapi_with_optional_params() -> Box<PreparedChat> {
 }
 
 #[test]
-fn cometapi_prepared_request_uses_the_configuration_and_no_caller_headers() {
+fn cometapi_prepared_request_uses_the_given_base_and_key_and_no_caller_headers() {
     let chat = prepared_cometapi_with_optional_params();
     assert_eq!(
         chat.http.url.as_str(),
@@ -252,7 +247,7 @@ fn cometapi_prepared_request_uses_the_configuration_and_no_caller_headers() {
     assert_eq!(chat.http.deadline, Duration::from_secs(5));
     assert_eq!(
         chat.http.headers.get("Authorization").unwrap(),
-        "Bearer sk-cometapi-env"
+        "Bearer sk-cometapi-stage"
     );
     assert_eq!(
         chat.http.headers.get("Content-Type").unwrap(),
@@ -279,13 +274,6 @@ fn cometapi_prepared_request_uses_the_configuration_and_no_caller_headers() {
 fn explicit_cometapi_request(text: &str, key: &SecretString) -> Box<PreparedChat> {
     let input = PromptJson::Text(text.to_owned());
     let options = Object::new();
-    let settings = settings(ENVIRONMENT);
-    let globals = Globals {
-        api_base: Some(String::from("https://global/v1")),
-        api_key: Some(SecretString::from(String::from("sk-api"))),
-        openai_like_key: None,
-        cometapi_key: Some(SecretString::from(String::from("sk-cometapi-global"))),
-    };
     let request = CometapiEmbedding {
         model: "m",
         input: &input,
@@ -293,8 +281,6 @@ fn explicit_cometapi_request(text: &str, key: &SecretString) -> Box<PreparedChat
         api_base: Some("https://explicit/v1/"),
         api_key: Some(key),
         timeout: Duration::from_secs(5),
-        globals: &globals,
-        settings: &settings,
     }
     .prepared()
     .unwrap();
@@ -308,8 +294,6 @@ fn explicit_cometapi_request(text: &str, key: &SecretString) -> Box<PreparedChat
 fn the_cometapi_request_falls_back_to_its_default_base_and_trims_a_caller_slash() {
     let input = PromptJson::Text(String::from("a"));
     let options = Object::new();
-    let bare = settings(&[]);
-    let bare_globals = Globals::default();
     let request = CometapiEmbedding {
         model: "m",
         input: &input,
@@ -317,8 +301,6 @@ fn the_cometapi_request_falls_back_to_its_default_base_and_trims_a_caller_slash(
         api_base: None,
         api_key: None,
         timeout: Duration::from_secs(5),
-        globals: &bare_globals,
-        settings: &bare,
     }
     .prepared()
     .unwrap();
@@ -351,8 +333,6 @@ async fn cometapi_execute_sends_the_prepared_request_and_keeps_the_callers_model
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let input = PromptJson::Text(String::from("a"));
     let options = Object::new();
-    let globals = Globals::default();
-    let settings = settings(ENVIRONMENT);
     let key = SecretString::from(String::from("sk-explicit"));
     let embedding = CometapiEmbedding {
         model: "m",
@@ -361,8 +341,6 @@ async fn cometapi_execute_sends_the_prepared_request_and_keeps_the_callers_model
         api_base: Some(&base),
         api_key: Some(&key),
         timeout: Duration::from_secs(5),
-        globals: &globals,
-        settings: &settings,
     };
     let client = client();
     let (request, answer) = timeout(EXCHANGE_TIMEOUT, async {

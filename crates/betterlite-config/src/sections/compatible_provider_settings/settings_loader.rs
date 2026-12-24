@@ -4,9 +4,8 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
 use crate::sections::Section as _;
 use crate::sections::{
-    agent_host_settings, cometapi_embedding_credentials, compatible_embedding_settings,
-    deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
-    openai_like_settings, resource_sdk_settings,
+    agent_host_settings, compatible_embedding_settings, deepseek_identity, gdc_settings,
+    host_identity_settings, hosted_chat_settings, openai_like_settings, resource_sdk_settings,
 };
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -14,7 +13,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{JsonProviderCredentials, RawDeployment, RawSettings, Settings};
 
-pub(super) fn gdc_components<L>(
+fn gdc_components<L>(
     model_list: Vec<RawDeployment>,
     raw: &RawSettings,
     lookup: &L,
@@ -60,7 +59,7 @@ fn gdc_global(raw: &RawSettings) -> gdc_settings::GlobalSettings {
     }
 }
 
-pub(super) fn host_components<L>(
+fn host_components<L>(
     raw: &RawSettings,
     lookup: &L,
 ) -> Result<
@@ -149,6 +148,7 @@ const OPENAI_LIKE_KEY_PATH: &str = "litellm_settings.openai_like_key";
 
 pub(super) fn build_settings<L>(
     raw: RawSettings,
+    model_list: Vec<RawDeployment>,
     resource: resource_sdk_settings::Settings,
     lookup: &L,
 ) -> Result<Settings, ConfigError>
@@ -156,6 +156,8 @@ where
     L: EnvironmentLookup,
 {
     let (provider_environment, json_provider_credentials) = provider_credentials(lookup);
+    let (agent_hosts, hosted_chat) = host_components(&raw, lookup)?;
+    let (gdc, gdc_models) = gdc_components(model_list, &raw, lookup)?;
     let mut host_identity = host_identity_settings::Raw::default().convert(lookup)?;
     host_identity.datarobot_endpoint = host_identity
         .datarobot_endpoint
@@ -171,27 +173,12 @@ where
         openai_like: openai_like_settings::Raw::default().convert(lookup)?,
         host_identity,
         deepseek: deepseek_identity::Raw::default().convert(lookup)?,
-        cometapi_credentials: cometapi_embedding_credentials::Raw::default().convert(lookup)?,
         compatible_embedding: compatible_embedding_settings::Raw::default().convert(lookup)?,
-        cometapi_api_base: lookup
-            .lookup("COMETAPI_API_BASE")
-            .filter(|value| !value.is_empty()),
-        gdc_api_base_environment: lookup
-            .lookup("GDC_API_BASE")
-            .filter(|value| !value.is_empty()),
-        gdc_api_key_environment: lookup
-            .lookup("GDC_API_KEY")
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from),
-        bytez_api_key_environment: lookup
-            .lookup("BYTEZ_API_KEY")
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from),
         provider_environment,
         json_provider_credentials,
-        agent_hosts: agent_host_settings::Settings::default(),
-        hosted_chat: hosted_chat_settings::Settings::default(),
-        gdc: gdc_settings::Settings::default(),
-        gdc_models: BTreeMap::new(),
+        agent_hosts,
+        hosted_chat,
+        gdc,
+        gdc_models,
     })
 }

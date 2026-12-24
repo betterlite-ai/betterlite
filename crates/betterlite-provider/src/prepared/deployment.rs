@@ -22,7 +22,7 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
-const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
+pub(crate) const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 const RESERVED_PARAMS: [&str; 3] = ["self", "params", "__class__"];
 
 // The trusted values a deployment hands to its provider; none of them come from the request body.
