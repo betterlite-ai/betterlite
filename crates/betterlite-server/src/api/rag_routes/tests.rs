@@ -50,6 +50,7 @@ use crate::sse_data_generator::types::{CleanupOutcome, StreamCleanup};
 use crate::stream_chunks::StreamItem;
 
 const SETTINGS: &str = "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 1";
+const RESPONSE_LIMIT: usize = 0x0001_0000;
 const INGEST: &str = "/rag/ingest";
 const QUERY: &str = "/rag/query";
 const SOURCE: &str =
@@ -214,7 +215,7 @@ async fn send(router: &Router, path: &str, body: &str, role: Option<&str>) -> Re
 
 async fn check(response: Response, status: StatusCode, expected: &str) -> HeaderMap {
     let (parts, body) = response.into_parts();
-    let bytes = to_bytes(body, 65_536).await.unwrap();
+    let bytes = to_bytes(body, RESPONSE_LIMIT).await.unwrap();
     assert_eq!(parts.status, status, "{bytes:?}");
     assert_eq!(
         serde_json::from_slice::<JsonValue>(&bytes).unwrap(),
@@ -236,7 +237,9 @@ async fn error(response: Response, status: StatusCode, message: &str) {
 async fn missing(router: &Router, path: &str, body: &str) {
     let response = send(router, path, body, None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), RESPONSE_LIMIT)
+        .await
+        .unwrap();
     let envelope: JsonValue = serde_json::from_slice(&bytes).unwrap();
     let detail = envelope.get("error").unwrap();
     assert_eq!(detail.get("code").unwrap(), "401");
@@ -316,8 +319,8 @@ async fn ingest_managed_store_merge() {
     assert_eq!(call.options.name.as_deref(), Some("mine"));
     let merged = serde_json::to_value(&call.options.vector_store).unwrap();
     assert_eq!(merged,serde_json::from_str::<JsonValue>(r#"{"vector_store_id":"docs","data_source_id":"official","custom_llm_provider":"openai","api_key":"server","file_description":"file"}"#).unwrap());
-    let saves = locked(&script.saves);
-    let saved = saves.first().unwrap();
+    let records = locked(&script.saves);
+    let saved = records.first().unwrap();
     assert!(saved.managed);
     assert_eq!(saved.options, object(options));
     assert_eq!(saved.user.as_deref(), Some("user"));
@@ -350,9 +353,9 @@ async fn ingest_success_and_save() {
         locked(&script.inputs).first().unwrap().file_id.as_deref(),
         Some("input")
     );
-    let saves = locked(&script.saves);
-    assert_eq!(saves.len(), 1);
-    let saved = saves.first().unwrap();
+    let records = locked(&script.saves);
+    assert_eq!(records.len(), 1);
+    let saved = records.first().unwrap();
     assert!(!saved.managed);
     assert_eq!(saved.result.file_id.as_deref(), Some("output"));
     assert_eq!(saved.result.vector_store_id.as_deref(), Some("external"));
@@ -525,7 +528,9 @@ async fn query_streaming() {
             .unwrap()
             .starts_with("text/event-stream")
     );
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), RESPONSE_LIMIT)
+        .await
+        .unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(text.contains("delta"));
     assert!(text.ends_with("data: [DONE]\n\n"));
@@ -535,7 +540,9 @@ async fn query_streaming() {
 async fn slow_stream_sends_ping() {
     let script = Script::new(None, None, Duration::from_secs(3));
     let response = send(&app(&Arc::new(script), false), QUERY, STREAM, Some(ADMIN)).await;
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), RESPONSE_LIMIT)
+        .await
+        .unwrap();
     assert!(bytes.starts_with(b": ping\n\n"));
     assert!(bytes.ends_with(b"data: [DONE]\n\n"));
 }
@@ -592,8 +599,8 @@ async fn ingest_upload_metadata() {
     let file = request.file_data.as_ref().unwrap();
     assert_eq!(file.content.as_slice(), b"hello");
     assert_ne!(file.filename, "caller.txt");
-    let saves = locked(&script.saves);
-    let saved = saves.first().unwrap();
+    let records = locked(&script.saves);
+    let saved = records.first().unwrap();
     assert_eq!(saved.url.as_deref(), Some("https://example.org/doc"));
     assert_eq!(request.file_url, saved.url);
     assert_eq!(
@@ -680,8 +687,8 @@ async fn ingest_multipart_scan() {
     .await;
     assert!(locked(&script.inputs).is_empty());
     check(upload(&router, "hello").await, StatusCode::OK, COMPLETED).await;
-    let saves = locked(&script.saves);
-    let file = saves.first().unwrap().upload.as_ref().unwrap();
+    let records = locked(&script.saves);
+    let file = records.first().unwrap().upload.as_ref().unwrap();
     assert_eq!(file.size, 5);
     assert_eq!(file.content_type, "text/plain");
 }

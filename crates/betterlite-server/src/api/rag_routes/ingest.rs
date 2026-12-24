@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::Json;
+use axum::Json as Reply;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header, request::Parts};
@@ -26,7 +26,7 @@ use betterlite_core::rag::upload_security::{
 };
 use betterlite_error::envelope::DetailBody;
 use betterlite_error::error::class_message;
-use betterlite_models::decisions::Json as Value;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_rag::rag_ingest_entry::entry::IngestCall;
@@ -181,7 +181,7 @@ impl RagRoutes {
             store_is_managed: managed,
         })
         .await;
-        Ok(Json(response).into_response())
+        Ok(Reply(response).into_response())
     }
 
     async fn persist(&self, call: SaveCall<'_>) {
@@ -210,7 +210,7 @@ fn ingest_call(
         .unwrap_or("openai");
     tracing::debug!(
         "RAG Ingest - options: {:?}, custom_llm_provider: {provider}",
-        redact_litellm_params(&Value::Object(original.clone()), 0, ApiLimits::default())
+        redact_litellm_params(&Json::Object(original.clone()), 0, ApiLimits::default())
     );
     // The database consumes this field. The ingestion SDK accepts only the pipeline settings.
     options.remove("litellm_vector_store_params");
@@ -251,5 +251,5 @@ fn parse_error(error: IngestRequestError) -> Box<Response> {
             reason,
         },
     };
-    Box::new((StatusCode::BAD_REQUEST, Json(body)).into_response())
+    Box::new((StatusCode::BAD_REQUEST, Reply(body)).into_response())
 }
