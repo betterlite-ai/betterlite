@@ -273,6 +273,10 @@ async fn whole_list_merges_each_copy() {
         answer,
         serde_json::from_str::<Json>(r#"{"id":"declared"}"#).unwrap()
     );
+    assert_merged_calls(&recorder.calls.lock().unwrap());
+}
+
+fn assert_merged_calls(calls: &[RequestMap]) {
     let expected: Vec<RequestMap> = serde_json::from_str(r#"[{
         "model":"declared", "batch_id":"input", "api_base":"configured","specific_deployment":true,
         "custom_llm_provider":"azure", "updated":"group-declared","original_function":"prior",
@@ -282,7 +286,21 @@ async fn whole_list_merges_each_copy() {
         "custom_llm_provider":"provider-inferred","updated":"group-inferred","original_function":"prior",
         "litellm_metadata":{"extra":"keep","model_group":"group-inferred"}
     }]"#).unwrap();
-    assert_eq!(*recorder.calls.lock().unwrap(), expected);
+    assert_eq!(calls, expected.as_slice());
+    let keys: Vec<&str> = calls[0].keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "model",
+            "api_base",
+            "batch_id",
+            "custom_llm_provider",
+            "specific_deployment",
+            "original_function",
+            "litellm_metadata",
+            "updated",
+        ]
+    );
 }
 
 #[rstest]
@@ -384,6 +402,7 @@ async fn failure_missing_model() {
     let rendered = error.to_string();
     assert!(rendered.starts_with("Model not found in litellm_params for deployment: {"));
     assert!(rendered.contains("group-missing"));
+    assert!(rendered.contains("REDACTED"));
     assert!(!format!("{error:?}").contains("do-not-print"));
     assert!(recorder.calls.lock().unwrap().is_empty());
 }
@@ -410,10 +429,10 @@ async fn failure_lists() {
 #[case::empty(vec![], "No healthy deployments found.")]
 #[case::non_batch(vec!["stream","bytes","http"], "Unable to find batch in any model. Received errors - []")]
 #[case::update(vec!["rejected"], "update failed")]
-#[case::lookup(vec!["unknown"], "No provider for model unknown")]
+#[case::mixed(vec!["stream", "fast-error", "http"], "fast-error")]
 #[tokio::test]
 async fn failure_message(#[case] models: Vec<&str>, #[case] message: &str) {
-    let (router, _) = setup(Some(models.into_iter().map(deployment).collect()));
+    let (router, _recorder) = setup(Some(models.into_iter().map(deployment).collect()));
     let error = router
         .aretrieve_batch(None, RequestMap::new())
         .await
@@ -455,5 +474,34 @@ async fn failure_deployment_type(#[case] key: &str, #[case] field: &str) {
         .await
         .unwrap_err();
     assert!(error.to_string().contains(field));
+    assert!(recorder.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failure_provider_lookup() {
+    let (router, recorder) = setup(Some(vec![deployment("unknown")]));
+    let error = router
+        .aretrieve_batch(None, RequestMap::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "No provider for model unknown");
+    let BatchRetrieveError::Attempt(GenericError::Failed(failure)) = error else {
+        panic!("lost provider lookup error");
+    };
+    let FailureCause::Class(class) = failure.cause else {
+        panic!("lost lookup class");
+    };
+    assert_eq!(class_status(&class), Some(400));
+    assert!(recorder.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failure_empty_healthy_list() {
+    let (router, recorder) = setup(Some(Vec::new()));
+    let error = router
+        .aretrieve_batch(Some(""), RequestMap::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "No healthy deployments found.");
     assert!(recorder.calls.lock().unwrap().is_empty());
 }
