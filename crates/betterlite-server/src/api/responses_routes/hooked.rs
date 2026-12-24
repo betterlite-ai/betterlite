@@ -54,12 +54,12 @@ pub(super) async fn call(
 
 // a served call hands the answer its success log and the hooks over the request data
 fn served(
-    log: Option<RequestLog>,
+    kept_log: Option<RequestLog>,
     hooks: RouteHooks,
     data: Object,
     answered_at: DateTime<FixedOffset>,
 ) -> Result<CalledRequest, Box<Response>> {
-    let Some(log) = log else {
+    let Some(log) = kept_log else {
         let kept = internal("the Responses call kept its logging state");
         return Err(Box::new(kept));
     };

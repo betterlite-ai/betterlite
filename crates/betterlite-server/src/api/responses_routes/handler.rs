@@ -117,8 +117,8 @@ pub(super) async fn execute(
         client_model: caller.client_model.as_deref(),
         counter: caller.counter.as_ref(),
     };
-    let called = Box::pin(hooked::call(planned, prepared)).await;
-    Box::pin(complete(state, called, &mut headers, &request)).await
+    let outcome = Box::pin(hooked::call(planned, prepared)).await;
+    Box::pin(complete(state, outcome, &mut headers, &request)).await
 }
 
 async fn complete(
