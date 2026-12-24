@@ -44,21 +44,6 @@ pub(super) struct Scripted {
 }
 
 impl Scripted {
-    pub(super) fn new(replies: &[(u16, &str)]) -> Self {
-        let scripted = replies
-            .iter()
-            .map(|&(status, body)| UpstreamResponse {
-                status,
-                headers: HeaderMap::new(),
-                body: body.as_bytes().to_vec(),
-            })
-            .collect();
-        Self {
-            replies: Mutex::new(scripted),
-            seen: Mutex::new(Vec::new()),
-        }
-    }
-
     pub(super) fn seen(&self) -> Vec<Recorded> {
         self.seen.lock().unwrap().clone()
     }
@@ -196,11 +181,22 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new(replies: &[(u16, &str)]) -> Self {
+        let scripted = replies
+            .iter()
+            .map(|&(status, body)| UpstreamResponse {
+                status,
+                headers: HeaderMap::new(),
+                body: body.as_bytes().to_vec(),
+            })
+            .collect();
         let executor = Arc::new(TokenPerCredential::default());
         let handle = Arc::clone(&executor);
         let shared: Arc<dyn CredentialExecutor> = handle;
         Self {
-            transport: Scripted::new(replies),
+            transport: Scripted {
+                replies: Mutex::new(scripted),
+                seen: Mutex::new(Vec::new()),
+            },
             executor,
             credentials: CredentialCache::new(Arc::new(FixedClock), shared),
             local: LocalTimeContext {
