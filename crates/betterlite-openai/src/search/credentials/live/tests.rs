@@ -135,32 +135,24 @@ async fn live_empty_caller_key_walks_the_names() {
 }
 
 #[rstest]
-#[case::unset_base(None, false, &["TAVILY_API_BASE"])]
-#[case::empty_base(Some(""), false, &["TAVILY_API_BASE"])]
-#[case::caller_base_meets_a_server_key(Some("https://api.tavily.com"), true, &["TAVILY_API_BASE"])]
-#[case::caller_base_with_a_caller_key(Some("https://api.tavily.com"), false, &[])]
-#[tokio::test]
-async fn live_base_is_read_where_litellm_reads_it(
+#[case::unset_base(None, false, Some("TAVILY_API_BASE"))]
+#[case::empty_base(Some(""), false, Some("TAVILY_API_BASE"))]
+#[case::caller_base_meets_a_server_key(
+    Some("https://api.tavily.com"),
+    true,
+    Some("TAVILY_API_BASE")
+)]
+#[case::caller_base_with_a_caller_key(Some("https://api.tavily.com"), false, None)]
+fn live_base_is_read_where_litellm_reads_it(
     #[case] api_base: Option<&str>,
     #[case] server_key: bool,
-    #[case] asked: &[&str],
+    #[case] read: Option<&str>,
 ) {
-    let recording = reader(&[("TAVILY_API_BASE", "https://tavily.internal")]);
-    let secrets = live(&recording, None, &[]);
     let call = CallCredential {
         api_key: None,
         api_base,
     };
-    let mut answers = BTreeMap::new();
-    TAVILY
-        .read_base(&call, server_key, &secrets, &mut answers)
-        .await
-        .unwrap();
-    assert_eq!(reads(&recording), asked);
-    let expected = asked
-        .first()
-        .map(|name| ((*name).to_owned(), "https://tavily.internal".to_owned()));
-    assert_eq!(answers.into_iter().next(), expected);
+    assert_eq!(TAVILY.base_read(&call, server_key), read);
 }
 
 #[tokio::test]
@@ -182,10 +174,8 @@ async fn live_hosted_key_comes_from_the_reader_and_the_base_from_the_map() {
         .read_key(&NO_CALL, &secrets, &mut answers)
         .await
         .unwrap();
-    TAVILY
-        .read_base(&NO_CALL, server_key, &secrets, &mut answers)
-        .await
-        .unwrap();
+    let base = TAVILY.base_read(&NO_CALL, server_key).unwrap();
+    read_name(&secrets, base, &mut answers).await.unwrap();
     assert_eq!(
         answers,
         map(&[

@@ -1,7 +1,12 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use url::{Position, Url};
+
+use live::{CallCredential, CredentialReadError, store_answer};
 
 pub mod live;
 
@@ -75,5 +80,35 @@ impl ServerCredential {
                     .as_ref()
                     == Some(&candidate)
             })
+    }
+
+    // resolve_server_api_key's walk: a caller key reads nothing, else the names in order until one answers
+    pub async fn read_key(
+        &self,
+        call: &CallCredential<'_>,
+        secrets: &LiveSecrets,
+        answers: &mut BTreeMap<String, String>,
+    ) -> Result<bool, CredentialReadError> {
+        let caller_key = call
+            .api_key
+            .is_some_and(|key| !key.expose_secret().is_empty());
+        let Some(name) = self.key_vars.first().copied().filter(|_| !caller_key) else {
+            return Ok(false);
+        };
+        let answer = secrets
+            .first_str(self.key_vars)
+            .await
+            .map_err(|source| CredentialReadError { name, source })?;
+        // resolve and the provider loads take the first set name, so the answer stands under the first one
+        Ok(store_answer(name, answer, answers))
+    }
+
+    // get_complete_url reads the base for an unset caller base, the trust check for a caller base meeting a server key
+    #[must_use]
+    pub fn base_read(&self, call: &CallCredential<'_>, server_key: bool) -> Option<&'static str> {
+        match call.api_base {
+            Some(base) if !base.is_empty() && !server_key => None,
+            Some(_) | None => self.base_var,
+        }
     }
 }
