@@ -1,0 +1,7 @@
+name: policies-templates-catalog-local-yes
+config: |
+  general_settings: {master_key: oracle-master}
+env: {LITELLM_LOCAL_POLICY_TEMPLATES: "yes"}
+upstream: []
+request: {method: GET, path: /policy/templates, headers: {authorization: Bearer oracle-master}, body: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
