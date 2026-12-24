@@ -674,6 +674,7 @@ mod self_hosted;
 mod stream;
 mod stream_state;
 mod subscription;
+mod success_log;
 mod unknown_model_cases;
 
 #[tokio::test]

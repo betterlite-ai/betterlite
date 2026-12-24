@@ -114,6 +114,7 @@ async fn stepped_caller(
         server,
         parts,
         client_model,
+        ..
     } = step;
     hooks.stream_headers(&data, headers).await;
     // _process_llm_request hands the stream generators the model the client asked for

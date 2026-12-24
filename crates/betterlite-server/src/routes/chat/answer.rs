@@ -6,11 +6,12 @@ use betterlite_core::operation::chat::ChatCompletionAnswer;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::app::inference::chat_stream::guardrail_headers;
+use crate::app::inference::success_logging::chat_reply;
 
 use super::blocked::hook_answer;
 use super::failure::internal_failure;
 use super::headers::success_headers;
-use super::{CallContext, PreparedChat};
+use super::{CallContext, PreparedChat, Stepped};
 
 // the JSON answer with the deployment's success headers; a stepped request's body is what post_call_success_hook hands back
 pub(super) async fn completion_response(
@@ -26,7 +27,7 @@ pub(super) async fn completion_response(
         answer.upstream_time,
         call.started.elapsed(),
     );
-    let Some(mut step) = prepared.stepped.map(|state| state.hooked) else {
+    let Some(stepped) = prepared.stepped else {
         if let Some(bare) = &prepared.stream {
             guardrail_headers(&mut response_headers, &bare.data);
         }
@@ -37,10 +38,20 @@ pub(super) async fn completion_response(
         Ok(body) => body,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
     };
+    // the call's own result, read before the post-call hook rewrites the body
+    let reply = match chat_reply(&answer.body) {
+        Ok(reply) => reply,
+        Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
+    };
+    let Stepped {
+        hooked: mut step,
+        exit,
+        ..
+    } = stepped;
     let hooked = step
         .hooks
         .answer(&mut step.data, body, &mut response_headers);
-    match hooked.await {
+    match exit.log_around_hook(&step.logging, reply, hooked).await {
         Ok(answered) => (response_headers, Json(answered)).into_response(),
         Err(error) => hook_answer(error, &prepared.request, call),
     }

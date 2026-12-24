@@ -1,0 +1,9 @@
+task: B10346
+deviations:
+  - what: The sync success callbacks for an async call run inside the same dispatch as the async success log, so a deferred log holds them until the post-call hook returns, and an exit that lost the claim runs none.
+    why: betterlite-logging's dispatch_success_handlers runs the async handler and the sync callbacks as one unit on the tracker, and the SDK's per-part scheduling has no server implementation to reuse.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1363
+  - what: A during-call hook that refuses after the provider answered drops that answer without logging its success, while LiteLLM's call task has already logged it.
+    why: RouteHooks::during hands back only the hook's refusal, so the chat route never holds the answer to log; the refused call's failure row belongs to the failure logging task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1363
+kept_bugs: []
