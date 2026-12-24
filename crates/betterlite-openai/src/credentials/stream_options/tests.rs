@@ -33,7 +33,7 @@ fn custom_base_gets_no_stream_options() {
 }
 
 #[test]
-fn an_unparseable_base_gets_no_stream_options() {
+fn an_unparsable_base_gets_no_stream_options() {
     let mut optional = IndexMap::new();
     apply_stream_options(&mut optional, "http://[::1/v1");
     assert!(optional.is_empty());
