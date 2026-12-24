@@ -28,13 +28,16 @@ use crate::model_write_fields::fields::{ModelPatch, can_attach_credential, can_s
 use crate::model_write_fields::member::{MemberWrite, ModelWriteGrant};
 use crate::team_fields::rows::TeamObjectCache;
 
-pub(super) async fn apply<Cache: AccessGroupCache + AllowlistCache + TeamObjectCache>(
+pub(super) async fn apply<Cache>(
     service: &Service<'_, Cache>,
     request: &PatchRequest,
     raw: &JsonObject,
     members: Option<&Members<'_>>,
     row: &ProxyModelTable,
-) -> Result<Option<JsonObject>, Failure> {
+) -> Result<Option<JsonObject>, Failure>
+where
+    Cache: AccessGroupCache + AllowlistCache + TeamObjectCache,
+{
     let stored = deployment_from_row(row)?;
     let before = dump(row)?;
     let team = text_field(&stored.model_info, "team_id");
@@ -55,7 +58,7 @@ pub(super) async fn apply<Cache: AccessGroupCache + AllowlistCache + TeamObjectC
         return Ok(None);
     }
     let data = params::prepare(request, &stored, &service.cipher, marker)?;
-    let updated = persist(service, &stored, &data, marker, member).await?;
+    let updated = Box::pin(persist(service, &stored, &data, marker, member)).await?;
     if data.model_name != stored.model_name {
         synchronize(service, &stored, &data.model_name).await?;
     }
@@ -91,13 +94,16 @@ fn check_fields<Cache>(
         .map_err(Failure::Strategy)
 }
 
-async fn persist<Cache: Sync>(
+async fn persist<Cache>(
     service: &Service<'_, Cache>,
     stored: &StoredDeployment,
     data: &PreparedUpdate,
     marker: Option<bool>,
     member: Option<MemberEdit<'_>>,
-) -> Result<ProxyModelTable, Failure> {
+) -> Result<ProxyModelTable, Failure>
+where
+    Cache: Sync,
+{
     let id = &stored.model_id;
     let actor = service
         .caller
@@ -136,11 +142,14 @@ async fn persist<Cache: Sync>(
     Ok(ProxyModelTable::try_from(row)?)
 }
 
-async fn synchronize<Cache: AccessGroupCache + AllowlistCache>(
+async fn synchronize<Cache>(
     service: &Service<'_, Cache>,
     model: &StoredDeployment,
     new_name: &str,
-) -> Result<(), Failure> {
+) -> Result<(), Failure>
+where
+    Cache: AccessGroupCache + AllowlistCache,
+{
     let catalog = service.runtime.snapshot();
     let client = Some(service.repository.prisma_client()?);
     let grants = PostgresModelGrants { client };
@@ -161,12 +170,15 @@ async fn synchronize<Cache: AccessGroupCache + AllowlistCache>(
     Ok(())
 }
 
-async fn publish<Cache: AccessGroupCache + TeamObjectCache>(
+async fn publish<Cache>(
     service: &Service<'_, Cache>,
     id: &str,
     before: &JsonObject,
     after: &JsonObject,
-) -> Result<(), Failure> {
+) -> Result<(), Failure>
+where
+    Cache: AccessGroupCache + TeamObjectCache,
+{
     let catalog = service.runtime.snapshot().map(CatalogHandle::new);
     let live = live_model_ids_snapshot(catalog.as_ref());
     let outcome = service.runtime.reload().await;

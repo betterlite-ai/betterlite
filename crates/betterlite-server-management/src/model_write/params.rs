@@ -10,7 +10,7 @@ use crate::model_patch::request::PatchRequest;
 use crate::model_team_assignment::json::{text_field, without_nulls};
 use crate::model_team_assignment::types::{PreparedUpdate, StoredDeployment};
 
-// The legacy PUT iterates updateLiteLLMParams.dict(), so omitted provider extras fall out while declared fields survive.
+// The legacy update iterates updateLiteLLMParams.dict(), so omitted provider extras fall out while declared fields survive.
 const DECLARED: &[&str] = &[
     "api_key",
     "api_base",
@@ -106,6 +106,12 @@ const DECLARED: &[&str] = &[
     "valkey_text_field",
     "valkey_embedding_field",
     "model",
+    // The request schema declares these alongside the fields in CUSTOM_PRICING_FIELDS.
+    "tiered_pricing",
+    "output_vector_size",
+    "regional_processing_uplift_multiplier_eu",
+    "regional_processing_uplift_multiplier_us",
+    "regional_endpoint_uplift_multiplier",
 ];
 
 pub(super) fn prepare(

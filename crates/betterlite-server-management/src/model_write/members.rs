@@ -1,9 +1,11 @@
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::team_budget_admission::TeamAdmission;
+use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::model::ProxyModelTable;
@@ -30,6 +32,7 @@ use crate::model_capability_slot::{Mutation, SlotError, SlotTransaction, coordin
 use crate::model_team_assignment::delete::CONFIG_OBJECT_TYPE;
 use crate::model_team_assignment::store::RedisConfigChangePublisher;
 use crate::model_team_assignment::types::{ConfigChangePublisher as _, PreparedUpdate};
+use crate::model_write_fields::error::MemberCallError;
 use crate::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 
 pub(super) mod objects;
@@ -46,7 +49,9 @@ pub struct Members<'request> {
 
 pub struct MemberEdit<'request> {
     inputs: Members<'request>,
-    grant: MemberAutoRouterWrite,
+    team_id: String,
+    updated_at: Option<Timestamp>,
+    public_name: String,
     patch: JsonObject,
     existing: JsonObject,
 }
@@ -76,7 +81,9 @@ impl<'request> MemberRouterWrite for Members<'request> {
             .await?;
         Ok(MemberEdit {
             inputs: *self,
-            grant,
+            team_id: grant.team_id,
+            updated_at: grant.updated_at,
+            public_name: grant.public_name,
             patch: patch.clone(),
             existing: existing.clone(),
         })
@@ -116,12 +123,13 @@ impl Members<'_> {
 struct Recheck<'check, 'db> {
     edit: &'check MemberEdit<'check>,
     transaction: &'check Transaction<'db>,
+    denial: OnceLock<MemberRouterError>,
 }
 
 #[async_trait]
 impl MemberPolicy for Recheck<'_, '_> {
     async fn authorize_team(&self, team: &LiteLLMTeamTable) -> Result<(), SlotError> {
-        if team.fields.base.blocked || team.fields.base.team_id != self.edit.grant.team_id {
+        if team.fields.base.blocked || team.fields.base.team_id != self.edit.team_id {
             return Err(SlotError::Unavailable);
         }
         Ok(())
@@ -142,24 +150,34 @@ impl MemberPolicy for Recheck<'_, '_> {
                 &Objects(self.transaction),
             )
             .await
-            .map_err(|error| SlotError::Refused {
-                status: error
-                    .rejection()
-                    .map_or(400, |refusal| refusal.status.as_u16()),
-                message: error.to_string(),
+            .map_err(|error| {
+                // SlotError cannot carry the model access exception's type and parameter.
+                if matches!(error, MemberRouterError::Denied(_)) {
+                    self.denial.get_or_init(|| error);
+                    return SlotError::Unavailable;
+                }
+                SlotError::Refused {
+                    status: error
+                        .rejection()
+                        .map_or(400, |refusal| refusal.status.as_u16()),
+                    message: error.to_string(),
+                }
             })?;
         Ok(())
     }
 }
 
 impl MemberEdit<'_> {
-    pub(super) async fn commit<Cache: Sync>(
+    pub(super) async fn commit<Cache>(
         &self,
         service: &Service<'_, Cache>,
         id: &str,
         update: &PreparedUpdate,
         actor: &str,
-    ) -> Result<ProxyModelTable, Failure> {
+    ) -> Result<ProxyModelTable, Failure>
+    where
+        Cache: Sync,
+    {
         let publisher = RedisConfigChangePublisher {
             cache: service.redis,
         };
@@ -189,7 +207,7 @@ impl MemberEdit<'_> {
         mutation: &Mutation<'_>,
         id: &str,
         actor: &str,
-    ) -> Result<ProxyModelTable, SlotError> {
+    ) -> Result<ProxyModelTable, Failure> {
         let mut connection = slot.store.session().await?;
         let transaction = connection.transaction().await.map_err(backend)?;
         transaction
@@ -205,25 +223,26 @@ impl MemberEdit<'_> {
         let policy = Recheck {
             edit: self,
             transaction: &transaction,
+            denial: OnceLock::new(),
         };
         let member = SlotWrite {
             backend: slot,
             policy: &policy,
             catalog: Some(&catalog),
-            team_id: &self.grant.team_id,
+            team_id: &self.team_id,
             actor_id: Some(actor),
             model_id: Some(id),
-            updated_at: self.grant.updated_at.as_ref(),
-            public_name: &self.grant.public_name,
+            updated_at: self.updated_at.as_ref(),
+            public_name: &self.public_name,
         };
-        let row = coordinate(
-            &Pinned {
-                transaction: &transaction,
-            },
-            &member,
-            mutation,
-        )
-        .await?;
+        let pinned = Pinned {
+            transaction: &transaction,
+        };
+        let outcome = coordinate(&pinned, &member, mutation).await;
+        if let Some(error) = policy.denial.into_inner() {
+            return Err(Failure::Member(MemberCallError::Refused(error)));
+        }
+        let row = outcome?;
         transaction.commit().await.map_err(backend)?;
         Ok(row)
     }

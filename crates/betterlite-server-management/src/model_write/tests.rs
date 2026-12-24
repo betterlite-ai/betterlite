@@ -1,10 +1,13 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::team_budget_admission::TeamAdmission;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
@@ -27,7 +30,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use super::error::Failure;
-use super::members::{Members, objects::Objects};
+use super::members::{MemberEdit, Members, objects::Objects};
 use super::{Audit, DeleteRequest, Runtime, Service};
 use super::{dump, params};
 use crate::access_group_sync::cache::AccessGroupCache;
@@ -44,7 +47,7 @@ use crate::model_reconcile_lock::ModelReconcileLock;
 use crate::model_reload::cache::ReconcileOutcome;
 use crate::model_team_assignment::json::{object_field, text_field};
 use crate::model_team_assignment::store::deployment_from_row;
-use crate::model_team_assignment::types::{ModelEviction, StoredDeployment};
+use crate::model_team_assignment::types::{ModelEviction, PreparedUpdate, StoredDeployment};
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::model_write_fields::member::{MemberRouterWrite as _, MemberWrite};
 use crate::model_write_fields::teams::TeamRows as _;
@@ -181,14 +184,17 @@ impl World {
 }
 
 impl ModelEviction for World {
-    fn remove_catalog_entries(&self, ids: &BTreeSet<String>) {
-        assert!(self.lock.try_lock().is_err());
-        assert_eq!(ids, &BTreeSet::from(["saved".to_owned()]));
+    fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>) {
+        self.lock.try_lock().unwrap_err();
+        assert_eq!(model_ids, &BTreeSet::from(["saved".to_owned()]));
         self.events.lock().unwrap().push("catalog".to_owned());
     }
-    fn delete_deployment(&self, id: &str) {
-        assert!(self.lock.try_lock().is_err());
-        self.events.lock().unwrap().push(format!("remove {id}"));
+    fn delete_deployment(&self, model_id: &str) {
+        self.lock.try_lock().unwrap_err();
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("remove {model_id}"));
     }
 }
 
@@ -220,26 +226,35 @@ impl Runtime for World {
 }
 
 impl AccessGroupCache for World {
-    async fn delete_access_group(&self, id: &str) -> Result<(), InvalidationError> {
-        self.events.lock().unwrap().push(id.to_owned());
-        Ok(())
+    fn delete_access_group(
+        &self,
+        access_group_id: &str,
+    ) -> impl Future<Output = Result<(), InvalidationError>> + Send {
+        self.events.lock().unwrap().push(access_group_id.to_owned());
+        ready(Ok(()))
     }
 }
 impl AllowlistCache for World {
-    async fn evict_and_broadcast(&self, keys: &[String]) -> Result<(), InvalidationError> {
-        self.events.lock().unwrap().extend_from_slice(keys);
-        Ok(())
+    fn evict_and_broadcast(
+        &self,
+        cache_keys: &[String],
+    ) -> impl Future<Output = Result<(), InvalidationError>> + Send {
+        self.events.lock().unwrap().extend_from_slice(cache_keys);
+        ready(Ok(()))
     }
 }
 #[async_trait]
 impl TeamObjectCache for World {
     async fn store_team(
         &self,
-        id: &str,
+        team_id: &str,
         _team: &mut LiteLLMTeamTableCachedObj,
     ) -> Result<(), InvalidationError> {
         drop(self.lock.try_lock().unwrap());
-        self.events.lock().unwrap().push(format!("refresh {id}"));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("refresh {team_id}"));
         Ok(())
     }
 }
@@ -641,34 +656,90 @@ team_member_permissions=ARRAY['/auto_router/manage'], models=ARRAY['target','ori
 UPDATE "LiteLLM_ProxyModelTable" SET created_by='actor', litellm_params='{"model":"auto_router/complexity_router"}';"#;
 const TUNE: &str = r#"{"model_info":{"id":"saved"},"litellm_params":{"complexity_router_config":{"tiers":{"SIMPLE":"target"}}}}"#;
 
+struct RouterFixture {
+    world: World,
+    actor: UserAPIKeyAuth,
+    aliases: AliasMap,
+    groups: RoutingGroupIndex,
+}
+
+impl RouterFixture {
+    async fn new() -> Self {
+        let mut world = World::new().await;
+        world.team_model().await;
+        world.db.execute(MEMBER).await;
+        world
+            .catalog
+            .push(deployment("target", "openai/gpt-4o").unwrap());
+        world.live.insert("generated-id".to_owned());
+        let auth = r#"{"user_id":"actor","team_id":"team","user_role":"internal_user"}"#;
+        Self {
+            world,
+            actor: caller(&serde_json::from_str(auth).unwrap()).unwrap(),
+            aliases: AliasMap::default(),
+            groups: RoutingGroupIndex::default(),
+        }
+    }
+
+    fn catalog(&self) -> MemberCatalog<'_> {
+        MemberCatalog {
+            catalog: &self.world.catalog,
+            model_group_alias: &self.aliases,
+            routing_groups: &self.groups,
+            inferred_provider: &|_: &str| None,
+        }
+    }
+
+    fn members<'request>(
+        &'request self,
+        catalog: &'request MemberCatalog<'request>,
+        checks: &'request TeamAdmission<'request>,
+        cipher: &'request DbCipher,
+    ) -> Members<'request> {
+        Members {
+            actor: &self.actor,
+            catalog,
+            admission: checks,
+            lookup: None,
+            cipher,
+            store: &self.world.db.store,
+        }
+    }
+
+    async fn approved<'request>(
+        &self,
+        members: &Members<'request>,
+        raw: &JsonObject,
+    ) -> (MemberEdit<'request>, PreparedUpdate, JsonObject) {
+        let world = &self.world;
+        let team = world.teams.find_team("team").await.unwrap().unwrap();
+        let row = world.service().find("saved").await.unwrap();
+        let existing = dump(&row).unwrap();
+        let write = MemberWrite::Update {
+            patch: raw,
+            existing: &existing,
+        };
+        let edit = members
+            .authorize(&world.caller, &team, write)
+            .await
+            .unwrap();
+        let model = deployment_from_row(&row).unwrap();
+        let request = decode(TUNE.as_bytes()).unwrap();
+        let update = params::prepare(&request, &model, members.cipher, Some(true)).unwrap();
+        (edit, update, existing)
+    }
+}
+
 #[tokio::test]
 async fn member_retunes_own_router() {
-    let mut world = World::new().await;
-    world.team_model().await;
-    world.db.execute(MEMBER).await;
-    world
-        .catalog
-        .push(deployment("target", "openai/gpt-4o").unwrap());
-    world.live.insert("generated-id".to_owned());
-    let auth = r#"{"user_id":"actor","team_id":"team","user_role":"internal_user"}"#;
-    let actor = caller(&serde_json::from_str(auth).unwrap()).unwrap();
+    let fixture = RouterFixture::new().await;
+    let world = &fixture.world;
+    let service = world.service();
     let aliases = BTreeMap::new();
     let view = model_context(&aliases);
-    let catalog = MemberCatalog {
-        catalog: &world.catalog,
-        model_group_alias: &AliasMap::default(),
-        routing_groups: &RoutingGroupIndex::default(),
-        inferred_provider: &|_: &str| None,
-    };
-    let service = world.service();
-    let members = Members {
-        actor: &actor,
-        catalog: &catalog,
-        admission: &admission(&view),
-        lookup: None,
-        cipher: &service.cipher,
-        store: &world.db.store,
-    };
+    let catalog = fixture.catalog();
+    let checks = admission(&view);
+    let members = fixture.members(&catalog, &checks, &service.cipher);
     let request = decode(TUNE.as_bytes()).unwrap();
     let raw = decode_body(TUNE.as_bytes()).unwrap();
     let updated = service.update(&request, &raw, Some(&members)).await;
@@ -677,25 +748,54 @@ async fn member_retunes_own_router() {
     assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(true)));
     assert_eq!(text_field(&row, "updated_by"), Some("actor"));
     assert_eq!(*world.events.lock().unwrap(), ["reload", "audit"]);
-    revoked_grants(&world, &members, &raw).await;
 }
 
-async fn revoked_grants(world: &World, members: &Members<'_>, raw: &JsonObject) {
+#[tokio::test]
+async fn revoked_team_model_at_commit() {
+    let fixture = RouterFixture::new().await;
+    let world = &fixture.world;
     let service = world.service();
-    let team = world.teams.find_team("team").await.unwrap().unwrap();
-    let row = service.find("saved").await.unwrap();
-    let existing = dump(&row).unwrap();
-    let write = MemberWrite::Update {
-        patch: raw,
-        existing: &existing,
-    };
-    let edit = members
-        .authorize(&world.caller, &team, write)
-        .await
-        .unwrap();
-    let model = deployment_from_row(&row).unwrap();
+    let aliases = BTreeMap::new();
+    let view = model_context(&aliases);
+    let catalog = fixture.catalog();
+    let checks = admission(&view);
+    let members = fixture.members(&catalog, &checks, &service.cipher);
+    let raw = decode_body(TUNE.as_bytes()).unwrap();
+    let (edit, update, existing) = fixture.approved(&members, &raw).await;
+    world
+        .db
+        .execute(r#"UPDATE "LiteLLM_TeamTable" SET models=ARRAY['original']"#)
+        .await;
+    let result = edit.commit(&service, "saved", &update, "actor").await;
+    let error = result.unwrap_err().public().exception;
+    assert_eq!(error.code, "403");
+    assert_eq!(error.error_type, "team_model_access_denied");
+    assert_eq!(error.param.as_deref(), Some("model"));
     let request = decode(TUNE.as_bytes()).unwrap();
-    let update = params::prepare(&request, &model, &service.cipher, Some(true)).unwrap();
+    let refused = service
+        .update(&request, &raw, Some(&members))
+        .await
+        .unwrap_err();
+    assert_eq!(error, refused.public().exception);
+    assert_eq!(
+        dump(&service.find("saved").await.unwrap()).unwrap(),
+        existing
+    );
+    assert!(world.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn locked_team_checks_prevent_writes() {
+    let fixture = RouterFixture::new().await;
+    let world = &fixture.world;
+    let service = world.service();
+    let aliases = BTreeMap::new();
+    let view = model_context(&aliases);
+    let catalog = fixture.catalog();
+    let checks = admission(&view);
+    let members = fixture.members(&catalog, &checks, &service.cipher);
+    let raw = decode_body(TUNE.as_bytes()).unwrap();
+    let (edit, update, existing) = fixture.approved(&members, &raw).await;
     world
         .db
         .execute(r#"UPDATE "LiteLLM_TeamTable" SET blocked=true"#)
@@ -710,15 +810,42 @@ async fn revoked_grants(world: &World, members: &Members<'_>, raw: &JsonObject) 
         .commit(&service, "saved", &update, "actor")
         .await
         .unwrap_err();
-    assert_eq!(revoked.public().exception.code, "403");
-    let refused = service
-        .update(&request, raw, Some(members))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.public().exception.code, "403");
+    let refusal = revoked.public().exception;
+    assert_eq!(refusal.code, "403");
+    assert_eq!(refusal.error_type, "auth_error");
+    assert_eq!(refusal.param.as_deref(), Some("None"));
     assert_eq!(
         dump(&service.find("saved").await.unwrap()).unwrap(),
         existing
+    );
+}
+
+#[tokio::test]
+async fn omitted_pricing_fields_survive_update() {
+    let world = World::new().await;
+    world
+        .db
+        .execute(
+            r#"UPDATE "LiteLLM_ProxyModelTable" SET litellm_params='{
+        "model":"openai/gpt-4o","tiered_pricing":[{"input_cost_per_token":0.001}],
+        "output_vector_size":1536,"regional_processing_uplift_multiplier_eu":1.1,
+        "regional_processing_uplift_multiplier_us":1.25,"regional_endpoint_uplift_multiplier":1.5
+    }'"#,
+        )
+        .await;
+    let service = world.service();
+    let before = dump(&service.find("saved").await.unwrap()).unwrap();
+    let expected = object_field(&before, "litellm_params").unwrap();
+    let response = world.update(RENAME).await.unwrap().unwrap();
+    let actual = object_field(&response, "litellm_params").unwrap();
+    assert!(
+        expected
+            .iter()
+            .all(|(field, value)| actual.get(field) == Some(value))
+    );
+    assert_eq!(
+        dump(&service.find("saved").await.unwrap()).unwrap(),
+        response
     );
 }
 

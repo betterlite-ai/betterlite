@@ -118,7 +118,7 @@ impl<Cache: AccessGroupCache + TeamObjectCache> Service<'_, Cache> {
             }
             result => result?,
         };
-        update::apply(self, request, raw, members, &row).await
+        Box::pin(update::apply(self, request, raw, members, &row)).await
     }
 
     pub async fn delete(&self, id: &str) -> Result<Deleted, Failure> {
@@ -142,8 +142,8 @@ impl<Cache: AccessGroupCache + TeamObjectCache> Service<'_, Cache> {
             let _held = self.lock.lock().await;
             self.eviction
                 .remove_catalog_entries(&BTreeSet::from([id.to_owned()]));
-            self.eviction.delete_deployment(id);
-        }
+            self.eviction.delete_deployment(id)
+        };
         self.cleanup(&stored, team).await?;
         self.audit(id, &dump(&row)?, None)?;
         Ok(Deleted {

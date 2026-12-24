@@ -57,20 +57,23 @@ impl<Client: GenericClient + Sync> DependencyObjectRows for Objects<'_, Client> 
         Ok(rows.pop())
     }
 
-    async fn organization(&self, id: &str) -> Result<Option<OrganizationTable>, ObjectReadError> {
+    async fn organization(
+        &self,
+        organization_id: &str,
+    ) -> Result<Option<OrganizationTable>, ObjectReadError> {
         organization_table(Some(self.0))
-            .find_by_id(id)
+            .find_by_id(organization_id)
             .await
             .map_err(|error| ObjectReadError::Organization(Box::new(error)))
     }
 
-    async fn project(&self, id: &str) -> Result<Option<ProjectTable>, ObjectReadError> {
+    async fn project(&self, project_id: &str) -> Result<Option<ProjectTable>, ObjectReadError> {
         let projects = StoredRepository {
             db: Some(self.0),
             table: PROJECT_TABLE,
         };
         projects
-            .find_by_id(id)
+            .find_by_id(project_id)
             .await
             .map_err(|error| ObjectReadError::Project(Box::new(error)))
     }
