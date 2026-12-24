@@ -1,0 +1,13 @@
+model_list:
+  - model_name: primary
+    model_info:
+      id: primary-one
+    litellm_params:
+      model: gemini/gemini-2.0-flash
+      api_base: http://127.0.0.1:1
+      api_key: studio-key
+      region_name: eu
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0
+  enable_pre_call_checks: true

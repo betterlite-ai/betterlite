@@ -103,7 +103,7 @@ async fn standalone_anthropic_messages_writes_the_picked_deployment() {
             ])),
         ),
     ]);
-    let mut outcome = routing.anthropic_messages(data, false).await.unwrap();
+    let mut outcome = routing.route_call(data, false).await.unwrap();
     let deployment = &executor.deployments[0];
     let sent = dispatch.calls.lock().unwrap()[0].clone();
     assert_eq!(sent.get("model"), Some(&text("openai/messages-model")));
@@ -137,7 +137,7 @@ async fn standalone_anthropic_messages_replaces_a_non_object_model_info() {
             JsonValue::Object(object(&[("model_info", JsonValue::from(7_i64))])),
         ),
     ]);
-    routing.anthropic_messages(numeric, false).await.unwrap();
+    routing.route_call(numeric, false).await.unwrap();
     let sent = dispatch.calls.lock().unwrap()[0].clone();
     assert_eq!(
         sent.get("litellm_metadata")
@@ -157,7 +157,7 @@ async fn standalone_specific_deployment_picks_the_named_litellm_model() {
         dispatch_port(Arc::clone(&dispatch)),
     );
     routing
-        .anthropic_messages(object(&[("model", text("openai/messages-model"))]), true)
+        .route_call(object(&[("model", text("openai/messages-model"))]), true)
         .await
         .unwrap();
     let sent = dispatch.calls.lock().unwrap()[0].clone();
@@ -176,7 +176,7 @@ async fn standalone_specific_deployment_skips_the_other_litellm_models() {
         dispatch_port(Arc::clone(&dispatch)),
     );
     routing
-        .anthropic_messages(object(&[("model", text("openai/second-model"))]), true)
+        .route_call(object(&[("model", text("openai/second-model"))]), true)
         .await
         .unwrap();
     let sent = dispatch.calls.lock().unwrap()[0].clone();
@@ -196,7 +196,7 @@ async fn standalone_a2a_and_an_unknown_pick_answer_no_agent_and_not_found() {
     );
     assert!(routing.a2a_agent(JsonMap::new()).await.is_none());
     let Err(error) = routing
-        .anthropic_messages(object(&[("model", text("mystery"))]), false)
+        .route_call(object(&[("model", text("mystery"))]), false)
         .await
     else {
         panic!("an unknown model cannot be picked");
@@ -212,7 +212,7 @@ async fn standalone_routing_names_its_route_type_in_not_found() {
         dispatch_port(Arc::new(FakeDispatch::default())),
     );
     let Err(error) = routing
-        .anthropic_messages(object(&[("model", text("mystery"))]), false)
+        .route_call(object(&[("model", text("mystery"))]), false)
         .await
     else {
         panic!("an unknown model cannot be picked");
