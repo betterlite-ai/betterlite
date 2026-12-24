@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::answer::{AnswerRequest, RequestLog};
+use super::answer::{AnswerRequest, CalledRequest, RequestLog};
 use super::handler::{CreateState, request_tool_calls};
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
@@ -110,14 +110,15 @@ pub(super) async fn answer(
     live: CreateLive,
     state: &CreateState,
     request: &AnswerRequest<'_>,
-    log: &RequestLog,
+    called: &CalledRequest,
 ) -> ProducedResponse {
     let server = Arc::clone(&state.server);
     let context = request.context.cloned();
     let counter = request.counter.cloned();
-    let items = events(live, server, context, counter, log.clone());
-    let mut request_data: BTreeMap<String, JsonValue> = request
-        .request_data
+    let items = events(live, server, context, counter, called.log.clone());
+    let mut request_data: BTreeMap<String, JsonValue> = called
+        .hooked
+        .data
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
