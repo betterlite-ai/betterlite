@@ -89,18 +89,20 @@ pub(super) async fn direct_call(
     file: Option<ContainerFileUpload>,
     sdk: &dyn ContainerSdk,
 ) -> Result<ContainerReply, ContainerCallError> {
-    let reply = match route {
-        ContainerRouteType::ListFiles => sdk.list_files(item_call(map)?).await?,
-        ContainerRouteType::UploadFile => sdk.upload_file(file_args(map, file)?).await?,
-        ContainerRouteType::Create
-        | ContainerRouteType::List
-        | ContainerRouteType::Retrieve
-        | ContainerRouteType::Delete => return Ok(router_call(route, map, file, sdk).await?),
+    if route == ContainerRouteType::ListFiles {
+        return Ok(ContainerReply::Json(sdk.list_files(item_call(map)?).await?));
+    }
+    if route == ContainerRouteType::UploadFile {
+        let call = file_args(map, file)?;
+        return Ok(ContainerReply::Json(sdk.upload_file(call).await?));
+    }
+    if matches!(
+        route,
         ContainerRouteType::RetrieveFile
-        | ContainerRouteType::DeleteFile
-        | ContainerRouteType::RetrieveFileContent => {
-            return Err(ContainerCallError::Unavailable(route.name().to_owned()));
-        }
-    };
-    Ok(ContainerReply::Json(reply))
+            | ContainerRouteType::DeleteFile
+            | ContainerRouteType::RetrieveFileContent
+    ) {
+        return Err(ContainerCallError::Unavailable(route.name().to_owned()));
+    }
+    Ok(router_call(route, map, file, sdk).await?)
 }

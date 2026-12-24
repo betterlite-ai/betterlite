@@ -46,22 +46,6 @@ impl ContainerRouteType {
             Self::Delete => "adelete_container",
         }
     }
-
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "aupload_container_file" => Some(Self::UploadFile),
-            "alist_container_files" => Some(Self::ListFiles),
-            "aretrieve_container_file" => Some(Self::RetrieveFile),
-            "adelete_container_file" => Some(Self::DeleteFile),
-            "aretrieve_container_file_content" => Some(Self::RetrieveFileContent),
-            "acreate_container" => Some(Self::Create),
-            "alist_containers" => Some(Self::List),
-            "aretrieve_container" => Some(Self::Retrieve),
-            "adelete_container" => Some(Self::Delete),
-            _ => None,
-        }
-    }
 }
 
 // every keyword the SDK call gets, and the upload, which no JSON map can hold
