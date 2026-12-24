@@ -22,10 +22,12 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use self::guarded::{install_guardrail_parts, register_post_call_guard};
+use self::guarded::{Listed, guard_post_call, installed_parts};
 use self::recording::{Logged, SeenSuccesses, record_successes};
 use super::{FullReply, SuccessExit, cache_hit, chat_reply};
 use crate::proxy_logging::deferred_stream::post_call_guardrails_active;
+use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
+use crate::proxy_logging::stream_guardrails::install_stream_parts;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app};
 use crate::state::ServerState;
@@ -162,10 +164,7 @@ async fn success_log_defers_only_a_non_streamed_request_with_a_guardrail(
     #[case] deferred: bool,
 ) {
     let fixture = fixture().await;
-    if guarded {
-        install_guardrail_parts(&fixture.proxy.logging);
-        register_post_call_guard(&fixture.proxy.logging);
-    }
+    guard_post_call(&fixture.proxy.logging, guarded);
     fixture
         .exit
         .defer_for_guardrails(&fixture.logging, streaming)
@@ -192,10 +191,7 @@ async fn success_log_follows_the_post_call_hook_only_when_a_guardrail_defers_it(
     #[case] logged: usize,
 ) {
     let fixture = fixture().await;
-    if guarded {
-        install_guardrail_parts(&fixture.proxy.logging);
-        register_post_call_guard(&fixture.proxy.logging);
-    }
+    guard_post_call(&fixture.proxy.logging, guarded);
     fixture
         .exit
         .defer_for_guardrails(&fixture.logging, false)
@@ -232,10 +228,10 @@ async fn success_log_guardrails_are_active_only_with_installed_parts_and_a_post_
 ) {
     let test = proxy_logging().unwrap();
     if parts {
-        install_guardrail_parts(&test.logging);
+        install_stream_parts(&test.logging, installed_parts()).unwrap();
     }
     if callback {
-        register_post_call_guard(&test.logging);
+        add_guardrail_callbacks(&test.logging, Arc::new(Listed));
     }
     assert_eq!(post_call_guardrails_active(&test.logging).await, active);
 }

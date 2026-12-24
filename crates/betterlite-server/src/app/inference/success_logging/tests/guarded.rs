@@ -114,7 +114,7 @@ impl ProxyCallback for PostCallGuard {
     }
 }
 
-struct Listed;
+pub(crate) struct Listed;
 
 impl ProxyCallbackSource for Listed {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
@@ -229,7 +229,7 @@ impl PipelineCallbacks for Unused {
     }
 }
 
-fn installed_parts() -> StreamParts {
+pub(crate) fn installed_parts() -> StreamParts {
     let hooks = HookExecution {
         unified: Arc::new(Unused),
         balancer: Arc::new(Unused),
@@ -258,11 +258,10 @@ fn installed_parts() -> StreamParts {
     }
 }
 
-// startup installs the parts whose bases answer a callback's event hook
-pub(crate) fn install_guardrail_parts(logging: &ProxyLogging) {
-    install_stream_parts(logging, installed_parts()).unwrap();
-}
-
-pub(crate) fn register_post_call_guard(logging: &ProxyLogging) {
-    add_guardrail_callbacks(logging, Arc::new(Listed));
+// startup installs the parts whose bases answer a callback's event hook, and the guardrail callbacks beside them
+pub(crate) fn guard_post_call(logging: &ProxyLogging, guarded: bool) {
+    if guarded {
+        install_stream_parts(logging, installed_parts()).unwrap();
+        add_guardrail_callbacks(logging, Arc::new(Listed));
+    }
 }

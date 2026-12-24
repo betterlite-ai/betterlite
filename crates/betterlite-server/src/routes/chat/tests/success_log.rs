@@ -8,9 +8,7 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::ANSWER;
-use crate::app::inference::success_logging::tests::guarded::{
-    install_guardrail_parts, register_post_call_guard,
-};
+use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, json, posted};
@@ -73,10 +71,7 @@ async fn chat_success_log_waits_for_the_post_call_hook_when_a_guardrail_defers_i
     let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let (app, state, test) = hooked_app("openai/gpt-4o-mini", upstream.address, "").await;
-    if guarded {
-        install_guardrail_parts(&test.logging);
-        register_post_call_guard(&test.logging);
-    }
+    guard_post_call(&test.logging, guarded);
     if !hook_ok {
         test.hooks
             .set_success(Err(ProxyHookError::Other(String::from("blocked"))));
