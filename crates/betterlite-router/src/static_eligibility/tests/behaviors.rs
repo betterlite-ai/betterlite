@@ -12,6 +12,7 @@ use crate::deployment_catalog::types::Candidates;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_catalog_lookup::alias::AliasMap;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
+use crate::router_predicates::JsonMap;
 use crate::routing_groups::index::RoutingGroupIndex;
 use crate::static_eligibility::error::EligibilityError;
 use crate::static_eligibility::filter::{
@@ -832,6 +833,7 @@ fn pre_call_checks_propagate_the_failure() {
     let checks = [view];
     let result = PreCallChecks {
         deployment: &deployment,
+        request: &JsonMap::new(),
         checks: &checks,
     }
     .run();
@@ -843,16 +845,13 @@ fn pre_call_checks_propagate_the_failure() {
     );
 }
 
-#[tokio::test]
-async fn async_pre_call_checks_record_the_cooldown_then_fail() {
-    let check = Check {
-        outcome: Err(PreCallError::RateLimited {
-            deployment_id: "d1".to_owned(),
-            status: 429,
-        }),
-    };
-    let view: &dyn DeploymentPreCallCheck = &check;
-    let cooldown = Cooldown::default();
+// async_routing_strategy_pre_call_checks over one check, a router with no deployments and an empty request
+async fn run_async_checks(
+    check: &Check,
+    cooldown: &Cooldown,
+    cooldown_time: Seconds,
+) -> Result<(), PreCallError> {
+    let view: &dyn DeploymentPreCallCheck = check;
     let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
     let checks = [view];
     let catalog = DeploymentCatalog::default();
@@ -865,12 +864,25 @@ async fn async_pre_call_checks_record_the_cooldown_then_fail() {
         routing_groups: &groups,
         inferred_provider: &no_provider,
     };
-    let result = PreCallChecks {
+    let request = JsonMap::new();
+    let pre_call = PreCallChecks {
         deployment: &deployment,
+        request: &request,
         checks: &checks,
-    }
-    .run_async(&cooldown, &lookup, Seconds(12.5_f64))
-    .await;
+    };
+    pre_call.run_async(cooldown, &lookup, cooldown_time).await
+}
+
+#[tokio::test]
+async fn async_pre_call_checks_record_the_cooldown_then_fail() {
+    let check = Check {
+        outcome: Err(PreCallError::RateLimited {
+            deployment_id: "d1".to_owned(),
+            status: 429,
+        }),
+    };
+    let cooldown = Cooldown::default();
+    let result = run_async_checks(&check, &cooldown, Seconds(12.5_f64)).await;
     let error = result.unwrap_err();
     assert_eq!(error.to_string(), "deployment d1 is over its limit");
     let recorded = cooldown
@@ -894,27 +906,9 @@ async fn async_pre_call_checks_do_not_record_a_plain_failure() {
             message: "over budget".to_owned(),
         }),
     };
-    let view: &dyn DeploymentPreCallCheck = &check;
     let cooldown = Cooldown::default();
-    let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
-    let checks = [view];
-    let catalog = DeploymentCatalog::default();
-    let aliases = AliasMap::new();
-    let groups = RoutingGroupIndex::default();
-    let no_provider = |_model: &str| -> Option<String> { None };
-    let lookup = CatalogLookup {
-        catalog: &catalog,
-        model_group_alias: &aliases,
-        routing_groups: &groups,
-        inferred_provider: &no_provider,
-    };
     assert_eq!(
-        PreCallChecks {
-            deployment: &deployment,
-            checks: &checks,
-        }
-        .run_async(&cooldown, &lookup, Seconds(12.5_f64))
-        .await,
+        run_async_checks(&check, &cooldown, Seconds(12.5_f64)).await,
         Err(PreCallError::Failed {
             message: "over budget".to_owned(),
         })
@@ -936,29 +930,11 @@ async fn async_pre_call_checks_keep_the_rate_limit_when_the_cooldown_fails() {
             status: 429,
         }),
     };
-    let view: &dyn DeploymentPreCallCheck = &check;
     let cooldown = Cooldown {
         recorded: Mutex::new(Vec::new()),
         fail: true,
     };
-    let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
-    let checks = [view];
-    let catalog = DeploymentCatalog::default();
-    let aliases = AliasMap::new();
-    let groups = RoutingGroupIndex::default();
-    let no_provider = |_model: &str| -> Option<String> { None };
-    let lookup = CatalogLookup {
-        catalog: &catalog,
-        model_group_alias: &aliases,
-        routing_groups: &groups,
-        inferred_provider: &no_provider,
-    };
-    let result = PreCallChecks {
-        deployment: &deployment,
-        checks: &checks,
-    }
-    .run_async(&cooldown, &lookup, Seconds(5.0_f64))
-    .await;
+    let result = run_async_checks(&check, &cooldown, Seconds(5.0_f64)).await;
     assert_eq!(
         result.unwrap_err().to_string(),
         "deployment d1 is over its limit"

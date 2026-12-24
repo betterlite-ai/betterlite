@@ -38,6 +38,7 @@ use crate::routing::deployment_affinity;
 use crate::routing::prompt_affinity::{PromptAffinityError, PromptAffinityInputs, build};
 use crate::routing::request_scheduler;
 
+pub mod model_rate_limit_check;
 pub mod rpm;
 pub mod startup;
 mod tests;

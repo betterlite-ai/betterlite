@@ -584,7 +584,7 @@ fn routing_config_wires_the_configured_inputs() {
     assert_eq!(config.strategy, RoutingStrategy::SimpleShuffle);
     assert!(config.enable_pre_call_checks);
     assert!(config.drop_params);
-    assert!(config.checks.is_empty());
+    assert_eq!(config.checks.len(), 1);
     assert_eq!(config.cooldown_time, Seconds(12.5_f64));
     assert_eq!(
         config.content_policy_fallbacks,
@@ -843,4 +843,36 @@ fn default_fallbacks_count_as_a_content_policy_target() {
     assert!(install_router(&plain, false));
     let plain_adapter = routing_adapter(&plain);
     assert!(!plain_adapter.blocks("chat", &json(CONTENT_FILTER_RESPONSE), &request));
+}
+
+const RATE_LIMITED_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 1\n      rpm: 1\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 0\n      rpm: 1\nrouter_settings:\n  routing_strategy: simple-shuffle\n  allowed_fails: 0\n  cooldown_time: 7\n  optional_pre_call_checks: [enforce_model_rate_limits]\n";
+
+// LiteLLM's refusal carries num_retries=0, so only a request's own num_retries walks on to the next deployment
+#[tokio::test]
+async fn rate_limited_deployment_is_cooled_and_the_retry_answers_from_the_other() {
+    let state = state_from(RATE_LIMITED_CONFIG, &environment());
+    assert!(install_router(&state, false));
+    let target = stand_in(None);
+    let completion = assembled(&state, &target);
+    let request = json_request(
+        r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"num_retries":1}"#,
+    );
+    let first = response_body(completion.acompletion(request.clone()).await.unwrap());
+    assert_eq!(hidden_model_id(&first), Some("dep-one"));
+    let second = response_body(completion.acompletion(request).await.unwrap());
+    assert_eq!(hidden_model_id(&second), Some("dep-two"));
+    assert_eq!(
+        target.seen_models(),
+        vec![
+            String::from("openai/gpt-4o"),
+            String::from("openai/gpt-4o-mini")
+        ]
+    );
+    let ids = vec![String::from("dep-one"), String::from("dep-two")];
+    let services = Inputs::load(&state).unwrap().services;
+    assert_eq!(
+        services.cooling_deployments(&ids).await,
+        vec![String::from("dep-one")]
+    );
+    assert_eq!(services.min_cooldown(&ids).to_bits(), 7.0_f64.to_bits());
 }

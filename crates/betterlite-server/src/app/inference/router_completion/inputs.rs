@@ -10,6 +10,7 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
+use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
@@ -28,6 +29,7 @@ use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
 use crate::routing::router_core::RouterServices;
+use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
@@ -35,6 +37,8 @@ use crate::state::ServerState;
 
 pub(super) struct Inputs {
     pub(super) services: Arc<dyn RouteServices>,
+    // the pre-call checks in the order Router.__init__ registers them; B10424's v2 usage check goes in front of the model rate limits
+    pub(super) checks: Vec<Arc<dyn DeploymentPreCallCheck>>,
     pub(super) scheduler: Option<Arc<RequestScheduler>>,
     pub(super) limits: Arc<dyn TokenLimits + Send + Sync>,
     pub(super) params: Arc<dyn ParamSupport + Send + Sync>,
@@ -52,9 +56,12 @@ impl Inputs {
             runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
                 .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
         );
-        let services = started_services(state)?;
+        let services = Arc::new(started_services(state)?);
         let scheduler = services.scheduler();
-        let route_services: Arc<dyn RouteServices> = Arc::new(services);
+        let rate_limits: Arc<dyn DeploymentPreCallCheck> = Arc::new(ModelRateLimitPreCall {
+            services: Arc::clone(&services),
+        });
+        let route_services: Arc<dyn RouteServices> = services;
         let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(RouterTokenLimits {
             source: Arc::clone(&router_source),
         });
@@ -71,6 +78,7 @@ impl Inputs {
             .router;
         Ok(Self {
             services: route_services,
+            checks: vec![rate_limits],
             scheduler,
             limits,
             params,
@@ -99,7 +107,7 @@ impl Inputs {
                 .static_eligibility
                 .enable_pre_call_checks,
             drop_params: state.config.sections.drop_params.policy.global_drop_params,
-            checks: Vec::new(),
+            checks: self.checks.clone(),
             cooldown,
             cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
             content_policy_fallbacks: chains_json(&plans.content_policy_fallbacks)?,

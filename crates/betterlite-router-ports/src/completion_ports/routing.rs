@@ -170,12 +170,17 @@ impl RoutingAdapter {
         Ok((deployment_spec(deployment)?, checks))
     }
 
-    async fn run_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
+    async fn run_check(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+    ) -> Result<(), RouterError> {
         let router = self.source.current()?;
         let (spec, checks) = self.pre_call_parts(deployment)?;
         let snapshot = router.catalog_snapshot();
         let pre_call = PreCallChecks {
             deployment: &spec,
+            request,
             checks: &checks,
         };
         let model = text(&deployment.litellm_params, "model").unwrap_or_default();
@@ -185,18 +190,6 @@ impl RoutingAdapter {
             self.config.cooldown_time,
         );
         checked.await.map_err(|error| pre_call_error(&error, model))
-    }
-
-    fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
-        let _router = self.source.current()?;
-        let (spec, checks) = self.pre_call_parts(deployment)?;
-        let model = text(&deployment.litellm_params, "model").unwrap_or_default();
-        PreCallChecks {
-            deployment: &spec,
-            checks: &checks,
-        }
-        .run()
-        .map_err(|error| pre_call_error(&error, model))
     }
 }
 
@@ -241,17 +234,26 @@ impl Routing for RoutingAdapter {
     async fn check(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
+        request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.run_check(deployment).await
+        self.run_check(deployment, request).await
     }
 
     async fn check_sync(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
+        request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.run_sync_check(deployment)
+        let _router = self.source.current()?;
+        let (spec, checks) = self.pre_call_parts(deployment)?;
+        let model = text(&deployment.litellm_params, "model").unwrap_or_default();
+        PreCallChecks {
+            deployment: &spec,
+            request,
+            checks: &checks,
+        }
+        .run()
+        .map_err(|error| pre_call_error(&error, model))
     }
 
     // _has_content_policy_fallback over the chain the request or the router sets, keyed as common_utils keys it

@@ -77,7 +77,7 @@ fn start(
     bump(calls, call, bound, data_model.as_deref(), CountKind::Total);
     let checks = calls.checks.as_ref();
     if matches!(call.selection, SelectionMode::Sync)
-        && let Err(error) = PreCallChecks::check(checks, deployment)
+        && let Err(error) = PreCallChecks::check(checks, deployment, &bound.request)
     {
         let report = generic_from_router(error, None);
         return Err(failed(calls, call, bound, data_model.as_deref(), report));

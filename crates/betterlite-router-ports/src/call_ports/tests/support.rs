@@ -167,15 +167,19 @@ pub(super) struct OverLimit;
 
 #[async_trait]
 impl DeploymentPreCallCheck for OverLimit {
-    fn check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, deployment: &DeploymentSpec, _: &RequestMap) -> Result<(), PreCallError> {
         Err(PreCallError::RateLimited {
             deployment_id: deployment.id().unwrap_or_default().to_owned(),
             status: 429,
         })
     }
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
-        self.check(deployment)
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &RequestMap,
+    ) -> Result<(), PreCallError> {
+        self.check(deployment, request)
     }
 }
 
@@ -183,14 +187,18 @@ pub(super) struct Refusing;
 
 #[async_trait]
 impl DeploymentPreCallCheck for Refusing {
-    fn check(&self, _deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, _: &DeploymentSpec, _: &RequestMap) -> Result<(), PreCallError> {
         Err(PreCallError::Failed {
             message: String::from("the deployment refused the request"),
         })
     }
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
-        self.check(deployment)
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &RequestMap,
+    ) -> Result<(), PreCallError> {
+        self.check(deployment, request)
     }
 }
 
