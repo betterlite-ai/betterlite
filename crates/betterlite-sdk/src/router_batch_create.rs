@@ -70,7 +70,12 @@ impl RouterBatchCreate {
 impl GenericAttempt for CreateAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<GenericOutcome, GenericError> {
         // Each hop binds its own group outside kwargs, leaving the deployment model for the provider.
-        let group = take_model(&mut request)?;
+        let Some(Json::Text(group)) = request.shift_remove(MODEL) else {
+            return Err(GenericError::from(FailureCause::Argument {
+                key: MODEL.to_owned(),
+                expected: "a string",
+            }));
+        };
         let mut result = self.create(&group, &mut request).await;
         if let Err(error) = &mut result {
             self.completion.record_count(&group, CountKind::Fail);
@@ -193,19 +198,6 @@ impl CreateAttempt {
                 args,
             })
             .await
-    }
-}
-
-fn take_model(request: &mut RequestMap) -> Result<String, GenericError> {
-    match request.shift_remove(MODEL) {
-        Some(Json::Text(group)) => Ok(group),
-        None
-        | Some(Json::Bool(_) | Json::Null | Json::Number(_) | Json::Object(_) | Json::List(_)) => {
-            Err(GenericError::from(FailureCause::Argument {
-                key: MODEL.to_owned(),
-                expected: "a string",
-            }))
-        }
     }
 }
 
