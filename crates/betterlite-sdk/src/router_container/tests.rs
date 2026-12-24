@@ -9,7 +9,7 @@ use betterlite_core::api::container_create_list::{ContainerCreateCall, Container
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
 use betterlite_core::api::container_router_calls::plan::{ContainerIdDecoder, DecodedContainerId};
 use betterlite_core::api::container_router_calls::types::{
-    ContainerCallArgs, ContainerCallError, ContainerCalls, ContainerReply, ContainerRouteType,
+    ContainerCallArgs, ContainerCallError, ContainerCalls as _, ContainerReply, ContainerRouteType,
     ContainerRouterError, ContainerSdkError,
 };
 use betterlite_error::error::ErrorClass;
@@ -18,7 +18,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::containers::container_file_http::ContainerFileUpload;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use rstest::rstest;
-use serde_json::json;
 
 use super::sdk::ContainerSdk;
 use super::{DirectContainer, GenericDispatch, RouterContainer, container_executors};
@@ -45,11 +44,15 @@ struct FakeSdk {
 
 impl FakeSdk {
     fn answer(&self, recorded: Recorded) -> Result<JsonValue, ContainerSdkError> {
-        self.calls.lock().unwrap().push(recorded);
+        self.record(recorded);
         if self.fail {
             return Err(ContainerSdkError::Class(missing_class()));
         }
-        Ok(json!({"id": "cntr_1", "object": "container"}))
+        Ok(container_object())
+    }
+
+    fn record(&self, recorded: Recorded) {
+        self.calls.lock().unwrap().push(recorded);
     }
 
     fn recorded(&self) -> Vec<Recorded> {
@@ -140,6 +143,10 @@ impl ContainerIdDecoder for FakeDecoder {
     }
 }
 
+fn container_object() -> JsonValue {
+    serde_json::from_str(r#"{"id": "cntr_1", "object": "container"}"#).unwrap()
+}
+
 fn missing_class() -> ErrorClass {
     ErrorClass::NotFound(Box::new(ResponseDetails::<404>::for_provider(
         String::from("No such container"),
@@ -148,12 +155,13 @@ fn missing_class() -> ErrorClass {
     )))
 }
 
-fn request_map(value: JsonValue) -> RequestMap {
+fn request_map(text: &str) -> RequestMap {
+    let value: JsonValue = serde_json::from_str(text).unwrap();
     serde_json::from_value(value).unwrap()
 }
 
-fn call_args(value: JsonValue) -> ContainerCallArgs {
-    let JsonValue::Object(fields) = value else {
+fn call_args(text: &str) -> ContainerCallArgs {
+    let JsonValue::Object(fields) = serde_json::from_str::<JsonValue>(text).unwrap() else {
         panic!("the fixture is not an object");
     };
     ContainerCallArgs { fields, file: None }
@@ -192,7 +200,7 @@ fn wrapper(dispatch: &Arc<FakeDispatch>, sdk: &Arc<FakeSdk>) -> RouterContainer 
 async fn run_executor(
     route: ContainerRouteType,
     sdk: &Arc<FakeSdk>,
-    map: JsonValue,
+    map: &str,
 ) -> Result<GenericOutcome, GenericError> {
     executor(route, sdk)
         .call(GenericRequest {
@@ -205,13 +213,13 @@ async fn run_executor(
 #[tokio::test]
 async fn executor_create_reads_its_keywords() {
     let sdk = Arc::new(FakeSdk::default());
-    let map = json!({
+    let map = r#"{
         "name": "box",
         "file_ids": ["file-1"],
         "custom_llm_provider": "azure",
         "litellm_call_id": "call-1",
         "user_api_key_hash": "hashed"
-    });
+    }"#;
     let outcome = run_executor(ContainerRouteType::Create, &sdk, map)
         .await
         .unwrap();
@@ -235,13 +243,13 @@ async fn executor_create_reads_its_keywords() {
 #[tokio::test]
 async fn executor_list_reads_its_keywords() {
     let sdk = Arc::new(FakeSdk::default());
-    let map = json!({
+    let map = r#"{
         "after": "cntr_0",
         "limit": 5,
         "order": "asc",
         "model": null,
         "query_params": {"limit": "5"}
-    });
+    }"#;
     run_executor(ContainerRouteType::List, &sdk, map)
         .await
         .unwrap();
@@ -263,7 +271,7 @@ async fn executor_list_reads_its_keywords() {
 #[tokio::test]
 async fn executor_item_calls(#[case] route: ContainerRouteType) {
     let sdk = Arc::new(FakeSdk::default());
-    let map = json!({"container_id": "cntr_1", "model_id": "deployment-1"});
+    let map = r#"{"container_id": "cntr_1", "model_id": "deployment-1"}"#;
     run_executor(route, &sdk, map).await.unwrap();
     let recorded = sdk.recorded();
     let call = match (route, recorded.as_slice()) {
@@ -287,7 +295,7 @@ async fn executor_item_calls(#[case] route: ContainerRouteType) {
 #[tokio::test]
 async fn executor_file_calls_take_the_generated_function(#[case] route: ContainerRouteType) {
     let sdk = Arc::new(FakeSdk::default());
-    let map = json!({"container_id": "cntr_1", "file_id": "cfile_1", "limit": 2});
+    let map = r#"{"container_id": "cntr_1", "file_id": "cfile_1", "limit": 2}"#;
     let outcome = run_executor(route, &sdk, map).await.unwrap();
     assert!(matches!(outcome, GenericOutcome::Json(_)));
     let recorded = sdk.recorded();
@@ -302,7 +310,7 @@ async fn executor_file_calls_take_the_generated_function(#[case] route: Containe
 #[tokio::test]
 async fn executor_content_comes_back_as_bytes() {
     let sdk = Arc::new(FakeSdk::default());
-    let map = json!({"container_id": "cntr_1", "file_id": "cfile_1"});
+    let map = r#"{"container_id": "cntr_1", "file_id": "cfile_1"}"#;
     let outcome = run_executor(ContainerRouteType::RetrieveFileContent, &sdk, map)
         .await
         .unwrap();
@@ -313,12 +321,12 @@ async fn executor_content_comes_back_as_bytes() {
 }
 
 #[rstest]
-#[case::limit_text(json!({"limit": "five"}), "limit")]
-#[case::after_number(json!({"after": 3}), "after")]
-#[case::query_bool(json!({"extra_query": {"flag": true}}), "flag")]
-#[case::headers_number(json!({"extra_headers": {"x-a": 1}}), "extra_headers")]
+#[case::limit_text(r#"{"limit": "five"}"#, "limit")]
+#[case::after_number(r#"{"after": 3}"#, "after")]
+#[case::query_bool(r#"{"extra_query": {"flag": true}}"#, "flag")]
+#[case::headers_number(r#"{"extra_headers": {"x-a": 1}}"#, "extra_headers")]
 #[tokio::test]
-async fn executor_names_a_bad_argument(#[case] map: JsonValue, #[case] key: &str) {
+async fn executor_names_a_bad_argument(#[case] map: &str, #[case] key: &str) {
     let sdk = Arc::new(FakeSdk::default());
     let Err(GenericError::Failed(failure)) =
         run_executor(ContainerRouteType::List, &sdk, map).await
@@ -335,7 +343,7 @@ async fn executor_names_a_bad_argument(#[case] map: JsonValue, #[case] key: &str
 #[tokio::test]
 async fn executor_create_needs_a_name() {
     let sdk = Arc::new(FakeSdk::default());
-    let map = json!({"file_ids": ["file-1"]});
+    let map = r#"{"file_ids": ["file-1"]}"#;
     let Err(GenericError::Failed(failure)) =
         run_executor(ContainerRouteType::Create, &sdk, map).await
     else {
@@ -352,7 +360,7 @@ async fn executor_keeps_the_sdk_class() {
         fail: true,
     });
     let Err(GenericError::Failed(failure)) =
-        run_executor(ContainerRouteType::Create, &sdk, json!({"name": "box"})).await
+        run_executor(ContainerRouteType::Create, &sdk, r#"{"name": "box"}"#).await
     else {
         panic!("the SDK failure fails the call");
     };
@@ -377,8 +385,7 @@ fn executor_list_has_every_route_type() {
 async fn wrapper_direct_plan_drops_client_and_keeps_the_provider() {
     let dispatch = Arc::new(FakeDispatch::default());
     let sdk = Arc::new(FakeSdk::default());
-    let args =
-        call_args(json!({"name": "box", "client": "pooled", "custom_llm_provider": "azure"}));
+    let args = call_args(r#"{"name": "box", "client": "pooled", "custom_llm_provider": "azure"}"#);
     let reply = wrapper(&dispatch, &sdk)
         .call(ContainerRouteType::Create, args)
         .await
@@ -398,12 +405,15 @@ async fn wrapper_named_model_goes_through_the_generic_call() {
     let dispatch = Arc::new(FakeDispatch::default());
     let sdk = Arc::new(FakeSdk::default());
     let args =
-        call_args(json!({"model": "gpt-4o", "client": "pooled", "custom_llm_provider": "openai"}));
+        call_args(r#"{"model": "gpt-4o", "client": "pooled", "custom_llm_provider": "openai"}"#);
     let reply = wrapper(&dispatch, &sdk)
         .call(ContainerRouteType::List, args)
         .await
         .unwrap();
-    assert_eq!(reply, ContainerReply::Json(json!("routed")));
+    assert_eq!(
+        reply,
+        ContainerReply::Json(JsonValue::String(String::from("routed")))
+    );
     let calls = dispatch.calls.lock().unwrap();
     let [(call_type, map)] = calls.as_slice() else {
         panic!("one generic call");
@@ -426,7 +436,7 @@ async fn wrapper_named_model_goes_through_the_generic_call() {
 async fn wrapper_managed_id_picks_its_deployment() {
     let dispatch = Arc::new(FakeDispatch::default());
     let sdk = Arc::new(FakeSdk::default());
-    let args = call_args(json!({"container_id": "cntr_managed", "custom_llm_provider": "openai"}));
+    let args = call_args(r#"{"container_id": "cntr_managed", "custom_llm_provider": "openai"}"#);
     wrapper(&dispatch, &sdk)
         .call(ContainerRouteType::Retrieve, args)
         .await
@@ -457,7 +467,7 @@ async fn wrapper_managed_id_picks_its_deployment() {
 async fn wrapper_upload_round_trips_through_base64() {
     let dispatch = Arc::new(FakeDispatch::default());
     let sdk = Arc::new(FakeSdk::default());
-    let mut args = call_args(json!({"container_id": "cntr_1", "model": "gpt-4o"}));
+    let mut args = call_args(r#"{"container_id": "cntr_1", "model": "gpt-4o"}"#);
     args.file = Some(upload());
     wrapper(&dispatch, &sdk)
         .call(ContainerRouteType::UploadFile, args)
@@ -496,7 +506,7 @@ async fn wrapper_returns_the_router_class_unchanged() {
     let error = wrapper(&dispatch, &sdk)
         .call(
             ContainerRouteType::List,
-            call_args(json!({"model": "gpt-4o"})),
+            call_args(r#"{"model": "gpt-4o"}"#),
         )
         .await
         .unwrap_err();
@@ -514,10 +524,7 @@ async fn wrapper_returns_the_sdk_class_unchanged() {
         fail: true,
     });
     let error = wrapper(&dispatch, &sdk)
-        .call(
-            ContainerRouteType::Create,
-            call_args(json!({"name": "box"})),
-        )
+        .call(ContainerRouteType::Create, call_args(r#"{"name": "box"}"#))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -540,14 +547,17 @@ async fn direct_calls_the_module_function(
 ) {
     let sdk = Arc::new(FakeSdk::default());
     let port: Arc<dyn ContainerSdk> = Arc::<FakeSdk>::clone(&sdk);
-    let mut args = call_args(json!({"container_id": "cntr_1", "name": "box"}));
+    let mut args = call_args(r#"{"container_id": "cntr_1", "name": "box"}"#);
     args.file = Some(upload());
     DirectContainer { sdk: port }
         .call(route, args)
         .await
         .unwrap();
     let called = match sdk.recorded().as_slice() {
-        [Recorded::ListFiles(_)] => "list_files",
+        [Recorded::ListFiles(call)] => {
+            assert_eq!(call.container_id.as_deref(), Some("cntr_1"));
+            "list_files"
+        }
         [Recorded::Upload(call)] => {
             assert_eq!(call.file, Some(upload()));
             "upload"
@@ -570,7 +580,7 @@ async fn direct_answers_unavailable_for_the_missing_three(#[case] route: Contain
     let sdk = Arc::new(FakeSdk::default());
     let port: Arc<dyn ContainerSdk> = Arc::<FakeSdk>::clone(&sdk);
     let error = DirectContainer { sdk: port }
-        .call(route, call_args(json!({"container_id": "cntr_1"})))
+        .call(route, call_args(r#"{"container_id": "cntr_1"}"#))
         .await
         .unwrap_err();
     let ContainerCallError::Unavailable(name) = error else {

@@ -8,7 +8,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
-use serde_json::json;
 use uuid::Uuid;
 
 use super::error::ContainerEntryError;
@@ -44,7 +43,9 @@ impl ContainerCalls for Recorder {
                 ErrorClass::NotFound(Box::new(not_found_details())),
             )));
         }
-        Ok(ContainerReply::Json(json!({"answered_by": self.name})))
+        Ok(ContainerReply::Json(JsonValue::String(
+            self.name.to_owned(),
+        )))
     }
 }
 
@@ -64,15 +65,15 @@ fn recorder(name: &'static str, fail: bool) -> Arc<Recorder> {
     })
 }
 
-fn args(value: JsonValue) -> ContainerCallArgs {
-    let JsonValue::Object(fields) = value else {
+fn args(text: &str) -> ContainerCallArgs {
+    let JsonValue::Object(fields) = serde_json::from_str::<JsonValue>(text).unwrap() else {
         panic!("the fixture is not an object");
     };
     ContainerCallArgs { fields, file: None }
 }
 
 fn request(
-    fields: JsonValue,
+    fields: &str,
     user_model: Option<&str>,
     router: Option<&Arc<Recorder>>,
     direct: &Arc<Recorder>,
@@ -93,13 +94,13 @@ fn request(
 async fn entry_router_takes_the_call() {
     let router = recorder("router", false);
     let direct = recorder("direct", false);
-    let fields = json!({"container_id": "cntr_1", "api_key": "sk-x"});
-    let reply = run(request(fields.clone(), None, Some(&router), &direct))
+    let fields = r#"{"container_id": "cntr_1", "api_key": "sk-x"}"#;
+    let reply = run(request(fields, None, Some(&router), &direct))
         .await
         .unwrap();
     assert_eq!(
         reply,
-        ContainerReply::Json(json!({"answered_by": "router"}))
+        ContainerReply::Json(JsonValue::String(String::from("router")))
     );
     assert_eq!(
         *router.calls.lock().unwrap(),
@@ -112,7 +113,7 @@ async fn entry_router_takes_the_call() {
 async fn entry_direct_with_user_model() {
     let direct = recorder("direct", false);
     let reply = run(request(
-        json!({"container_id": "cntr_1"}),
+        r#"{"container_id": "cntr_1"}"#,
         Some("gpt-4o"),
         None,
         &direct,
@@ -121,7 +122,7 @@ async fn entry_direct_with_user_model() {
     .unwrap();
     assert_eq!(
         reply,
-        ContainerReply::Json(json!({"answered_by": "direct"}))
+        ContainerReply::Json(JsonValue::String(String::from("direct")))
     );
     assert_eq!(direct.calls.lock().unwrap().len(), 1);
 }
@@ -129,7 +130,7 @@ async fn entry_direct_with_user_model() {
 #[tokio::test]
 async fn entry_direct_with_api_base() {
     let direct = recorder("direct", false);
-    let fields = json!({"container_id": "cntr_1", "api_base": "http://upstream"});
+    let fields = r#"{"container_id": "cntr_1", "api_base": "http://upstream"}"#;
     run(request(fields, None, None, &direct)).await.unwrap();
     assert_eq!(direct.calls.lock().unwrap().len(), 1);
 }
@@ -137,7 +138,7 @@ async fn entry_direct_with_api_base() {
 #[tokio::test]
 async fn entry_not_found_without_router() {
     let direct = recorder("direct", false);
-    let fields = json!({"container_id": "cntr_1", "model": "gpt-x"});
+    let fields = r#"{"container_id": "cntr_1", "model": "gpt-x"}"#;
     let error = run(request(fields, None, None, &direct)).await.unwrap_err();
     let ContainerEntryError::NotFound(not_found) = error else {
         panic!("no router and no user model is model-not-found");
@@ -156,7 +157,7 @@ async fn entry_not_found_without_router() {
 async fn entry_errors_pass_through_unchanged() {
     let router = recorder("router", true);
     let direct = recorder("direct", false);
-    let error = run(request(json!({}), None, Some(&router), &direct))
+    let error = run(request("{}", None, Some(&router), &direct))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -168,19 +169,25 @@ async fn entry_errors_pass_through_unchanged() {
     assert!(error.class().is_some());
 }
 
-#[tokio::test]
-async fn entry_dispatch_answers_route_shaped_errors() {
-    let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
-    let context = CallContext::start(CallInputs {
+fn dispatch() -> Dispatch {
+    Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog))
+}
+
+fn context() -> CallContext {
+    CallContext::start(CallInputs {
         now: || SystemTime::UNIX_EPOCH,
         id: Uuid::nil,
         deadline: None,
         privacy: false,
-    });
+    })
+}
+
+#[tokio::test]
+async fn entry_dispatch_answers_model_not_found_as_a_400() {
     let direct = recorder("direct", false);
-    let missing = request(json!({"model": "gpt-x"}), None, None, &direct);
-    let result = dispatch
-        .execute(Operation::ContainerCall(missing), &context)
+    let missing = request(r#"{"model": "gpt-x"}"#, None, None, &direct);
+    let result = dispatch()
+        .execute(Operation::ContainerCall(missing), &context())
         .await;
     let Err(DispatchError::Rejected {
         status,
@@ -194,21 +201,28 @@ async fn entry_dispatch_answers_route_shaped_errors() {
     assert_eq!(status, 400);
     assert_eq!(error_type, "invalid_request_error");
     assert_eq!(code, "400");
+}
+
+#[tokio::test]
+async fn entry_dispatch_maps_the_sdk_class_and_passes_replies() {
+    let gateway = dispatch();
+    let call_context = context();
+    let direct = recorder("direct", false);
     let failing = recorder("router", true);
-    let answered = dispatch
+    let answered = gateway
         .execute(
-            Operation::ContainerCall(request(json!({}), None, Some(&failing), &direct)),
-            &context,
+            Operation::ContainerCall(request("{}", None, Some(&failing), &direct)),
+            &call_context,
         )
         .await;
     let Err(DispatchError::Rejected { status: mapped, .. }) = answered else {
         panic!("a mapped SDK failure is a rejected call");
     };
     assert_eq!(mapped, 404);
-    let routed = dispatch
+    let routed = gateway
         .execute(
-            Operation::ContainerCall(request(json!({}), None, Some(&direct), &direct)),
-            &context,
+            Operation::ContainerCall(request("{}", None, Some(&direct), &direct)),
+            &call_context,
         )
         .await;
     assert!(matches!(
