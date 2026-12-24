@@ -1,10 +1,5 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "B8624 mounts the byok OAuth routes")
-)]
-
 mod metadata;
-mod tests;
+pub(crate) mod tests;
 mod token;
 
 use std::collections::BTreeSet;
@@ -23,7 +18,7 @@ use self::metadata::DocumentKind;
 pub(crate) const AUTHORIZATION_SERVER_PATH: &str = "/.well-known/oauth-authorization-server";
 pub(crate) const TOKEN_PATH: &str = "/v1/mcp/oauth/token";
 
-// B8624 implements this over get_request_base_url, the normalized PROXY_BASE_URL and the trusted-proxy decision.
+// get_request_base_url under the trusted-proxy decision, so this module never decides trust itself.
 pub(crate) trait RequestBaseUrl: Send + Sync {
     fn base_url(&self, parts: &Parts) -> String;
 }

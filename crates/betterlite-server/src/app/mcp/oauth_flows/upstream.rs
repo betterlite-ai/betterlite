@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::auth_flows::UpstreamForm;
@@ -24,7 +25,27 @@ pub struct UpstreamOauthClient {
 }
 
 impl UpstreamOauthClient {
-    // LiteLLM's handlers follow redirects, and a post that never got an answer is a transport failure, never a status
+    // LiteLLM's handlers follow redirects, and the whole body is read under the transport's limit
+    pub(crate) async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        headers: HeaderMap,
+        body: RequestBody,
+    ) -> Result<UpstreamResponse, TransportError> {
+        let request = OutboundRequest {
+            method,
+            url,
+            query: Vec::new(),
+            headers,
+            body,
+            deadline: self.deadline,
+        };
+        let streamed = self.client.send_following(request).await?;
+        streamed.buffered(self.client.limits.body_bytes).await
+    }
+
+    // a post that never got an answer is a transport failure, never a status
     async fn exchange(
         &self,
         url: &str,
@@ -32,20 +53,8 @@ impl UpstreamOauthClient {
         body: RequestBody,
     ) -> Result<UpstreamReply, TransportFailure> {
         let target = Url::parse(url).map_err(|error| transport_failure(&error))?;
-        let request = OutboundRequest {
-            method: Method::POST,
-            url: target,
-            query: Vec::new(),
-            headers,
-            body,
-            deadline: self.deadline,
-        };
         let answered = self
-            .client
-            .send_following(request)
-            .await
-            .map_err(|error| transport_failure(&error))?
-            .buffered(self.client.limits.body_bytes)
+            .send(Method::POST, target, headers, body)
             .await
             .map_err(|error| transport_failure(&error))?;
         upstream_reply(answered)

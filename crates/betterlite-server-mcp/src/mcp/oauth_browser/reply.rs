@@ -59,13 +59,14 @@ impl ProxyHeaders {
     }
 }
 
-pub(crate) struct RequestContext {
-    pub(crate) snapshot: RequestParts,
-    pub(crate) base_url: String,
-    pub(crate) view: RequestView,
+pub struct RequestContext {
+    pub snapshot: RequestParts,
+    pub base_url: String,
+    pub view: RequestView,
 }
 
-pub(crate) fn request_context(parts: &Parts, settings: &TrustedNetworkSettings) -> RequestContext {
+#[must_use]
+pub fn request_context(parts: &Parts, settings: &TrustedNetworkSettings) -> RequestContext {
     let forwarded = ProxyHeaders::read(parts);
     let scheme = parts.uri.scheme_str().unwrap_or_default();
     let base = RequestHost::read(&parts.uri, &parts.headers).base_url("");

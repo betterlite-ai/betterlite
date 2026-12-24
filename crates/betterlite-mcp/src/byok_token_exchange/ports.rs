@@ -1,6 +1,7 @@
 mod tests;
 
 use std::future::Future;
+use std::sync::Arc;
 
 use secrecy::SecretString;
 use thiserror::Error;
@@ -22,6 +23,24 @@ pub trait AuthCodeLookup: Send + Sync {
     fn get(&self, code: &str) -> Option<AuthCodeRecord>;
 
     fn remove(&self, code: &str);
+}
+
+// the consent page and the token route hold one store between them, so each reaches it through its own Arc
+impl<T> AuthCodeLookup for Arc<T>
+where
+    T: AuthCodeLookup + ?Sized,
+{
+    fn purge_expired(&self, now: f64) {
+        T::purge_expired(self, now);
+    }
+
+    fn get(&self, code: &str) -> Option<AuthCodeRecord> {
+        T::get(self, code)
+    }
+
+    fn remove(&self, code: &str) {
+        T::remove(self, code);
+    }
 }
 
 // The sink's causes live in crates this port cannot name, so the implementing crate reports them as text; LiteLLM logs exc the same way.

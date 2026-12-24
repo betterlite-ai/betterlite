@@ -32,9 +32,11 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    drop(McpState::shared(state));
+    let mcp = McpState::shared(state);
     // the consent page is unauthenticated on the GET and checks the UI cookie itself on the POST, so it sits outside the auth layers
-    router.merge(mcp_byok_consent::routes(state))
+    let consent = router.merge(mcp_byok_consent::routes(state, &mcp));
+    // MCP clients fetch the discovery documents and the token routes before they hold a key
+    consent.merge(oauth_routes::router(&mcp, state))
 }
 
 #[cfg_attr(test, mutants::skip)]

@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{AuthCodeRecord, SinkError};
+use super::{AuthCodeLookup as _, AuthCodeRecord, SinkError};
+use crate::byok_consent::store::AuthCodeStore;
 
 fn record() -> AuthCodeRecord {
     AuthCodeRecord {
@@ -50,4 +53,25 @@ fn sink_error_display_names_the_failing_operation() {
         invalidate.to_string(),
         "the credential cache could not be invalidated: peer publish failed"
     );
+}
+
+#[test]
+fn an_arc_lookup_reads_and_removes_the_shared_store() {
+    let store = Arc::new(AuthCodeStore::new());
+    store.insert("code-1".to_owned(), record());
+    let shared = Arc::clone(&store);
+    assert_eq!(shared.get("code-1").unwrap().user_id, "user-1");
+    shared.remove("code-1");
+    assert!(store.get("code-1").is_none());
+}
+
+#[test]
+fn an_arc_lookup_purges_the_shared_store() {
+    let store = Arc::new(AuthCodeStore::new());
+    store.insert("code-1".to_owned(), record());
+    let shared = Arc::clone(&store);
+    shared.purge_expired(1_761_000_300.0);
+    assert_eq!(store.count(), 1);
+    shared.purge_expired(1_761_000_301.0);
+    assert_eq!(store.count(), 0);
 }

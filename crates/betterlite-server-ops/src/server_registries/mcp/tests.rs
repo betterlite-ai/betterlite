@@ -312,3 +312,20 @@ async fn mcp_admin_reload_replaces_the_servers_with_the_database_rows() {
     registry.reload().await.unwrap();
     assert!(registered_urls(&registry).await.is_empty());
 }
+
+#[test]
+fn byok_cache_has_litellm_limits() {
+    let loaded = config();
+    let registry = Arc::new(registry(&loaded));
+    assert_eq!(registry.byok_credentials.max_size, 4096);
+    assert_eq!(registry.byok_credentials.ttl, Duration::from_secs(60));
+    let held = Arc::clone(&registry);
+    held.byok_credentials
+        .cache_byok_credential("user-1", "server-1", None);
+    assert!(
+        registry
+            .byok_credentials
+            .get_cached_byok_credential("user-1", "server-1")
+            .is_some()
+    );
+}

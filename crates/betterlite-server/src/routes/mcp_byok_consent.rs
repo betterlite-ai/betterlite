@@ -17,10 +17,12 @@ use betterlite_mcp::byok_consent::get::{DEFAULT_CODE_CHALLENGE_METHOD, GetQuery,
 use betterlite_mcp::byok_consent::post::{Accepted, PostForm, authorize_post};
 use betterlite_mcp::byok_consent::session::authenticate_session;
 use betterlite_mcp::byok_consent::store::AuthCodeStore;
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::session_admission::auth::SessionAuthError;
 use chrono::Utc;
 use secrecy::SecretString;
 
+use crate::app::mcp::state::McpState;
 use crate::request_form::{
     FORM_CONTENT_TYPES, ValidationDetail, last_value, read_form, validation_body,
 };
@@ -33,20 +35,22 @@ const REQUIRED_FIELDS: [&str; 3] = ["redirect_uri", "code_challenge", "api_key"]
 const INTERNAL_ERROR: &str = "Internal Server Error";
 
 struct ConsentState {
-    codes: AuthCodeStore,
+    codes: Arc<AuthCodeStore>,
+    registry: SharedRegistry,
     master_key: Option<SecretString>,
     authenticator: Option<Arc<dyn KeyAuthenticator>>,
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+pub(crate) fn routes(state: &Arc<ServerState>, mcp: &McpState) -> Router {
     let installed: Arc<dyn KeyAuthenticator> = Arc::new(InstalledKeys {
         state: Arc::clone(state),
     });
     let authenticator: Option<Arc<dyn KeyAuthenticator>> =
         state.auth_resource_grants.database.then_some(installed);
     router_with(Arc::new(ConsentState {
-        codes: AuthCodeStore::new(),
+        codes: Arc::clone(&mcp.byok_codes),
+        registry: Arc::clone(&mcp.core.registry.servers),
         master_key: state.config.general_settings.master_key.clone(),
         authenticator,
     }))
@@ -59,10 +63,12 @@ fn router_with(consent: Arc<ConsentState>) -> Router {
 }
 
 // The GET is unauthenticated: it only renders the form, and every state change happens on the POST.
-async fn authorize_page(request: Request) -> Response {
+async fn authorize_page(State(state): State<Arc<ConsentState>>, request: Request) -> Response {
     let query = query_from(request.uri().query());
-    // B8624 wires the MCP registry into the server state; until then every page shows the fallback.
-    match authorize_get(&query, None) {
+    let servers = state.registry.read().await;
+    let page = authorize_get(&query, Some(&*servers));
+    drop(servers);
+    match page {
         Ok(html) => Html(html).into_response(),
         Err(error) => (error.status(), Json(error.body())).into_response(),
     }
