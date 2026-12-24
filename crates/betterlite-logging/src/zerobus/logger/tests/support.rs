@@ -10,9 +10,11 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::Semaphore;
+use secrecy::SecretString;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -27,7 +29,6 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_failure::events::payload_to_map;
 use crate::zerobus::client::init_params::ZerobusInitParams;
 use crate::zerobus::client::types::{ZerobusConnection, ZerobusIngestFailure};
-use crate::zerobus::logger::connection::SecretSource;
 use crate::zerobus::logger::delivery::RowIngest;
 use crate::zerobus::logger::payload::RedactionSettings;
 use crate::zerobus::logger::{ZerobusDeps, ZerobusLogger};
@@ -107,39 +108,57 @@ pub(super) fn params(
     }
 }
 
+pub(super) const ENDPOINT: &str = "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com";
+pub(super) const WORKSPACE: &str = "https://dbc-1a2b3c4d.cloud.databricks.com";
+pub(super) const CLIENT_ID: &str = "sp-client-id";
+pub(super) const CLIENT_SECRET: &str = "sp-client-secret";
+pub(super) const TABLE: &str = "main.litellm.traces";
+
 pub(super) fn connection(table_name: &str) -> ZerobusConnection {
-    let secrets = connection_secrets();
-    let lookup = |name: &str| {
-        secrets
-            .get_secret_str(name)
-            .expect("the fixture carries the connection settings")
-    };
     ZerobusConnection {
-        workspace_url: lookup("ZEROBUS_WORKSPACE_URL").expose_secret().to_owned(),
+        workspace_url: WORKSPACE.to_owned(),
         workspace_id: "1234567890123456".to_owned(),
-        server_endpoint: lookup("ZEROBUS_SERVER_ENDPOINT").expose_secret().to_owned(),
-        client_id: lookup("ZEROBUS_CLIENT_ID").expose_secret().to_owned(),
-        client_secret: lookup("ZEROBUS_CLIENT_SECRET"),
+        server_endpoint: ENDPOINT.to_owned(),
+        client_id: CLIENT_ID.to_owned(),
+        client_secret: SecretString::from(CLIENT_SECRET),
         table_name: table_name.to_owned(),
     }
 }
 
-pub(super) fn connection_secrets() -> MapSecrets {
-    MapSecrets::new(&[
-        (
-            "ZEROBUS_SERVER_ENDPOINT",
-            "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com",
-        ),
-        (
-            "ZEROBUS_WORKSPACE_URL",
-            "https://dbc-1a2b3c4d.cloud.databricks.com",
-        ),
-        ("ZEROBUS_TABLE_NAME", "main.litellm.traces"),
-        ("ZEROBUS_CLIENT_ID", "sp-client-id"),
-        ("ZEROBUS_CLIENT_SECRET", "sp-client-secret"),
+// the live map as the database overlay writes it, read with no secret manager in the cell
+pub(super) fn live(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: live_map(pairs),
+    }
+}
+
+pub(super) fn live_map(pairs: &[(&str, &str)]) -> Arc<AsyncMutex<BTreeMap<String, String>>> {
+    let entries: BTreeMap<String, String> = pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    Arc::new(AsyncMutex::new(entries))
+}
+
+pub(super) fn connection_secrets() -> LiveSecrets {
+    live(&[
+        ("ZEROBUS_SERVER_ENDPOINT", ENDPOINT),
+        ("ZEROBUS_WORKSPACE_URL", WORKSPACE),
+        ("ZEROBUS_TABLE_NAME", TABLE),
+        ("ZEROBUS_CLIENT_ID", CLIENT_ID),
+        ("ZEROBUS_CLIENT_SECRET", CLIENT_SECRET),
     ])
 }
 
+// a write into the live map, as the UI's environment update makes it
+pub(super) async fn set(secrets: &LiveSecrets, name: &str, value: &str) {
+    secrets
+        .environment
+        .lock()
+        .await
+        .insert(name.to_owned(), value.to_owned());
+}
 pub(super) fn proxied_client() -> ProxiedClient {
     let policy = Arc::new(
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
@@ -152,7 +171,7 @@ pub(super) fn deps(params: ZerobusInitParams, client: Option<Arc<dyn RowIngest>>
     ZerobusDeps {
         params,
         client,
-        secrets: Arc::new(MapSecrets::new(&[])),
+        secrets: live(&[]),
         http: proxied_client(),
         clock: Arc::new(|| 0.0_f64),
         redaction: RedactionSettings {
@@ -173,12 +192,6 @@ pub(super) fn logger(params: ZerobusInitParams, client: Arc<dyn RowIngest>) -> Z
 pub(super) fn as_row_ingest(ingest: &Arc<FakeIngest>) -> Arc<dyn RowIngest> {
     let clone = Arc::clone(ingest);
     let shared: Arc<dyn RowIngest> = clone;
-    shared
-}
-
-pub(super) fn as_secret_source(secrets: &Arc<MapSecrets>) -> Arc<dyn SecretSource> {
-    let clone = Arc::clone(secrets);
-    let shared: Arc<dyn SecretSource> = clone;
     shared
 }
 
@@ -239,41 +252,6 @@ pub(super) fn queued_ids(logger: &ZerobusLogger) -> Vec<Option<String>> {
 
 pub(super) fn expected_ids(names: &[&str]) -> Vec<Option<String>> {
     names.iter().map(|name| Some((*name).to_owned())).collect()
-}
-
-#[derive(Clone, Default)]
-pub(super) struct MapSecrets {
-    values: Arc<Mutex<BTreeMap<String, String>>>,
-}
-
-impl MapSecrets {
-    pub(super) fn new(values: &[(&str, &str)]) -> Self {
-        let stored: BTreeMap<String, String> = values
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect();
-        Self {
-            values: Arc::new(Mutex::new(stored)),
-        }
-    }
-
-    pub(super) fn set(&self, name: &str, value: &str) {
-        self.values
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned(), value.to_owned());
-    }
-}
-
-impl SecretSource for MapSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let variable = name.strip_prefix("os.environ/").unwrap_or(name);
-        self.values
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(variable)
-            .map(|value| SecretString::from(value.as_str()))
-    }
 }
 
 pub(super) struct FakeIngest {
