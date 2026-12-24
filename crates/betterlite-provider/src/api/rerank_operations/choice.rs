@@ -4,6 +4,7 @@ use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 
 pub mod watsonx;
 
@@ -14,6 +15,8 @@ use crate::api::rerank_contracts::{
 
 pub enum FamilyChoice {
     Family(RerankConfig),
+    // B8171's config for the provider that named one of the three DashScope brands
+    Dashscope(ProviderId),
     HostedVllm,
     Nvidia,
     Refused(FamilyRefusal),
@@ -51,10 +54,10 @@ pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
         | SelectedConfig::HuggingFace
         | SelectedConfig::VertexAi
         | SelectedConfig::FireworksAi
-        | SelectedConfig::Watsonx
-        | SelectedConfig::Dashscope
-        | SelectedConfig::Qwencloud
-        | SelectedConfig::QwenAiPlatform => FamilyChoice::Refused(FamilyRefusal::NotWired),
+        | SelectedConfig::Watsonx => FamilyChoice::Refused(FamilyRefusal::NotWired),
+        SelectedConfig::Dashscope => FamilyChoice::Dashscope(ProviderId::Dashscope),
+        SelectedConfig::Qwencloud => FamilyChoice::Dashscope(ProviderId::Qwencloud),
+        SelectedConfig::QwenAiPlatform => FamilyChoice::Dashscope(ProviderId::QwenAiPlatform),
     }
 }
 

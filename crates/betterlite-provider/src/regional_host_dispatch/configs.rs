@@ -10,9 +10,16 @@ use betterlite_openai::volcengine_responses::request::{
     BaseSources, KeySources, get_complete_url as volcengine_url,
     validate_environment as volcengine_headers,
 };
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::dashscope_common::chat_shaped_rerank_base;
 use crate::dashscope_rerank::DashscopeRerankConfig;
+use error::RerankReadError;
+
+pub mod error;
+
+const DASHSCOPE_KEY: &str = "DASHSCOPE_API_KEY";
 
 const FAMILIES: [(ProviderId, DashscopeFamily); 3] = [
     (ProviderId::Dashscope, DashscopeFamily::Dashscope),
@@ -75,19 +82,79 @@ pub fn image_config(tag: &ImageGenerationConfigTag, settings: &SectionSettings) 
     }
 }
 
-// B8171's rerank config for the three brands, from the provider the rerank selection named
+// the names B8171's brands read at the call: their own key, if they have one, and their rerank base
+const fn rerank_names(brand: DashscopeFamily) -> (Option<&'static str>, &'static str) {
+    match brand {
+        DashscopeFamily::Dashscope => (None, "DASHSCOPE_API_BASE_RERANK"),
+        DashscopeFamily::QwenCloud => (Some("QWENCLOUD_API_KEY"), "QWENCLOUD_API_BASE_RERANK"),
+        DashscopeFamily::QwenAiPlatform => (
+            Some("QWEN_AI_PLATFORM_API_KEY"),
+            "QWEN_AI_PLATFORM_API_BASE_RERANK",
+        ),
+    }
+}
+
+// B8171's rerank config for the three brands over the environment their names answered
 #[must_use]
-pub fn rerank_config(
+pub fn family_rerank_config(
     provider: ProviderId,
-    settings: &SectionSettings,
+    env: &FamilyEnv,
 ) -> Option<DashscopeRerankConfig> {
-    let brand = family(provider)?;
-    let config = dashscope_family::rerank_config(brand, &family_env(brand, settings));
+    let config = dashscope_family::rerank_config(family(provider)?, env);
     Some(DashscopeRerankConfig {
         identity: config.identity,
         rerank_env_value: config.settings.env_value,
         default_rerank_url: config.settings.default_rerank_url,
     })
+}
+
+// validate_environment reads the key chain before get_complete_url reads the base, each name only where the chain reaches it
+pub async fn rerank_config(
+    provider: ProviderId,
+    api_key: Option<&SecretString>,
+    api_base: Option<&str>,
+    secrets: &LiveSecrets,
+) -> Result<Option<DashscopeRerankConfig>, RerankReadError> {
+    let Some(brand) = family(provider) else {
+        return Ok(None);
+    };
+    let (brand_name, base_name) = rerank_names(brand);
+    // DashScope keeps any key it was handed (`is not None`), while the brands' `or` passes an empty one on
+    let given = match brand_name {
+        None => api_key.is_some(),
+        Some(_) => api_key.is_some_and(|key| !key.expose_secret().is_empty()),
+    };
+    let mut env = FamilyEnv {
+        base: None,
+        brand_key: None,
+        fallback_key: None,
+        rerank_base: None,
+        image_base: None,
+    };
+    if !given && let Some(name) = brand_name {
+        env.brand_key = read_name(secrets, name).await?;
+    }
+    if !given && env.brand_key.is_none() {
+        env.fallback_key = read_name(secrets, DASHSCOPE_KEY).await?;
+    }
+    // a missing key raises before the URL is built, and a base that is not chat-shaped is kept without a read
+    let keyed = given || env.brand_key.is_some() || env.fallback_key.is_some();
+    if keyed && (api_base.is_none() || chat_shaped_rerank_base(api_base).is_some()) {
+        env.rerank_base = read_name(secrets, base_name)
+            .await?
+            .map(|base| base.expose_secret().to_owned());
+    }
+    Ok(family_rerank_config(provider, &env))
+}
+
+async fn read_name(
+    secrets: &LiveSecrets,
+    name: &'static str,
+) -> Result<Option<SecretString>, RerankReadError> {
+    secrets
+        .secret_str(name)
+        .await
+        .map_err(|source| RerankReadError::Lookup { name, source })
 }
 
 // B8176's config for the Responses selection: Volcengine's tag is the only one it answers

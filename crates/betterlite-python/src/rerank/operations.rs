@@ -101,8 +101,8 @@ impl<'call> Operations<'call> {
         let redactor = &self.session.redactor;
         let outcome = match family_choice(request.config, request.provider) {
             FamilyChoice::Family(kind) => self.send_family(kind, request, logging).await,
-            // the Python package's rerank surface has no hosted_vllm config of its own
-            FamilyChoice::HostedVllm => Err(Box::new(refusal(
+            // the Python package's rerank surface has no hosted_vllm or DashScope family config of its own
+            FamilyChoice::HostedVllm | FamilyChoice::Dashscope(_) => Err(Box::new(refusal(
                 request.model,
                 request.provider,
                 FamilyRefusal::NotWired,
@@ -137,7 +137,7 @@ impl RerankOperations for Operations<'_> {
             FamilyChoice::Family(kind) => {
                 map_with(&self.family(kind, None), params, model, provider)
             }
-            FamilyChoice::HostedVllm => {
+            FamilyChoice::HostedVllm | FamilyChoice::Dashscope(_) => {
                 Err(Box::new(refusal(model, provider, FamilyRefusal::NotWired)))
             }
             FamilyChoice::Nvidia => match select_rerank_config(model) {
