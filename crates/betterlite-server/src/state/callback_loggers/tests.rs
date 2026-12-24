@@ -77,6 +77,9 @@ fn unavailable_name(answer: Result<Option<Arc<dyn CallbackLogger>>, RegistryErro
     match answer {
         Err(RegistryError::UnavailableAdapter { name }) => name,
         Err(RegistryError::Validation { source }) => panic!("validation failed: {source}"),
+        Err(RegistryError::AdapterBuild { name, source }) => {
+            panic!("{name} could not be built: {source}")
+        }
         Ok(logger) => panic!(
             "expected an unavailable adapter, got {:?}",
             logger.is_some()
