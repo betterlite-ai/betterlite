@@ -40,6 +40,7 @@ use crate::db_object_sync::search_tools::error::SearchToolsError;
 pub struct CacheBootInputs<'inputs> {
     pub config: &'inputs Config,
     pub secrets: &'inputs SecretLookup,
+    pub references: &'inputs BTreeMap<String, String>,
     pub environment: &'inputs BTreeMap<String, String>,
     pub live_secrets: &'inputs LiveSecrets,
     pub usage_redis: Option<Arc<RedisCache>>,
@@ -58,6 +59,7 @@ pub struct CacheBoot {
 pub struct RouterBootInputs<'inputs> {
     pub config: &'inputs mut Config,
     pub secrets: &'inputs SecretLookup,
+    pub references: &'inputs BTreeMap<String, String>,
     pub environment: &'inputs BTreeMap<String, String>,
     pub timezones: &'inputs TimeZoneDatabase,
     pub cache: &'inputs CacheBoot,
@@ -96,7 +98,6 @@ pub enum RouterBootError {
 pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
     let settings = raw::litellm_settings(inputs.config)?;
     let enabled = cache::flag(settings, cache::CACHE_KEY);
-    let auth_cache = cache::flag(settings, cache::AUTH_CACHE_KEY);
     let runtime = CacheRuntime::new(
         inputs.usage_redis,
         inputs.attach,
@@ -105,12 +106,17 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
             secrets: inputs.live_secrets.clone(),
             wiring: inputs.wiring,
             router: inputs.router,
-            enable_redis_auth_cache: auth_cache,
+            enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
             clock: inputs.clock,
         },
     );
     if enabled {
-        let params = cache::params(settings, inputs.secrets, inputs.environment)?;
+        let params = cache::params(
+            settings,
+            inputs.secrets,
+            inputs.references,
+            inputs.environment,
+        )?;
         let initialized = runtime.init_cache(&params)?;
         debug!(
             redis = initialized.is_some(),
@@ -136,14 +142,15 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     let RouterBootInputs {
         config,
         secrets,
+        references,
         environment,
         timezones,
         cache,
         handle,
         plugins: resolved,
     } = inputs;
-    let entries = models::run(config, secrets, environment, timezones)?;
-    let search_tools = search::entries(config, secrets, environment)?;
+    let entries = models::run(config, secrets, references, timezones)?;
+    let search_tools = search::entries(config, secrets, references)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
     let construction = RouterConstruction::read(secrets, environment);
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);

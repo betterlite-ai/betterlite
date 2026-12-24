@@ -13,6 +13,7 @@ from litellm.types.utils import StandardLoggingRoutingDecision
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from typing_extensions import override
 
+from probes.llm_classifier import RouterFacts, router_facts
 from probes.protocol import Operation, Strict
 
 # pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnusedCallResult=false
@@ -48,6 +49,7 @@ class CallOut(Strict):
     session_id: str | None = None
     logging_off: bool | None = None
     request: dict[str, JsonValue]
+    router: RouterFacts
 
 
 class Output(Strict):
@@ -88,7 +90,7 @@ class ScriptedProvider:
 
     async def acompletion(self, **kwargs: object) -> FakeResponse:
         args = CallArgs.model_validate(kwargs)
-        self.calls.append(call_out(args))
+        self.calls.append(call_out(args, router_facts("acompletion", kwargs)))
         cost = None if self.reply.cost is None else float(self.reply.cost)
         return FakeResponse(self.reply.content, cost)
 
@@ -109,12 +111,13 @@ class RedactingRouter(Router):
         return self._redact_prompt_text_if_needed(request_kwargs, decision)
 
 
-def call_out(args: CallArgs) -> CallOut:
+def call_out(args: CallArgs, router: RouterFacts) -> CallOut:
     return CallOut(
         metadata=args.metadata,
         session_id=args.litellm_session_id,
         logging_off=args.turn_off_message_logging,
         request=args.proxy_server_request,
+        router=router,
     )
 
 

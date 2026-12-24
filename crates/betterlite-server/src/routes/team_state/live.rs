@@ -14,7 +14,7 @@ use betterlite_auth::membership_load::rows::DatabaseTeamMembership;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
@@ -23,9 +23,9 @@ use betterlite_server_base::team_access::access::{TEAM_OR_ORG_ADMIN, TeamAccess}
 use betterlite_server_base::team_access::caller::TeamCaller;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::routes::team_state::caches::Uncached;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_server_management::team_state::ports::{AvailableReads, BlockStore, ReadError};
 
 mod member_me;
@@ -39,7 +39,7 @@ const TEAMS_SQL: &str = "SELECT row_to_json(team)::TEXT FROM \"LiteLLM_TeamTable
 // The production collaborators of the five routes, resolved once when the router is built.
 pub(crate) struct LiveDeps {
     pub(crate) state: Arc<ServerState>,
-    store: Option<Arc<PostgresStore>>,
+    stores: Option<RoutedStores>,
     teams: Option<Arc<TeamLookup>>,
     memberships: Option<Arc<MembershipLookup>>,
     tasks: TaskTracker,
@@ -49,16 +49,16 @@ impl LiveDeps {
     pub(crate) fn resolve(state: &Arc<ServerState>) -> Self {
         let deadline = state.config.sections.database_failures.deadline_seconds;
         let tasks = TaskTracker::new();
-        let store = cli_writer_store(state);
-        let teams = store
+        let stores = routed_stores(state);
+        let teams = stores
             .as_ref()
             .map(|database| Arc::new(team_lookup(database, deadline, tasks.clone())));
-        let memberships = store
+        let memberships = stores
             .as_ref()
             .map(|database| Arc::new(membership_lookup(database, deadline, tasks.clone())));
         Self {
             state: Arc::clone(state),
-            store,
+            stores,
             teams,
             memberships,
             tasks,
@@ -66,7 +66,7 @@ impl LiveDeps {
     }
 }
 
-fn team_lookup(store: &Arc<PostgresStore>, deadline: f64, tasks: TaskTracker) -> TeamLookup {
+fn team_lookup(stores: &RoutedStores, deadline: f64, tasks: TaskTracker) -> TeamLookup {
     let tracker = Arc::new(DbLookupStallTracker {
         clock: SystemClock,
         last_hit: Mutex::new(None),
@@ -78,9 +78,9 @@ fn team_lookup(store: &Arc<PostgresStore>, deadline: f64, tasks: TaskTracker) ->
     };
     let permission = Arc::new(BoundedPermissionStore {
         table: Arc::new(PermissionTable {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
-            availability: Arc::new(Availability::default()),
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             use_writer: false,
         }),
         context,
@@ -90,9 +90,9 @@ fn team_lookup(store: &Arc<PostgresStore>, deadline: f64, tasks: TaskTracker) ->
         permission_cache: Arc::new(Uncached),
         database: Some(TeamDatabase {
             store: Arc::new(DatabaseTeamStore {
-                reader: store.as_ref().clone(),
-                writer: store.as_ref().clone(),
-                availability: Arc::new(Availability::default()),
+                reader: stores.reader.as_ref().clone(),
+                writer: stores.writer.as_ref().clone(),
+                availability: Arc::clone(&stores.availability),
                 default_deadline_seconds: deadline,
                 tracker,
                 tasks,
@@ -106,17 +106,13 @@ fn team_lookup(store: &Arc<PostgresStore>, deadline: f64, tasks: TaskTracker) ->
     }
 }
 
-fn membership_lookup(
-    store: &Arc<PostgresStore>,
-    deadline: f64,
-    tasks: TaskTracker,
-) -> MembershipLookup {
+fn membership_lookup(stores: &RoutedStores, deadline: f64, tasks: TaskTracker) -> MembershipLookup {
     MembershipLookup {
         cache: Arc::new(Uncached),
         rows: Some(Arc::new(DatabaseTeamMembership {
-            writer: Arc::clone(store),
-            reader: Arc::clone(store),
-            availability: Arc::new(Availability::default()),
+            writer: Arc::clone(&stores.writer),
+            reader: Arc::clone(&stores.reader),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: deadline,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: SystemClock,
@@ -171,14 +167,14 @@ async fn read_team_text(
 #[async_trait]
 impl BlockStore for LiveDeps {
     fn connected(&self) -> bool {
-        self.store.is_some()
+        self.stores.is_some()
     }
 
     async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ReadError> {
-        let Some(store) = self.store.as_ref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return Err(ReadError::Unavailable);
         };
-        let text = read_team_text(store, RECORD_SQL, team_id).await?;
+        let text = read_team_text(&stores.writer, RECORD_SQL, team_id).await?;
         text.map(|body| decode_team(&body)).transpose()
     }
 
@@ -187,8 +183,8 @@ impl BlockStore for LiveDeps {
         team_id: &str,
         blocked: bool,
     ) -> Result<Option<LiteLLMTeamTable>, ReadError> {
-        let store = self.store.as_ref().ok_or(ReadError::Unavailable)?;
-        let client = store.session().await.map_err(ReadError::Session)?;
+        let stores = self.stores.as_ref().ok_or(ReadError::Unavailable)?;
+        let client = stores.writer.session().await.map_err(ReadError::Session)?;
         let found = client
             .query_opt(BLOCK_SQL, &[&team_id, &blocked])
             .await
@@ -222,15 +218,19 @@ impl BlockStore for LiveDeps {
 #[async_trait]
 impl AvailableReads for LiveDeps {
     fn connected(&self) -> bool {
-        self.store.is_some()
+        self.stores.is_some()
     }
 
     async fn user(&self, user_id: Option<&str>) -> Result<Option<LiteLLMUserTable>, ReadError> {
         let Some(caller_id) = user_id else {
             return Ok(None);
         };
-        let store = self.store.as_ref().ok_or(ReadError::Unavailable)?;
-        let client = store.session().await.map_err(ReadError::Session)?;
+        let stores = self.stores.as_ref().ok_or(ReadError::Unavailable)?;
+        let client = stores
+            .read_target()
+            .session()
+            .await
+            .map_err(ReadError::Session)?;
         let repository = UserRepository {
             db: Some(&client),
             writer_db: None,
@@ -243,8 +243,8 @@ impl AvailableReads for LiveDeps {
     }
 
     async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ReadError> {
-        let store = self.store.as_ref().ok_or(ReadError::Unavailable)?;
-        let client = store.session().await.map_err(ReadError::Session)?;
+        let stores = self.stores.as_ref().ok_or(ReadError::Unavailable)?;
+        let client = stores.writer.session().await.map_err(ReadError::Session)?;
         let ids: Vec<String> = team_ids.to_vec();
         let rows = client
             .query(TEAMS_SQL, &[&ids])

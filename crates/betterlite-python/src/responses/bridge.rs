@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream::driver::ChatResponseStream;
 use betterlite_core::api::chat_response_stream_items::{
@@ -55,13 +54,11 @@ impl ChatBridge<()> for Bridge<'_> {
         call: &BridgeCall<'_>,
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
-        let cache =
-            Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).map_err(bridge_error)?);
         let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache,
+            cache: Arc::clone(&self.state.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,

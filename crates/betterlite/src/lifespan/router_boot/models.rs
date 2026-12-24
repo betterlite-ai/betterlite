@@ -27,7 +27,7 @@ const COMPLEXITY_CONFIG: &str = "complexity_router_config";
 pub(super) fn run(
     config: &mut Config,
     secrets: &SecretLookup,
-    environment: &BTreeMap<String, String>,
+    references: &BTreeMap<String, String>,
     timezones: &TimeZoneDatabase,
 ) -> Result<Vec<ModelEntry>, RouterBootError> {
     let models = raw_models(&config.document.values)?;
@@ -36,7 +36,7 @@ pub(super) fn run(
     }
     let resolver = Resolver {
         secrets,
-        environment,
+        references,
         masker: SensitiveDataMasker::default(),
     };
     let mut deployments = Vec::with_capacity(models.len());
