@@ -65,7 +65,7 @@ impl ChatParams<'_, '_> {
             providers: Catalog::new(),
         };
         let selection = match known(&named) {
-            Some(listed) => self.selected(listed, model, base_model, &catalog)?,
+            Some(id) => self.selected(id, model, base_model, &catalog)?,
             None => Selection::Fallback,
         };
         let (config_family, config_provider, joined_base) = match selection {
