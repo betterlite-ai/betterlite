@@ -1,0 +1,15 @@
+task: B8353
+deviations:
+  - what: >-
+      Each batch and vector store call type reaches its provider function through an executor injected
+      by call type name, and no litellm.<call> module function is looked up.
+    why: Rust has no module state, and the rules ask for constructor wiring.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6424-L6517
+  - what: >-
+      Router.alist_batches reads a page without first_id or last_id as null, a page without a data list as
+      empty, and skips an answer that is not a page object, the same as a failed call.
+    why: >-
+      LiteLLM reads those attributes outside its try block, so a page missing one raises AttributeError
+      and the whole list call fails with a 500 instead of merging the other deployments' pages.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6519-L6562
+kept_bugs: []

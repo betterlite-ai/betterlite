@@ -718,7 +718,7 @@ async fn failure_keeps_selection_error() {
     scenario.assert_counts(0, 0, 1);
 }
 
-struct Unused;
+pub(crate) struct Unused;
 
 impl ErrorStamps for Unused {
     fn stamp(&self, _: &mut RouterError, _: &Deployment, _: &RequestMap) {

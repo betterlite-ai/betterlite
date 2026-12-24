@@ -1,4 +1,4 @@
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 
 use crate::call_setup::RequestMap;
+use crate::router_batch_calls::DeploymentCredentials;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::types::{Deployment, RouterError, Selection};
@@ -19,20 +20,56 @@ use crate::router_generic::{
     CACHING, CUSTOM_LLM_PROVIDER, MODEL, RouterGenericParts, SPECIFIC_DEPLOYMENT,
 };
 
-const ATTEMPT: &str = "_acreate_batch";
 // _get_router_metadata_variable_name keeps the batch's own metadata separate from routing metadata.
 const METADATA: &str = "litellm_metadata";
+const CREDENTIAL_NAME: &str = "litellm_credential_name";
 
 pub struct RouterBatchCreate {
-    fallbacks: Arc<dyn GenericFallbacks>,
-    attempt: Arc<CreateAttempt>,
+    pub(crate) fallbacks: Arc<dyn GenericFallbacks>,
+    pub(crate) attempt: Arc<CreateAttempt>,
 }
 
-struct CreateAttempt {
-    completion: RouterCompletion,
-    deployments: Arc<dyn GenericDeployments>,
-    providers: Arc<dyn GenericProviders>,
-    executor: Arc<dyn GenericCallExecutor>,
+// The router calls that pick one deployment and call it once: batch create, B8353's batch cancel and vector store create.
+pub(crate) enum OneDeploymentCall {
+    Create,
+    Cancel(Arc<dyn DeploymentCredentials>),
+    VectorCreate,
+}
+
+impl OneDeploymentCall {
+    // the name _update_kwargs_with_deployment and original_function receive
+    pub(crate) const fn function_name(&self) -> &'static str {
+        match self {
+            Self::Create => "_acreate_batch",
+            Self::Cancel(_) => "_acancel_batch",
+            Self::VectorCreate => "avector_store_create",
+        }
+    }
+
+    pub(crate) const fn call_type(&self) -> &'static str {
+        match self {
+            Self::Create => "acreate_batch",
+            Self::Cancel(_) => "acancel_batch",
+            Self::VectorCreate => "avector_store_create",
+        }
+    }
+
+    // the fake user message the deployment pick sees
+    const fn probe(&self) -> &'static str {
+        match self {
+            Self::Create => "files-api-fake-text",
+            Self::Cancel(_) => "batch-api-fake-text",
+            Self::VectorCreate => "vector-store-api-fake-text",
+        }
+    }
+}
+
+pub(crate) struct CreateAttempt {
+    pub(crate) completion: RouterCompletion,
+    pub(crate) deployments: Arc<dyn GenericDeployments>,
+    pub(crate) providers: Arc<dyn GenericProviders>,
+    pub(crate) executor: Arc<dyn GenericCallExecutor>,
+    pub(crate) call: OneDeploymentCall,
 }
 
 impl RouterBatchCreate {
@@ -43,6 +80,7 @@ impl RouterBatchCreate {
             deployments: parts.deployments,
             providers: parts.providers,
             executor,
+            call: OneDeploymentCall::Create,
         });
         Self {
             fallbacks: parts.fallbacks,
@@ -50,13 +88,18 @@ impl RouterBatchCreate {
         }
     }
 
+    // B8353's acancel_batch takes this same walk with its cancel attempt, since _acancel_batch differs only in names and credentials.
     pub async fn acreate_batch(
         &self,
         model: &str,
         mut request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
+        let function_name = self.attempt.call.function_name();
         request.insert(MODEL.to_owned(), Json::Text(model.to_owned()));
-        request.insert(ORIGINAL_FUNCTION.to_owned(), Json::Text(ATTEMPT.to_owned()));
+        request.insert(
+            ORIGINAL_FUNCTION.to_owned(),
+            Json::Text(function_name.to_owned()),
+        );
         self.fallbacks
             .update(model, &mut request, METADATA)
             .map_err(router_error)?;
@@ -105,7 +148,7 @@ impl CreateAttempt {
             (String::from("role"), Json::Text(String::from("user"))),
             (
                 String::from("content"),
-                Json::Text(String::from("files-api-fake-text")),
+                Json::Text(String::from(self.call.probe())),
             ),
         ]);
         let messages = Json::List(vec![Json::Object(message)]);
@@ -118,13 +161,14 @@ impl CreateAttempt {
             .map_err(router_error)
     }
 
-    async fn create(
+    // One pick and one provider call; the caller counts a failure against the group.
+    pub(crate) async fn create(
         &self,
         group: &str,
         request: &mut RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
         let deployment = self.select(group, request).await?;
-        let data = &deployment.litellm_params;
+        let data = self.data(&deployment, group)?;
         let Some(Json::Text(model)) = data.get(MODEL) else {
             return Err(GenericError::from(FailureCause::Argument {
                 key: MODEL.to_owned(),
@@ -132,22 +176,49 @@ impl CreateAttempt {
             }));
         };
         self.deployments
-            .update(&deployment, request, ATTEMPT)
+            .update(&deployment, request, self.call.function_name())
             .map_err(router_error)?;
         let clients = &self.completion.parts.clients;
         // GenericRequest cannot carry the cached transport, so the provider constructs its own.
         drop(clients.async_client(&deployment, request));
         self.completion.record_count(model, CountKind::Total);
-        let provider = self.provider(data, model)?;
+        let provider = self.provider(&data, model)?;
         let slot = clients.slot(&deployment, request).map_err(router_error)?;
-        let result = self.execute(&deployment, request, provider).await;
+        let result = self.execute(&deployment, &data, request, provider).await;
         if let Some(held) = slot {
             held.release();
         }
         let answer = result?;
         self.completion.record_count(model, CountKind::Success);
-        tracing::info!("litellm.acreate_batch(model={model}) 200 OK");
+        let call_type = self.call.call_type();
+        tracing::info!("litellm.{call_type}(model={model}) 200 OK");
         Ok(answer)
+    }
+
+    // data: the deployment's params, which a cancel overlays with the credentials its id (or the group) resolves to.
+    fn data(&self, deployment: &Deployment, group: &str) -> Result<RequestMap, GenericError> {
+        let mut data = deployment.litellm_params.clone();
+        let OneDeploymentCall::Cancel(credentials) = &self.call else {
+            return Ok(data);
+        };
+        let model_id = match deployment.model_info.get("id") {
+            Some(Json::Text(id)) if !id.is_empty() => id.as_str(),
+            None | Some(Json::Null | Json::Text(_)) => group,
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                return Err(GenericError::from(FailureCause::Argument {
+                    key: String::from("model_info.id"),
+                    expected: "a string",
+                }));
+            }
+        };
+        let resolved = credentials
+            .credentials_with_provider(model_id)
+            .map_err(router_error)?;
+        if let Some(fields) = resolved {
+            data.extend(fields);
+        }
+        data.shift_remove(CREDENTIAL_NAME);
+        Ok(data)
     }
 
     fn provider(&self, data: &RequestMap, model: &str) -> Result<String, GenericError> {
@@ -174,6 +245,7 @@ impl CreateAttempt {
     async fn execute(
         &self,
         deployment: &Deployment,
+        data: &RequestMap,
         request: &RequestMap,
         provider: String,
     ) -> Result<GenericOutcome, GenericError> {
@@ -183,7 +255,7 @@ impl CreateAttempt {
             .check(deployment, request)
             .await
             .map_err(router_error)?;
-        let mut args = deployment.litellm_params.clone();
+        let mut args = data.clone();
         args.insert(CUSTOM_LLM_PROVIDER.to_owned(), Json::Text(provider));
         args.insert(
             CACHING.to_owned(),
@@ -194,7 +266,7 @@ impl CreateAttempt {
         args.shift_remove(ATTEMPTED_TARGETS);
         self.executor
             .call(GenericRequest {
-                call_type: String::from("acreate_batch"),
+                call_type: String::from(self.call.call_type()),
                 args,
             })
             .await
