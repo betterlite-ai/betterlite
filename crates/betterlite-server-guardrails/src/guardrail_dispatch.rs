@@ -2,6 +2,7 @@ mod apply_vendors;
 pub mod builtin_kinds;
 pub mod callback;
 pub mod classes;
+mod code_kind;
 pub(crate) mod collected;
 pub mod decisions;
 mod detect_vendors;

@@ -15,6 +15,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::scalars::IntOrText;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheRequest;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -33,6 +34,15 @@ use crate::server::tests::run_with_listener;
 use crate::server::{ServerError, application, run};
 use crate::state::shared::Shared;
 use crate::state::{ServerState, logging_wiring};
+
+struct NeverFound;
+
+#[async_trait::async_trait]
+impl ModelReadThrough for NeverFound {
+    async fn attempt_model(&self, _model: &str) -> bool {
+        false
+    }
+}
 
 const LIMITER: &str = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
 
@@ -291,4 +301,41 @@ async fn inputs_disabled_reservations_serve_without_a_database() {
         "run stopped while it served"
     );
     server.abort_all();
+}
+
+#[tokio::test]
+async fn inputs_model_sync_is_the_outputs_group() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = outputs.model_sync.clone();
+    let shared = shared_over(outputs).await;
+    let held = &shared.model_sync;
+    assert!(Arc::ptr_eq(&held.deployment_sync, &group.deployment_sync));
+    assert!(Arc::ptr_eq(
+        &held.auto_router_catalog,
+        &group.auto_router_catalog
+    ));
+    assert!(Arc::ptr_eq(&held.cost_map, &group.cost_map));
+    assert!(Arc::ptr_eq(&held.beta_headers, &group.beta_headers));
+    assert!(Arc::ptr_eq(&held.spend_lock, &group.spend_lock));
+    assert!(Arc::ptr_eq(&held.lock_events, &group.lock_events));
+}
+
+#[tokio::test]
+async fn inputs_model_sync_keeps_the_given_read_through() {
+    let mut outputs = StartupOutputs::in_memory().unwrap();
+    let given: Arc<dyn ModelReadThrough> = Arc::new(NeverFound);
+    outputs.model_sync.model_read_through = Some(Arc::clone(&given));
+    let shared = shared_over(outputs).await;
+    let held = shared.model_sync.model_read_through.as_ref().unwrap();
+    assert!(Arc::ptr_eq(held, &given));
+}
+
+#[tokio::test]
+async fn inputs_model_sync_in_memory_group_is_offline() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let group = &outputs.model_sync;
+    assert!(group.auto_router_catalog.catalog().is_none());
+    assert!(group.model_read_through.is_none());
+    assert!(group.lock_events.get().is_none());
+    group.deployment_sync.add_deployment().await;
 }

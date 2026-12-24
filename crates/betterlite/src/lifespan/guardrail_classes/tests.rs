@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::fs;
+use std::ptr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -49,6 +50,7 @@ fn ports_for(
         live_environment: &started.environment,
         worker_prompt: false,
         tool_calls: &started.tool_calls,
+        python_hooks: &started.python_hooks,
     })
 }
 
@@ -77,6 +79,10 @@ fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Starte
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &started.proxy_logging.internal_usage_cache()
+    ));
+    assert!(ptr::addr_eq(
+        Arc::as_ptr(&ports.custom_code.module),
+        Arc::as_ptr(&ports.custom_code.sandbox)
     ));
 }
 
@@ -306,7 +312,7 @@ async fn handoff_tls_failure() {
 }
 
 #[tokio::test]
-async fn handoff_custom_code_fails() {
+async fn handoff_custom_code_without_code_is_skipped() {
     let config = format!(
         "{}guardrails:\n  - guardrail_name: inspect-code\n    litellm_params: {{guardrail: custom_code, mode: pre_call}}\n",
         PLAIN.config
@@ -316,10 +322,9 @@ async fn handoff_custom_code_fails() {
         ..PLAIN
     })
     .await;
-    let error = handoff.startup.as_ref().err().unwrap().to_string();
-    assert!(error.contains("inspect-code"), "{error}");
-    assert!(error.contains("custom_code has no runtime"), "{error}");
-    handoff.close().await;
+    // LiteLLM's initializer raises a ValueError for the missing custom_code, and startup logs it and goes on
+    handoff.started();
+    handoff.stop().await;
 }
 
 #[rstest]

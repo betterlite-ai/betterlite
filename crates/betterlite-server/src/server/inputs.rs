@@ -5,6 +5,8 @@
 
 #[cfg(any(test, feature = "testing"))]
 pub mod memory;
+#[cfg(any(test, feature = "testing"))]
+pub mod model_sync_offline;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -48,7 +50,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::SharedRedis;
+use crate::state::shared::{SharedModelSync, SharedRedis};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -64,6 +66,7 @@ impl Clone for SharedRedis {
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
     pub redis: SharedRedis,
+    pub model_sync: SharedModelSync,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub response_cache: Arc<ResponseCacheSlot>,
     pub cache_reinit: Arc<ResponseCacheReinit>,

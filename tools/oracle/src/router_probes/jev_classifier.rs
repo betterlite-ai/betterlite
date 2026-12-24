@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_router::classifier_verdict::call::RequestKwargs;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -34,7 +32,7 @@ struct Payload {
     env_api_base: Option<String>,
     prompt: String,
     request_kwargs: Option<RequestKwargs>,
-    tiers: BTreeMap<String, Vec<String>>,
+    tiers: IndexMap<String, Vec<String>>,
     tier_definitions: Option<Vec<Definition>>,
     fallback_tier: Option<String>,
     replies: Vec<Reply>,
@@ -56,7 +54,7 @@ impl Default for Payload {
             env_api_base: None,
             prompt: String::new(),
             request_kwargs: None,
-            tiers: BTreeMap::new(),
+            tiers: IndexMap::new(),
             tier_definitions: None,
             fallback_tier: None,
             replies: Vec::new(),

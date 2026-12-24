@@ -10,8 +10,11 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub const fn new(_config: &Config, _shared: &Shared) -> Self {
-        // the production read-through reaches Shared in a later task
-        Self { read_through: None }
+    pub fn new(_config: &Config, shared: &Shared) -> Self {
+        Self {
+            read_through: shared.model_sync.model_read_through.clone(),
+        }
     }
 }
+
+mod tests;

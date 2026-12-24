@@ -9,21 +9,28 @@ use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
+use betterlite_guardrails::custom_code_execution::python_host::PythonModuleHost;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
+use betterlite_guardrails::primitives::call::Primitives;
+use betterlite_guardrails::primitives::http::user_url_transport::UserUrlTransport;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::bedrock_dispatch::runtime::user_urls;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    CallerToolCalls, ClassPortInputs, StreamParts, StreamPartsError, VertexCredentials,
-    load_stream_parts,
+    CallerToolCalls, ClassPortInputs, CustomCodeHosts, StreamParts, StreamPartsError,
+    VertexCredentials, load_stream_parts,
 };
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::python_hooks::interpreter::HooksInterpreter;
 use secrecy::SecretString;
+use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
@@ -69,6 +76,7 @@ pub(super) struct ClassInputs<'boot> {
     pub(super) live_environment: &'boot Arc<AsyncMutex<Env>>,
     pub(super) worker_prompt: bool,
     pub(super) tool_calls: &'boot Arc<ToolCallStore>,
+    pub(super) python_hooks: &'boot Arc<PythonHooks>,
 }
 
 // boot_guardrails attaches the stream services when it creates the class store.
@@ -77,6 +85,7 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
     let chat = inputs.chat;
     let (clock, executor) = credential_parts(inputs.config, &chat.client, inputs.aws);
     let services = shared_services(inputs);
+    let custom_code = custom_code_host(inputs)?;
     Ok(ClassPortInputs {
         client: chat.client.clone(),
         tls: TlsPolicy::resolve(inputs.config, inputs.environment, None)?,
@@ -102,6 +111,25 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         legacy_guardrails: sections.legacy_guardrails.clone(),
         add_function_to_prompt: inputs.worker_prompt
             || sections.legacy_guardrails.add_function_to_prompt,
+        custom_code,
+    })
+}
+
+fn custom_code_host(inputs: ClassInputs<'_>) -> Result<CustomCodeHosts, ClassPortsError> {
+    let transport = UserUrlTransport {
+        fetcher: user_urls(inputs.config),
+        client: inputs.chat.client.clone(),
+    };
+    let interpreter = HooksInterpreter {
+        hooks: Arc::clone(inputs.python_hooks),
+        runtime: Handle::current(),
+    };
+    // one host per process, so the held guardrails and the test route share its interpreter and compile cache
+    let primitives = Primitives::new(transport)?;
+    let host = Arc::new(PythonModuleHost::new(interpreter, Arc::new(primitives)));
+    Ok(CustomCodeHosts {
+        module: Arc::<PythonModuleHost<UserUrlTransport>>::clone(&host),
+        sandbox: host,
     })
 }
 

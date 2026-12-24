@@ -262,7 +262,7 @@ async fn capability_classifier_boundaries(#[case] boundary: BoundaryCase) {
             let spec = Fixture::new();
             let capability = capability_config(&spec);
             let mut configured = tiers();
-            let removed = configured.pools.remove("COMPLEX");
+            let removed = configured.pools.shift_remove("COMPLEX");
             assert!(removed.is_some());
             let error = validate_tiers(&capability, &configured).unwrap_err();
             assert_eq!(

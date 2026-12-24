@@ -186,7 +186,7 @@ impl World {
 fn world_tiers() -> TierSet {
     let mut tiers = TierSet {
         definitions: None,
-        pools: BTreeMap::new(),
+        pools: IndexMap::new(),
         labels: BTreeMap::new(),
         non_reasoning: false,
         fallback: None,

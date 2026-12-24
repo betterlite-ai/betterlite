@@ -3,9 +3,27 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
+use betterlite_server::state::shared::SharedModelSync;
 
+use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
+use crate::lifespan::started::model_sync::ModelSync;
+
+// the server reads the one instance of each value the group made, so every member is a clone of start's Arc
+impl From<&ModelSync> for SharedModelSync {
+    fn from(group: &ModelSync) -> Self {
+        Self {
+            deployment_sync: Arc::clone(&group.sync_port),
+            auto_router_catalog: Arc::<DeploymentSync>::clone(&group.deployment_sync),
+            model_read_through: group.model_read_through.clone(),
+            cost_map: Arc::clone(&group.cost_map),
+            beta_headers: Arc::clone(&group.beta_headers),
+            spend_lock: Arc::clone(&group.spend_leases.manager),
+            lock_events: Arc::clone(&group.spend_leases.events),
+        }
+    }
+}
 
 impl Started {
     // the server clones each instance start made, so stop still holds its own after run returns
@@ -14,6 +32,7 @@ impl Started {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
             redis: self.redis.as_ref().clone(),
+            model_sync: SharedModelSync::from(&self.model_sync),
             auth_cache: Arc::clone(&self.auth_cache.cache),
             response_cache: Arc::clone(&self.cache.slot),
             cache_reinit: Arc::clone(&self.cache.reinit),

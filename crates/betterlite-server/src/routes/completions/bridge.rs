@@ -9,7 +9,7 @@ use betterlite_core::operation::text_completion::{
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
 use betterlite_openai::chat::{ChatRequest, execution::ChatError, response::ChatResponse};
-use betterlite_openai::completion_chat_bridge::{answer::text_completion_response, chat_request};
+use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionSend, failure::CompletionFailure,
@@ -26,6 +26,7 @@ use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use futures_util::stream::StreamExt as _;
 
 use super::CompletionCalls;
+use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{chat_stream_answer, frames_answer};
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
@@ -102,7 +103,7 @@ pub(super) async fn chat_bridge(
         let failure = TextCompletionFailure::new(501, Some("UnavailableAdapter"), slug.to_owned());
         return Err(failure);
     }
-    let mut chat = chat_request(call.request).map_err(bridge_failure)?;
+    let mut chat = chat_input(call.request)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
         anthropic: Some(calls.anthropic()?),

@@ -1,13 +1,13 @@
 id: B10633
 milestone: M2 routing
 title: complexity_router_config tiers keep their YAML order from the config section through TierSet
-status: todo
+status: done
 depends_on: []
 file: tasks/B10633-tier-models-order.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4413
