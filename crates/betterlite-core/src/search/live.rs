@@ -54,11 +54,7 @@ pub async fn asearch_live(
     };
     let services = SearchServices {
         lookup: &registry,
-        pool: live.transport.pool,
-        tls: live.transport.tls,
-        proxy: live.transport.proxy,
-        core: live.transport.core,
-        network_mock: live.transport.network_mock,
+        transport: live.transport,
     };
     asearch(request, &services, log).await
 }

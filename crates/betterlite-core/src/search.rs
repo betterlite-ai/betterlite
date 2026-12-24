@@ -61,14 +61,11 @@ pub struct SearchRequest {
 
 pub struct SearchServices<'deps, Lookup> {
     pub lookup: &'deps Lookup,
-    pub pool: &'deps ClientPool,
-    pub tls: &'deps TlsPolicy,
-    pub proxy: &'deps Arc<ProxyPolicy>,
-    pub core: &'deps CoreSettings,
-    pub network_mock: bool,
+    pub transport: SearchTransport<'deps>,
 }
 
 // the HTTP side of a search, which a live search hands to asearch next to the lookup it read
+#[derive(Clone, Copy)]
 pub struct SearchTransport<'deps> {
     pub pool: &'deps ClientPool,
     pub tls: &'deps TlsPolicy,
@@ -93,20 +90,20 @@ where
         let call = SearchHttpCall {
             query: &prepared.query,
             optional_params: &prepared.params,
-            timeout: resolved_timeout(request.timeout, services.core)?,
+            timeout: resolved_timeout(request.timeout, services.transport.core)?,
             api_key: request.api_key.as_ref(),
             api_base: Some(prepared.complete_url),
             headers: prepared.headers,
             client: None,
-            tls: services.tls,
-            proxy: services.proxy,
+            tls: services.transport.tls,
+            proxy: services.transport.proxy,
         };
         let response = execute_search(
             call,
             &prepared.config,
-            services.pool,
+            services.transport.pool,
             log,
-            services.network_mock,
+            services.transport.network_mock,
         )
         .await?;
         record_provider_usage(log.state, &response).map_err(SearchCallError::Encode)?;

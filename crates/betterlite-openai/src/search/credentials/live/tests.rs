@@ -135,24 +135,30 @@ async fn live_empty_caller_key_walks_the_names() {
 }
 
 #[rstest]
-#[case::unset_base(None, false, Some("TAVILY_API_BASE"))]
-#[case::empty_base(Some(""), false, Some("TAVILY_API_BASE"))]
-#[case::caller_base_meets_a_server_key(
-    Some("https://api.tavily.com"),
-    true,
-    Some("TAVILY_API_BASE")
-)]
-#[case::caller_base_with_a_caller_key(Some("https://api.tavily.com"), false, None)]
-fn live_base_is_read_where_litellm_reads_it(
+#[case::unset_base(None, false, &["TAVILY_API_BASE"])]
+#[case::empty_base(Some(""), false, &["TAVILY_API_BASE"])]
+#[case::caller_base_meets_a_server_key(Some("https://api.tavily.com"), true, &["TAVILY_API_BASE"])]
+#[case::caller_base_with_a_caller_key(Some("https://api.tavily.com"), false, &[])]
+#[tokio::test]
+async fn live_base_is_read_where_litellm_reads_it(
     #[case] api_base: Option<&str>,
     #[case] server_key: bool,
-    #[case] read: Option<&str>,
+    #[case] asked: &[&str],
 ) {
+    let recording = reader(&[("TAVILY_API_BASE", "https://vault.example")]);
+    let secrets = live(&recording, None, &[]);
     let call = CallCredential {
         api_key: None,
         api_base,
     };
-    assert_eq!(TAVILY.base_read(&call, server_key), read);
+    let mut answers = BTreeMap::new();
+    let answered = TAVILY
+        .read_base(&call, server_key, &secrets, &mut answers)
+        .await
+        .unwrap();
+    assert_eq!(answered, !asked.is_empty());
+    assert_eq!(reads(&recording), asked);
+    assert_eq!(answers.len(), asked.len());
 }
 
 #[tokio::test]
@@ -174,8 +180,12 @@ async fn live_hosted_key_comes_from_the_reader_and_the_base_from_the_map() {
         .read_key(&NO_CALL, &secrets, &mut answers)
         .await
         .unwrap();
-    let base = TAVILY.base_read(&NO_CALL, server_key).unwrap();
-    read_name(&secrets, base, &mut answers).await.unwrap();
+    let base_answered = TAVILY
+        .read_base(&NO_CALL, server_key, &secrets, &mut answers)
+        .await
+        .unwrap();
+    assert!(server_key);
+    assert!(base_answered);
     assert_eq!(
         answers,
         map(&[
@@ -212,6 +222,28 @@ async fn live_lookup_failure_names_the_variable() {
         .await
         .unwrap_err();
     assert_eq!(named.name, CIRCLE_NAME);
+    assert!(answers.is_empty());
+}
+
+#[tokio::test]
+async fn live_key_walk_failure_names_the_name_that_failed() {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    };
+    let walk = ServerCredential {
+        key_vars: &["UNSET_SEARCH_API_KEY", CIRCLE_NAME],
+        base_var: None,
+        default_base: None,
+    };
+    let mut answers = BTreeMap::new();
+    let failure = walk
+        .read_key(&NO_CALL, &secrets, &mut answers)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.name, CIRCLE_NAME);
+    assert!(failure.to_string().contains(CIRCLE_NAME));
+    assert!(!failure.to_string().contains("UNSET_SEARCH_API_KEY"));
     assert!(answers.is_empty());
 }
 

@@ -71,9 +71,9 @@ async fn read_provider(
         return read_login_pair(credential, call, secrets, answers).await;
     }
     let server_key = credential.read_key(call, secrets, answers).await?;
-    if let Some(base) = credential.base_read(call, server_key) {
-        read_name(secrets, base, answers).await?;
-    }
+    credential
+        .read_base(call, server_key, secrets, answers)
+        .await?;
     let caller_key = call
         .api_key
         .is_some_and(|key| !key.expose_secret().is_empty());
@@ -96,9 +96,9 @@ async fn read_login_pair(
     let caller_pair = call
         .api_key
         .is_some_and(|key| key.expose_secret().contains(':'));
-    if let Some(base) = credential.base_read(call, login && password && !caller_pair) {
-        read_name(secrets, base, answers).await?;
-    }
+    credential
+        .read_base(call, login && password && !caller_pair, secrets, answers)
+        .await?;
     Ok(())
 }
 

@@ -304,11 +304,7 @@ impl Harness {
         self.run(async |transport, log| {
             let services = SearchServices {
                 lookup: registry,
-                pool: transport.pool,
-                tls: transport.tls,
-                proxy: transport.proxy,
-                core: transport.core,
-                network_mock: transport.network_mock,
+                transport,
             };
             asearch(request, &services, log).await
         })
