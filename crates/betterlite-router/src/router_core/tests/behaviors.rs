@@ -7,10 +7,10 @@ use betterlite_models::model_registration::JsonObject;
 use rand::rngs::StdRng;
 
 use super::support::{
-    Checked, Counted, Fixture, LastOnly, NoLimits, NoServices, Providers, RequestSetup, Windows,
-    body, clock, deployment, group_and_ids, hidden, in_flight_store, metadata, number, object,
-    paused, picked, run_checked, run_healthy, run_route, run_simple, run_windowed, seeded, text,
-    weighted, with_info,
+    Checked, Counted, Fixture, LastOnly, NoLimits, NoServices, Providers, RequestSetup, RpmUsed,
+    Windows, body, clock, deployment, group_and_ids, hidden, in_flight_store, metadata, number,
+    object, paused, picked, run_checked, run_healthy, run_route, run_simple, run_windowed, seeded,
+    text, weighted, with_info,
 };
 use crate::deployment_catalog::types::{AliasSource, AliasStep, Candidates};
 use crate::deployment_clients::clients::{CachedClient, CachedClients, ClientCredential};
@@ -25,6 +25,8 @@ use crate::router_core::headers::{
 };
 use crate::router_core::pipeline::HealthyDeployments;
 use crate::routing_value_store::{RouteKey, RouteValue, StoreRead};
+use crate::static_eligibility::error::EligibilityError;
+use crate::static_eligibility::rpm::RpmCounts;
 use crate::strategy::Strategy;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
@@ -517,4 +519,200 @@ pub(super) async fn each_strategy_counts_its_attempt() {
         .expect("the attempt holds its count");
     assert!(started.release().await.is_none());
     assert_eq!(in_flight(&service, &key), 0);
+}
+
+fn rpm_fixture(ids: &[&str]) -> Fixture {
+    Fixture::plain(
+        ids.iter()
+            .map(|id| deployment("gpt-4o", id, &[("rpm", number(2))]))
+            .collect(),
+    )
+}
+
+fn rpm_usage(skipped: bool) -> RpmUsed {
+    let counts = |local, window| RpmCounts { local, window };
+    RpmUsed {
+        group: String::from("gpt-4o"),
+        by_id: BTreeMap::from([
+            (String::from("local-full"), counts(2, 0)),
+            (String::from("window-full"), counts(0, 3)),
+            (String::from("free"), counts(1, 1)),
+        ]),
+        skipped,
+    }
+}
+
+async fn rpm_route(
+    ids: &[&str],
+    setup: &RequestSetup,
+    pre_call: bool,
+    usage: &RpmUsed,
+) -> Result<AttemptResult, RoutingError> {
+    let checks = Checked {
+        limits: &NoLimits,
+        params: &Providers::Unknown,
+        pre_call,
+    };
+    run_checked(&rpm_fixture(ids), setup, usage, &checks).await
+}
+
+fn counted_setup() -> RequestSetup {
+    let mut setup = RequestSetup::new("gpt-4o");
+    setup.facts.messages = Some(Vec::new());
+    setup
+}
+
+const FULL: [&str; 2] = ["local-full", "window-full"];
+
+// a deployment at its rpm by the local count or by the group window leaves the pool, so the free one is picked
+pub(super) async fn rpm_drops_deployments_at_their_limit() {
+    let result = rpm_route(
+        &["local-full", "window-full", "free"],
+        &counted_setup(),
+        true,
+        &rpm_usage(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(picked(&result), "free");
+    let error = rpm_route(&FULL, &counted_setup(), true, &rpm_usage(false))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RoutingError::Eligibility(EligibilityError::RateLimited(_))
+    ));
+}
+
+// the rpm check is a pre-call filter, so it needs pre-call checks on and a countable request
+pub(super) async fn rpm_skips_without_pre_call_checks_or_input() {
+    let usage = rpm_usage(false);
+    let off = rpm_route(&FULL, &counted_setup(), false, &usage)
+        .await
+        .unwrap();
+    assert!(FULL.contains(&picked(&off)));
+    let uncountable = RequestSetup::new("gpt-4o");
+    let silent = rpm_route(&FULL, &uncountable, true, &usage).await.unwrap();
+    assert!(FULL.contains(&picked(&silent)));
+}
+
+// the compaction flag stops only the context window count, so the rpm check still runs
+pub(super) async fn rpm_runs_during_compaction() {
+    let mut setup = counted_setup();
+    setup.facts.compaction_pending = true;
+    let result = rpm_route(
+        &["local-full", "free", "window-full"],
+        &setup,
+        true,
+        &rpm_usage(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(picked(&result), "free");
+}
+
+// a routing strategy that skips the check keeps a deployment at its limit, the local count included
+pub(super) async fn rpm_skipped_by_the_strategy() {
+    let result = rpm_route(&FULL, &counted_setup(), true, &rpm_usage(true))
+        .await
+        .unwrap();
+    assert!(FULL.contains(&picked(&result)));
+}
+
+// the counts are read for the model group the route resolved
+pub(super) async fn rpm_reads_the_resolved_group() {
+    let rpm = [("rpm", number(2))];
+    let fixture = Fixture::aliased(
+        vec![deployment("gpt-4o", "local-full", &rpm)],
+        &[("gpt", "gpt-4o")],
+        &[],
+    );
+    let mut setup = RequestSetup::new("gpt");
+    setup.facts.messages = Some(Vec::new());
+    let checks = Checked {
+        limits: &NoLimits,
+        params: &Providers::Unknown,
+        pre_call: true,
+    };
+    let error = run_checked(&fixture, &setup, &rpm_usage(false), &checks)
+        .await
+        .unwrap_err();
+    let RoutingError::Eligibility(EligibilityError::RateLimited(limited)) = error else {
+        panic!("the counts of the resolved group are at the limit, got {error:?}");
+    };
+    assert_eq!(limited.model, "gpt-4o");
+}
+
+// every deployment fit the window but sat at its rpm, so the rate limit error comes ahead of the context window one
+pub(super) async fn rpm_error_comes_before_the_context_window_error() {
+    let rpm = [("rpm", number(1))];
+    let fixture = Fixture::plain(vec![
+        deployment("gpt-4o", "small", &[]),
+        deployment("gpt-4o", "full", &rpm),
+    ]);
+    let mut setup = counted_setup();
+    setup.facts.input_token_count = Some(50);
+    let windows = Windows {
+        by_id: BTreeMap::from([(String::from("small"), 10), (String::from("full"), 100)]),
+    };
+    let usage = RpmUsed {
+        group: String::from("gpt-4o"),
+        by_id: BTreeMap::from([(
+            String::from("full"),
+            RpmCounts {
+                local: 1,
+                window: 0,
+            },
+        )]),
+        skipped: false,
+    };
+    let checks = Checked {
+        limits: &windows,
+        params: &Providers::Unknown,
+        pre_call: true,
+    };
+    let error = run_checked(&fixture, &setup, &usage, &checks)
+        .await
+        .unwrap_err();
+    let RoutingError::Eligibility(EligibilityError::RateLimited(limited)) = error else {
+        panic!("the rpm check emptied the pool, got {error:?}");
+    };
+    assert_eq!(limited.model, "gpt-4o");
+    assert_eq!(
+        limited.to_string(),
+        "No deployments available for selected model."
+    );
+}
+
+// a deployment dropped by the window beside none dropped by the rpm check keeps the context window error
+pub(super) async fn rpm_without_a_limit_keeps_the_context_window_error() {
+    let fixture = Fixture::plain(vec![deployment("gpt-4o", "small", &[("rpm", number(5))])]);
+    let mut setup = counted_setup();
+    setup.facts.input_token_count = Some(50);
+    let windows = Windows {
+        by_id: BTreeMap::from([(String::from("small"), 10)]),
+    };
+    let usage = RpmUsed {
+        group: String::from("gpt-4o"),
+        by_id: BTreeMap::from([(
+            String::from("small"),
+            RpmCounts {
+                local: 9,
+                window: 9,
+            },
+        )]),
+        skipped: false,
+    };
+    let checks = Checked {
+        limits: &windows,
+        params: &Providers::Unknown,
+        pre_call: true,
+    };
+    let error = run_checked(&fixture, &setup, &usage, &checks)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RoutingError::Eligibility(EligibilityError::ContextWindow(_))
+    ));
 }
