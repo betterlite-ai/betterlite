@@ -128,7 +128,7 @@ fn request_parts_from_a_request_map_write_back_only_the_edits() {
         ),
         ("litellm_metadata", Json::Object(JsonObject::new())),
     ]);
-    let before = AffinityRequest::from_request(&request, Some(&sent)).unwrap();
+    let before = AffinityRequest::from_request(&request, Some(&sent));
     let mut parts = before.clone();
     let returned = check
         .filter(FilterRequest {
@@ -146,4 +146,14 @@ fn request_parts_from_a_request_map_write_back_only_the_edits() {
         ("_encrypted_content_affinity_pinned", Json::Bool(true)),
     ]);
     assert_eq!(parts.edits(&before).unwrap(), expected);
+}
+
+// The check only isinstance-probes messages, so an embedding input and a turn without a role read as absent instead of failing the route.
+#[test]
+fn request_parts_read_values_that_are_no_message_list_as_absent() {
+    let roleless = Json::List(vec![Json::Object(object(&[("content", text("hi"))]))]);
+    let request = object(&[("messages", roleless)]);
+    let parts = AffinityRequest::from_request(&request, Some(&text("embed me")));
+    assert_eq!(parts.messages, None);
+    assert_eq!(parts.request_messages, None);
 }

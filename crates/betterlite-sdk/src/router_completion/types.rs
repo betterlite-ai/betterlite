@@ -173,7 +173,7 @@ pub struct Picked {
 }
 
 impl Picked {
-    // Both callers lend the request's own messages list as the messages argument, so an edit there reaches both.
+    // Completion callers lend the request's own messages list; the others lend a made-up turn or the embedding input, with no thinking block to strip.
     pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
         if let Some(edited) = self.edits.get("messages") {
             messages.clone_from(edited);

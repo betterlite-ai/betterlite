@@ -73,17 +73,15 @@ pub struct AffinityRequest {
 
 impl AffinityRequest {
     // request_kwargs as async_filter_deployments reads it, beside the messages argument the route was called with
-    pub fn from_request(
-        request: &JsonObject,
-        messages: Option<&Json>,
-    ) -> Result<Self, serde_json::Error> {
-        Ok(Self {
+    #[must_use]
+    pub fn from_request(request: &JsonObject, messages: Option<&Json>) -> Self {
+        Self {
             input: request.get(INPUT).cloned().map(Record::from_json),
-            messages: typed_messages(messages)?,
-            request_messages: typed_messages(request.get(MESSAGES))?,
+            messages: typed_messages(messages),
+            request_messages: typed_messages(request.get(MESSAGES)),
             metadata: request.get(METADATA).cloned(),
             pinned: matches!(request.get(PINNED), Some(Json::Bool(true))),
-        })
+        }
     }
 
     // The request keys the filter rewrote since `before`; a stripped messages argument lands under messages, the list callers lend it from
@@ -136,10 +134,12 @@ impl AffinityRequest {
     }
 }
 
-// None and null are Python's falsy messages; anything else must be a message list
-fn typed_messages(value: Option<&Json>) -> Result<Option<Vec<Message>>, serde_json::Error> {
+// The check only isinstance-probes the messages and never raises on them, so a value that is no message list reads as absent
+fn typed_messages(value: Option<&Json>) -> Option<Vec<Message>> {
     match value {
-        None | Some(Json::Null) => Ok(None),
-        Some(listed) => serde_json::from_value(serde_json::to_value(listed)?).map(Some),
+        None | Some(Json::Null) => None,
+        Some(listed) => serde_json::to_value(listed)
+            .and_then(serde_json::from_value)
+            .ok(),
     }
 }

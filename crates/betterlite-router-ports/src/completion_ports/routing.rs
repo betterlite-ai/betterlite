@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -15,6 +15,7 @@ use betterlite_router::fallback_categories::contracts::ContentPolicyResponse;
 use betterlite_router::fallback_categories::gates::raises_content_policy_error;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
+use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::attempt::AttemptResult;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
@@ -153,6 +154,38 @@ impl RoutingAdapter {
             .map_err(|error| selection_error(error, Some(request.model)))
     }
 
+    // One pick of the selection's group, with the request parts lent to the encrypted content affinity check when given
+    async fn pick(
+        &self,
+        selection: &Selection<'_>,
+        affinity: Option<&Mutex<AffinityRequest>>,
+    ) -> Result<Deployment, RouterError> {
+        let router = self.source.current()?;
+        if let Some(handle) = selection.5 {
+            handle
+                .arm(selection.0, selection.3, selection.1, selection.4)
+                .await?;
+        }
+        let snapshot = router.catalog_snapshot();
+        let facts = self.route_facts(&snapshot, selection).await;
+        let skipped = routing_helpers::skipped_ids(selection.3);
+        let route_request = RouteRequest {
+            model: selection.0,
+            facts: &facts,
+            authority: Authority::default(),
+            environment: None,
+            specific_deployment: selection.2.is_some(),
+            affinity,
+            excluded_deployment_ids: &[],
+            retry_skipped_deployment_ids: &skipped,
+        };
+        let (dispatch, resolved) = self.prepare_route(&router, &snapshot, &route_request)?;
+        let attempt = self
+            .route_with(&route_request, &snapshot, dispatch, resolved)
+            .await?;
+        Ok(sdk_deployment(&attempt.deployment))
+    }
+
     async fn route_facts(
         &self,
         snapshot: &DeploymentCatalog,
@@ -173,38 +206,19 @@ impl Routing for RoutingAdapter {
         Ok(self.select_editing(selection).await?.deployment)
     }
 
+    // get_available_deployment never runs the callback filters, so the sync pick lends the encrypted content check nothing
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.select(selection).await
+        self.pick(selection, None).await
     }
 
     // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        let router = self.source.current()?;
-        if let Some(handle) = selection.5 {
-            handle
-                .arm(selection.0, selection.3, selection.1, selection.4)
-                .await?;
-        }
-        let snapshot = router.catalog_snapshot();
-        let facts = self.route_facts(&snapshot, selection).await;
-        let skipped = routing_helpers::skipped_ids(selection.3);
-        let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1)?;
-        let route_request = RouteRequest {
-            model: selection.0,
-            facts: &facts,
-            authority: Authority::default(),
-            environment: None,
-            specific_deployment: selection.2.is_some(),
-            affinity: parts.as_ref().map(|held| &held.lent),
-            excluded_deployment_ids: &[],
-            retry_skipped_deployment_ids: &skipped,
-        };
-        let (dispatch, resolved) = self.prepare_route(&router, &snapshot, &route_request)?;
-        let attempt = self
-            .route_with(&route_request, &snapshot, dispatch, resolved)
+        let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
+        let deployment = self
+            .pick(selection, parts.as_ref().map(|held| &held.lent))
             .await?;
         Ok(Picked {
-            deployment: sdk_deployment(&attempt.deployment),
+            deployment,
             edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,
         })
     }

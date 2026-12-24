@@ -91,7 +91,7 @@ impl HealthyDeploymentList for HealthyListAdapter {
         let facts = request_facts(messages, request);
         // the trait lends the request immutably, and the retrieve call reads none of the parts the check rewrites
         let listed = Json::List(messages.to_vec());
-        let parts = AffinityParts::lend(self.services.as_ref(), request, &listed)?;
+        let parts = AffinityParts::lend(self.services.as_ref(), request, &listed);
         let route = RouteRequest {
             model: model.unwrap_or_default(),
             facts: &facts,

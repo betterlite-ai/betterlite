@@ -18,15 +18,13 @@ impl AffinityParts {
         services: &dyn RouteServices,
         request: &RequestMap,
         messages: &Json,
-    ) -> Result<Option<Self>, RouterError> {
-        if services.responses_affinity().is_none() {
-            return Ok(None);
-        }
-        let before = AffinityRequest::from_request(request, Some(messages))?;
-        Ok(Some(Self {
+    ) -> Option<Self> {
+        services.responses_affinity()?;
+        let before = AffinityRequest::from_request(request, Some(messages));
+        Some(Self {
             lent: Mutex::new(before.clone()),
             before,
-        }))
+        })
     }
 
     // The request keys the filter rewrote, for the caller to write over its own request map.

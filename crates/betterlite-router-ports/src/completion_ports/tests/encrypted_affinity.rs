@@ -57,15 +57,18 @@ fn follow_up(origin: &str) -> RequestMap {
     ])
 }
 
-async fn pick(request: &RequestMap) -> Picked {
+fn registered() -> RoutingAdapter {
     let mut config = plain_config();
     config.services = Arc::new(Registered(AffinitySettings::default()));
-    let routing = RoutingAdapter {
+    RoutingAdapter {
         source: Arc::new(two_deployments()),
         config: Arc::new(config),
-    };
-    let selection = Selection("chat", &Json::Null, None, request, None, None);
-    routing.select_editing(&selection).await.unwrap()
+    }
+}
+
+async fn pick(request: &RequestMap, messages: &Json) -> Picked {
+    let selection = Selection("chat", messages, None, request, None, None);
+    registered().select_editing(&selection).await.unwrap()
 }
 
 fn flagged() -> Json {
@@ -77,7 +80,7 @@ fn flagged() -> Json {
 async fn encrypted_affinity_pins_the_origin_and_writes_the_flags_back() {
     let mut request = follow_up("dep-b");
     let sent = request.get("input").cloned();
-    let picked = pick(&request).await;
+    let picked = pick(&request, &Json::Null).await;
     let mut messages = Json::Null;
     let deployment = picked.apply(&mut request, &mut messages);
     assert_eq!(deployment.model_info.get("id"), Some(&text("dep-b")));
@@ -91,7 +94,7 @@ async fn encrypted_affinity_pins_the_origin_and_writes_the_flags_back() {
 #[tokio::test]
 async fn encrypted_affinity_writes_the_stripped_input_back() {
     let mut request = follow_up("dep-gone");
-    let picked = pick(&request).await;
+    let picked = pick(&request, &Json::Null).await;
     let mut messages = Json::Null;
     let deployment = picked.apply(&mut request, &mut messages);
     let pool = [Some(text("dep-a")), Some(text("dep-b"))];
@@ -99,4 +102,29 @@ async fn encrypted_affinity_writes_the_stripped_input_back() {
     assert_eq!(request.get("input"), Some(&Json::List(vec![user_turn()])));
     assert_eq!(request.get("litellm_metadata"), Some(&flagged()));
     assert_eq!(request.get(PINNED), None);
+}
+
+// An embedding input in the messages slot is no message list, so the check reads it as absent and still pins the origin.
+#[tokio::test]
+async fn encrypted_affinity_reads_a_messages_value_that_does_not_parse_as_absent() {
+    let mut request = follow_up("dep-b");
+    let mut messages = text("embed me");
+    let picked = pick(&request, &messages).await;
+    let deployment = picked.apply(&mut request, &mut messages);
+    assert_eq!(deployment.model_info.get("id"), Some(&text("dep-b")));
+    assert_eq!(request.get(PINNED), Some(&Json::Bool(true)));
+    assert_eq!(messages, text("embed me"));
+}
+
+// get_available_deployment never runs the callback filters, so a litellm_metadata the check cannot assign into fails only the async pick.
+#[tokio::test]
+async fn encrypted_affinity_leaves_the_sync_selection_alone() {
+    let mut request = follow_up("dep-b");
+    request.insert("litellm_metadata".to_owned(), text("tags"));
+    let routing = registered();
+    let selection = Selection("chat", &Json::Null, None, &request, None, None);
+    assert!(routing.select_editing(&selection).await.is_err());
+    let deployment = routing.select_sync(&selection).await.unwrap();
+    let pool = [Some(text("dep-a")), Some(text("dep-b"))];
+    assert!(pool.contains(&deployment.model_info.get("id").cloned()));
 }
