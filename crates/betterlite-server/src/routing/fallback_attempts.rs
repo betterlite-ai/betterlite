@@ -18,11 +18,11 @@ use betterlite_router::fallback_attempts::hops::{
 };
 
 use crate::api::file_content_route::catalog::ConfigCatalog;
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::central_auth_checks::fetches::now;
 use crate::state::entity_model_access::content::view::access_view;
+use crate::state::shared::routed_stores;
 
 mod tests;
 
@@ -137,7 +137,7 @@ impl FallbackBudgetCheck for FallbackBudget {
 fn install_ports(state: &Arc<ServerState>) -> Option<Arc<CentralPorts>> {
     state.virtual_key_auth.central_ports.install(
         state,
-        || cli_writer_store(state),
+        || routed_stores(state),
         &state.auth_key_lookup.tasks,
     )
 }

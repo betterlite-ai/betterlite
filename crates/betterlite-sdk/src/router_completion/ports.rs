@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
@@ -75,14 +76,26 @@ pub trait ReasoningSteps: Send + Sync {
     fn params(&self, deployment: &Deployment, request: &RequestMap) -> JsonObject;
 }
 
-// B336's compact_to_fit for the chat surface.
-#[async_trait]
+// B336's compact_to_fit: one handle per routed call, which keeps the call's compaction state across its attempts.
 pub trait Compaction: Send + Sync {
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction>;
+}
+
+// The pre-routing hook's arm_compaction, the pre-call checks' compaction_pending and each attempt's compact_to_fit.
+#[async_trait]
+pub trait CallCompaction: Send + Sync {
+    async fn arm(
+        &self,
+        group: &str,
+        request: &RequestMap,
+        messages: &Json,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError>;
+    fn pending(&self, request: &RequestMap) -> bool;
     async fn compact(
         &self,
         deployment: &Deployment,
         request: RequestMap,
-        surface: &str,
     ) -> Result<RequestMap, RouterError>;
 }
 

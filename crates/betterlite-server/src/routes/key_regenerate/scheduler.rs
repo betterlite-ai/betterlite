@@ -6,8 +6,8 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_auth::resolved_key::factories::{SystemPrincipal, system_principal};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_management::error::CaughtFailure;
@@ -39,7 +39,7 @@ pub(super) fn install(collabs: &Collaborators) {
             return;
         }
     }
-    let Some(store) = collabs.database.as_ref().map(Arc::clone) else {
+    let Some(stores) = collabs.database.clone() else {
         return;
     };
     let installed = wiring::spend_runtime(collabs.server.as_ref());
@@ -51,8 +51,7 @@ pub(super) fn install(collabs: &Collaborators) {
     let server = Arc::clone(&collabs.server);
     let job = move || {
         let job_server = Arc::clone(&server);
-        let job_store = Arc::clone(&store);
-        rotation_once(job_server, job_store, job_tasks.clone())
+        rotation_once(job_server, stores.clone(), job_tasks.clone())
     };
     if spawn_rotation(job, settings.check_interval_seconds, &tasks, &shutdown).is_none() {
         tracing::warn!("the key rotation job could not be scheduled");
@@ -63,20 +62,22 @@ pub(super) fn install(collabs: &Collaborators) {
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn rotation_once(
     server: Arc<ServerState>,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     tasks: TaskTracker,
 ) {
     let job_settings = server.key_rotation.settings.clone();
     let reset = server.config.sections.budget_reset.clone();
     let database = TimeZoneDatabase::from_env();
-    let due = PostgresRotationStore { store: &store };
+    let due = PostgresRotationStore {
+        store: &stores.writer,
+    };
     let installed = wiring::spend_runtime(&server);
     let lock: Option<&dyn RotationLock> = installed
         .as_ref()
         .map(|running| -> &dyn RotationLock { running.leases.as_ref() });
     let regenerator = ScheduledRegenerator {
         server: Arc::clone(&server),
-        store: Arc::clone(&store),
+        stores: stores.clone(),
         tasks,
     };
     let clock = SystemRotationClock;
@@ -97,7 +98,7 @@ pub(super) async fn rotation_once(
 // regenerate_key_fn as _rotate_key calls it, with the internal jobs principal as the caller.
 struct ScheduledRegenerator {
     server: Arc<ServerState>,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     tasks: TaskTracker,
 }
 
@@ -117,7 +118,7 @@ impl KeyRegenerator for ScheduledRegenerator {
                 message: error.to_string(),
             })?;
         let principal = jobs_principal();
-        let collabs = wiring::collaborators(&self.server, Some(Arc::clone(&self.store)));
+        let collabs = wiring::collaborators(&self.server, Some(self.stores.clone()));
         let mut data = request.clone();
         let response = run::regenerate(
             &collabs,

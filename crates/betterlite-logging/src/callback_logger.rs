@@ -1,6 +1,7 @@
 pub mod error;
 pub mod event;
 pub mod hook_call;
+pub mod payload_reader;
 pub mod resolver;
 mod tests;
 
@@ -13,11 +14,13 @@ use indexmap::IndexMap;
 use error::LoggerError;
 use event::{LoggerEvent, SuccessCall};
 use hook_call::LoggingHookCall;
+use payload_reader::RequestPayloadReader;
 
 use crate::audit::payload::StandardAuditLogPayload;
 use crate::cold_storage_key::ColdStorageTarget;
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::mcp_tool_hook::types::{McpPostCallResponse, McpToolHookCall};
+use crate::spend_bodies::support::Fields;
 
 // CustomLogger's own body is pass, so a logger overrides only the events it handles
 #[async_trait]
@@ -44,6 +47,16 @@ pub trait CallbackLogger: Send + Sync {
 
     // only the Prometheus logger has increment_callback_logging_failure, so a failed call counts there
     fn failure_counter(&self) -> Option<&dyn CallbackFailureCounter> {
+        None
+    }
+
+    // CustomLogger's cold storage read is only a docstring, so a logger answers nothing unless it overrides it
+    async fn cold_storage_request(&self, _object_key: &str) -> Result<Option<Fields>, LoggerError> {
+        Ok(None)
+    }
+
+    // only an AdditionalLoggingUtils logger serves a whole logged request by its id
+    fn payload_reader(&self) -> Option<&dyn RequestPayloadReader> {
         None
     }
 
