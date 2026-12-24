@@ -12,6 +12,7 @@ use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
+use crate::proxy_logging::hooks_service::HooksServiceError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
 
@@ -63,6 +64,8 @@ pub enum ServerError {
     CallbackLoggers(#[from] RegistryError),
     #[error(transparent)]
     LegacyGuardrails(#[from] StartupError),
+    #[error(transparent)]
+    HooksService(#[from] HooksServiceError),
     // LiteLLM builds this interception from a legacy guardrail too, so starting it as a no-op logger would never run it
     #[error(
         "the legacy guardrail callback '{callback}' is an SDK interception that startup builds only from litellm_settings.callbacks"

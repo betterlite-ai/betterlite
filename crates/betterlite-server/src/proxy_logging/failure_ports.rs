@@ -34,9 +34,10 @@ pub enum FailurePortsError {
     #[error("the failure alerts are not installed yet, so the failure hook has no ProxyAlerts")]
     NoAlerts,
     #[error("the failure hook's token counter could not be built: {source}")]
+    // CountError is large, and this error rides inside HooksServiceError and the startup error
     Counter {
         #[source]
-        source: CountError,
+        source: Box<CountError>,
     },
     #[error("the pinned route metadata catalog does not parse: {source}")]
     Catalog {
@@ -60,8 +61,11 @@ pub fn failure_hook(inputs: FailureHookInputs<'_>) -> Result<Arc<FailureHook>, F
         .installed_alerts()
         .ok_or(FailurePortsError::NoAlerts)?;
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
-        .map_err(|source| FailurePortsError::Counter { source })?;
+    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog).map_err(
+        |source| FailurePortsError::Counter {
+            source: Box::new(source),
+        },
+    )?;
     let routes =
         RouteCatalog::parse(CATALOG).map_err(|source| FailurePortsError::Catalog { source })?;
     let runtime = Arc::new(failure_runtime(state)?);

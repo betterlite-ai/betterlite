@@ -19,6 +19,7 @@ use betterlite_logging::generic_api_logger::compat_callbacks::{
 };
 use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -140,6 +141,22 @@ impl Slot {
             return None;
         }
         self.catalog.existing(name)
+    }
+
+    // B8655's one PrometheusHooks, so the guardrail metrics and B111 record through the collectors every caller shares
+    #[must_use]
+    pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
+        match self
+            .server
+            .callbacks
+            .resolve("prometheus", &BTreeMap::new())?
+        {
+            ResolvedLogger::Prometheus(hooks) => Some(hooks),
+            ResolvedLogger::Datadog(_)
+            | ResolvedLogger::NewRelicMetrics(_)
+            | ResolvedLogger::LitellmAgent(_)
+            | ResolvedLogger::GenericApi(_) => None,
+        }
     }
 }
 
