@@ -16,7 +16,7 @@ use betterlite_config::sections::prompt_repositories;
 use betterlite_config::types::Config;
 use betterlite_core::api::prompt_hook_dispatch::{CompatibleLoggerFactory, PromptManager};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::registry::catalog::LoggerCatalog;
+use betterlite_logging::registry::catalog::CatalogInputs;
 use betterlite_models::prompt_contracts::{
     PromptAsyncCompileRequest, PromptManagementClient, StandardCallbackDynamicParams,
 };
@@ -65,8 +65,8 @@ impl PromptArm {
 pub struct PromptLoggerFactory {
     // B8655's one resolver, the instance CallbackLoggers answers litellm_agent with
     agent: Arc<LitellmAgentResolver>,
-    // the Langfuse arm builds from the logger catalog's inputs, as the catalog's own langfuse arm does
-    logging: Arc<LoggerCatalog>,
+    // the Langfuse arm builds from the inputs the logger catalog gets, as the catalog's own langfuse arm does
+    catalog_inputs: CatalogInputs,
     repositories: prompt_repositories::Settings,
     http: ProxiedClient,
     environment: BTreeMap<String, String>,
@@ -79,11 +79,11 @@ impl PromptLoggerFactory {
         config: &Config,
         shared: &Shared,
         agent: Arc<LitellmAgentResolver>,
-        logging: Arc<LoggerCatalog>,
+        catalog_inputs: CatalogInputs,
     ) -> Self {
         Self {
             agent,
-            logging,
+            catalog_inputs,
             repositories: config.sections.prompt_repositories.clone(),
             http: shared.http.clone(),
             environment: shared.environment.clone(),

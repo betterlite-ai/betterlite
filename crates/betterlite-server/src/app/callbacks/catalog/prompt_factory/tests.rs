@@ -8,7 +8,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::prompt_hook_dispatch::{CompatibleLoggerFactory as _, PromptCheckError};
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
-use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
+use betterlite_logging::registry::catalog::CatalogInputs;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::{PromptIgnoreFlags, PromptParams};
 use betterlite_prompts::litellm_agent_resolver::LitellmAgentResolver;
@@ -43,7 +43,7 @@ fn factory(source: &str) -> PromptLoggerFactory {
     let config = loaded(source);
     let state = state_for(&config);
     let environment = BTreeMap::from([("LANGFUSE_MOCK".to_owned(), "true".to_owned())]);
-    let logging = LoggerCatalog::new(CatalogInputs {
+    let catalog_inputs = CatalogInputs {
         config: Arc::new(config.clone()),
         http: state.shared.http.clone(),
         env: Arc::new(environment),
@@ -51,12 +51,12 @@ fn factory(source: &str) -> PromptLoggerFactory {
         tracker: state.shared.http.tracker.clone(),
         shutdown: CancellationToken::new(),
         aws: Arc::new(state.shared.aws_credentials.clone()),
-    });
+    };
     PromptLoggerFactory::new(
         &config,
         &state.shared,
         Arc::new(LitellmAgentResolver),
-        Arc::new(logging),
+        catalog_inputs,
     )
 }
 
