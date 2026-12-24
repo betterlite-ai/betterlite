@@ -654,7 +654,7 @@ async fn responses_launch(
 ) {
     let hops = Arc::new(Hops::default());
     let mut launcher = Launcher {
-        plain: Arc::clone(&hops),
+        plain: Arc::<Hops>::clone(&hops),
         adapter: response_adapter(),
     };
     let launch = Launch {
