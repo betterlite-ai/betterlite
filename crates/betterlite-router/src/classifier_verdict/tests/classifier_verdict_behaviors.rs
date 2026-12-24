@@ -520,7 +520,7 @@ fn session_kwargs_keep_only_the_parent_identity() {
 #[case(r#"{"response_cost": null}"#, None)]
 #[case("{}", None)]
 fn the_classifier_cost_reads_the_hidden_number(#[case] text: &str, #[case] expected: Option<&str>) {
-    let hidden: indexmap::IndexMap<String, Json> = serde_json::from_str(text).unwrap();
+    let hidden: IndexMap<String, Json> = serde_json::from_str(text).unwrap();
     assert_eq!(
         response_cost_or_none(Some(&hidden)).map(|cost| cost.to_string()),
         expected.map(str::to_owned)
