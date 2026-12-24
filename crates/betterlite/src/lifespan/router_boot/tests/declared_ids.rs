@@ -82,14 +82,15 @@ fn declared_id_equal_to_a_generated_one_leaves_the_reservation_registered() {
     );
 }
 
+// the router reads timeout as the number 30.0, so an id hashed again from it would differ from boot's hash of the text "30"
 #[test]
 fn declared_id_absent_keeps_the_id_boot_generated_from_the_resolved_text() {
-    let source = "model_list:\n  - model_name: rpm-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: oracle-key\n      rpm: os.environ/RPM\n";
+    let source = "model_list:\n  - model_name: timeout-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: oracle-key\n      timeout: os.environ/TIMEOUT\n";
     assert_eq!(
-        installed(source, &[("RPM", "100")]),
+        installed(source, &[("TIMEOUT", "30")]),
         vec![(
-            "rpm-model".to_owned(),
-            generated("rpm-model", &[("rpm", "100")])
+            "timeout-model".to_owned(),
+            generated("timeout-model", &[("timeout", "30")])
         )]
     );
 }
