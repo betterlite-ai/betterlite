@@ -24,9 +24,13 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
+mod database;
+
 const MASTER: &str = "batch-read-test-key";
 const IN_PROGRESS: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","completion_window":"24h","status":"in_progress","created_at":1700000000}"#;
 const WITH_FILES: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","output_file_id":"file-out","error_file_id":"file-err","completion_window":"24h","status":"completed","created_at":1700000000}"#;
+// an in-progress batch whose input id has a managed mapping in the database tests and whose output id has none
+const MAPPED_FILES: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","output_file_id":"file-out","completion_window":"24h","status":"in_progress","created_at":1700000000}"#;
 const EMPTY_FILES: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","output_file_id":null,"error_file_id":"","completion_window":"24h","status":"completed","created_at":1700000000}"#;
 const MODEL_BATCH: &str = "batch_bGl0ZWxsbTpiYXRjaF9hO21vZGVsLGJhdGNoLW1vZGVs";
 const PROVIDER_BATCH: &str = "litellm_proxy;model_id:deploy_a;llm_batch_id:batch_a";
@@ -119,14 +123,22 @@ fn header_text<'map>(headers: &'map HeaderMap, name: &str) -> &'map str {
 #[tokio::test]
 async fn executed_batch_unavailable() {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, IN_PROGRESS).await;
-    let server = routed_state(&config(&deployment("batch-model", "deploy_a", &api_base)));
-    let path = format!("/v1/batches/{}", unified(EXECUTED_BATCH));
+    let (_fixture, pool) = database::database().await;
+    let batch_id = unified(EXECUTED_BATCH);
+    database::seed_managed(&pool, &batch_id).await;
+    let before = database::managed_rows(&pool).await;
+    let loaded = config(&deployment("batch-model", "deploy_a", &api_base));
+    let server = database::routed_server(&loaded, pool.clone());
+    let path = format!("/v1/batches/{batch_id}");
     let (status, _headers, answer) = fetch(server, &path, Some(MASTER), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
     assert_eq!(error_text(&answer, "type"), "invalid_request_error");
     assert_eq!(answer["error"]["param"], JsonValue::Null);
     assert_eq!(error_text(&answer, "code"), "404");
     assert!(seen_lines(&seen).is_empty());
+    // the seeded completed row is never read without the managed_files hook, and nothing is written
+    assert_eq!(before.len(), 2);
+    assert_eq!(database::managed_rows(&pool).await, before);
 }
 
 #[rstest]
@@ -230,17 +242,29 @@ async fn batch_output_file_rewrite(
 
 #[tokio::test]
 async fn managed_rows_do_not_shortcut_provider() {
-    let (api_base, seen, _tasks) = upstream(StatusCode::OK, IN_PROGRESS).await;
-    let server = routed_state(&config(&deployment("batch-model", "deploy_a", &api_base)));
+    let (api_base, seen, _tasks) = upstream(StatusCode::OK, MAPPED_FILES).await;
+    let (_fixture, pool) = database::database().await;
     let batch_id = unified(PROVIDER_BATCH);
+    database::seed_managed(&pool, &batch_id).await;
+    let before = database::managed_rows(&pool).await;
+    let loaded = config(&deployment("batch-model", "deploy_a", &api_base));
+    let server = database::routed_server(&loaded, pool.clone());
     let path = format!("/v1/batches/{batch_id}");
     let (status, headers, answer) = fetch(server, &path, Some(MASTER), None).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["status"].as_str(), Some("in_progress"));
-    assert_eq!(answer["input_file_id"].as_str(), Some("file-in"));
+    // the existing mapping replaces the raw input id, and the output id without one stays raw
+    assert_eq!(
+        answer["input_file_id"].as_str(),
+        Some(database::MANAGED_INPUT)
+    );
+    assert_eq!(answer["output_file_id"].as_str(), Some("file-out"));
     assert_eq!(header_text(&headers, "x-litellm-model-id"), "deploy_a");
     assert_eq!(header_text(&headers, "x-litellm-model-api-base"), api_base);
     assert!(!header_text(&headers, "x-litellm-call-id").is_empty());
+    // the completed row stays as seeded and no managed file row is added
+    assert_eq!(before.len(), 2);
+    assert_eq!(database::managed_rows(&pool).await, before);
     let expected = format!("GET /v1/batches/{batch_id} Bearer sk-batch-read");
     assert_eq!(seen_lines(&seen), vec![expected]);
 }

@@ -14,6 +14,8 @@ config: |
       model_info:
         id: deploy_a
 env: {}
+# both servers run on a database, so the managed-file lookups after the provider answer reach it; the fixture seed has no managed-object or managed-file rows, which the Rust test seeds
+database: {}
 request:
   method: GET
   path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ
