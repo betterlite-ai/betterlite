@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 
 use super::BootRegistries;
 use crate::config_boot::error::ConfigBootError;
@@ -12,8 +13,25 @@ use crate::config_boot::test_support::config_from_yaml;
 
 fn registries() -> (Arc<AgentRegistry>, BootRegistries) {
     let registry = Arc::new(AgentRegistry::default());
-    let ports = BootRegistries::new(Arc::clone(&registry));
+    let ports = BootRegistries::new(Arc::clone(&registry), Arc::default());
     (registry, ports)
+}
+
+fn vector_registries() -> (Arc<VectorStores>, BootRegistries) {
+    let vectors = Arc::new(VectorStores::default());
+    let ports = BootRegistries::new(Arc::new(AgentRegistry::default()), Arc::clone(&vectors));
+    (vectors, ports)
+}
+
+fn store_ids(vectors: &VectorStores) -> Option<Vec<String>> {
+    let stores = vectors.stores.read().unwrap();
+    stores.as_ref().map(|registry| {
+        registry
+            .stores
+            .iter()
+            .filter_map(|store| store.vector_store_id.clone())
+            .collect()
+    })
 }
 
 fn names(registry: &AgentRegistry) -> Vec<String> {
@@ -148,10 +166,30 @@ async fn boot_unbuilt_mcp_servers() {
     );
 }
 
+const ONE_STORE: &str = "vector_store_registry:\n  - vector_store_name: docs\n    litellm_params:\n      vector_store_id: vs-1\n      custom_llm_provider: openai\n      vector_store_description: team docs\n";
+
 #[tokio::test]
-async fn boot_unbuilt_vector_store_registry() {
-    let config = config_from_yaml("vector_store_registry:\n  - vector_store_name: store\n");
-    let (_registry, ports) = registries();
+async fn vectors_config_store_creates_the_registry() {
+    let config = config_from_yaml(ONE_STORE);
+    let (vectors, ports) = vector_registries();
+    load_non_llm_configs(&config, None, &ports).await.unwrap();
+    assert_eq!(store_ids(&vectors), Some(vec![String::from("vs-1")]));
+    let stores = vectors.stores.read().unwrap();
+    let store = stores.as_ref().unwrap().store_by_id("vs-1").unwrap();
+    assert_eq!(store.vector_store_name.as_deref(), Some("docs"));
+    assert_eq!(store.custom_llm_provider.as_deref(), Some("openai"));
+    assert_eq!(store.vector_store_description.as_deref(), Some("team docs"));
+    assert_eq!(store.is_config, Some(true));
+    drop(stores);
+    assert!(vectors.indexes.read().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn vectors_missing_id_returns_the_registry_error_and_keeps_earlier_entries() {
+    let config = config_from_yaml(
+        "vector_store_registry:\n  - vector_store_name: docs\n    litellm_params:\n      vector_store_id: vs-1\n      custom_llm_provider: openai\n  - vector_store_name: broken\n    litellm_params:\n      custom_llm_provider: openai\n  - vector_store_name: later\n    litellm_params:\n      vector_store_id: vs-3\n      custom_llm_provider: openai\n",
+    );
+    let (vectors, ports) = vector_registries();
     let error = load_non_llm_configs(&config, None, &ports)
         .await
         .unwrap_err();
@@ -160,8 +198,45 @@ async fn boot_unbuilt_vector_store_registry() {
     assert_eq!(step, "vector_store_registry");
     assert_eq!(
         source,
-        "vector_store_registry is set in the config, but its support is not built yet"
+        "vector_store_id is required for initializing vector store, got vector_store_id=None"
     );
+    assert_eq!(store_ids(&vectors), Some(vec![String::from("vs-1")]));
+}
+
+#[tokio::test]
+async fn vectors_existing_registry_keeps_its_stores_and_appends() {
+    let (vectors, ports) = vector_registries();
+    load_non_llm_configs(&config_from_yaml(ONE_STORE), None, &ports)
+        .await
+        .unwrap();
+    let second = config_from_yaml(
+        "vector_store_registry:\n  - vector_store_name: wiki\n    litellm_params:\n      vector_store_id: vs-2\n      custom_llm_provider: bedrock\n",
+    );
+    load_non_llm_configs(&second, None, &ports).await.unwrap();
+    assert_eq!(
+        store_ids(&vectors),
+        Some(vec![String::from("vs-1"), String::from("vs-2")])
+    );
+}
+
+#[tokio::test]
+async fn vectors_empty_list_creates_no_registry() {
+    let config = config_from_yaml("vector_store_registry: []\n");
+    let (vectors, ports) = vector_registries();
+    load_non_llm_configs(&config, None, &ports).await.unwrap();
+    assert_eq!(store_ids(&vectors), None);
+}
+
+#[tokio::test]
+async fn vectors_non_list_is_refused_under_the_step() {
+    let config = config_from_yaml("vector_store_registry:\n  vector_store_name: docs\n");
+    let (vectors, ports) = vector_registries();
+    let error = load_non_llm_configs(&config, None, &ports)
+        .await
+        .unwrap_err();
+    let (step, _source) = step_of(error);
+    assert_eq!(step, "vector_store_registry");
+    assert_eq!(store_ids(&vectors), None);
 }
 
 #[tokio::test]
