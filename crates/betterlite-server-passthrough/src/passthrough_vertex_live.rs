@@ -127,19 +127,23 @@ async fn live_access(
         .vertex_project
         .as_deref()
         .filter(|named| !named.is_empty())
-        .or_else(|| record.and_then(|found| found.vertex_project.as_deref()));
+        .or_else(|| record?.vertex_project.as_deref());
     let configured = args
         .vertex_location
         .as_deref()
         .filter(|named| !named.is_empty())
-        .or_else(|| record.and_then(|found| found.vertex_location.as_deref()));
+        .or_else(|| record?.vertex_location.as_deref());
     let base = configured
         .filter(|named| !named.is_empty())
         .unwrap_or(DEFAULT_LOCATION);
-    let location = match args.model.as_deref().filter(|named| !named.is_empty()) {
-        Some(model) => select_region(&deps.catalog, model, Some(base)).region,
-        None => base.to_owned(),
-    };
+    let location = args
+        .model
+        .as_deref()
+        .filter(|named| !named.is_empty())
+        .map_or_else(
+            || base.to_owned(),
+            |model| select_region(&deps.catalog, model, Some(base)).region,
+        );
     let credentials =
         configured_credentials(record.and_then(|found| found.vertex_credentials.as_ref()))?;
     let access = ensure_access_token(

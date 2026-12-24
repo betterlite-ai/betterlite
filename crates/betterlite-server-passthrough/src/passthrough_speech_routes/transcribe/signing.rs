@@ -5,6 +5,7 @@ use betterlite_context::aws_partition::get_aws_partition;
 use bytes::Bytes;
 use indexmap::IndexMap;
 
+use crate::passthrough_common_routes::helpers::RouteResult;
 use crate::passthrough_openai_routes::helpers::{header_map, internal_error};
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 use crate::passthrough_speech_routes::SpeechRouteDeps;
@@ -34,7 +35,7 @@ pub(super) async fn signed_relay(
 ) -> Response {
     let signed = match signed_call(call.operation, call.region, &body.text, deps).await {
         Ok(signed) => signed,
-        Err(failure) => return failure,
+        Err(failure) => return *failure,
     };
     let params = RouteParams {
         endpoint: call.operation.to_owned(),
@@ -62,7 +63,7 @@ async fn signed_call(
     region: &str,
     text: &str,
     deps: &SpeechRouteDeps,
-) -> Result<SignedCall, Response> {
+) -> RouteResult<SignedCall> {
     let dns_suffix = get_aws_partition(Some(region)).dns_suffix;
     let target = format!("https://transcribe.{region}.{dns_suffix}/");
     let headers = [
@@ -75,12 +76,12 @@ async fn signed_call(
     let signing = deps.signer.sign_json_post(region, &target, text, &headers);
     let signed = signing.await.map_err(|error| {
         tracing::error!(error = %error, "the Transcribe request could not be signed");
-        internal_error(SIGNING_FAILED)
+        Box::new(internal_error(SIGNING_FAILED))
     })?;
     let pairs: IndexMap<String, String> = signed.headers.into_iter().collect();
     let signed_headers = header_map(&pairs).map_err(|error| {
         tracing::error!(error = %error, "a signed Transcribe header cannot be sent");
-        internal_error(HEADERS_FAILED)
+        Box::new(internal_error(HEADERS_FAILED))
     })?;
     Ok(SignedCall {
         url: signed.url,

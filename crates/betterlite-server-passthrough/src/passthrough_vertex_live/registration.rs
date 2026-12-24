@@ -32,7 +32,6 @@ pub struct LiveRouteDeps {
 }
 
 // axum lets this static path win over the /vertex_ai/{*endpoint} capture, so every method is taken and the HTTP ones handed back
-#[must_use]
 pub fn vertex_live_router(deps: LiveRouteDeps) -> Router {
     Router::new()
         .route(LIVE_ENDPOINT, any(live_entry))
