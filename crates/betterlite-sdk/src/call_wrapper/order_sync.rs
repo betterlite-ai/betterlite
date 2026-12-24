@@ -79,7 +79,7 @@ where
             &mut self.request,
             self.model.as_deref(),
         )?;
-        let outcome = self.send_call()?;
+        let mut outcome = self.send_call()?;
         self.end = Some(self.wrapper.clock.now());
         let times = steps::times(self.start, self.end, self.wrapper.clock.as_ref());
         // a stream is assembled for a complete_response, and otherwise only its metadata is updated
@@ -93,7 +93,7 @@ where
                     &outcome,
                 );
             }
-            self.update_metadata(times, &outcome);
+            self.update_metadata(times, &mut outcome);
             return Ok(outcome);
         }
         if async_result(&self.request) {
@@ -103,7 +103,11 @@ where
     }
 
     // post_call_processing, the cache write, the metadata update and the success log, in that order
-    fn post_call(&self, outcome: CallOutcome, times: CallTimes) -> Result<CallOutcome, CallError> {
+    fn post_call(
+        &self,
+        mut outcome: CallOutcome,
+        times: CallTimes,
+    ) -> Result<CallOutcome, CallError> {
         let input = PostCallInput {
             call_type: &self.call_type,
             model: self.model.as_deref(),
@@ -116,7 +120,7 @@ where
         };
         post_call_processing(&self.wrapper.rules, &input)?;
         self.store(&outcome)?;
-        self.update_metadata(times, &outcome);
+        self.update_metadata(times, &mut outcome);
         if let Some(handle) = &self.logging {
             self.wrapper
                 .logging
@@ -125,17 +129,18 @@ where
         Ok(outcome)
     }
 
-    fn update_metadata(&self, times: CallTimes, outcome: &CallOutcome) {
-        steps::update_metadata(
+    fn update_metadata(&self, times: CallTimes, outcome: &mut CallOutcome) {
+        self.bridge.block_on(steps::update_metadata(
             self.wrapper,
             self.logging.as_ref(),
             &CallView {
+                call_type: &self.call_type,
                 request: &self.request,
                 model: self.model.as_deref(),
             },
             times,
             outcome,
-        );
+        ));
     }
 
     // litellm_call_id, function_setup, credentials, the budget check and the retry limit, in that order

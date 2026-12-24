@@ -17,12 +17,18 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::migration_ledger::lock::JitterSource as _;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_db::table_ops::{ConfigParamInvalidator, TableOpsError};
+use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use betterlite_server_ops::config_param_cache::store::ConfigParamStore;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::NoTls;
 
 use super::{CachedConfigParams, DatabaseConfigParamStore, NoopInvalidation, ZeroJitter};
 use crate::deployment_sync::ports::{ConfigParamError, ConfigParams as _, DatabaseHandle};
@@ -397,6 +403,7 @@ async fn database_store_reports_the_missing_config_accessor() {
     let harness = Harness::new();
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -438,4 +445,83 @@ async fn database_store_reports_the_missing_config_accessor() {
     }
     let invalidator = NoopInvalidation;
     ConfigParamInvalidator::invalidate_param(&invalidator, "general_settings").await;
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+fn side(name: &str) -> JsonData {
+    JsonData::Object(BTreeMap::from([(
+        "side".to_owned(),
+        JsonData::String(name.to_owned()),
+    )]))
+}
+
+// one database per side, each holding its own general_settings row, so a read names the side that answered it
+async fn side_database(name: &str) -> (PostgresFixture, Arc<PostgresStore>) {
+    let configured = Environment::parse_from(["config-params-replica"])
+        .url
+        .map(SecretString::from);
+    let fixture = PostgresFixture::provision_with_statements(
+        configured.as_ref(),
+        catalog_statements(&PACKAGED_CATALOGS).unwrap(),
+    )
+    .resolve()
+    .await
+    .unwrap();
+    let config = fixture.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(config, NoTls))
+        .max_size(2)
+        .build()
+        .unwrap();
+    let value = serde_json::to_string(&side(name)).unwrap();
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO \"LiteLLM_Config\" (\"param_name\", \"param_value\") VALUES ('general_settings', $1::text::jsonb)",
+            &[&value],
+        )
+        .await
+        .unwrap();
+    (fixture, Arc::new(PostgresStore { pool: Some(pool) }))
+}
+
+async fn close_side(fixture: PostgresFixture, store: &PostgresStore) {
+    if let Some(pool) = &store.pool {
+        pool.close();
+    }
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn config_params_read_the_replica() {
+    let (writer_fixture, writer) = side_database("writer").await;
+    let (reader_fixture, reader) = side_database("reader").await;
+    let handle = DatabaseHandle {
+        store: Arc::clone(&writer),
+        reader: Arc::clone(&reader),
+        availability: Arc::new(Availability::default()),
+        reconnect: None,
+    };
+    let store = DatabaseConfigParamStore::new(handle.clone());
+    let routed = store.find_param("general_settings").await.unwrap();
+    assert_eq!(routed.unwrap().param_value, side("reader"));
+    let batch = store
+        .find_params(&["general_settings".to_owned()])
+        .await
+        .unwrap();
+    let values: Vec<JsonData> = batch.into_iter().map(|row| row.param_value).collect();
+    assert_eq!(values, [side("reader")]);
+    handle
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let degraded = store.find_param("general_settings").await.unwrap();
+    assert_eq!(degraded.unwrap().param_value, side("writer"));
+    close_side(writer_fixture, &writer).await;
+    close_side(reader_fixture, &reader).await;
 }

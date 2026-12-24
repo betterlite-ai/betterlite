@@ -1,0 +1,28 @@
+const required = (name: string): string => {
+  const value = process.env[name];
+  if (value === undefined || value === "") {
+    throw new Error(`${name} is not set: run the browser steps through tools/dashboard/browser-check.sh`);
+  }
+  return value;
+};
+
+const optional = (name: string): string | null => {
+  const value = process.env[name];
+  return value === undefined || value === "" ? null : value;
+};
+
+// tools/dashboard-browser/tests/support starts the gateway and passes these values to every browser run.
+export const dashboard = {
+  origin: required("DASHBOARD_ORIGIN"),
+  rootPath: optional("DASHBOARD_ROOT_PATH") ?? "",
+  username: required("DASHBOARD_UI_USERNAME"),
+  password: required("DASHBOARD_UI_PASSWORD"),
+  authHeader: optional("DASHBOARD_AUTH_HEADER") ?? "Authorization",
+  logoUrl: optional("DASHBOARD_LOGO_URL"),
+  faviconUrl: optional("DASHBOARD_FAVICON_URL"),
+  artifacts: required("DASHBOARD_ARTIFACTS"),
+};
+
+export const proxyPath = (route: string): string => `${dashboard.rootPath}${route}`;
+
+export const uiPath = (segment: string): string => proxyPath(`/ui/${segment}`);
