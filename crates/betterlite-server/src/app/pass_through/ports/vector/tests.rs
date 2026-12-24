@@ -24,6 +24,7 @@ use crate::vertex_passthrough_routes::deps::{StoreAccessError, VertexStoreAccess
 const NO_REGISTRY: &str = "no vector store registry is installed";
 const MILVUS_MISSING_KEY: &str = "MILVUS_API_KEY is not set. Either set it in the litellm_params or set the MILVUS_API_KEY environment variable.";
 const MILVUS_MISSING_BASE: &str = "Milvus API base URL is required. Set MILVUS_API_BASE environment variable or pass api_base in litellm_params.";
+const AZURE_MISSING_SERVICE: &str = "Azure AI Search service name is required. Provide it via litellm_params['azure_search_service_name'] or api_base parameter";
 
 fn provider(environment: &[(&str, &str)]) -> VectorProviderAdapter {
     VectorProviderAdapter {
@@ -134,40 +135,6 @@ fn azure_without_a_key_answers_the_config_error() {
 }
 
 #[rstest]
-#[case::api_base_wins(
-    Some("https://search.test/"),
-    Some("service"),
-    Ok("https://search.test")
-)]
-#[case::service_name(None, Some("service"), Ok("https://service.search.windows.net"))]
-#[case::neither(
-    None,
-    None,
-    Err(
-        "Azure AI Search service name is required. Provide it via litellm_params['azure_search_service_name'] or api_base parameter"
-    )
-)]
-fn azure_reaches_the_search_config_for_the_url(
-    #[case] api_base: Option<&str>,
-    #[case] service_name: Option<&str>,
-    #[case] expected: Result<&str, &str>,
-) {
-    let url = provider(&[]).complete_url(
-        VectorProvider::AzureAi,
-        &params(Some("search-key"), api_base, service_name),
-    );
-
-    assert_eq!(
-        url,
-        expected
-            .map(str::to_owned)
-            .map_err(|message| ProviderError {
-                message: message.to_owned(),
-            })
-    );
-}
-
-#[rstest]
 #[case::relative(
     "v2/vectordb/entities/search",
     "https://milvus.test/proxy/v2/vectordb/entities/search"
@@ -226,21 +193,46 @@ fn milvus_header_error_passes_through_unchanged() {
 }
 
 #[rstest]
-#[case::store_base(&[], Some("https://store.milvus.test/"), Ok("https://store.milvus.test"))]
-#[case::environment_base(
+#[case::azure_api_base_wins(
+    VectorProvider::AzureAi,
+    &[],
+    Some("https://search.test/"),
+    Some("service"),
+    Ok("https://search.test")
+)]
+#[case::azure_service_name(
+    VectorProvider::AzureAi,
+    &[],
+    None,
+    Some("service"),
+    Ok("https://service.search.windows.net")
+)]
+#[case::azure_neither(VectorProvider::AzureAi, &[], None, None, Err(AZURE_MISSING_SERVICE))]
+#[case::milvus_store_base(
+    VectorProvider::Milvus,
+    &[],
+    Some("https://store.milvus.test/"),
+    None,
+    Ok("https://store.milvus.test")
+)]
+#[case::milvus_environment_base(
+    VectorProvider::Milvus,
     &[("MILVUS_API_BASE", "https://env.milvus.test/")],
+    None,
     None,
     Ok("https://env.milvus.test")
 )]
-#[case::no_base(&[], None, Err(MILVUS_MISSING_BASE))]
-fn milvus_url_comes_from_the_milvus_ports(
+#[case::milvus_no_base(VectorProvider::Milvus, &[], None, None, Err(MILVUS_MISSING_BASE))]
+fn milvus_and_azure_urls_come_from_their_provider_configs(
+    #[case] provider_name: VectorProvider,
     #[case] environment: &[(&str, &str)],
     #[case] api_base: Option<&str>,
+    #[case] service_name: Option<&str>,
     #[case] expected: Result<&str, &str>,
 ) {
     let url = provider(environment).complete_url(
-        VectorProvider::Milvus,
-        &params(Some("sk-milvus"), api_base, None),
+        provider_name,
+        &params(Some("search-key"), api_base, service_name),
     );
 
     assert_eq!(

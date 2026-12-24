@@ -107,17 +107,7 @@ impl ProxyHooks for HooksAdapter {
         mut request_data: JsonMap,
         traceback: Option<String>,
     ) -> Result<(), PassThroughError> {
-        let error = match original_exception {
-            FailureCause::ModifyResponse(modified) => {
-                ProxyHookError::ModifyResponse(Box::new(modified.clone()))
-            }
-            FailureCause::Http(exception) => ProxyHookError::Http {
-                status: exception.status,
-                detail: exception.detail.clone(),
-            },
-            FailureCause::Proxy(exception) => ProxyHookError::Proxy(Box::new(exception.clone())),
-            FailureCause::Other(message) => ProxyHookError::Other(message.clone()),
-        };
+        let error = raised(original_exception);
         let call = FailureCall {
             request_data: &mut request_data,
             error: &error,
@@ -137,5 +127,20 @@ impl ProxyHooks for HooksAdapter {
             Handle::current().block_on(post_call_failure_hook(&self.logging, call))
         });
         Ok(())
+    }
+}
+
+// the failure the handler caught, as the exception ProxyLogging's failure callbacks are handed
+fn raised(original_exception: &FailureCause) -> ProxyHookError {
+    match original_exception {
+        FailureCause::ModifyResponse(modified) => {
+            ProxyHookError::ModifyResponse(Box::new(modified.clone()))
+        }
+        FailureCause::Http(exception) => ProxyHookError::Http {
+            status: exception.status,
+            detail: exception.detail.clone(),
+        },
+        FailureCause::Proxy(exception) => ProxyHookError::Proxy(Box::new(exception.clone())),
+        FailureCause::Other(message) => ProxyHookError::Other(message.clone()),
     }
 }

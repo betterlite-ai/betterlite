@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use async_trait::async_trait;
 use axum::extract::Request;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -45,7 +47,7 @@ impl VectorRegistryPort for VectorRegistryAdapter {
     }
 }
 
-// with no registry nothing can prove a caller may reach a store, so every check fails closed
+// every check fails closed, as no registry is there to say a caller may reach a store
 pub struct VectorAccessAdapter;
 
 #[async_trait]
@@ -55,10 +57,7 @@ impl VectorAccessPort for VectorAccessAdapter {
         _store: &ManagedVectorStore,
         _key: &UserAPIKeyAuth,
     ) -> Result<(), AccessError> {
-        Err(AccessError {
-            status: 500,
-            detail: NO_REGISTRY.to_owned(),
-        })
+        Err(no_registry())
     }
 
     fn check_index_endpoint(
@@ -68,17 +67,11 @@ impl VectorAccessPort for VectorAccessAdapter {
         _request: &Request,
         _key: &UserAPIKeyAuth,
     ) -> Result<(), AccessError> {
-        Err(AccessError {
-            status: 500,
-            detail: NO_REGISTRY.to_owned(),
-        })
+        Err(no_registry())
     }
 
     fn assert_admin_for_index_create(&self, _key: &UserAPIKeyAuth) -> Result<(), AccessError> {
-        Err(AccessError {
-            status: 500,
-            detail: NO_REGISTRY.to_owned(),
-        })
+        Err(no_registry())
     }
 }
 
@@ -91,21 +84,34 @@ impl VertexStoreAccess for VectorAccessAdapter {
         Ok(None)
     }
 
+    // assert_user_can_access_vector_store, the one check the vector store routes run too
     async fn assert_access(
         &self,
-        _store: &ManagedVectorStore,
-        _auth: &UserAPIKeyAuth,
+        store: &ManagedVectorStore,
+        auth: &UserAPIKeyAuth,
     ) -> Result<(), StoreAccessError> {
-        Err(StoreAccessError {
-            status: 500,
-            detail: NO_REGISTRY.to_owned(),
-        })
+        self.assert_store_access(store, auth)
+            .await
+            .map_err(|error| StoreAccessError {
+                status: error.status,
+                detail: error.detail,
+            })
     }
 }
 
 // ProviderConfigManager.get_provider_vector_stores_config: AzureAIVectorStoreConfig and MilvusVectorStoreConfig
 pub struct VectorProviderAdapter {
     pub milvus: MilvusProviderPorts,
+}
+
+impl VectorProviderAdapter {
+    // get_provider_vector_stores_config: the config object each provider answers through
+    fn config(&self, provider: VectorProvider) -> &dyn StoreConfig {
+        match provider {
+            VectorProvider::Milvus => &self.milvus,
+            VectorProvider::AzureAi => &AzureSearch,
+        }
+    }
 }
 
 impl VectorProviderPort for VectorProviderAdapter {
@@ -120,24 +126,7 @@ impl VectorProviderPort for VectorProviderAdapter {
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,
     ) -> Result<IndexMap<String, String>, ProviderError> {
-        match provider {
-            VectorProvider::Milvus => {
-                milvus_config::auth_headers(litellm_params).map_err(|error| ProviderError {
-                    message: error.to_string(),
-                })
-            }
-            VectorProvider::AzureAi => {
-                let credentials = azure_search::auth_credentials(&search_params(litellm_params))
-                    .map_err(|error| ProviderError {
-                        message: error.to_string(),
-                    })?;
-                Ok(credentials
-                    .headers
-                    .into_iter()
-                    .map(|(name, value)| (name, value.expose_secret().to_owned()))
-                    .collect())
-            }
-        }
+        self.config(provider).auth_credentials(litellm_params)
     }
 
     fn complete_url(
@@ -145,22 +134,7 @@ impl VectorProviderPort for VectorProviderAdapter {
         provider: VectorProvider,
         litellm_params: &VectorStoreParams,
     ) -> Result<String, ProviderError> {
-        match provider {
-            VectorProvider::Milvus => {
-                self.milvus
-                    .complete_url(litellm_params)
-                    .map_err(|error| ProviderError {
-                        message: error.to_string(),
-                    })
-            }
-            VectorProvider::AzureAi => azure_search::complete_url(
-                litellm_params.api_base.as_deref(),
-                &search_params(litellm_params),
-            )
-            .map_err(|error| ProviderError {
-                message: error.to_string(),
-            }),
-        }
+        self.config(provider).store_url(litellm_params)
     }
 
     // milvus_proxy_route: httpx.URL(endpoint).path with a leading slash, joined under the base path
@@ -170,10 +144,73 @@ impl VectorProviderPort for VectorProviderAdapter {
         } else {
             format!("/{endpoint}")
         };
-        join_url_paths(base, &path, ProviderId::Milvus).map_err(|error| ProviderError {
-            message: error.to_string(),
-        })
+        answered(join_url_paths(base, &path, ProviderId::Milvus))
     }
+}
+
+// BaseVectorStoreConfig's two reads the pass-through routes make
+trait StoreConfig {
+    fn auth_credentials(
+        &self,
+        litellm_params: &VectorStoreParams,
+    ) -> Result<IndexMap<String, String>, ProviderError>;
+
+    fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError>;
+}
+
+impl StoreConfig for MilvusProviderPorts {
+    fn auth_credentials(
+        &self,
+        litellm_params: &VectorStoreParams,
+    ) -> Result<IndexMap<String, String>, ProviderError> {
+        answered(milvus_config::auth_headers(litellm_params))
+    }
+
+    fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError> {
+        answered(self.complete_url(litellm_params))
+    }
+}
+
+// AzureAIVectorStoreConfig, which reads nothing but litellm_params
+struct AzureSearch;
+
+impl StoreConfig for AzureSearch {
+    // get_auth_credentials answers secret header values, which the route sends as plain text
+    fn auth_credentials(
+        &self,
+        litellm_params: &VectorStoreParams,
+    ) -> Result<IndexMap<String, String>, ProviderError> {
+        let search = search_params(litellm_params);
+        let credentials = answered(azure_search::auth_credentials(&search))?;
+        Ok(credentials
+            .headers
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect())
+    }
+
+    fn store_url(&self, litellm_params: &VectorStoreParams) -> Result<String, ProviderError> {
+        let api_base = litellm_params.api_base.as_deref();
+        answered(azure_search::complete_url(
+            api_base,
+            &search_params(litellm_params),
+        ))
+    }
+}
+
+// with no registry nothing can prove a caller may reach a store
+fn no_registry() -> AccessError {
+    AccessError {
+        status: 500,
+        detail: NO_REGISTRY.to_owned(),
+    }
+}
+
+// a provider config error reaches the route as its text, the ValueError message LiteLLM answers with
+fn answered<T, E: Display>(result: Result<T, E>) -> Result<T, ProviderError> {
+    result.map_err(|error| ProviderError {
+        message: error.to_string(),
+    })
 }
 
 // AzureAIVectorStoreConfig reads litellm_params as a dict, so the two keys it reads go back into one
