@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
@@ -34,13 +33,12 @@ use betterlite_models::model_metadata_resolution::names::{ModelCostMap, NameNorm
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
-use secrecy::SecretString;
 
 use super::GatewaySetupError;
 // the wall clock one gateway reads, injected so a test can pin the logging start time
@@ -48,7 +46,9 @@ pub(crate) type Clock = Arc<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>;
 pub(super) struct GatewayHost {
     pub(super) anthropic: AnthropicMessagesHost,
     pub(super) hosts: HostSettings,
-    pub(super) eden: EdenAiEnv,
+    // the server's live reader, which the host and Anthropic arms ask per call
+    pub(super) secrets: LiveSecrets,
+    pub(super) use_bearer_for_custom_base: bool,
     pub(super) clock: Clock,
     pub(super) vertex: VertexSettings,
     pub(super) vertex_google: GoogleAuth,
@@ -67,22 +67,18 @@ pub(super) fn build(
     vertex_credential_clock: Arc<dyn CredentialClock>,
 ) -> Result<GatewayHost, GatewaySetupError> {
     let config = &state.config;
-    let environment = &state.shared.environment;
     let hosts = config.sections.native_messages_hosts_settings.clone();
     let vertex = config.sections.vertex_credential_sources.clone();
     let vertex_embedding = config.sections.vertex_embedding_dispatch.clone();
     let bindings = pinned_models(config)?;
-    let eden = EdenAiEnv {
-        api_key: environment
-            .get("EDENAI_API_KEY")
-            .map(|value| SecretString::from(value.clone())),
-        api_base: environment.get("EDENAI_API_BASE").cloned(),
-        global_api_key: hosts.global_api_key.clone(),
-    };
     Ok(GatewayHost {
         anthropic: anthropic_host(state)?,
         hosts,
-        eden,
+        secrets: state.shared.live_secrets.clone(),
+        use_bearer_for_custom_base: config
+            .sections
+            .anthropic_credentials
+            .use_bearer_for_custom_base,
         clock,
         vertex,
         vertex_google,
@@ -93,16 +89,6 @@ pub(super) fn build(
         aws: Arc::new(state.shared.aws_credentials.clone()),
         subscription: Arc::clone(&state.subscription_runtime),
     })
-}
-fn anthropic_settings(config: &Config) -> AnthropicSettings {
-    let credentials = &config.sections.anthropic_credentials;
-    AnthropicSettings {
-        api_key: credentials.api_key.clone(),
-        auth_token: credentials.auth_token.clone(),
-        api_base: credentials.api_base.clone(),
-        use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-        anthropic_version: AnthropicSettings::default().anthropic_version,
-    }
 }
 pub(super) fn resolution(host: &AnthropicMessagesHost) -> ResolutionContext<'_> {
     ResolutionContext {
@@ -183,7 +169,6 @@ fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewayS
     let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
     let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
     Ok(AnthropicMessagesHost {
-        settings: anthropic_settings(config),
         client: state.executor.client.clone(),
         redactor: Redactor::clone(&state.redactor),
         catalog: Arc::clone(&state.shared.bundled_catalog),

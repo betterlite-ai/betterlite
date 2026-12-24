@@ -2,6 +2,7 @@ use std::str::from_utf8;
 use std::sync::{Mutex, PoisonError};
 
 use super::super::host::GatewayHost;
+use super::super::live_keys::host_sources;
 use super::super::optional_params::drop_host_params;
 use super::{GatewayMessagesConfig, PortResult, prompt_request, stream};
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
@@ -74,6 +75,7 @@ async fn send(
     let cleaned_params = drop_host_params(optional_params, &call.kwargs)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
+    let sources = host_sources(host, config, call, &headers).await?;
     let host_call = MessagesHostCall {
         model: &call.model,
         messages: &messages,
@@ -82,9 +84,10 @@ async fn send(
         api_key: call.api_key.as_ref(),
         sources: MessagesHostSources {
             hosts: &host.hosts,
-            anthropic: &host.anthropic.settings,
-            eden: &host.eden,
-            lookup: &host.anthropic.environment,
+            host: &sources.host,
+            anthropic: &sources.anthropic,
+            eden: &sources.eden,
+            lookup: &sources.lookup,
         },
     };
     let prepared = config

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
@@ -32,15 +31,14 @@ use secrecy::SecretString;
 
 use super::exchange::record_request;
 use super::failure::{FailureContext, MessagesFailure};
-use super::send::{AnthropicTarget, MessagesTarget, prepared_request, reply};
+use super::send::{MessagesTarget, prepared_request, reply};
 use super::stream::stream_answer;
 
 // The provider B1134 routes every Claude model to, and the provider the beta header rules name.
 pub const ANTHROPIC: &str = "anthropic";
 
-// One Anthropic messages host: the client, catalogs and credentials every call of it sends with.
+// One Anthropic messages host: the client and catalogs every call of it sends with; its target holds the credentials.
 pub struct AnthropicMessagesHost {
-    pub settings: AnthropicSettings,
     pub client: ProxiedClient,
     pub redactor: Redactor,
     pub catalog: Arc<ModelCatalog>,
@@ -98,27 +96,7 @@ impl AnthropicMessagesHost {
         }
     }
 
-    // The provider half of anthropic_messages_handler: validate, transform, send, and hand back the body or its stream.
-    #[cfg_attr(test, mutants::skip)]
-    pub async fn send<C>(
-        &self,
-        call: NativeMessagesCall<C>,
-        logging: Option<&Mutex<LoggingState>>,
-    ) -> Result<MessagesEntryResult, MessagesFailure>
-    where
-        C: Send + Sync,
-    {
-        self.send_to(
-            call,
-            &AnthropicTarget {
-                settings: &self.settings,
-            },
-            logging,
-        )
-        .await
-    }
-
-    // The same request over any messages target: the step split that lets a provider subclass the environment and url.
+    // The provider half of anthropic_messages_handler over a messages target, the step split that lets a provider subclass the environment and url.
     #[cfg_attr(test, mutants::skip)]
     pub async fn send_to<C>(
         &self,

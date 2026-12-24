@@ -47,6 +47,7 @@ use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
+mod live_keys;
 mod logging;
 mod stream_cost_tests;
 mod vertex;
@@ -887,7 +888,10 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
         .as_ref()
         .expect("the host builds from an empty config");
     assert_eq!(host.anthropic.environment, environment);
-    assert!(host.eden.api_key.is_some());
+    assert!(Arc::ptr_eq(
+        &host.secrets.lookup,
+        &state.shared.live_secrets.lookup
+    ));
     assert_eq!((host.clock)(), pinned);
 }
 

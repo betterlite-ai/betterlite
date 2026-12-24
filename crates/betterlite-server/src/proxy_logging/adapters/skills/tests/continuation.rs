@@ -29,6 +29,7 @@ use super::super::advisor::build_ports;
 use super::super::messages::MessagesDispatchAdapter;
 use super::support;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 const SERVING_TIMEOUT: Duration = Duration::from_secs(60);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(60);
@@ -455,7 +456,8 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
     let model_list = format!(
         "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: executor-deployment\n"
     );
-    let state = state_for(&support::load_with_environment(&model_list, environment));
+    let config = support::load_with_environment(&model_list, environment.clone());
+    let state = live_state(&config, environment).await;
     let continuation = MessagesDispatchContinuation {
         dispatch: MessagesDispatchAdapter {
             ports: build_ports(&state),
@@ -494,8 +496,8 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     let executor_base = format!("http://{}", executor.address);
     let advisor_base = format!("http://{}", advisor.address);
     let environment = advisor_environment_at(&executor_base, &advisor_base);
-    let config = support::load_with_environment("", environment);
-    let state = state_for(&config);
+    let config = support::load_with_environment("", environment.clone());
+    let state = live_state(&config, environment).await;
     let continuation = MessagesDispatchContinuation {
         dispatch: MessagesDispatchAdapter {
             ports: build_ports(&state),
@@ -524,6 +526,13 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     assert_executor_second(&executor_requests[1]);
 }
 
+// the gateway reads its keys and bases per call from the server's live environment map, which the lifespan fills in a real server
+async fn live_state(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    let state = state_for(config);
+    *state.shared.live_secrets.environment.lock().await = environment;
+    state
+}
+
 fn message_server() -> ScriptedServer {
     ScriptedServer::start(vec![reply(
         "200 OK",
@@ -533,15 +542,14 @@ fn message_server() -> ScriptedServer {
 }
 
 async fn assert_environment_continuation(
-    config: &Config,
+    state: &ServerState,
     model: &str,
     environment_server: ScriptedServer,
     deployment_server: ScriptedServer,
 ) {
-    let state = state_for(config);
     let continuation = MessagesDispatchContinuation {
         dispatch: MessagesDispatchAdapter {
-            ports: build_ports(&state),
+            ports: build_ports(state),
         },
     };
     let request = continuation_request(model, &format!("[{SKILL_TOOL}]"), 64_u64, GREETING_HISTORY);
@@ -574,9 +582,10 @@ async fn skills_continuation_uses_environment_credentials_for_provider_model() {
     let model_list = format!(
         "model_list:\n  - model_name: anthropic/claude-3-haiku-20240307\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: model-name-decoy\n  - model_name: decoy-deployment\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: anthropic/claude-3-haiku-20240307\n"
     );
-    let config = support::load_with_environment(&model_list, environment);
+    let config = support::load_with_environment(&model_list, environment.clone());
+    let state = live_state(&config, environment).await;
     assert_environment_continuation(
-        &config,
+        &state,
         PROVIDER_MODEL,
         environment_server,
         deployment_server,
@@ -593,9 +602,10 @@ async fn skills_continuation_uses_environment_credentials_for_deployment_id_mode
     let model_list = format!(
         "model_list:\n  - model_name: decoy-deployment\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: anthropic/claude-3-haiku-20240307\n"
     );
-    let config = support::load_with_environment(&model_list, environment);
+    let config = support::load_with_environment(&model_list, environment.clone());
+    let state = live_state(&config, environment).await;
     assert_environment_continuation(
-        &config,
+        &state,
         PROVIDER_MODEL,
         environment_server,
         deployment_server,

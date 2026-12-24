@@ -41,9 +41,10 @@ use crate::completion::setup::outbound_client;
 use super::convert::{MessagesAnswer, SessionWire, answer_of, lend_credentials};
 use super::error::SessionError;
 
-// One Python messages session: the host every call of it sends with and the key the session lends.
+// One Python messages session: the host every call of it sends with, the settings its target reads and the key the session lends.
 pub(crate) struct MessagesCore {
     pub(crate) host: AnthropicMessagesHost,
+    pub(crate) settings: AnthropicSettings,
     // the key the session settings name, lent to a call whose payload carries none
     api_key: Option<SecretString>,
 }
@@ -62,13 +63,6 @@ impl MessagesCore {
         let api_key = wire.api_key;
         Ok(Self {
             host: AnthropicMessagesHost {
-                settings: AnthropicSettings {
-                    api_key: credentials.api_key,
-                    auth_token: credentials.auth_token,
-                    api_base: credentials.api_base,
-                    use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-                    anthropic_version: ANTHROPIC_VERSION.to_owned(),
-                },
                 client,
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
                 catalog: BundledCatalog::default().get(),
@@ -85,6 +79,13 @@ impl MessagesCore {
                     base_url: HF_CONFIG_BASE_URL.to_owned(),
                 },
                 budgets: Budgets::default(),
+            },
+            settings: AnthropicSettings {
+                api_key: credentials.api_key,
+                auth_token: credentials.auth_token,
+                api_base: credentials.api_base,
+                use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
+                anthropic_version: ANTHROPIC_VERSION.to_owned(),
             },
             api_key,
         })

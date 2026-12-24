@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::host::GatewayHost;
+use super::live_keys::anthropic_send;
 use super::{GatewayMessagesConfig, GatewaySetupError};
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -57,10 +58,7 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
             }
             GatewayMessagesConfig::Anthropic => {
                 let host = self.gateway().map_err(MessagesFailure::into_native)?;
-                host.anthropic
-                    .send(call, self.logging.as_deref())
-                    .await
-                    .map_err(MessagesFailure::into_native)
+                anthropic_send(host, call, self.logging.as_deref()).await
             }
             GatewayMessagesConfig::GithubCopilot => {
                 let host = self.gateway().map_err(MessagesFailure::into_native)?;
