@@ -1,31 +1,94 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
+use rstest::rstest;
+use serde_json::{Value as JsonValue, json};
 
 use super::super::cache::GatewayCache;
 use super::load;
 
+const ENABLED: &str = "litellm_settings:\n  enable_anthropic_prompt_caching: true\n";
+const ONE_HOUR: &str = "  anthropic_prompt_caching_ttl: \"1h\"\n";
+
 #[test]
 fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
-    let enabled = BTreeMap::from([(
-        "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
-        "true".to_owned(),
-    )]);
-    assert!(cache_control_marks(&enabled).contains("cache_control"));
-    assert!(!cache_control_marks(&BTreeMap::new()).contains("cache_control"));
+    let enabled = ConfigLoader {
+        lookup: BTreeMap::from([(
+            "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
+            "true".to_owned(),
+        )]),
+    }
+    .load("")
+    .unwrap();
+    assert!(marks_of(&gateway_cache(&enabled).0).contains("cache_control"));
+    assert!(!marks_of(&gateway_cache(&load("")).0).contains("cache_control"));
 }
 
-fn cache_control_marks(environment: &BTreeMap<String, String>) -> String {
-    let config = load("");
+#[rstest]
+#[case::a_yaml_true(ENABLED, true)]
+#[case::a_yaml_string_true(
+    "litellm_settings:\n  enable_anthropic_prompt_caching: \"true\"\n",
+    false
+)]
+#[case::a_yaml_false("litellm_settings:\n  enable_anthropic_prompt_caching: false\n", false)]
+fn the_config_file_flag_turns_prompt_caching_on(#[case] yaml: &str, #[case] marked: bool) {
+    let marks = marks_of(&gateway_cache(&load(yaml)).0);
+    assert_eq!(marks.contains("cache_control"), marked);
+}
+
+#[rstest]
+#[case::a_stored_true_over_an_unset_config("", false, json!(true), true)]
+#[case::a_stored_false_over_a_config_true(ENABLED, true, json!(false), false)]
+#[case::a_stored_string_true_turns_it_off(ENABLED, true, json!("true"), false)]
+fn db_override_enable_anthropic_prompt_caching(
+    #[case] yaml: &str,
+    #[case] before: bool,
+    #[case] stored: JsonValue,
+    #[case] after: bool,
+) {
+    let (cache, overrides) = gateway_cache(&load(yaml));
+    assert_eq!(marks_of(&cache).contains("cache_control"), before);
+    overrides.set("enable_anthropic_prompt_caching", stored);
+    assert_eq!(marks_of(&cache).contains("cache_control"), after);
+}
+
+#[rstest]
+#[case::a_stored_one_hour("", json!("1h"), Some("1h"))]
+#[case::a_stored_five_minutes(ONE_HOUR, json!("5m"), Some("5m"))]
+#[case::a_stored_unknown_ttl(ONE_HOUR, json!("2h"), None)]
+#[case::a_stored_null_ttl(ONE_HOUR, JsonValue::Null, None)]
+fn db_override_anthropic_prompt_caching_ttl(
+    #[case] ttl_line: &str,
+    #[case] stored: JsonValue,
+    #[case] ttl: Option<&str>,
+) {
+    let (cache, overrides) = gateway_cache(&load(&format!("{ENABLED}{ttl_line}")));
+    overrides.set("anthropic_prompt_caching_ttl", stored);
+    let marks = marks_of(&cache);
+    assert!(marks.contains("cache_control"));
+    assert_eq!(marks.contains("\"ttl\":\"1h\""), ttl == Some("1h"));
+    assert_eq!(marks.contains("\"ttl\":\"5m\""), ttl == Some("5m"));
+}
+
+fn gateway_cache(config: &Config) -> (GatewayCache, Arc<RuntimeOverrides>) {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let built = GatewayCache::new(config, &BTreeMap::new(), Arc::clone(&overrides));
+    (built, overrides)
+}
+
+fn marks_of(cache: &GatewayCache) -> String {
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
-    let cache = GatewayCache::new(&config, environment);
     let mut kwargs = IndexMap::new();
     let outcome = cache
         .maybe_inject_cache_control(CacheControlRequest {

@@ -136,7 +136,11 @@ impl GatewayMessagesDispatch {
                     })
                     .map_err(GatewaySetupError::Chat),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
-                cache: cache::GatewayCache::new(config, &state.shared.environment),
+                cache: cache::GatewayCache::new(
+                    config,
+                    &state.shared.environment,
+                    Arc::clone(&state.shared.config_sync.runtime_overrides),
+                ),
                 redactor: Arc::clone(&state.redactor),
             }),
             interceptors,
