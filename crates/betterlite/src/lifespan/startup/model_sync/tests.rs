@@ -1,33 +1,21 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fs;
 use std::ptr::addr_eq;
 use std::sync::Arc;
 
-use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_config::loader::ConfigError;
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
 use betterlite_config::spend_queue::{DEFAULT_LOCK_TTL_ENV, DEFAULT_LOCK_TTL_SECONDS};
-use betterlite_config::types::{GeneralSettings, ProxyTrust};
-use betterlite_core::model_catalog_fetch::FetchError;
 use betterlite_db::table_ops::TableOpsError;
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use rstest::rstest;
 use tempfile::NamedTempFile;
 use tracing::subscriber::set_default;
 
-use super::build;
 use crate::deployment_sync::ports::ConfigParams as _;
 use crate::lifespan::error::LifespanError;
-use crate::lifespan::sync_wiring::reload_sources::ReloadSourcesError;
-use crate::lifespan::sync_wiring::values::sync_values;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, start_handoff};
 
 const CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
@@ -86,38 +74,6 @@ async fn handoff_model_sync_reloads_without_database() {
         | ConfigParamCacheError::Decode { .. } => panic!("expected a table error"),
     }
     handoff.stop().await;
-}
-
-#[test]
-fn handoff_model_sync_reloads_reports_the_reload_sources_step() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(CONFIG)
-    .unwrap();
-    let clock: CacheClock = Arc::new(|| 1_000.0_f64);
-    let general = GeneralSettings {
-        cipher: CipherSettings {
-            signing_key: None,
-            algorithm: Algorithm::XSalsa20Poly1305,
-        },
-        master_key: None,
-    };
-    let values = sync_values(&general, ParamCacheSettings::default(), clock).unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let environment = BTreeMap::from([("AIOHTTP_TRUST_ENV".to_owned(), "maybe".to_owned())]);
-    let Err(error) = build(&config, &environment, &client, &values, None) else {
-        panic!("a broken proxy environment should stop the step");
-    };
-    assert_eq!(error.step, "reload_sources");
-    let source = error.source.downcast_ref::<ReloadSourcesError>().unwrap();
-    assert!(matches!(
-        source,
-        ReloadSourcesError::Fetch {
-            source: FetchError::Proxy { .. }
-        }
-    ));
 }
 
 #[tokio::test]

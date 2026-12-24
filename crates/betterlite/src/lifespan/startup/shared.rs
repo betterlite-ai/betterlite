@@ -4,10 +4,11 @@ use std::sync::Arc;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::source::CatalogProvenance;
+use betterlite_models::reload::CatalogService;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -18,10 +19,11 @@ use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::routing::routing_value_store::wall_clock;
-use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::chat_setup::chat_executor_over;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
@@ -34,6 +36,7 @@ use tokio::sync::RwLock as AsyncRwLock;
 
 use super::first::First;
 use super::{Runner, prometheus_registry};
+use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_load::{environment::resolve_environment, secrets::bootstrap_secrets};
 use crate::lifespan::error::{LifespanError, StepError};
@@ -68,9 +71,12 @@ pub(super) struct Resolved {
     pub(super) chat: ChatExecutor,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
+    // the one cost map service the executor, Shared and the periodic check share, and the fetch it was seeded through
+    pub(super) cost_map: Arc<CatalogService>,
+    pub(super) fetch: Arc<HttpFetch>,
 }
 
-// bootstrap_secrets and the env overlay, then the one executor, the Redis factory and the AWS chain over its client
+// bootstrap_secrets and the env overlay, then the cost map seed, the one executor over its store, the Redis factory and the AWS chain
 pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
@@ -87,8 +93,10 @@ pub(super) async fn resolve(
     let environment =
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
     inputs.environment = environment.lock().await.clone();
+    let (cost_map, fetch) = seeded_cost_map(inputs).await?;
     let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
-    let chat = chat_executor(&inputs.config, &inputs.environment, random)
+    let model_cost = Arc::clone(&cost_map.current);
+    let chat = chat_executor_over(&inputs.config, &inputs.environment, random, model_cost)
         .map_err(ServeError::ChatSetup)?;
     let aws = AwsCredentialChain::from_environment(
         inputs.environment.clone(),
@@ -105,7 +113,22 @@ pub(super) async fn resolve(
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,
+        cost_map,
+        fetch,
     })
+}
+
+// LiteLLM's import-time load: one service over a fresh store, seeded through the port before the executor resolves against it
+async fn seeded_cost_map(
+    inputs: &LifespanInputs,
+) -> Result<(Arc<CatalogService>, Arc<HttpFetch>), LifespanError> {
+    let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
+    let trust = inputs.config.litellm_settings.proxy_trust;
+    let fetch = HttpFetch::new(trust, &inputs.environment)
+        .map(Arc::new)
+        .map_err(|error| StepError::new("catalog_fetch", error))?;
+    inputs.startup.seed_cost_map(&cost_map, &fetch).await?;
+    Ok((cost_map, fetch))
 }
 
 pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {
@@ -144,7 +167,8 @@ pub(super) fn shared(
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let drain = sections.health_readiness.graceful_shutdown_timeout;
     let counter = Arc::clone(&in_flight);
-    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
+    // the periodic check starts from the seeded map's load time, as LiteLLM reads get_model_cost_map_loaded_at
+    let reloads = PeriodicReloads::new(&resolved.cost_map.current.load().provenance, Utc::now());
     Ok(Shared {
         reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
@@ -174,3 +198,5 @@ fn tool_call_store() -> Result<Arc<ToolCallStore>, LifespanError> {
         .map(Arc::new)
         .map_err(|source| LifespanError::ToolCalls { source })
 }
+
+mod tests;
