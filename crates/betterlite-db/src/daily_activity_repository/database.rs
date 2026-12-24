@@ -67,7 +67,8 @@ impl DailyActivityDatabase for PostgresDailyActivityDatabase<'_> {
         Box::pin(async move {
             let params = bind_params(&query.params);
             let rows = self
-                .writer
+                .reader
+                .unwrap_or(self.writer)
                 .query(query.sql.as_str(), &params)
                 .await
                 .map_err(backend)?;

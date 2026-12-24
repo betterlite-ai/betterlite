@@ -79,19 +79,19 @@ async fn assert_reports(repository: &PostgresRepository<'_>, range: &DailyActivi
         .iter()
         .find(|row| row.group_level == 127)
         .unwrap();
-    assert_eq!(total.metrics.spend, Decimal::from_f64(7.0));
+    assert_eq!(total.metrics.spend, Decimal::from_f64(2.0));
     assert_eq!(aggregated.distinct_api_keys, 1);
     let page = repository.key_page(range, 0, 10).await.unwrap();
     let ranked: Vec<&str> = page.rows.iter().map(|row| row.api_key.as_str()).collect();
-    assert_eq!(ranked, ["k-writer"]);
+    assert_eq!(ranked, ["k-reader"]);
     let found = repository.search_keys(range, "k-", 10).await.unwrap();
-    assert_eq!(found, ["k-writer"]);
+    assert_eq!(found, ["k-reader"]);
 }
 
 async fn assert_export_and_rows(repository: &PostgresRepository<'_>, range: &DailyActivityScope) {
     let mut export = repository.export_rows(range, ExportType::Daily);
     let exported = export.next_row().await.unwrap().unwrap();
-    assert_eq!(Some(exported.spend), Decimal::from_f64(7.0));
+    assert_eq!(Some(exported.spend), Decimal::from_f64(2.0));
     assert!(export.next_row().await.unwrap().is_none());
     let page_rows = repository.daily_rows(range, 1, 10).await.unwrap();
     let page_ids: Vec<&str> = page_rows.rows.iter().map(|row| row.id.as_str()).collect();
@@ -113,7 +113,7 @@ async fn assert_routing(repository: &PostgresRepository<'_>, range: &DailyActivi
 }
 
 #[tokio::test]
-async fn raw_writer_table_reader_routing() {
+async fn raw_and_table_reads_route_to_the_reader() {
     run_pair(|writer_pool, reader_pool| async move {
         let writer = writer_pool.get().await.unwrap();
         let reader = reader_pool.get().await.unwrap();

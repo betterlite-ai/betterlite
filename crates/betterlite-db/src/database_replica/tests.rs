@@ -13,6 +13,7 @@ use self::fixtures::postgres::{
 mod dispatch;
 mod fixtures;
 mod lifecycle;
+mod stores;
 
 #[tokio::test]
 async fn postgres_reader_dispatch() {
