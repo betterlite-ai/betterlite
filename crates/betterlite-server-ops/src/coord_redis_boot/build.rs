@@ -36,10 +36,7 @@ pub fn env_family<E>(env: &E) -> Result<RedisCacheFamily, CoordRedisError>
 where
     E: EnvironmentLookup + ?Sized,
 {
-    let Some(text) = env
-        .lookup(REDIS_CLUSTER_NODES)
-        .filter(|text| text_to_bool(text.as_str()).is_none())
-    else {
+    let Some(text) = node_list(env, REDIS_CLUSTER_NODES) else {
         return Ok(RedisCacheFamily::Standalone);
     };
     let parsed: JsonValue =
@@ -51,7 +48,6 @@ where
     })
 }
 
-// get_secret_str turns the exact "true"/"false" texts into bools and then answers None, so such a value names no node list.
 #[must_use]
 pub fn env_has_redis_target<E>(env: &E) -> bool
 where
@@ -59,12 +55,17 @@ where
 {
     env.lookup("REDIS_HOST").is_some()
         || env.lookup("REDIS_URL").is_some()
-        || env
-            .lookup(REDIS_CLUSTER_NODES)
-            .is_some_and(|text| text_to_bool(text.as_str()).is_none())
-        || env
-            .lookup(REDIS_SENTINEL_NODES)
-            .is_some_and(|text| text_to_bool(text.as_str()).is_none())
+        || node_list(env, REDIS_CLUSTER_NODES).is_some()
+        || node_list(env, REDIS_SENTINEL_NODES).is_some()
+}
+
+// get_secret_str turns the exact "true"/"false" texts into bools and then answers None, so such a value names no node list.
+fn node_list<E>(env: &E, name: &str) -> Option<String>
+where
+    E: EnvironmentLookup + ?Sized,
+{
+    env.lookup(name)
+        .filter(|text| text_to_bool(text.as_str()).is_none())
 }
 
 pub async fn build_usage_redis(

@@ -63,6 +63,7 @@ impl ResponseCacheReinit {
         let opened = block_in_place(|| {
             handle.block_on(async {
                 let environment = self
+                    .env
                     .open_environment(&settings)
                     .await
                     .map_err(settings_failure)?;
@@ -106,7 +107,7 @@ impl ResponseCacheReinit {
             return Ok(Some(current));
         }
         if opened.redis_backed {
-            let client = self.usage_client(handle, request, redis_default_ttl)?;
+            let client = self.env.usage_client(handle, request, redis_default_ttl)?;
             return Ok(Some(Arc::new(client)));
         }
         let built = block_in_place(|| {

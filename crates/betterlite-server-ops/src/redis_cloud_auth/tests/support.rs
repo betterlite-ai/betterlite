@@ -269,9 +269,9 @@ pub(super) fn deps(
     }
 }
 
-pub(super) fn sourced_settings(provider: Provider) -> Settings {
+pub(super) fn sourced_settings(provider: Option<Provider>) -> Settings {
     Settings {
-        provider: Some(provider),
+        provider,
         url: None,
         username: None,
         password: None,
