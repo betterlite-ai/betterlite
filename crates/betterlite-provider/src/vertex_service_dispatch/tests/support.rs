@@ -10,6 +10,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_vertex::cache_lookup::transport::CacheTransport;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
+use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -19,7 +20,10 @@ use betterlite_vertex::vertex_batch_create::error::VertexBatchCreateError;
 use betterlite_vertex::vertex_batch_create::fetch::ProtectedGet;
 use http::Method;
 use http::header::{AUTHORIZATION, HeaderMap};
+use jiff::tz::TimeZone;
 use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::vertex_service_dispatch::Services;
 
 #[derive(Clone, Debug)]
 pub(super) struct Recorded {
@@ -182,8 +186,35 @@ impl CredentialExecutor for TokenPerCredential {
     }
 }
 
-pub(super) fn cache(executor: &Arc<TokenPerCredential>) -> CredentialCache {
-    let handle = Arc::clone(executor);
-    let shared: Arc<dyn CredentialExecutor> = handle;
-    CredentialCache::new(Arc::new(FixedClock), shared)
+// one test's transport, token executor and cache, and the zone the timestamps render in
+pub(super) struct Fixture {
+    pub(super) transport: Scripted,
+    pub(super) executor: Arc<TokenPerCredential>,
+    credentials: CredentialCache,
+    local: LocalTimeContext,
+}
+
+impl Fixture {
+    pub(super) fn new(replies: &[(u16, &str)]) -> Self {
+        let executor = Arc::new(TokenPerCredential::default());
+        let handle = Arc::clone(&executor);
+        let shared: Arc<dyn CredentialExecutor> = handle;
+        Self {
+            transport: Scripted::new(replies),
+            executor,
+            credentials: CredentialCache::new(Arc::new(FixedClock), shared),
+            local: LocalTimeContext {
+                zone: TimeZone::UTC,
+            },
+        }
+    }
+
+    pub(super) const fn services(&self) -> Services<'_, Scripted, Scripted> {
+        Services {
+            transport: &self.transport,
+            fetcher: &self.transport,
+            credentials: &self.credentials,
+            local: &self.local,
+        }
+    }
 }
