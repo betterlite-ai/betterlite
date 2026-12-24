@@ -1,14 +1,19 @@
 import { expect, test } from "@playwright/test";
-import { dashboard } from "../shared/environment";
+import { dashboard, proxyPath } from "../shared/environment";
 import { sessionKey } from "../shared/session";
 import { expectClean, watchPage } from "../shared/watch";
 import {
   MANAGEMENT_PAGES,
+  SCOPED_PASSWORD,
+  VIEWER,
+  denied,
   dialogNamed,
   nextCall,
   openPage,
   openPageNamed,
+  openTeams,
   recordCalls,
+  sessionHeaders,
   signInAt,
   succeeded,
 } from "./flows";
@@ -46,4 +51,18 @@ test("keeps the six pages and a create with its readback on the discovered base 
   await expect(page.getByPlaceholder(/^Search groups by name/)).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: GROUP })).toBeVisible();
   expectClean(watch);
+});
+
+// The root run claimed this viewer on the same database; openTeams proves the custom header authenticates it first.
+test("the admin viewer keeps its read-only scope and the proxy refuses its create under the custom header", async ({
+  page,
+}) => {
+  await signInAt(page, VIEWER, SCOPED_PASSWORD);
+  await openTeams(page);
+  await expect(page.getByTestId("create-team-button")).toHaveCount(0);
+  const refused = await page.request.post(proxyPath("/v1/access_group"), {
+    headers: await sessionHeaders(page),
+    data: { access_group_name: "Prefixed Viewer Group" },
+  });
+  denied(refused.status());
 });

@@ -1,29 +1,27 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { proxyPath } from "../shared/environment";
 import {
   ROLE_ADMIN_VIEWER,
   ROLE_INTERNAL_USER,
+  SCOPED_PASSWORD,
+  VIEWER,
   addTeamMember,
   claimInvitation,
   createTeam,
   denied,
   inviteUser,
-  nextCall,
   openPageNamed,
   openTeam,
+  openTeams,
   sessionHeaders,
   signInAt,
-  succeeded,
   type Invitation,
 } from "./flows";
 
-// meets the default local policy: 12 characters, both cases, a digit and a symbol
-const PASSWORD = "Scoped-Browser-2026!";
 const SCOPED_TEAM = "Scoped Team";
 const OTHER_TEAM = "Other Team";
 const TEAM_ADMIN = "team-lead@example.com";
 const UNRELATED = "unrelated@example.com";
-const VIEWER = "viewer@example.com";
 
 const prepared = { scopedTeamId: "", otherTeamId: "", invitations: new Map<string, Invitation>() };
 
@@ -31,16 +29,6 @@ const invitationOf = (email: string): Invitation => {
   const invitation = prepared.invitations.get(email);
   if (invitation === undefined) throw new Error(`no invitation was prepared for ${email}`);
   return invitation;
-};
-
-// A reload makes Teams fetch the list this role receives, and resending it proves sessionHeaders authenticates.
-const openTeams = async (page: Page): Promise<void> => {
-  await openPageNamed(page, "Teams");
-  const listed = nextCall(page, "GET", "/v2/team/list");
-  await page.reload();
-  const fetched = await succeeded(listed);
-  const resent = await page.request.get(fetched.url(), { headers: await sessionHeaders(page) });
-  expect(resent.status(), "the same session key reads the team list").toBe(200);
 };
 
 test.describe.configure({ mode: "serial", timeout: 300_000 });
@@ -64,7 +52,7 @@ test("admin prepares two teams, three invited identities and the team admin's me
 });
 
 test("a team admin sees only its team and the proxy refuses its update of another team", async ({ page }) => {
-  await claimInvitation(page, invitationOf(TEAM_ADMIN), PASSWORD);
+  await claimInvitation(page, invitationOf(TEAM_ADMIN), SCOPED_PASSWORD);
   const sidebar = page.getByRole("complementary");
   await expect(sidebar.getByRole("link", { name: "Internal Users", exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole("link", { name: "Organizations", exact: true })).toHaveCount(0);
@@ -84,7 +72,7 @@ test("a team admin sees only its team and the proxy refuses its update of anothe
 
 test("an unrelated user sees no team and the proxy refuses its member add", async ({ page }) => {
   const invitation = invitationOf(UNRELATED);
-  await claimInvitation(page, invitation, PASSWORD);
+  await claimInvitation(page, invitation, SCOPED_PASSWORD);
   await expect(page.getByRole("complementary").getByRole("link", { name: "Access Groups", exact: true })).toHaveCount(
     0,
   );
@@ -99,7 +87,7 @@ test("an unrelated user sees no team and the proxy refuses its member add", asyn
 });
 
 test("an admin viewer reads every team without write controls and the proxy refuses its create", async ({ page }) => {
-  await claimInvitation(page, invitationOf(VIEWER), PASSWORD);
+  await claimInvitation(page, invitationOf(VIEWER), SCOPED_PASSWORD);
   await openTeams(page);
   await expect(page.getByRole("button", { name: SCOPED_TEAM })).toBeVisible();
   await expect(page.getByRole("button", { name: OTHER_TEAM })).toBeVisible();

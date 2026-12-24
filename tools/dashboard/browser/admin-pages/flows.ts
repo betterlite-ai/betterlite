@@ -25,6 +25,11 @@ export const MANAGEMENT_PAGES: readonly ManagementPage[] = [
 export const ROLE_INTERNAL_USER = /^Internal User \(Create\/Delete\/View\)/;
 export const ROLE_ADMIN_VIEWER = /^Admin \(View Only\)/;
 
+// scoped-roles claims these identities and prefixed signs the viewer in again on the same database.
+// The password meets the default local policy: 12 characters, both cases, a digit and a symbol.
+export const SCOPED_PASSWORD = "Scoped-Browser-2026!";
+export const VIEWER = "viewer@example.com";
+
 export interface Call {
   readonly method: string;
   readonly path: string;
@@ -208,6 +213,16 @@ export const claimInvitation = async (page: Page, invitation: Invitation, passwo
 export const sessionHeaders = async (page: Page): Promise<Record<string, string>> => ({
   [dashboard.authHeader]: `Bearer ${await sessionKey(page.context())}`,
 });
+
+// A reload makes Teams fetch the list this role receives, and resending it proves sessionHeaders authenticates.
+export const openTeams = async (page: Page): Promise<void> => {
+  await openPageNamed(page, "Teams");
+  const listed = nextCall(page, "GET", "/v2/team/list");
+  await page.reload();
+  const fetched = await succeeded(listed);
+  const resent = await page.request.get(fetched.url(), { headers: await sessionHeaders(page) });
+  expect(resent.status(), "the same session key reads the team list").toBe(200);
+};
 
 export const createTeam = async (page: Page, alias: string, organization?: string): Promise<string> => {
   await openPageNamed(page, "Teams");
