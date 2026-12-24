@@ -123,7 +123,7 @@ test("creates an access group", async ({ page }) => {
   await form.getByLabel("Description").fill(GROUP_DESCRIPTION);
   const group = nextCall(page, "POST", "/v1/access_group");
   await form.getByRole("button", { name: "Create Group", exact: true }).click();
-  created.groupId = await responseField(await succeeded(group), "access_group_id");
+  created.groupId = await responseField(await succeeded(group, 201), "access_group_id");
   await expect(page.getByRole("row").filter({ hasText: GROUP })).toBeVisible();
 });
 
@@ -312,7 +312,7 @@ test("deletes the access group, team, user and organization in order", async ({ 
   await page.getByTestId("access-group-action-delete").click();
   const group = nextCall(page, "DELETE", `/v1/access_group/${created.groupId}`);
   await confirmDelete(page, "Delete Access Group");
-  await succeeded(group);
+  await succeeded(group, 204);
   await expect(page.getByRole("row").filter({ hasText: GROUP })).toHaveCount(0);
 
   await openPageNamed(page, "Teams");

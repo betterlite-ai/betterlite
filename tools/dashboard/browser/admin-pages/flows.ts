@@ -69,9 +69,10 @@ export const statusesOf = (calls: readonly Call[], route: string): number[] =>
 export const nextCall = (page: Page, method: string, route: string | RegExp): Promise<Response> =>
   page.waitForResponse((response) => response.request().method() === method && routeMatches(pathOf(response), route));
 
-export const succeeded = async (pending: Promise<Response>): Promise<Response> => {
+// The access-group create answers 201 and its delete 204, as in LiteLLM; the other page writes answer 200.
+export const succeeded = async (pending: Promise<Response>, status = 200): Promise<Response> => {
   const response = await pending;
-  expect(response.status(), `${response.request().method()} ${pathOf(response)}`).toBe(200);
+  expect(response.status(), `${response.request().method()} ${pathOf(response)}`).toBe(status);
   return response;
 };
 

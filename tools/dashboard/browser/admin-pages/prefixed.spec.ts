@@ -41,7 +41,7 @@ test("keeps the six pages and a create with its readback on the discovered base 
   await form.getByLabel("Group Name").fill(GROUP);
   const created = nextCall(page, "POST", "/v1/access_group");
   await form.getByRole("button", { name: "Create Group", exact: true }).click();
-  const sent = await (await succeeded(created)).request().allHeaders();
+  const sent = await (await succeeded(created, 201)).request().allHeaders();
   expect([sent[dashboard.authHeader.toLowerCase()], sent.authorization]).toEqual([
     `Bearer ${await sessionKey(context)}`,
     undefined,
