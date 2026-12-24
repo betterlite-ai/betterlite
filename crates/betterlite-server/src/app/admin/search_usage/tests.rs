@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use rstest::rstest;
-use serde_json::{Value, json};
+use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use crate::auth::route_match::admit;
@@ -19,6 +19,29 @@ const MASTER: &str = "general_settings: {master_key: oracle-master}";
 const CREATE: &str =
     r#"{"search_tool":{"search_tool_name":"web","litellm_params":{"search_provider":"tavily"}}}"#;
 const CONNECTION: &str = r#"{"litellm_params":{"search_provider":""}}"#;
+
+#[derive(Deserialize)]
+struct DetailBody {
+    detail: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct Provider {
+    provider_name: String,
+    ui_friendly_name: String,
+}
+
+#[derive(Deserialize)]
+struct ProvidersBody {
+    providers: Vec<Provider>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct ConnectionAnswer {
+    status: String,
+    message: String,
+    error_type: String,
+}
 
 fn config() -> Config {
     ConfigLoader {
@@ -33,7 +56,7 @@ fn booted() -> Router {
     routes::router(state_for(&config()), Router::new(), Router::new())
 }
 
-async fn call(method: &str, path: &str, body: &'static str, key: bool) -> (StatusCode, Value) {
+async fn call(method: &str, path: &str, body: &'static str, key: bool) -> (StatusCode, Bytes) {
     let mut request = Request::builder()
         .method(method)
         .uri(path)
@@ -46,8 +69,10 @@ async fn call(method: &str, path: &str, body: &'static str, key: bool) -> (Statu
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    (
+        status,
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+    )
 }
 
 #[rstest]
@@ -63,9 +88,10 @@ async fn oneshot_table_routes_answer_500_without_a_database(
     #[case] body: &'static str,
 ) {
     assert!(admit(path, method).is_ok(), "{method} {path}");
-    let (status, answer) = call(method, path, body, true).await;
+    let (status, bytes) = call(method, path, body, true).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{method} {path}");
-    assert_eq!(answer["detail"], "Prisma client not initialized");
+    let answer: DetailBody = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.detail, "Prisma client not initialized");
 }
 
 #[rstest]
@@ -80,21 +106,25 @@ async fn oneshot_search_tool_routes_need_a_key(
     #[case] path: &str,
     #[case] body: &'static str,
 ) {
-    let (status, _answer) = call(method, path, body, false).await;
+    let (status, _bytes) = call(method, path, body, false).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
 }
 
+// B048's registry: 18 of LiteLLM's 20 providers, in its enum order (docs/deviations/B8673.yaml)
 #[tokio::test]
 async fn oneshot_available_providers_names_the_registry_providers() {
     let path = "/search_tools/ui/available_providers";
     assert!(admit(path, "GET").is_ok());
-    let (status, answer) = call("GET", path, "", true).await;
+    let (status, bytes) = call("GET", path, "", true).await;
     assert_eq!(status, StatusCode::OK);
-    let providers = answer["providers"].as_array().unwrap();
-    assert_eq!(providers.len(), 18);
+    let answer: ProvidersBody = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.providers.len(), 18);
     assert_eq!(
-        providers[1],
-        json!({"provider_name": "tavily", "ui_friendly_name": "Tavily"})
+        answer.providers[1],
+        Provider {
+            provider_name: "tavily".to_owned(),
+            ui_friendly_name: "Tavily".to_owned(),
+        }
     );
 }
 
@@ -102,23 +132,26 @@ async fn oneshot_available_providers_names_the_registry_providers() {
 async fn oneshot_test_connection_without_a_provider_answers_an_error_status() {
     let path = "/search_tools/test_connection";
     assert!(admit(path, "POST").is_ok());
-    let (status, answer) = call("POST", path, CONNECTION, true).await;
+    let (status, bytes) = call("POST", path, CONNECTION, true).await;
     assert_eq!(status, StatusCode::OK);
+    let answer: ConnectionAnswer = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         answer,
-        json!({
-            "status": "error",
-            "message": "400: search_provider is required in litellm_params",
-            "error_type": "HTTPException",
-        })
+        ConnectionAnswer {
+            status: "error".to_owned(),
+            message: "400: search_provider is required in litellm_params".to_owned(),
+            error_type: "HTTPException".to_owned(),
+        }
     );
 }
 
+// the unmapped provider reaches asearch, whose BadRequest class (B3272's deviation) names the exception
 #[tokio::test]
 async fn oneshot_test_connection_names_the_exception_of_an_unmapped_provider() {
     let body = r#"{"litellm_params":{"search_provider":"nonesuch"}}"#;
-    let (status, answer) = call("POST", "/search_tools/test_connection", body, true).await;
+    let (status, bytes) = call("POST", "/search_tools/test_connection", body, true).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(answer["status"], "error");
-    assert_eq!(answer["error_type"], "BadRequestError");
+    let answer: ConnectionAnswer = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.status, "error");
+    assert_eq!(answer.error_type, "BadRequestError");
 }
