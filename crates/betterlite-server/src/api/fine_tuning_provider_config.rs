@@ -1,8 +1,10 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::api::fine_tuning_provider_config::{
-    FineTuningConfigError, Settings as FineTuningSettings, fine_tuning_config_for,
-    set_fine_tuning_config,
+    FINETUNE_SETTINGS, Settings as FineTuningSettings,
+};
+use betterlite_config::api::provider_settings_list::{
+    SettingsListError, provider_settings, set_settings_list,
 };
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_models::decisions::Json;
@@ -24,25 +26,26 @@ impl FineTuningProviderConfig {
     }
 
     // set_fine_tuning_config: a null config keeps the installed list, a list replaces it
-    pub fn set<L>(&self, config: Option<&Json>, lookup: &L) -> Result<(), FineTuningConfigError>
+    pub fn set<L>(&self, config: Option<&Json>, lookup: &L) -> Result<(), SettingsListError>
     where
         L: EnvironmentLookup,
     {
         let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
-        let next = set_fine_tuning_config(current.clone(), config, lookup)?;
+        let next = set_settings_list(current.clone(), config, FINETUNE_SETTINGS, lookup)?;
         *current = next;
         drop(current);
         Ok(())
     }
 
     // fine_tuning_config_for: the whole first entry whose custom_llm_provider matches
-    pub fn provider(&self, provider: &str) -> Result<Option<Json>, FineTuningConfigError> {
-        fine_tuning_config_for(
+    pub fn provider(&self, provider: &str) -> Result<Option<Json>, SettingsListError> {
+        provider_settings(
             self.current
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_deref(),
             provider,
+            FINETUNE_SETTINGS,
         )
     }
 }

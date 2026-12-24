@@ -10,9 +10,20 @@ mod support;
 mod target_calls;
 mod tokens_counting;
 
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::operation::chat::ChatFailure;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::execution::ChatError;
+use betterlite_redact::secret::Redactor;
+use http::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::call_setup::correlation::CallOutcome;
+use crate::call_wrapper::error::CallError;
+use crate::call_wrapper::response_headers::ResponseHeaders;
+use crate::completion_call::error::{CompletionCallError, into_call_error};
+use crate::router_completion::types::RouterError;
 
 const USER: &str = r#"{"role":"user","content":"hi"}"#;
 
@@ -35,4 +46,119 @@ fn answer_choices(answer: &Json) -> &[Json] {
 
 fn zero_retries(value: Option<&Json>) -> bool {
     matches!(value, Some(Json::Number(number)) if number.as_i64() == Some(0))
+}
+
+fn header(name: &'static str, value: &'static [u8]) -> (HeaderName, HeaderValue) {
+    (
+        HeaderName::from_static(name),
+        HeaderValue::from_bytes(value).unwrap(),
+    )
+}
+
+// a 500 whose answer carries a request id and a retry-after, the headers LiteLLM's readers look for
+fn provider_failure(headers: HeaderMap) -> ChatError {
+    ChatError::Provider {
+        response: Box::new(UpstreamResponse {
+            status: 500,
+            headers,
+            body: br#"{"error":{"message":"the upstream broke"}}"#.to_vec(),
+        }),
+    }
+}
+
+fn failing_headers() -> HeaderMap {
+    [
+        header("x-request-id", b"req-7"),
+        header("retry-after", b"3"),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn mapped(error: &CompletionCallError) -> CallError {
+    into_call_error(error, "gpt-4o", "openai", &Redactor::new(16).unwrap())
+}
+
+#[test]
+fn provider_headers_reach_the_call_error_of_a_provider_answer() {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(provider_failure(failing_headers())),
+    });
+    let error = mapped(&routed);
+    let headers = error
+        .response_headers
+        .expect("a provider answer keeps its headers");
+    assert_eq!(headers.get("x-request-id"), Some("req-7"));
+    assert_eq!(headers.get("retry-after"), Some("3"));
+}
+
+#[test]
+fn provider_headers_reach_the_call_error_through_the_mcp_loop() {
+    let looped = CompletionCallError::McpLoop(Box::new(ChatMcpError::Completion(
+        provider_failure(failing_headers()),
+    )));
+    let headers = mapped(&looped)
+        .response_headers
+        .expect("the loop's provider answer keeps its headers");
+    assert_eq!(headers.get("x-request-id"), Some("req-7"));
+}
+
+#[test]
+fn provider_headers_are_absent_without_a_provider_answer() {
+    let timeout = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(ChatError::Timeout),
+    });
+    assert_eq!(mapped(&timeout).response_headers, None);
+    let looped =
+        CompletionCallError::McpLoop(Box::new(ChatMcpError::Completion(ChatError::Timeout)));
+    assert_eq!(mapped(&looped).response_headers, None);
+    assert_eq!(
+        mapped(&CompletionCallError::MissingMock).response_headers,
+        None
+    );
+}
+
+#[test]
+fn provider_headers_move_into_the_router_error() {
+    let routed = CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(provider_failure(failing_headers())),
+    });
+    let error = mapped(&routed);
+    let kept = error.response_headers.clone();
+    assert_eq!(RouterError::from(error).response_headers, kept);
+    assert!(kept.is_some());
+}
+
+#[test]
+fn provider_headers_match_names_without_regard_to_case() {
+    let headers = ResponseHeaders::from(&failing_headers());
+    assert_eq!(headers.get("Retry-After"), Some("3"));
+    assert_eq!(headers.get("X-REQUEST-ID"), Some("req-7"));
+    assert_eq!(headers.get("x-ratelimit-remaining-requests"), None);
+}
+
+#[test]
+fn provider_headers_leave_out_a_value_that_is_not_utf8() {
+    let mut raw = failing_headers();
+    let (name, value) = header("x-binary", b"\xff\xfe");
+    raw.insert(name, value);
+    let headers = ResponseHeaders::from(&raw);
+    assert_eq!(headers.get("x-binary"), None);
+    assert_eq!(headers.get("x-request-id"), Some("req-7"));
+}
+
+#[test]
+fn provider_headers_join_a_repeated_name_as_httpx_does() {
+    let mut raw = HeaderMap::new();
+    let (name, first) = header("x-trace", b"one");
+    let (_, second) = header("x-trace", b"two");
+    raw.append(name.clone(), first);
+    raw.append(name, second);
+    assert_eq!(ResponseHeaders::from(&raw).get("x-trace"), Some("one, two"));
+}
+
+#[test]
+fn provider_headers_debug_prints_only_the_names() {
+    let shown = format!("{:?}", ResponseHeaders::from(&failing_headers()));
+    assert_eq!(shown, r#"ResponseHeaders(["x-request-id", "retry-after"])"#);
 }

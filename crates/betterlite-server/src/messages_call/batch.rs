@@ -96,6 +96,7 @@ fn fastest_flag(value: Option<&JsonValue>) -> Result<bool, MessagesCallError> {
             headers: BTreeMap::new(),
             timeout: None,
             cooldown: None,
+            provider_headers: None,
         }))),
     }
 }
