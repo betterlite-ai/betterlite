@@ -1,7 +1,9 @@
 use std::mem;
+use std::sync::Arc;
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -36,6 +38,7 @@ where
     pub source: &'gate dyn PipelineSource,
     pub pipelines: PolicyPipelines,
     pub principal: &'gate Principal,
+    pub tool_calls: &'gate Arc<DualLocalCache>,
     pub call_type: CallType,
     pub translation: &'gate T,
     pub shared: SharedRequestData,
@@ -93,6 +96,7 @@ where
             mode: PipelineMode::PostCall,
             data: &mut data.current,
             user_api_key_dict: params.principal,
+            tool_calls: params.tool_calls,
             call_type: call_type_text.as_str(),
             policy_name: policy_name.as_str(),
             raw_request_snapshot: None,
