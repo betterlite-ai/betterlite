@@ -1,0 +1,85 @@
+diff --git a/ui/litellm-dashboard/src/components/add_model/AddModelForm.integration.test.tsx b/ui/litellm-dashboard/src/components/add_model/AddModelForm.integration.test.tsx
+--- a/ui/litellm-dashboard/src/components/add_model/AddModelForm.integration.test.tsx
++++ b/ui/litellm-dashboard/src/components/add_model/AddModelForm.integration.test.tsx
+@@ -327,5 +327,5 @@
+   });
+
+-  describe("the enterprise gate on the Team-BYOK switch", () => {
++  describe("the Team-BYOK switch without a paid tier", () => {
+     const renderForm = async (premiumUser: boolean) => {
+       const mockUseAuthorized = vi.mocked(await import("@/app/(dashboard)/hooks/useAuthorized"));
+@@ -335,12 +335,12 @@
+     };
+
+-    it("explains the gate on hover even though the switch it sits on is disabled", async () => {
+-      const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
++    it("stays enabled and shows no upgrade notice when the user is not premium", async () => {
++      const user = userEvent.setup();
+       const teamOnlySwitch = await renderForm(false);
+-      expect(teamOnlySwitch).toHaveAttribute("aria-disabled", "true");
++      expect(teamOnlySwitch).not.toHaveAttribute("aria-disabled", "true");
+
+       await user.hover(teamOnlySwitch);
+
+-      expect(await screen.findByText(/enterprise-only feature/)).toBeInTheDocument();
++      expect(screen.queryByText(/enterprise-only feature/)).not.toBeInTheDocument();
+     });
+
+diff --git a/ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx b/ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx
+--- a/ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx
++++ b/ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx
+@@ -82,5 +82,5 @@
+   const [connectionTestId, setConnectionTestId] = useState<string>("");
+
+-  const { accessToken, userRole, premiumUser, userId, isViewOnly } = useAuthorized();
++  const { accessToken, userRole, userId, isViewOnly } = useAuthorized();
+   const {
+     data: providerMetadata,
+@@ -334,26 +334,14 @@
+                             )}
+                           </FieldLabel>
+-                          <SimpleTooltip
+-                            content={
+-                              !premiumUser
+-                                ? "This is an enterprise-only feature. Upgrade to premium to restrict model+credential combinations to a specific team."
+-                                : ""
+-                            }
+-                            side="top"
+-                          >
+-                            <span className="inline-flex">
+-                              <Switch
+-                                checked={isTeamOnly}
+-                                onCheckedChange={(checked) => {
+-                                  setIsTeamOnly(checked);
+-                                  if (!checked) {
+-                                    form.setValue("team_id", undefined);
+-                                  }
+-                                }}
+-                                disabled={!premiumUser}
+-                                aria-label="Team-BYOK Model"
+-                              />
+-                            </span>
+-                          </SimpleTooltip>
++                          <Switch
++                            checked={isTeamOnly}
++                            onCheckedChange={(checked) => {
++                              setIsTeamOnly(checked);
++                              if (!checked) {
++                                form.setValue("team_id", undefined);
++                              }
++                            }}
++                            aria-label="Team-BYOK Model"
++                          />
+                         </Field>
+                       )}
+@@ -376,9 +364,5 @@
+                         >
+                           {(control) => (
+-                            <TeamDropdown
+-                              value={control.value as string | undefined}
+-                              onChange={control.onChange}
+-                              disabled={!premiumUser}
+-                            />
++                            <TeamDropdown value={control.value as string | undefined} onChange={control.onChange} />
+                           )}
+                         </MountedFormField>

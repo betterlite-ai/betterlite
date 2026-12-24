@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -96,6 +97,7 @@ fn adapter() -> DatabaseGuardrailRows {
     let publish: PublishChange<TableError> = redis_config_change_publisher(None);
     DatabaseGuardrailRows::new(
         Arc::new(OnceLock::new()),
+        Arc::new(OnceLock::new()),
         Arc::new(Availability::default()),
         publish,
     )
@@ -104,6 +106,7 @@ fn adapter() -> DatabaseGuardrailRows {
 fn runtime_over_unfilled_slot() -> GuardrailRuntime<DatabaseGuardrailRows> {
     let publish: PublishChange<TableError> = redis_config_change_publisher(None);
     let rows = DatabaseGuardrailRows::new(
+        Arc::new(OnceLock::new()),
         Arc::new(OnceLock::new()),
         Arc::new(Availability::default()),
         publish,
@@ -115,6 +118,7 @@ fn connected_rows(case: &Case, journal: &Arc<Mutex<Vec<String>>>) -> DatabaseGua
     let slot = Arc::new(OnceLock::new());
     assert!(slot.set(Arc::new(case.store.clone())).err().is_none());
     DatabaseGuardrailRows::new(
+        Arc::clone(&slot),
         slot,
         Arc::new(Availability::default()),
         recording_publisher(journal),
@@ -192,7 +196,12 @@ async fn owned_rows_read_active_rows_once_the_slot_is_filled() {
     let slot = Arc::new(OnceLock::new());
     let availability = Arc::new(Availability::default());
     let publish: PublishChange<TableError> = redis_config_change_publisher(None);
-    let rows = DatabaseGuardrailRows::new(Arc::clone(&slot), Arc::clone(&availability), publish);
+    let rows = DatabaseGuardrailRows::new(
+        Arc::clone(&slot),
+        Arc::new(OnceLock::new()),
+        Arc::clone(&availability),
+        publish,
+    );
     let error = rows
         .find_active()
         .await
@@ -266,4 +275,68 @@ async fn owned_rows_update_and_delete_after_the_slot_is_filled() {
     ));
     assert!(rows.find_active().await.unwrap().is_empty());
     case.close().await;
+}
+
+// the same id under a different name on each side, so a read names the database that answered it
+fn named_row_seed(name: &str) -> String {
+    format!(
+        "INSERT INTO \"LiteLLM_GuardrailsTable\" \
+            (guardrail_id, guardrail_name, litellm_params, guardrail_info, created_at, updated_at) \
+        VALUES ('g-1', '{name}', to_jsonb('{{}}'::text), to_jsonb('{{}}'::text), \
+            '2026-01-02 03:04:05', '2026-01-02 03:04:05')"
+    )
+}
+
+#[tokio::test]
+async fn guardrail_rows_read_the_replica() {
+    let writer = Case::start().await;
+    let reader = Case::start().await;
+    writer.seed(&named_row_seed("writer-guard")).await;
+    reader.seed(&named_row_seed("reader-guard")).await;
+    let store_slot = Arc::new(OnceLock::new());
+    let reader_slot = Arc::new(OnceLock::new());
+    assert!(
+        store_slot
+            .set(Arc::new(writer.store.clone()))
+            .err()
+            .is_none()
+    );
+    let availability = Arc::new(Availability::default());
+    let journal = Arc::new(Mutex::new(Vec::new()));
+    let rows = DatabaseGuardrailRows::new(
+        Arc::clone(&store_slot),
+        Arc::clone(&reader_slot),
+        Arc::clone(&availability),
+        recording_publisher(&journal),
+    );
+    let before = rows.find_by_id("g-1").await.unwrap().unwrap();
+    assert_eq!(before.guardrail_name, "writer-guard");
+    assert!(
+        reader_slot
+            .set(Arc::new(reader.store.clone()))
+            .err()
+            .is_none()
+    );
+    let routed = rows.find_by_id("g-1").await.unwrap().unwrap();
+    assert_eq!(routed.guardrail_name, "reader-guard");
+    let mut created = new_row();
+    created.guardrail_id = "g-2".to_owned();
+    rows.create(created).await.unwrap();
+    let client = writer.store.session().await.unwrap();
+    let written = client
+        .query_one(
+            "SELECT count(*) FROM \"LiteLLM_GuardrailsTable\" WHERE guardrail_id = 'g-2'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(written.get::<_, i64>(0), 1);
+    drop(client);
+    availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    let degraded = rows.find_by_id("g-1").await.unwrap().unwrap();
+    assert_eq!(degraded.guardrail_name, "writer-guard");
+    writer.close().await;
+    reader.close().await;
 }

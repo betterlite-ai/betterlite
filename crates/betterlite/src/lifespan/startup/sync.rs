@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -147,7 +148,7 @@ fn file_overlay(
 ) -> Result<OverlayBuild, SyncWiringError> {
     let logging = feed.logging;
     let rows = feed.database.map(|handle| DatabaseConfigRows {
-        store: Arc::clone(&handle.store),
+        stores: RoutedStores::from(handle),
         clock: Arc::new(SystemWriteClock),
         pause: Arc::new(TokioPause),
         failures: failures(logging),

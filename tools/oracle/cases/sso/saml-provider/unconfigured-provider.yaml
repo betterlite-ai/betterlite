@@ -1,0 +1,12 @@
+# With neither SAML_IDP_METADATA_URL nor SAML_IDP_METADATA_XML set, login and metadata both answer the not-configured 501.
+name: sso-saml-provider-unconfigured-provider
+config: |
+  general_settings:
+    master_key: sk-b8771-saml-unconfigured
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/saml/metadata, headers: {}, body: null}
+    compare: *json

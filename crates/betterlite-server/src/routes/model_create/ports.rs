@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -36,12 +36,8 @@ pub(super) struct Ports<'db> {
 
 impl<'db> Ports<'db> {
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(state: &'db ModelCreateState, database: &'db Arc<PostgresStore>) -> Self {
-        let client = PrismaClient {
-            writer: database.as_ref(),
-            reader: database.as_ref(),
-            availability: &state.availability,
-        };
+    pub(super) fn new(state: &'db ModelCreateState, database: &'db RoutedStores) -> Self {
+        let client = database.client();
         Self {
             table: PostgresModelTable::new(
                 Some(client),
@@ -55,10 +51,10 @@ impl<'db> Ports<'db> {
                 codec(&state.cipher),
             ),
             team_store: PostgresTeamModels {
-                store: database.as_ref(),
+                store: database.writer.as_ref(),
             },
             team_rows: WriterTeamRows {
-                writer: Arc::clone(database),
+                writer: Arc::clone(&database.writer),
             },
             cache: UnwiredModelCache,
             checks: RouteChecks {

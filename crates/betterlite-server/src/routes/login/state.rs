@@ -1,12 +1,12 @@
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::end_user_identity::production_cache;
+use crate::state::shared::routed_stores;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::session_token_codec::builders::SessionTokenCodec;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::Sections;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
@@ -31,7 +31,7 @@ pub(super) struct LoginState {
     // the configured sections with the database flag set from the store this process actually uses
     pub(super) sections: Sections,
     pub(super) codec: SessionTokenCodec<OsNonces, TracingDiagnostics>,
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) database: Option<RoutedStores>,
     pub(super) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub(super) throttle: ThrottleRuntime,
     pub(super) hashing: Arc<PasswordHasher<OsSalts>>,
@@ -53,8 +53,8 @@ pub(super) enum BuildError {
 
 impl LoginState {
     pub(super) fn build(server: &Arc<ServerState>) -> Result<Self, BuildError> {
-        let store = cli_writer_store(server);
-        let sections = login_sections(server, store.is_some());
+        let database = routed_stores(server);
+        let sections = login_sections(server, database.is_some());
         let clock = system_clock();
         let stores =
             local_stores_with_limits(Arc::clone(&clock), MAX_TRACKED_COUNTERS, MAX_TRACKED_BLOCKS)?;
@@ -71,7 +71,7 @@ impl LoginState {
                 cli_expiration_hours: sections.session_token_codec.cli_expiration_hours,
             },
             redis: OnceCell::new(),
-            store,
+            database,
             cache: production_cache(&sections.auth_cache).ok_or(BuildError::Cache)?,
             throttle: ThrottleRuntime {
                 stores,

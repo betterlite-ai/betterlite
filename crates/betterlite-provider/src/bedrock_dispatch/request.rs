@@ -92,7 +92,7 @@ pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, in
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }
-    selection::catalog_entries(shared, &mut input.plan)
+    selection::catalog_entries(&shared.map.entries, &mut input.plan)
 }
 
 #[rustfmt::skip]
