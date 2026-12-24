@@ -50,7 +50,7 @@ async fn budget_skips_the_spent_provider_for_the_deployment_beside_it() {
     let completion = assembled(&state, &target);
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = completion.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         picked.model_info.get("id"),

@@ -32,7 +32,7 @@ async fn applied_checks_turn_the_rate_limit_check_on_and_off_for_the_selection()
     let completion = router_completion(&state).unwrap();
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     let routing = &completion.parts.routing;
     let picked = routing
         .select(&selection)
@@ -63,7 +63,7 @@ async fn applied_checks_keep_the_last_list_through_a_null() {
     let completion = router_completion(&state).unwrap();
     let request = chat_request();
     let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
     apply_checks(&state, &["enforce_model_rate_limits"]);
     let routing = &completion.parts.routing;
     assert!(routing.select(&selection).await.is_err());
