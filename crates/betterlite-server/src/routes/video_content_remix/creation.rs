@@ -17,7 +17,8 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-use betterlite_openai::videos::VideoOptions;
+use indexmap::IndexMap;
+use serde_json::Value;
 
 use super::openai::{Failure, OpenAi, form_parts, params_api_key};
 
@@ -75,7 +76,7 @@ impl HostedVllm {
         optional_params: &Params,
         context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), Failure> {
-        let params: VideoOptions = transcode(optional_params)?;
+        let params: IndexMap<String, Value> = transcode(optional_params)?;
         let media = self
             .openai
             .upload
@@ -92,7 +93,7 @@ impl HostedVllm {
             request,
             media,
         )?;
-        form_parts(form)
+        form_parts(&form.fields, form.files, form.api_base)
     }
 }
 

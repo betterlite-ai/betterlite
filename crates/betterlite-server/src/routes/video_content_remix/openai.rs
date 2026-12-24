@@ -21,14 +21,13 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::hosted_vllm_media::videos::HostedVllmVideoError;
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
+use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
 use betterlite_openai::videos::config::{VideoCredentials, complete_url, validate_environment};
 use betterlite_openai::videos::content::content_request;
-use betterlite_openai::videos::create::{
-    CreateVideoForm, VideoCreate, create_request, create_response,
-};
+use betterlite_openai::videos::create::{VideoCreate, create_request, create_response};
 use betterlite_openai::videos::error::{VideoError, get_error_class};
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 use thiserror::Error;
@@ -85,26 +84,26 @@ impl OpenAi {
 
 // litellm_params.api_key, which a video config reads before the key it was handed
 pub(super) fn params_api_key(params: Option<&Params>) -> Option<SecretString> {
-    params
-        .and_then(|values| values.get("api_key"))
-        .and_then(|value| {
-            if let Json::Text(text) = value {
-                Some(SecretString::from(text.clone()))
-            } else {
-                None
-            }
-        })
+    let Some(Json::Text(text)) = params?.get("api_key") else {
+        return None;
+    };
+    Some(SecretString::from(text.clone()))
 }
 
 // batch_to_bytesio hands over a nameless buffer, so the part keeps B525's input_reference.png
-pub(super) fn form_parts(
-    form: CreateVideoForm<'_>,
-) -> Result<(Params, RequestFiles, String), Failure> {
-    let mut files = RequestFiles::new();
-    for part in form.files {
-        files.push(request_file(part, None)?);
+pub(super) fn form_parts<Fields>(
+    fields: &Fields,
+    files: Vec<MultipartPart<'_>>,
+    api_base: String,
+) -> Result<(Params, RequestFiles, String), Failure>
+where
+    Fields: Serialize,
+{
+    let mut request_files = RequestFiles::new();
+    for part in files {
+        request_files.push(request_file(part, None)?);
     }
-    Ok((transcode(&form.fields)?, files, form.api_base))
+    Ok((transcode(fields)?, request_files, api_base))
 }
 
 impl VideoContentProviders for OpenAi {
@@ -165,13 +164,8 @@ impl VideoHttpConfig for OpenAi {
             .upload
             .as_ref()
             .map(|upload| MediaBody::Bytes(upload.bytes.as_slice()));
-        form_parts(create_request(
-            model,
-            prompt,
-            context.api_base,
-            &options,
-            media,
-        ))
+        let form = create_request(model, prompt, context.api_base, &options, media);
+        form_parts(&form.fields, form.files, form.api_base)
     }
 
     // ast-grep-ignore: no-long-names

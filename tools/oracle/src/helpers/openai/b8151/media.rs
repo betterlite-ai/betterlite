@@ -38,7 +38,7 @@ pub(crate) struct VideoCall {
     params_api_key: Option<String>,
     model: String,
     prompt: String,
-    params: Map<String, Value>,
+    params: IndexMap<String, Value>,
     #[serde(default)]
     allowed_hosts: Vec<String>,
 }
@@ -126,6 +126,6 @@ pub(super) fn video_value(call: &VideoCall) -> Result<Value, Box<HelperError>> {
         "supported": supported,
         "url": url,
         "headers": headers,
-        "fields": Value::Object(form.fields),
+        "fields": form.fields,
     }))
 }

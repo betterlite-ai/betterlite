@@ -1,14 +1,15 @@
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_http::user_url::error::{SsrfError, UrlParseError};
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::openai_base_config::Headers;
-use crate::openai_video_identifiers::multipart::{MediaBody, add_image_to_files};
+use crate::openai_video_identifiers::multipart::{MediaBody, MultipartPart, add_image_to_files};
 use crate::videos::VideoOptions;
 use crate::videos::config::{SUPPORTED_PARAMS, map_params};
-use crate::videos::create::{CreateVideoForm, VideoCreate};
+use crate::videos::create::VideoCreate;
 
 use super::{resolved_api_base, resolved_api_key, versioned_url};
 
@@ -102,11 +103,18 @@ pub fn get_complete_url(
     Ok(versioned_url(&base, "/videos"))
 }
 
-// the caller's options and the admin allowlist their media references are checked against
+// the caller's options, kept in its order since the form parts go out in it, and the admin allowlist for their media references
 #[derive(Debug, Clone, Copy)]
 pub struct VideoFormRequest<'request> {
-    pub params: &'request VideoOptions,
+    pub params: &'request IndexMap<String, Value>,
     pub allowed_hosts: &'request [String],
+}
+
+// LiteLLM's data dict: model, prompt, then the options in the caller's order, every value already form text
+pub struct HostedVideoForm<'media> {
+    pub fields: IndexMap<String, String>,
+    pub files: Vec<MultipartPart<'media>>,
+    pub api_base: String,
 }
 
 // transform_video_create_request writes model and prompt, then every remaining option as a form string
@@ -116,22 +124,22 @@ pub fn transform_video_create_request<'media>(
     api_base: &str,
     request: VideoFormRequest<'_>,
     input_reference: Option<MediaBody<'media>>,
-) -> Result<CreateVideoForm<'media>, HostedVllmVideoError> {
-    let mut fields = VideoOptions::new();
-    fields.insert(String::from("model"), Value::String(model.to_owned()));
-    fields.insert(String::from("prompt"), Value::String(prompt.to_owned()));
+) -> Result<HostedVideoForm<'media>, HostedVllmVideoError> {
+    let mut fields = IndexMap::new();
+    fields.insert(String::from("model"), model.to_owned());
+    fields.insert(String::from("prompt"), prompt.to_owned());
     for (name, value) in request.params {
         if EXCLUDED_FORM_KEYS.contains(&name.as_str()) || value.is_null() {
             continue;
         }
         let rendered = form::form_value(name, value, request.allowed_hosts)?;
-        fields.insert(name.clone(), Value::String(rendered));
+        fields.insert(name.clone(), rendered);
     }
     let mut files = Vec::new();
     if let Some(reference) = input_reference {
         add_image_to_files(&mut files, "input_reference", reference);
     }
-    Ok(CreateVideoForm {
+    Ok(HostedVideoForm {
         fields,
         files,
         api_base: api_base.to_owned(),

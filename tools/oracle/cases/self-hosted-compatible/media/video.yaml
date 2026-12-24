@@ -11,6 +11,7 @@ config: |-
 env: {}
 steps:
   # vLLM-Omni takes a form: numbers as text, false as the literal false, the structured field as json.dumps text
+  # the option keys are sorted, since betterlite's data map sorts them and key order is outside the contract
   - name: videos-v1
     request:
       method: POST
@@ -19,11 +20,11 @@ steps:
       body:
         model: hosted-video
         prompt: a red fox running through fresh snow
-        width: 640
+        extra_params: {motion: {loop: true, strength: 0.5}, seed: 7}
+        generate_sound: false
         height: 360
         num_frames: 16
-        generate_sound: false
-        extra_params: {seed: 7, motion: {strength: 0.5, loop: true}}
+        width: 640
     upstream: &video_reply
       - status: 200
         headers: {content-type: application/json, x-request-id: upstream-hosted-video}

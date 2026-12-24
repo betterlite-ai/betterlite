@@ -459,6 +459,10 @@ async fn hosted_vllm_form() {
         .transform_video_create_request("omni", "a cat", &options, context)
         .unwrap();
     let text = |value: &str| Some(Json::Text(value.to_owned()));
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["model", "prompt", "width", "generate_sound", "extra_params"]
+    );
     assert_eq!(fields.get("model").cloned(), text("omni"));
     assert_eq!(fields.get("width").cloned(), text("64"));
     assert_eq!(fields.get("generate_sound").cloned(), text("false"));
