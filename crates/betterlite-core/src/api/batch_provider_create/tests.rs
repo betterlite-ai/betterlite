@@ -13,9 +13,11 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::batches::records::{
     BatchEndpoint, BatchObject, CompletionWindow, ExpiryAnchor, OutputExpiry,
 };
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Builder;
 
 use super::error::BatchProviderCreateError;
 use super::timeout::{DEFAULT_TIMEOUT_SECONDS, HttpTimeout, RequestTimeout};
@@ -25,6 +27,9 @@ use super::{
     BatchProviderCreateInput, DEFAULT_OPENAI_BASE, VertexCredentials,
 };
 use crate::api::api_boundaries::{ApiLimitError, ApiLimits};
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
+
+mod live_secrets;
 
 struct Resolution {
     catalog: ModelCatalog,
@@ -80,13 +85,24 @@ fn batch() -> BatchObject {
     .expect("a batch object")
 }
 
+type Outcome = (
+    Result<super::BatchProviderCreateResult, BatchProviderCreateError>,
+    Vec<BatchProviderCreateCall>,
+);
+
 fn run(
     input: &BatchProviderCreateInput,
     settings: &Settings,
-) -> (
-    Result<super::BatchProviderCreateResult, BatchProviderCreateError>,
-    Vec<BatchProviderCreateCall>,
-) {
+    environment: &[(&str, &str)],
+) -> Outcome {
+    run_with(input, settings, environment_only(environment))
+}
+
+fn run_with(
+    input: &BatchProviderCreateInput,
+    settings: &Settings,
+    secrets: LiveSecrets,
+) -> Outcome {
     let resolution = Resolution::new();
     let context = resolution.context();
     let transport = RecordingTransport::default();
@@ -96,8 +112,10 @@ fn run(
         resolution: &context,
         transport,
         limits: ApiLimits::default(),
+        secrets,
     };
-    let outcome = service.create(input);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let outcome = runtime.block_on(service.create(input));
     let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
     (outcome, recorded)
 }
@@ -106,7 +124,15 @@ fn created(
     input: &BatchProviderCreateInput,
     settings: &Settings,
 ) -> super::BatchProviderCreateResult {
-    let (outcome, calls) = run(input, settings);
+    created_in(input, settings, &[])
+}
+
+fn created_in(
+    input: &BatchProviderCreateInput,
+    settings: &Settings,
+    environment: &[(&str, &str)],
+) -> super::BatchProviderCreateResult {
+    let (outcome, calls) = run(input, settings, environment);
     assert_eq!(calls.len(), 1, "the transport is called exactly once");
     outcome.expect("the batch is created")
 }
@@ -262,7 +288,7 @@ fn metadata_keeps_its_order() {
 }
 
 fn provider_config_needs_a_model() {
-    let (without_model, calls) = run(&input(BatchProvider::Bedrock), &Settings::default());
+    let (without_model, calls) = run(&input(BatchProvider::Bedrock), &Settings::default(), &[]);
     assert!(matches!(
         without_model,
         Err(BatchProviderCreateError::UnsupportedProvider {
@@ -339,8 +365,10 @@ fn create_outcome(
             max_event_bytes: ApiLimits::default().max_event_bytes,
             max_items,
         },
+        secrets: environment_only(&[]),
     };
-    service.create(request)
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(service.create(request))
 }
 
 fn outcome_is_overflow(
@@ -505,7 +533,7 @@ fn client_with_read(read: Option<f64>) -> RequestTimeout {
 #[case::bedrock_without_model(BatchProvider::Bedrock)]
 #[case::mistral_without_model(BatchProvider::Mistral)]
 fn provider_create_error(#[case] provider: BatchProvider) {
-    let (outcome, calls) = run(&input(provider), &Settings::default());
+    let (outcome, calls) = run(&input(provider), &Settings::default(), &[]);
     let Err(error) = outcome else {
         panic!("an unconfigured provider is a provider error");
     };
@@ -642,10 +670,6 @@ fn vertex_credentials(_settings: &Settings, record: &BatchProviderCreateCall) ->
     }
 }
 
-fn settings_azure_ad_token(settings: &Settings, _call: &BatchProviderCreateCall) -> Option<String> {
-    revealed(settings.azure_ad_token.as_ref())
-}
-
 fn load_settings(source: &str, environment: &[(&str, &str)]) -> Settings {
     let lookup = environment
         .iter()
@@ -673,7 +697,6 @@ fn load_settings(source: &str, environment: &[(&str, &str)]) -> Settings {
 #[case::litellm_settings_azure_key("litellm_settings:\n  azure_key: azure-key\n", &[], BatchProvider::Azure, azure_key, Some("azure-key"))]
 #[case::environment_azure_openai_api_key("", &[("AZURE_OPENAI_API_KEY", "azure-openai-environment-key")], BatchProvider::Azure, azure_key, Some("azure-openai-environment-key"))]
 #[case::environment_azure_api_key("", &[("AZURE_API_KEY", "azure-environment-key")], BatchProvider::Azure, azure_key, Some("azure-environment-key"))]
-#[case::environment_azure_ad_token("", &[("AZURE_AD_TOKEN", "azure-ad-token")], BatchProvider::Azure, settings_azure_ad_token, Some("azure-ad-token"))]
 #[case::litellm_settings_vertex_project("litellm_settings:\n  vertex_project: module-project\n", &[], BatchProvider::VertexAi, vertex_project, Some("module-project"))]
 #[case::environment_vertexai_project("", &[("VERTEXAI_PROJECT", "environment-project")], BatchProvider::VertexAi, vertex_project, Some("environment-project"))]
 #[case::litellm_settings_vertex_location("litellm_settings:\n  vertex_location: module-location\n", &[], BatchProvider::VertexAi, vertex_location, Some("module-location"))]
@@ -689,7 +712,7 @@ fn loads_settings(
     #[case] expected: Option<&str>,
 ) {
     let settings = load_settings(source, environment);
-    let result = created(&input(provider), &settings);
+    let result = created_in(&input(provider), &settings, environment);
     assert_eq!(probe(&settings, &result.call).as_deref(), expected);
 }
 
@@ -756,18 +779,14 @@ fn settings_with(module: &[(&str, &str)], environment: &[(&str, &str)]) -> Setti
             "OPENAI_API_BASE" => settings.openai_api_base = Some((*value).to_owned()),
             "OPENAI_ORGANIZATION" => settings.openai_organization = Some((*value).to_owned()),
             "OPENAI_API_KEY" => settings.openai_api_key = Some(SecretString::from(*value)),
-            "AZURE_API_BASE" => settings.azure_api_base = Some((*value).to_owned()),
-            "AZURE_API_VERSION" => settings.azure_api_version = Some((*value).to_owned()),
-            "AZURE_OPENAI_API_KEY" => {
-                settings.azure_openai_api_key = Some(SecretString::from(*value));
-            }
-            "AZURE_API_KEY" => settings.azure_api_key = Some(SecretString::from(*value)),
-            "AZURE_AD_TOKEN" => settings.azure_ad_token = Some(SecretString::from(*value)),
-            "VERTEXAI_PROJECT" => settings.vertexai_project = Some((*value).to_owned()),
-            "VERTEXAI_LOCATION" => settings.vertexai_location = Some((*value).to_owned()),
-            "VERTEXAI_CREDENTIALS" => {
-                settings.vertexai_credentials = Some(SecretString::from(*value));
-            }
+            // the Azure and Vertex names reach the call through its live secrets
+            "AZURE_API_BASE"
+            | "AZURE_API_VERSION"
+            | "AZURE_OPENAI_API_KEY"
+            | "AZURE_API_KEY"
+            | "VERTEXAI_PROJECT"
+            | "VERTEXAI_LOCATION"
+            | "VERTEXAI_CREDENTIALS" => {}
             _other => panic!("unknown environment key {key}"),
         }
     }
@@ -839,7 +858,7 @@ fn provider_credential_precedence(
     let settings = settings_with(&module, &environment);
     let mut request = input(provider);
     request.optional_params = optional_with(&optional);
-    let result = created(&request, &settings);
+    let result = created_in(&request, &settings, &environment);
     assert_eq!(probe(&settings, &result.call).as_deref(), expected);
 }
 

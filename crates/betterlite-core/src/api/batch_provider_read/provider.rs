@@ -1,5 +1,6 @@
 use betterlite_config::sections::batch_provider_read::Settings;
 use betterlite_openai::batches::sdk::Timeout;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::call::{
     AwsCredentials, BatchProviderReadCall, BedrockAsyncInvokeReadCall, BedrockJobReadCall,
@@ -59,11 +60,12 @@ impl BedrockArn {
 }
 
 // bedrock and mistral read a provider config when a model is set; every other provider reads its own endpoint
-pub(super) fn call(
+pub(super) async fn call(
     input: &BatchProviderReadInput,
     timeout: Timeout,
     settings: &Settings,
     aws: AwsCredentials,
+    secrets: &LiveSecrets,
 ) -> Result<BatchProviderReadCall, ReadCallError> {
     let resolution = Resolution::new(input, settings);
     let unsupported = ReadCallError::Unsupported {
@@ -88,14 +90,14 @@ pub(super) fn call(
             BatchProviderReadCall::OpenAiCompatible(Box::new(resolution.openai(timeout)))
         }
         BatchReadProvider::Azure => {
-            BatchProviderReadCall::Azure(Box::new(resolution.azure(timeout)))
+            BatchProviderReadCall::Azure(Box::new(resolution.azure(timeout, secrets).await?))
         }
         BatchReadProvider::VertexAi => {
-            BatchProviderReadCall::VertexAi(Box::new(resolution.vertex(timeout)?))
+            BatchProviderReadCall::VertexAi(Box::new(resolution.vertex(timeout, secrets).await?))
         }
-        BatchReadProvider::Anthropic => {
-            BatchProviderReadCall::Anthropic(Box::new(resolution.anthropic(timeout)))
-        }
+        BatchReadProvider::Anthropic => BatchProviderReadCall::Anthropic(Box::new(
+            resolution.anthropic(timeout, secrets).await?,
+        )),
         BatchReadProvider::Other(_) => return Err(unsupported),
     };
     Ok(call)

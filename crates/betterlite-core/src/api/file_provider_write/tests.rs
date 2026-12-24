@@ -14,13 +14,16 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::records::{
     CreatePurpose, FileCreate, FileDeleted, FileKind, FileObject, FileUpload, FilesPurpose,
 };
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
+use tokio::runtime::Builder;
 use uuid::Uuid;
 
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_http::client_kind::ClientKind;
 
@@ -426,6 +429,7 @@ fn delete_input(provider: Option<&str>) -> DeleteRequest {
 fn write_with(
     recorder: &Recorder,
     configured: &ConfiguredSettings,
+    secrets: &LiveSecrets,
     mode: ClientKind,
     request: Request,
 ) -> Answer {
@@ -437,8 +441,10 @@ fn write_with(
         resolution: &context,
         clock: started,
         call_ids: call_id,
+        secrets: secrets.clone(),
     };
-    futures_executor::block_on(async {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
         match request {
             Request::Upload(input) => Answer::File(service.create_file(mode, &input).await),
             Request::Delete(input) => Answer::Deleted(service.delete_file(mode, &input).await),
@@ -449,14 +455,26 @@ fn write_with(
 fn upload(mode: ClientKind, input: UploadRequest) -> (Outcome<FileObject>, Vec<Seen>) {
     let recorder = Recorder::default();
     let configured = ConfiguredSettings::default();
-    let answer = write_with(&recorder, &configured, mode, Request::Upload(input));
+    let answer = write_with(
+        &recorder,
+        &configured,
+        &environment_only(&[]),
+        mode,
+        Request::Upload(input),
+    );
     (answer.file().expect("the case uploads"), recorder.seen())
 }
 
 fn delete(mode: ClientKind, input: DeleteRequest) -> (Outcome<FileDeleted>, Vec<Seen>) {
     let recorder = Recorder::default();
     let configured = ConfiguredSettings::default();
-    let answer = write_with(&recorder, &configured, mode, Request::Delete(input));
+    let answer = write_with(
+        &recorder,
+        &configured,
+        &environment_only(&[]),
+        mode,
+        Request::Delete(input),
+    );
     (answer.deleted().expect("the case deletes"), recorder.seen())
 }
 
@@ -489,3 +507,4 @@ fn sent_timeout(seen: &[Seen]) -> FineTuningTimeout {
 
 mod dispatch;
 mod guards;
+mod live_secrets;

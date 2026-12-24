@@ -256,6 +256,7 @@ async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRou
     super::transport::list(
         &server.shared.client,
         &route_state.provider_settings,
+        &server.shared.live_secrets,
         &route_state.xai_settings,
         request,
     )

@@ -19,9 +19,13 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
+use tokio::runtime::Handle;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
 use super::convert::{
@@ -40,6 +44,7 @@ pub(crate) struct BatchCore {
     xai_profile: xai_identity::Settings,
     limits: ApiLimits,
     decode_limits: WireDecodeLimits,
+    secrets: LiveSecrets,
 }
 
 impl BatchCore {
@@ -62,6 +67,11 @@ impl BatchCore {
                 max_items: limits.max_items,
             },
             limits,
+            // the SDK without a configured manager reads get_secret from the session's environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            },
             environment,
             client,
         })
@@ -83,14 +93,14 @@ impl BatchCore {
         }
     }
 
-    pub(crate) fn create_with<Transport>(
+    pub(crate) async fn create_with<Transport>(
         &self,
         input: BatchProviderCreateInput,
         mode: CallMode,
         transport: Transport,
     ) -> Result<String, BatchError>
     where
-        Transport: BatchCreateTransport,
+        Transport: BatchCreateTransport + Send,
     {
         let prepared = create_input(input, mode);
         let catalog = BundledCatalog::default().get();
@@ -109,8 +119,9 @@ impl BatchCore {
             resolution: &context,
             transport,
             limits: self.limits,
+            secrets: self.secrets.clone(),
         };
-        let result = service.create(&prepared)?;
+        let result = service.create(&prepared).await?;
         let answer = BatchAnswer {
             batch: &result.batch,
             hidden_params: HiddenParams::new(
@@ -136,6 +147,7 @@ impl BatchCore {
             dispatch,
             limits: self.limits,
             settings: self.read_profile.clone(),
+            secrets: self.secrets.clone(),
         };
         let result = service.run(&prepared).await?;
         let answer = BatchAnswer {
@@ -184,8 +196,10 @@ impl BatchOperation for CreateCall {
         mode: CallMode,
     ) -> Result<String, BatchError> {
         let transport = core.transport();
+        let handle = Handle::current();
         let mut tasks = JoinSet::new();
-        tasks.spawn_blocking(move || core.create_with(input, mode, transport));
+        // the create transport blocks, so the call runs on a blocking thread that drives its secret reads
+        tasks.spawn_blocking(move || handle.block_on(core.create_with(input, mode, transport)));
         match tasks.join_next().await {
             Some(Ok(answer)) => answer,
             Some(Err(source)) => Err(BatchError::Task { source }),

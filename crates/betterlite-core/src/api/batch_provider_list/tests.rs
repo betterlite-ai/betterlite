@@ -5,6 +5,7 @@ use betterlite_openai::batches::sdk::{Timeout, TimeoutPhases};
 use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Builder;
 
 use crate::api::batch_provider_list::call::{
     AzureBatchListCall, BatchListProviderCall, OpenAiBatchListCall, VertexBatchListCall,
@@ -16,16 +17,57 @@ use crate::api::batch_provider_list::{
     BatchProviderListResult,
 };
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::genai_setup::params::VertexCredentials;
+
+#[path = "tests/live_secrets.rs"]
+mod live_secrets;
 
 fn service() -> BatchProviderList {
     service_with(ConfiguredSettings::default())
 }
 
+// the section still loads the moved names, so the tests hand them to the call through its live map
 fn service_with(settings: ConfiguredSettings) -> BatchProviderList {
+    let moved = [
+        ("AZURE_API_BASE", settings.azure_api_base.clone()),
+        ("AZURE_API_VERSION", settings.azure_api_version.clone()),
+        (
+            "AZURE_OPENAI_API_KEY",
+            revealed(settings.azure_openai_api_key.as_ref()),
+        ),
+        ("AZURE_API_KEY", revealed(settings.azure_api_key.as_ref())),
+        ("VERTEXAI_PROJECT", settings.vertexai_project.clone()),
+        ("VERTEXAI_LOCATION", settings.vertexai_location.clone()),
+        (
+            "VERTEXAI_CREDENTIALS",
+            revealed(settings.vertexai_credentials.as_ref()),
+        ),
+    ];
+    let owned: Vec<(&str, String)> = moved
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|text| (name, text)))
+        .collect();
+    let pairs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
     BatchProviderList {
         settings: ResourceSdkSettings::from(settings),
+        secrets: environment_only(&pairs),
     }
+}
+
+fn revealed(value: Option<&SecretString>) -> Option<String> {
+    value.map(|secret| secret.expose_secret().to_owned())
+}
+
+fn ran(
+    service: &BatchProviderList,
+    input: &BatchProviderListInput,
+) -> Result<BatchProviderListResult, BatchProviderListError> {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(service.run(input))
 }
 
 fn configured() -> ConfiguredSettings {
@@ -80,18 +122,14 @@ fn input(provider: BatchListProvider) -> BatchProviderListInput {
 }
 
 fn prepared(input: &BatchProviderListInput) -> BatchProviderListResult {
-    service()
-        .run(input)
-        .expect("the input prepares a provider call")
+    ran(&service(), input).expect("the input prepares a provider call")
 }
 
 fn prepared_with(
     settings: ConfiguredSettings,
     input: &BatchProviderListInput,
 ) -> BatchProviderListResult {
-    service_with(settings)
-        .run(input)
-        .expect("the call prepares")
+    ran(&service_with(settings), input).expect("the call prepares")
 }
 
 fn openai_call(result: BatchProviderListResult) -> OpenAiBatchListCall {
@@ -164,7 +202,7 @@ fn openai_call_resolves_the_legacy_parameter_precedence() {
     request.api_base = Some("https://request.example".to_owned());
     request.organization = Some("request-org".to_owned());
     request.max_retries = Some(5);
-    let call = openai_call(service.run(&request).expect("the call prepares"));
+    let call = openai_call(ran(&service, &request).expect("the call prepares"));
     assert_eq!(exposed(call.api_key.as_ref()), Some("request-key"));
     assert_eq!(call.api_base, "https://request.example");
     assert_eq!(call.organization.as_deref(), Some("request-org"));
@@ -180,20 +218,13 @@ fn openai_call_falls_back_through_the_global_and_environment_settings() {
     settings.openai_base_url = Some("https://base-url.example".to_owned());
     settings.openai_organization = Some("env-org".to_owned());
     let service = service_with(settings);
-    let call = openai_call(
-        service
-            .run(&input(BatchListProvider::OpenAi))
-            .expect("prepares"),
-    );
+    let call = openai_call(ran(&service, &input(BatchListProvider::OpenAi)).expect("prepares"));
     assert_eq!(exposed(call.api_key.as_ref()), Some("global-key"));
     assert_eq!(call.api_base, "https://global.example");
     assert_eq!(call.organization.as_deref(), Some("env-org"));
 
-    let vllm_call = openai_call(
-        service
-            .run(&input(BatchListProvider::HostedVllm))
-            .expect("prepares"),
-    );
+    let vllm_call =
+        openai_call(ran(&service, &input(BatchListProvider::HostedVllm)).expect("prepares"));
     assert_eq!(vllm_call.api_base, "https://global.example");
 }
 
@@ -284,7 +315,7 @@ fn azure_call_resolves_the_azure_precedence() {
     let mut request = input(BatchListProvider::Azure);
     request.api_version = Some("request-version".to_owned());
     request.max_retries = Some(4);
-    let call = azure_call(service.run(&request).expect("prepares"));
+    let call = azure_call(ran(&service, &request).expect("prepares"));
     assert_eq!(exposed(call.api_key.as_ref()), Some("global-key"));
     assert_eq!(call.api_base.as_deref(), Some("https://env-azure.example"));
     assert_eq!(call.api_version.as_deref(), Some("request-version"));
@@ -409,7 +440,7 @@ fn vertex_call_resolves_the_vertex_precedence() {
     let mut request = input(BatchListProvider::VertexAi);
     request.api_base = Some("https://vertex.example".to_owned());
     request.max_retries = Some(3);
-    let call = vertex_call(service.run(&request).expect("prepares"));
+    let call = vertex_call(ran(&service, &request).expect("prepares"));
     assert_eq!(call.api_base, "https://vertex.example");
     assert_eq!(call.vertex_project.as_deref(), Some("global-project"));
     assert_eq!(call.vertex_location.as_deref(), Some("env-location"));
@@ -452,7 +483,7 @@ fn vertex_call_prefers_a_request_credentials_path_over_the_environment() {
     let service = service_with(settings);
     let mut request = input(BatchListProvider::VertexAi);
     request.vertex_credentials = Some(Json::Text("request-credentials.json".to_owned()));
-    let call = vertex_call(service.run(&request).expect("prepares"));
+    let call = vertex_call(ran(&service, &request).expect("prepares"));
     assert_eq!(
         call.vertex_credentials,
         Some(VertexCredentials::Path(
@@ -472,7 +503,7 @@ fn vertex_call_carries_a_service_account_credentials_object() {
     }"#;
     let request: BatchProviderListInput =
         serde_json::from_str(source).expect("the object form parses");
-    let call = vertex_call(service.run(&request).expect("the service prepares"));
+    let call = vertex_call(ran(&service, &request).expect("the service prepares"));
     let Some(VertexCredentials::ServiceAccount(account)) = call.vertex_credentials else {
         panic!("expected a service-account credentials object");
     };
@@ -500,9 +531,7 @@ fn an_explicit_null_credentials_value_is_absent() {
 fn vertex_call_rejects_credentials_that_are_neither_text_nor_object(#[case] value: &str) {
     let source = format!(r#"{{"provider": "vertex_ai", "vertex_credentials": {value}}}"#);
     let request: BatchProviderListInput = serde_json::from_str(&source).expect("input parses");
-    let error = service()
-        .run(&request)
-        .expect_err("the credentials are rejected");
+    let error = ran(&service(), &request).expect_err("the credentials are rejected");
     assert!(matches!(
         error,
         BatchProviderListError::InvalidVertexCredentials
@@ -524,11 +553,7 @@ fn xai_call_uses_only_the_request_parameters() {
     settings.api_key = Some(SecretString::from("global-key"));
     settings.api_base = Some("https://global.example".to_owned());
     let service = service_with(settings);
-    let call = xai_call(
-        service
-            .run(&input(BatchListProvider::Xai))
-            .expect("prepares"),
-    );
+    let call = xai_call(ran(&service, &input(BatchListProvider::Xai)).expect("prepares"));
     assert_eq!(call.api_base, None);
     assert_eq!(exposed(call.api_key.as_ref()), None);
 }
@@ -615,9 +640,7 @@ fn a_structured_timeout_without_a_read_value_uses_the_default() {
 fn an_invalid_timeout_text_is_rejected(#[case] text: &str) {
     let mut request = input(BatchListProvider::OpenAi);
     request.timeout = Some(BatchListTimeoutValue::Text(text.to_owned()));
-    let error = service()
-        .run(&request)
-        .expect_err("the timeout is rejected");
+    let error = ran(&service(), &request).expect_err("the timeout is rejected");
     assert!(matches!(
         error,
         BatchProviderListError::InvalidTimeout { .. } | BatchProviderListError::NonFiniteTimeout
@@ -628,9 +651,7 @@ fn an_invalid_timeout_text_is_rejected(#[case] text: &str) {
 fn a_non_finite_timeout_number_is_rejected() {
     let mut request = input(BatchListProvider::OpenAi);
     request.timeout = Some(BatchListTimeoutValue::Seconds(f64::NAN));
-    let error = service()
-        .run(&request)
-        .expect_err("the timeout is rejected");
+    let error = ran(&service(), &request).expect_err("the timeout is rejected");
     assert!(matches!(error, BatchProviderListError::NonFiniteTimeout));
 }
 
@@ -643,18 +664,14 @@ fn non_finite_phases_are_rejected_for_supporting_providers() {
         write: None,
         pool: None,
     }));
-    let error = service()
-        .run(&request)
-        .expect_err("the timeout is rejected");
+    let error = ran(&service(), &request).expect_err("the timeout is rejected");
     assert!(matches!(error, BatchProviderListError::NonFiniteTimeout));
 }
 
 #[test]
 fn an_unsupported_provider_is_rejected() {
     let request = input(BatchListProvider::Other("bedrock".to_owned()));
-    let error = service()
-        .run(&request)
-        .expect_err("the provider is unsupported");
+    let error = ran(&service(), &request).expect_err("the provider is unsupported");
     let BatchProviderListError::UnsupportedProvider { provider } = error else {
         panic!("expected an unsupported provider error");
     };

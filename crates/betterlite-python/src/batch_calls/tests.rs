@@ -27,6 +27,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 use serde::Deserialize;
 
 use super::convert::{CallMode, HiddenParams, parse};
@@ -93,6 +94,35 @@ impl BatchReadDispatch for RefusesRead {
     }
 }
 
+// answers the anthropic target's base and key as its failure message, so a test reads what the call resolved
+struct EchoesAnthropic;
+
+impl BatchReadDispatch for EchoesAnthropic {
+    type Error = DispatchFailure;
+
+    fn retrieve(
+        &self,
+        call: &BatchProviderReadCall,
+    ) -> impl Future<Output = Result<BatchObject, DispatchFailure>> + Send {
+        let BatchProviderReadCall::Anthropic(anthropic) = call else {
+            panic!("the anthropic provider takes its own branch");
+        };
+        let base = anthropic.api_base.clone().unwrap_or_default();
+        let key = anthropic
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret)
+            .unwrap_or_default();
+        let message = format!("{base} {key}");
+        async move {
+            Err(DispatchFailure::Status {
+                status: 418,
+                message,
+            })
+        }
+    }
+}
+
 fn core() -> BatchCore {
     BatchCore::build(EMPTY_ENVIRONMENT).unwrap()
 }
@@ -150,8 +180,8 @@ fn openai_call() -> ProviderBatchCall {
 #[test]
 fn create_with_answers_the_batch_and_hidden_params() {
     let input: BatchProviderCreateInput = parse(CREATE).unwrap();
-    let answer = core()
-        .create_with(input, CallMode::Sync, Answers(batch()))
+    let answer = get_runtime()
+        .block_on(core().create_with(input, CallMode::Sync, Answers(batch())))
         .unwrap();
     let view: AnswerView = parse(&answer).unwrap();
     assert_eq!(view.id, "batch-1");
@@ -170,8 +200,8 @@ fn create_with_answers_the_batch_and_hidden_params() {
 #[test]
 fn create_with_marks_an_async_call() {
     let input: BatchProviderCreateInput = parse(CREATE).unwrap();
-    let answer = core()
-        .create_with(input, CallMode::Async, Answers(batch()))
+    let answer = get_runtime()
+        .block_on(core().create_with(input, CallMode::Async, Answers(batch())))
         .unwrap();
     let view: AnswerView = parse(&answer).unwrap();
     assert_eq!(view.id, "batch-1");
@@ -183,8 +213,8 @@ fn create_with_reports_an_unsupported_provider() {
         r#"{"completion_window":"24h","endpoint":"/v1/chat/completions","input_file_id":"file-1","custom_llm_provider":"bedrock"}"#,
     )
     .unwrap();
-    let error = core()
-        .create_with(input, CallMode::Sync, Answers(batch()))
+    let error = get_runtime()
+        .block_on(core().create_with(input, CallMode::Sync, Answers(batch())))
         .unwrap_err();
     let payload = payload_for(&error, "bedrock", None).unwrap();
     assert_eq!(payload.error_type, "BadRequestError");
@@ -207,6 +237,21 @@ fn retrieve_with_answers_the_batch_and_hidden_params() {
     assert_eq!(view.hidden_params.litellm_model_name, None);
     // retrieve carries no model and the default provider, so get_api_base reports null
     assert_eq!(view.hidden_params.api_base, None);
+}
+
+#[test]
+fn retrieve_with_reads_the_anthropic_environment_through_the_session_secrets() {
+    let core = BatchCore::build(
+        r#"{"environment":{"ANTHROPIC_API_BASE":"http://a","ANTHROPIC_BASE_URL":"http://b","ANTHROPIC_API_KEY":"key"}}"#,
+    )
+    .unwrap();
+    let input: BatchProviderReadInput =
+        parse(r#"{"batch_id":"batch-1","provider":"anthropic"}"#).unwrap();
+    let error = get_runtime()
+        .block_on(core.retrieve_with(input, CallMode::Sync, EchoesAnthropic))
+        .unwrap_err();
+    let payload = payload_for(&error, "anthropic", None).unwrap();
+    assert_eq!(payload.message, "http://a key");
 }
 
 #[test]

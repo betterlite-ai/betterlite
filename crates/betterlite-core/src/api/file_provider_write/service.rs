@@ -1,10 +1,12 @@
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use uuid::Uuid;
 
 use crate::api::resource_sdk_settings::ResourceSdkRequestOptions;
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_http::client_kind::ClientKind;
 
@@ -33,6 +35,7 @@ pub struct FileWrite<'deps, Providers> {
     pub resolution: &'deps ResolutionContext<'deps>,
     pub clock: fn() -> DateTime<FixedOffset>,
     pub call_ids: fn() -> Uuid,
+    pub secrets: LiveSecrets,
 }
 // the two values every provider branch receives beside its credentials
 #[derive(Debug, Clone, Copy)]
@@ -72,7 +75,10 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
                 client: params.client.as_ref().and_then(SuppliedClient::as_handler),
                 timeout,
             }),
-            None => self.sdk_upload(invocation, named.unwrap_or("None"), params, data)?,
+            None => {
+                self.sdk_upload(invocation, named.unwrap_or("None"), params, data)
+                    .await?
+            }
         };
         self.providers
             .upload(target)
@@ -80,7 +86,7 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
             .map_err(FileWriteError::Provider)
     }
 
-    fn sdk_upload<'call>(
+    async fn sdk_upload<'call>(
         &self,
         invocation: Invocation,
         provider: &str,
@@ -89,13 +95,17 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
     ) -> Written<UploadTarget<'call, Providers>, Providers> {
         if OPENAI_COMPATIBLE.contains(&provider) {
             return Ok(UploadTarget::OpenAi {
-                call: self.provider_call(CredentialSource::OpenAi, invocation, params),
+                call: self
+                    .provider_call(CredentialSource::OpenAi, invocation, params)
+                    .await?,
                 data,
             });
         }
         if provider == "azure" {
             return Ok(UploadTarget::Azure {
-                call: self.provider_call(CredentialSource::Azure, invocation, params),
+                call: self
+                    .provider_call(CredentialSource::Azure, invocation, params)
+                    .await?,
                 data,
                 params,
             });
@@ -118,12 +128,16 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
         let file_id = input.file_id.as_str();
         let target = if OPENAI_COMPATIBLE.contains(&provider.as_str()) {
             DeleteTarget::OpenAi {
-                call: self.provider_call(CredentialSource::OpenAi, invocation, params),
+                call: self
+                    .provider_call(CredentialSource::OpenAi, invocation, params)
+                    .await?,
                 file_id,
             }
         } else if provider == "azure" {
             DeleteTarget::Azure {
-                call: self.provider_call(CredentialSource::Azure, invocation, params),
+                call: self
+                    .provider_call(CredentialSource::Azure, invocation, params)
+                    .await?,
                 file_id,
                 client: params.client.as_ref(),
                 params: delete_params(params),
@@ -202,12 +216,12 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
     }
 
     // get_openai_credentials and get_azure_credentials: the call's value, then the litellm settings, then the environment
-    fn provider_call<Logger, Client>(
+    async fn provider_call<Logger, Client>(
         &self,
         source: CredentialSource,
         invocation: Invocation,
         params: &WriteParams<Logger, Client>,
-    ) -> ProviderCall {
+    ) -> Result<ProviderCall, LiveChainError> {
         let options = ResourceSdkRequestOptions::from(params);
         let mut call = ProviderCall {
             mode: invocation.mode,
@@ -228,11 +242,15 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
                     .map(str::to_owned);
             }
             CredentialSource::Azure => {
-                call.api_base = self.settings.azure_base(&options).map(str::to_owned);
-                call.api_key = self.settings.azure_api_key(&options).cloned();
-                call.api_version = self.settings.azure_version(&options).map(str::to_owned);
+                let azure = self
+                    .settings
+                    .azure_credentials(&options, &self.secrets)
+                    .await?;
+                call.api_base = azure.api_base;
+                call.api_key = azure.api_key;
+                call.api_version = azure.api_version;
             }
         }
-        call
+        Ok(call)
     }
 }

@@ -12,7 +12,10 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
+use super::super::open::environment_variables;
 use super::support;
+use crate::routes::router;
+use crate::routes::tests::state_for;
 
 #[tokio::test]
 async fn provider_only_stream_uses_team_key_with_global_wildcard() {
@@ -102,9 +105,19 @@ async fn configured_environment_reaches_provider(
         &[("authorization", "Bearer sk-test")],
         None,
     );
+    let state = state_for(&config);
+    // startup's resolve_environment puts environment_variables into the live map, which state_for leaves empty
+    let live = environment_variables(&state);
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(live);
     let upstream = Router::new().fallback(environment_content);
     let (status, headers, body) = exchange(
-        support::production_app(&config),
+        router(state, Router::new(), Router::new()),
         request,
         listener,
         upstream,

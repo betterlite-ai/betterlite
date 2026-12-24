@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::{batch_provider_create, batch_provider_read, xai_identity};
+use betterlite_config::sections::{batch_provider_create, xai_identity};
 use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, JsonBoundary};
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
 use betterlite_core::api::batch_provider_create::timeout::{HttpTimeout, RequestTimeout};
@@ -349,30 +349,6 @@ fn request_create_settings_resolve_the_environment() {
     assert_eq!(settings.vertex_project.as_deref(), Some("proj"));
     assert_eq!(settings.vertex_location, None);
     assert!(settings.azure_key.is_none());
-}
-
-#[test]
-fn request_read_settings_read_the_anthropic_environment() {
-    let module = ModuleSettings::default();
-    let environment = BTreeMap::from([
-        ("ANTHROPIC_API_BASE".to_owned(), "http://a".to_owned()),
-        ("ANTHROPIC_BASE_URL".to_owned(), "http://b".to_owned()),
-        ("ANTHROPIC_API_KEY".to_owned(), "key".to_owned()),
-    ]);
-    let settings = section_settings::<batch_provider_read::Raw>(&module, &environment).unwrap();
-    assert_eq!(settings.anthropic_base(), Some("http://a"));
-    assert_eq!(
-        settings.anthropic_api_key.as_ref().unwrap().expose_secret(),
-        "key"
-    );
-    let fallback = BTreeMap::from([
-        ("ANTHROPIC_API_BASE".to_owned(), String::new()),
-        ("ANTHROPIC_BASE_URL".to_owned(), "http://b".to_owned()),
-    ]);
-    let empty = section_settings::<batch_provider_read::Raw>(&module, &fallback).unwrap();
-    assert_eq!(empty.anthropic_base(), Some("http://b"));
-    let none = section_settings::<batch_provider_read::Raw>(&module, &BTreeMap::new()).unwrap();
-    assert_eq!(none.anthropic_base(), None);
 }
 
 #[test]

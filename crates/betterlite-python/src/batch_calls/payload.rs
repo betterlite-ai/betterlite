@@ -55,9 +55,9 @@ pub(crate) fn create_error_payload(
         BatchProviderCreateError::UnsupportedProvider {
             provider: unsupported,
         } => (unsupported.as_str(), Some("n/a")),
-        BatchProviderCreateError::Provider { .. } | BatchProviderCreateError::Limit(_) => {
-            (provider, model)
-        }
+        BatchProviderCreateError::Provider { .. }
+        | BatchProviderCreateError::Limit(_)
+        | BatchProviderCreateError::Secret(_) => (provider, model),
     };
     error_payload(
         class_for_status(status),
@@ -88,6 +88,13 @@ pub(crate) fn read_error_payload(
                 model,
             )
         }
+        BatchProviderReadError::Secret(_) => error_payload(
+            class_for_status(500),
+            Some(500),
+            error.to_string(),
+            provider,
+            model,
+        ),
         BatchProviderReadError::Timeout(_)
         | BatchProviderReadError::InvalidVertexCredentials
         | BatchProviderReadError::Unsupported { .. } => error_payload(

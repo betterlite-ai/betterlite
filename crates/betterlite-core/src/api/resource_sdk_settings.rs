@@ -3,10 +3,12 @@ use secrecy::{ExposeSecret as _, SecretString};
 #[path = "resource_sdk_settings/tests.rs"]
 mod tests;
 
+pub mod live_chains;
+
 #[path = "resource_sdk_settings/timeout.rs"]
 pub mod timeout;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ResourceSdkSettings {
     pub api_base: Option<String>,
     pub api_version: Option<String>,
