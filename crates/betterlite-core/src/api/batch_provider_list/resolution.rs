@@ -73,10 +73,8 @@ impl BatchProviderList {
                 api_key: input.api_key.clone(),
             })),
             BatchListProvider::Azure => {
-                let azure = self
-                    .settings
-                    .azure_credentials(request, &self.secrets)
-                    .await?;
+                let chain = self.settings.azure_credentials(request, &self.secrets);
+                let azure = chain.await?;
                 BatchListProviderCall::Azure(Box::new(AzureBatchListCall {
                     api_base: azure.api_base,
                     api_key: azure.api_key,
@@ -85,7 +83,17 @@ impl BatchProviderList {
                     litellm_params: azure_params(input),
                 }))
             }
-            BatchListProvider::VertexAi => self.vertex_call(input, request).await?,
+            BatchListProvider::VertexAi => {
+                let target = self.settings.vertex_target(request, &self.secrets).await?;
+                let credentials = resolve_vertex_credentials(request, input, &self.secrets);
+                BatchListProviderCall::VertexAi(Box::new(VertexBatchListCall {
+                    api_base: input.api_base.clone().unwrap_or_default(),
+                    vertex_project: target.project,
+                    vertex_location: target.location,
+                    vertex_credentials: credentials.await?,
+                    max_retries: input.max_retries,
+                }))
+            }
             BatchListProvider::OpenAi
             | BatchListProvider::HostedVllm
             | BatchListProvider::LitellmProxy => self.openai_call(request, input.max_retries),
@@ -96,24 +104,6 @@ impl BatchProviderList {
             }
         };
         Ok(provider)
-    }
-
-    async fn vertex_call(
-        &self,
-        input: &BatchProviderListInput,
-        request: &ResourceSdkRequestOptions,
-    ) -> Result<BatchListProviderCall, BatchProviderListError> {
-        let target = self.settings.vertex_target(request, &self.secrets).await?;
-        let vertex_credentials = resolve_vertex_credentials(request, input, &self.secrets).await?;
-        Ok(BatchListProviderCall::VertexAi(Box::new(
-            VertexBatchListCall {
-                api_base: input.api_base.clone().unwrap_or_default(),
-                vertex_project: target.project,
-                vertex_location: target.location,
-                vertex_credentials,
-                max_retries: input.max_retries,
-            },
-        )))
     }
 
     fn openai_call(

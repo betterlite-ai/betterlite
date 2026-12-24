@@ -163,17 +163,14 @@ pub(super) fn build_call(
             },
         ));
     }
-    provider_call(input, resolved, timeout, body)
+    let parts = batch_parts(input, resolved, timeout, body);
+    provider_call(input.custom_llm_provider, parts)
 }
 
 fn provider_call(
-    input: &BatchProviderCreateInput,
-    resolved: Resolved,
-    timeout: f64,
-    body: CreateBatchRequest,
+    provider: BatchProvider,
+    parts: ProviderBatchCall,
 ) -> Result<BatchProviderCreateCall, BatchProviderCreateError> {
-    let provider = input.custom_llm_provider;
-    let parts = batch_parts(input, resolved, timeout, body);
     match provider {
         BatchProvider::Xai => Ok(BatchProviderCreateCall::Xai(parts)),
         BatchProvider::Openai | BatchProvider::HostedVllm | BatchProvider::LitellmProxy => {

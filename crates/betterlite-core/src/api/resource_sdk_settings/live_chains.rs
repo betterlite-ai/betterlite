@@ -57,21 +57,13 @@ impl ResourceSdkSettings {
         request: &ResourceSdkRequestOptions,
         secrets: &LiveSecrets,
     ) -> Result<AzureCredentials, LiveChainError> {
-        let base_tiers = [request.api_base.as_deref(), self.api_base.as_deref()];
-        let api_base = live_value(secrets, &base_tiers, &["AZURE_API_BASE"]).await?;
-        let version_tiers = [request.api_version.as_deref(), self.api_version.as_deref()];
-        let api_version = live_value(secrets, &version_tiers, &["AZURE_API_VERSION"]).await?;
-        let key_tiers = [
-            request.api_key.as_ref().map(SecretString::expose_secret),
-            self.api_key.as_ref().map(SecretString::expose_secret),
-            self.azure_key.as_ref().map(SecretString::expose_secret),
-        ];
-        let api_key = live_value(
-            secrets,
-            &key_tiers,
-            &["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"],
-        )
-        .await?;
+        let base = [&request.api_base, &self.api_base].map(Option::as_deref);
+        let version = [&request.api_version, &self.api_version].map(Option::as_deref);
+        let keys = [&request.api_key, &self.api_key, &self.azure_key];
+        let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
+        let api_base = live_value(secrets, &base, &["AZURE_API_BASE"]).await?;
+        let api_version = live_value(secrets, &version, &["AZURE_API_VERSION"]).await?;
+        let api_key = live_value(secrets, &key, &["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"]).await?;
         Ok(AzureCredentials {
             api_base: api_base.map(|value| value.expose_secret().to_owned()),
             api_version: api_version.map(|value| value.expose_secret().to_owned()),
@@ -84,19 +76,15 @@ impl ResourceSdkSettings {
         request: &ResourceSdkRequestOptions,
         secrets: &LiveSecrets,
     ) -> Result<VertexTarget, LiveChainError> {
-        let project_tiers = [
-            request.vertex_project.as_deref(),
-            self.vertex_project.as_deref(),
-        ];
-        let project = live_value(secrets, &project_tiers, &["VERTEXAI_PROJECT"]).await?;
-        let location_tiers = [
-            request.vertex_location.as_deref(),
-            self.vertex_location.as_deref(),
-        ];
-        let location = live_value(secrets, &location_tiers, &["VERTEXAI_LOCATION"]).await?;
+        let project = [&request.vertex_project, &self.vertex_project].map(Option::as_deref);
+        let location = [&request.vertex_location, &self.vertex_location].map(Option::as_deref);
         Ok(VertexTarget {
-            project: project.map(|value| value.expose_secret().to_owned()),
-            location: location.map(|value| value.expose_secret().to_owned()),
+            project: live_value(secrets, &project, &["VERTEXAI_PROJECT"])
+                .await?
+                .map(|value| value.expose_secret().to_owned()),
+            location: live_value(secrets, &location, &["VERTEXAI_LOCATION"])
+                .await?
+                .map(|value| value.expose_secret().to_owned()),
         })
     }
 

@@ -11,7 +11,7 @@ use super::call::{
     OpenAiBatchReadCall, ProviderConfigReadCall, VertexBatchReadCall, VertexReadCredentials,
 };
 use super::error::ReadCallError;
-use crate::api::resource_sdk_settings::live_chains::live_value;
+use crate::api::resource_sdk_settings::live_chains::{AzureCredentials, live_value};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 // base_llm_http_handler.retrieve_batch, which the configured Bedrock and Mistral providers reach
@@ -43,8 +43,8 @@ pub(super) fn provider_config(
 pub(super) struct Resolution<'read> {
     input: &'read BatchProviderReadInput,
     settings: &'read Settings,
-    resources: ResourceSdkSettings,
-    options: ResourceSdkRequestOptions,
+    pub(super) resources: ResourceSdkSettings,
+    pub(super) options: ResourceSdkRequestOptions,
     request: RetrieveBatchRequest,
 }
 
@@ -96,41 +96,37 @@ impl<'read> Resolution<'read> {
     }
 
     // AzureBatchesAPI.retrieve_batch
-    pub(super) async fn azure(
+    pub(super) fn azure(
         &self,
         timeout: Timeout,
-        secrets: &LiveSecrets,
-    ) -> Result<AzureBatchReadCall, ReadCallError> {
+        credentials: AzureCredentials,
+    ) -> AzureBatchReadCall {
         let params = &self.input.optional_params;
-        let credentials = self
-            .resources
-            .azure_credentials(&self.options, secrets)
-            .await
-            .map_err(ReadCallError::Secret)?;
-        Ok(AzureBatchReadCall {
+        // the client constructor reads the raw kwargs, not the resolved chain
+        let litellm_params = AzureReadParams {
+            api_key: params.api_key.clone(),
+            api_base: params.api_base.clone(),
+            api_version: params.api_version.clone(),
+            max_retries: params.max_retries,
+            timeout: params.timeout.clone(),
+            azure_ad_token: params.azure_ad_token.clone(),
+            tenant_id: params.tenant_id.clone(),
+            client_id: params.client_id.clone(),
+            client_secret: params.client_secret.clone(),
+            azure_scope: params.azure_scope.clone(),
+            azure_username: params.azure_username.clone(),
+            azure_password: params.azure_password.clone(),
+        };
+        AzureBatchReadCall {
             request: self.request.clone(),
             api_base: credentials.api_base,
             api_key: credentials.api_key,
             api_version: credentials.api_version,
             timeout,
             max_retries: params.max_retries,
-            // the client constructor reads the raw kwargs, not the resolved chain
-            litellm_params: AzureReadParams {
-                api_key: params.api_key.clone(),
-                api_base: params.api_base.clone(),
-                api_version: params.api_version.clone(),
-                max_retries: params.max_retries,
-                timeout: params.timeout.clone(),
-                azure_ad_token: params.azure_ad_token.clone(),
-                tenant_id: params.tenant_id.clone(),
-                client_id: params.client_id.clone(),
-                client_secret: params.client_secret.clone(),
-                azure_scope: params.azure_scope.clone(),
-                azure_username: params.azure_username.clone(),
-                azure_password: params.azure_password.clone(),
-            },
+            litellm_params,
             is_async: self.input.aretrieve_batch,
-        })
+        }
     }
 
     // VertexAIBatchPrediction.retrieve_batch
@@ -145,12 +141,13 @@ impl<'read> Resolution<'read> {
             .vertex_target(&self.options, secrets)
             .await
             .map_err(ReadCallError::Secret)?;
+        let vertex_credentials = self.vertex_credentials(secrets).await?;
         Ok(VertexBatchReadCall {
             batch_id: self.input.batch_id.clone(),
             api_base: params.api_base.clone().unwrap_or_default(),
             vertex_project: target.project,
             vertex_location: target.location,
-            vertex_credentials: self.vertex_credentials(secrets).await?,
+            vertex_credentials,
             timeout,
             max_retries: params.max_retries,
             is_async: self.input.aretrieve_batch,

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_config::proxy::ProxyPolicy;
@@ -94,7 +94,7 @@ impl BatchReadDispatch for RefusesRead {
     }
 }
 
-// answers the anthropic target's base and key as its failure message, so a test reads what the call resolved
+// answers the anthropic target's base and key as the batch id, so a test reads what the call resolved
 struct EchoesAnthropic;
 
 impl BatchReadDispatch for EchoesAnthropic {
@@ -104,23 +104,19 @@ impl BatchReadDispatch for EchoesAnthropic {
         &self,
         call: &BatchProviderReadCall,
     ) -> impl Future<Output = Result<BatchObject, DispatchFailure>> + Send {
-        let BatchProviderReadCall::Anthropic(anthropic) = call else {
-            panic!("the anthropic provider takes its own branch");
-        };
-        let base = anthropic.api_base.clone().unwrap_or_default();
-        let key = anthropic
-            .api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret)
-            .unwrap_or_default();
-        let message = format!("{base} {key}");
-        async move {
-            Err(DispatchFailure::Status {
-                status: 418,
-                message,
-            })
-        }
+        ready(Ok(echoed(call)))
     }
+}
+
+fn echoed(call: &BatchProviderReadCall) -> BatchObject {
+    let BatchProviderReadCall::Anthropic(anthropic) = call else {
+        panic!("the anthropic provider takes its own branch");
+    };
+    let base = anthropic.api_base.as_deref().unwrap_or_default();
+    let key = anthropic.api_key.as_ref().map(ExposeSecret::expose_secret);
+    let mut answer = batch();
+    answer.id = format!("{base} {}", key.unwrap_or_default());
+    answer
 }
 
 fn core() -> BatchCore {
@@ -247,11 +243,11 @@ fn retrieve_with_reads_the_anthropic_environment_through_the_session_secrets() {
     .unwrap();
     let input: BatchProviderReadInput =
         parse(r#"{"batch_id":"batch-1","provider":"anthropic"}"#).unwrap();
-    let error = get_runtime()
+    let answer = get_runtime()
         .block_on(core.retrieve_with(input, CallMode::Sync, EchoesAnthropic))
-        .unwrap_err();
-    let payload = payload_for(&error, "anthropic", None).unwrap();
-    assert_eq!(payload.message, "http://a key");
+        .unwrap();
+    let view: AnswerView = parse(&answer).unwrap();
+    assert_eq!(view.id, "http://a key");
 }
 
 #[test]

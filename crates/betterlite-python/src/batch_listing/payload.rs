@@ -77,63 +77,52 @@ pub(crate) fn provider_error_payload(
     model: Option<&str>,
 ) -> ErrorPayload {
     match error {
-        ProviderError::List(BatchProviderListError::Secret(secret)) => {
-            error_payload(status_fields(500, secret.to_string()), provider, None)
-        }
         ProviderError::List(failure) => {
-            let (named_provider, named_model) = list_target(failure, provider);
+            let (status, named_provider, named_model) = list_target(failure, provider);
             error_payload(
-                status_fields(400, failure.to_string()),
+                status_fields(status, failure.to_string()),
                 named_provider,
                 named_model,
             )
         }
-        ProviderError::Cancel(failure) => cancel_error_payload(failure, provider, model),
+        ProviderError::Cancel(failure) => match failure {
+            BatchProviderCancelError::Dispatch(dispatch) => {
+                error_payload(dispatch_fields(dispatch), provider, model)
+            }
+            BatchProviderCancelError::Limits(limit) => {
+                let status = limit.fields().status;
+                error_payload(status_fields(status, failure.to_string()), provider, model)
+            }
+            BatchProviderCancelError::Timeout(_) => {
+                error_payload(status_fields(400, failure.to_string()), provider, model)
+            }
+            BatchProviderCancelError::Unsupported {
+                provider: unsupported,
+            } => error_payload(
+                status_fields(400, failure.to_string()),
+                unsupported.as_str(),
+                Some("n/a"),
+            ),
+            BatchProviderCancelError::Secret(_) => {
+                error_payload(status_fields(500, failure.to_string()), provider, model)
+            }
+        },
     }
 }
 
-fn cancel_error_payload(
-    failure: &BatchProviderCancelError<DispatchFailure>,
-    provider: &str,
-    model: Option<&str>,
-) -> ErrorPayload {
-    match failure {
-        BatchProviderCancelError::Dispatch(dispatch) => {
-            error_payload(dispatch_fields(dispatch), provider, model)
-        }
-        BatchProviderCancelError::Limits(limit) => {
-            let status = limit.fields().status;
-            error_payload(status_fields(status, failure.to_string()), provider, model)
-        }
-        BatchProviderCancelError::Timeout(_) => {
-            error_payload(status_fields(400, failure.to_string()), provider, model)
-        }
-        BatchProviderCancelError::Unsupported {
-            provider: unsupported,
-        } => error_payload(
-            status_fields(400, failure.to_string()),
-            unsupported.as_str(),
-            Some("n/a"),
-        ),
-        BatchProviderCancelError::Secret(_) => {
-            error_payload(status_fields(500, failure.to_string()), provider, model)
-        }
-    }
-}
-
-// the provider and model a list error names: the unsupported one and n/a, or the caller's and none
+// the status, provider and model a list error names: the unsupported one and n/a, or the caller's and none
 const fn list_target<'error>(
     error: &'error BatchProviderListError,
     provider: &'error str,
-) -> (&'error str, Option<&'error str>) {
+) -> (u16, &'error str, Option<&'error str>) {
     match error {
         BatchProviderListError::UnsupportedProvider {
             provider: unsupported,
-        } => (unsupported.as_str(), Some("n/a")),
+        } => (400, unsupported.as_str(), Some("n/a")),
         BatchProviderListError::InvalidTimeout { .. }
         | BatchProviderListError::NonFiniteTimeout
-        | BatchProviderListError::InvalidVertexCredentials
-        | BatchProviderListError::Secret(_) => (provider, None),
+        | BatchProviderListError::InvalidVertexCredentials => (400, provider, None),
+        BatchProviderListError::Secret(_) => (500, provider, None),
     }
 }
 

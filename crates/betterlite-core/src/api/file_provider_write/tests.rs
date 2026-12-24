@@ -452,30 +452,22 @@ fn write_with(
     })
 }
 
-fn upload(mode: ClientKind, input: UploadRequest) -> (Outcome<FileObject>, Vec<Seen>) {
+fn default_write(mode: ClientKind, request: Request) -> (Answer, Vec<Seen>) {
     let recorder = Recorder::default();
     let configured = ConfiguredSettings::default();
-    let answer = write_with(
-        &recorder,
-        &configured,
-        &environment_only(&[]),
-        mode,
-        Request::Upload(input),
-    );
-    (answer.file().expect("the case uploads"), recorder.seen())
+    let secrets = environment_only(&[]);
+    let answer = write_with(&recorder, &configured, &secrets, mode, request);
+    (answer, recorder.seen())
+}
+
+fn upload(mode: ClientKind, input: UploadRequest) -> (Outcome<FileObject>, Vec<Seen>) {
+    let (answer, seen) = default_write(mode, Request::Upload(input));
+    (answer.file().expect("the case uploads"), seen)
 }
 
 fn delete(mode: ClientKind, input: DeleteRequest) -> (Outcome<FileDeleted>, Vec<Seen>) {
-    let recorder = Recorder::default();
-    let configured = ConfiguredSettings::default();
-    let answer = write_with(
-        &recorder,
-        &configured,
-        &environment_only(&[]),
-        mode,
-        Request::Delete(input),
-    );
-    (answer.deleted().expect("the case deletes"), recorder.seen())
+    let (answer, seen) = default_write(mode, Request::Delete(input));
+    (answer.deleted().expect("the case deletes"), seen)
 }
 
 fn sent_data(seen: &[Seen]) -> FileCreate {

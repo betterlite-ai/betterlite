@@ -90,7 +90,11 @@ pub(super) async fn call(
             BatchProviderReadCall::OpenAiCompatible(Box::new(resolution.openai(timeout)))
         }
         BatchReadProvider::Azure => {
-            BatchProviderReadCall::Azure(Box::new(resolution.azure(timeout, secrets).await?))
+            let chain = resolution
+                .resources
+                .azure_credentials(&resolution.options, secrets);
+            let credentials = chain.await.map_err(ReadCallError::Secret)?;
+            BatchProviderReadCall::Azure(Box::new(resolution.azure(timeout, credentials)))
         }
         BatchReadProvider::VertexAi => {
             BatchProviderReadCall::VertexAi(Box::new(resolution.vertex(timeout, secrets).await?))
