@@ -1,4 +1,5 @@
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
@@ -6,6 +7,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
+use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
 use crate::operation::{
@@ -143,18 +145,7 @@ fn chat_request(
             .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
     let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
     fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
-    let experimental = deployment
-        .regional
-        .as_deref()
-        .is_some_and(|runtime| runtime.hosted.experimental_handler);
-    // LiteLLM's experimental OpenAI handler writes the stream flag it got and adds no stream_options; the SDK pops the flag for buffered calls
-    if experimental {
-        if !absent {
-            fields.insert(String::from("stream"), JsonValue::Bool(chat.request.stream));
-        }
-    } else if chat.request.stream {
-        apply_stream_options(&mut fields, &deployment.api_base);
-    }
+    stream_fields(&mut fields, &chat.request, deployment, absent);
     let body = encode(fields)?;
     let http = PreparedHttp {
         method: Method::POST,
@@ -180,6 +171,25 @@ fn chat_request(
     } else {
         PreparedRequest::Chat(Box::new(prepared))
     })
+}
+
+// LiteLLM's experimental OpenAI handler writes the stream flag it got and adds no stream_options; the SDK pops the flag for buffered calls
+fn stream_fields(
+    fields: &mut IndexMap<String, JsonValue>,
+    request: &ChatRequest,
+    deployment: &Deployment,
+    absent: bool,
+) {
+    let experimental = deployment
+        .regional
+        .as_deref()
+        .is_some_and(|runtime| runtime.hosted.experimental_handler);
+    if experimental && !absent {
+        fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
+    }
+    if !experimental && request.stream {
+        apply_stream_options(fields, &deployment.api_base);
+    }
 }
 
 fn embedding_request(
