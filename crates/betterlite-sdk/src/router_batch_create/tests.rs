@@ -39,7 +39,9 @@ use crate::router_completion::types::{
     PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
     SyncAttempt, SyncBridge,
 };
-use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
+use crate::router_completion::{
+    ATTEMPTED_TARGETS, RouterCompletion, RouterCompletionParts, RouterSettings,
+};
 use crate::router_generic::RouterGenericParts;
 use crate::router_generic::ports::{
     EndpointModels, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
@@ -82,7 +84,7 @@ impl Scenario {
             deployment: Deployment {
                 model_name: String::from("jobs"),
                 litellm_params: serde_json::from_str(
-                    r#"{"model":"service/batch","custom_llm_provider":"declared","caching":false,"endpoint":"configured","api_version":"v1"}"#,
+                    r#"{"model":"service/batch","custom_llm_provider":"declared","caching":false,"endpoint":"configured","api_version":"v1","client":"stale"}"#,
                 ).unwrap(),
                 model_info: serde_json::from_str(r#"{"id":"configured"}"#).unwrap(),
             },
@@ -234,6 +236,7 @@ impl GenericFallbacks for Scenario {
         );
         request.shift_remove("fallbacks");
         request.shift_remove("original_function");
+        request.insert(ATTEMPTED_TARGETS.to_owned(), Json::List(Vec::new()));
         attempt.call(request).await
     }
 }
@@ -241,7 +244,10 @@ impl GenericFallbacks for Scenario {
 #[async_trait]
 impl Routing for Scenario {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.step(Stage::Select)?;
+        self.step(Stage::Select).map_err(|mut error| {
+            error.failed_deployment_id = Some(String::from("earlier"));
+            error
+        })?;
         assert_eq!(selection.0, "jobs");
         let messages: Json =
             serde_json::from_str(r#"[{"role":"user","content":"files-api-fake-text"}]"#).unwrap();
@@ -405,7 +411,6 @@ async fn creates_on_selected_model() {
 #[rstest]
 #[case::absent(None, Json::Null)]
 #[case::null(Some(Json::Null), Json::Bool(false))]
-#[case::empty(Some(Json::Text(String::new())), Json::Null)]
 #[tokio::test]
 async fn infers_provider_without_limit(#[case] declared: Option<Json>, #[case] specific: Json) {
     let mut setup = Scenario::fixture();
@@ -429,6 +434,27 @@ async fn infers_provider_without_limit(#[case] declared: Option<Json>, #[case] s
     );
     assert_eq!(*scenario.events.lock().unwrap(), &ORDER[..9]);
     scenario.assert_counts(1, 1, 0);
+}
+
+#[tokio::test]
+async fn empty_provider_uses_lookup() {
+    let mut setup = Scenario::fixture();
+    setup.deployment.litellm_params.insert(
+        String::from("custom_llm_provider"),
+        Json::Text(String::new()),
+    );
+    let scenario = Arc::new(setup);
+    scenario
+        .router()
+        .acreate_batch("jobs", RequestMap::new())
+        .await
+        .unwrap();
+    let calls = scenario.calls.lock().unwrap();
+    assert_eq!(
+        calls[0].args.get("custom_llm_provider"),
+        Some(&Json::Text(String::from("inferred")))
+    );
+    assert_eq!(*scenario.events.lock().unwrap(), ORDER);
 }
 
 #[tokio::test]
@@ -615,6 +641,56 @@ async fn failure_missing_model() {
     assert_eq!(key, "model");
     assert_eq!(expected, "a string");
     assert_eq!(*scenario.events.lock().unwrap(), &ORDER[..3]);
+    scenario.assert_counts(0, 0, 1);
+}
+
+#[tokio::test]
+async fn failure_invalid_provider() {
+    let mut setup = Scenario::fixture();
+    setup
+        .deployment
+        .litellm_params
+        .insert(String::from("custom_llm_provider"), Json::Bool(false));
+    let scenario = Arc::new(setup);
+    let error = scenario.failure(RequestMap::new()).await;
+    let FailureCause::Argument { key, expected } = error.cause else {
+        panic!("expected provider argument error");
+    };
+    assert_eq!(key, "custom_llm_provider");
+    assert_eq!(expected, "a string");
+    assert_eq!(error.retry_skip_deployment_id.as_deref(), Some("updated"));
+    scenario.assert_counts(1, 0, 1);
+}
+
+#[tokio::test]
+async fn failure_without_hop_model() {
+    let scenario = Arc::new(Scenario::fixture());
+    let router = scenario.router();
+    let answer = router.attempt.call(RequestMap::new()).await;
+    let Err(GenericError::Failed(error)) = answer else {
+        panic!("expected a missing model error");
+    };
+    let FailureCause::Argument { key, expected } = error.cause else {
+        panic!("expected argument error");
+    };
+    assert_eq!(key, "model");
+    assert_eq!(expected, "a string");
+    scenario.assert_counts(0, 0, 0);
+    assert!(scenario.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failure_keeps_selection_error() {
+    let mut setup = Scenario::fixture();
+    setup.fail = Some(Stage::Select);
+    let scenario = Arc::new(setup);
+    let error = scenario.failure(RequestMap::new()).await;
+    let FailureCause::Class(class) = error.cause else {
+        panic!("expected selection class");
+    };
+    assert_eq!(class, plain_error("failed at Select"));
+    assert_eq!(error.failed_deployment_id.as_deref(), Some("earlier"));
+    assert_eq!(error.retry_skip_deployment_id, None);
     scenario.assert_counts(0, 0, 1);
 }
 
