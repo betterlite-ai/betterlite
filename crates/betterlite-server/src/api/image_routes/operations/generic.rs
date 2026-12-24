@@ -9,7 +9,7 @@ use betterlite_provider::api::image_generation_http::error::ImageGenerationError
 use betterlite_provider::api::image_generation_http::log::{ImageGenerationLogger, PreCallRecord};
 use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, image_kind};
 
-use super::seam::{RouteImageOperations, unwired};
+use super::seam::{RouteImageOperations, not_supported};
 
 mod dashscope;
 
@@ -20,7 +20,9 @@ pub(super) async fn send(
 ) -> Result<BranchAnswer, Box<RawException>> {
     match image_kind(&request.config) {
         Some(RegionalImageKind::Family(brand)) => dashscope::send(operations, request, brand).await,
-        Some(RegionalImageKind::ModelScope) | None => Err(unwired(request.provider, request.model)),
+        Some(RegionalImageKind::ModelScope) | None => {
+            Err(not_supported(request.provider, request.model))
+        }
     }
 }
 

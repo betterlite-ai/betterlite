@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use betterlite_config::sections::image_generation_call::Settings;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::image_generation_call::call::ImageGenerationCall;
 use betterlite_core::api::image_generation_call::plan::{
     CatalogIdentity, ImageGenerationPlan, image_generation,
@@ -40,6 +40,8 @@ pub(crate) struct GenerationSetup {
     globals: GlobalCredentials,
     drop_params: bool,
     secrets: LiveSecrets,
+    // the model_list entries, whose litellm_params.api_version ChatDeployment does not carry
+    model_list: Vec<ModelDeployment>,
 }
 
 impl GenerationSetup {
@@ -62,6 +64,7 @@ impl GenerationSetup {
             globals: GlobalCredentials::from(config),
             drop_params: config.sections.drop_params.policy.global_drop_params,
             secrets,
+            model_list: config.model_list.clone(),
         }
     }
 
@@ -77,6 +80,14 @@ impl GenerationSetup {
             globals: self.globals.clone(),
         }
     }
+
+    // the picked deployment's model_list entry, found by its group and model, for what ChatDeployment does not carry
+    fn entry(&self, deployment: &ChatDeployment) -> Option<&ModelDeployment> {
+        self.model_list.iter().find(|found| {
+            found.model_name == deployment.model_group
+                && found.litellm_params.model.as_deref() == Some(deployment.litellm_model.as_str())
+        })
+    }
 }
 
 // litellm.aimage_generation for the picked deployment: its model, key, base and timeout, and the params the route split
@@ -91,14 +102,16 @@ pub(super) async fn generate(
     let mut kwargs = optional_params.clone();
     // a null or non-text prompt is kept for the OpenAI arm, whose SDK body sends it as given
     let prompt_override = kwargs.shift_remove("prompt");
-    let call = image_call(deployment, prompt, kwargs)?;
+    let entry = setup.entry(deployment);
+    let call = image_call(deployment, prompt, kwargs, entry)?;
     let context = setup.context(calls.executor.bundled_catalog.as_ref());
     let identity = CatalogIdentity { context: &context };
     let operations = RouteImageOperations {
         calls,
-        secrets: &setup.secrets,
+        entry,
         prompt_override,
         kept: Mutex::new(None),
+        picked: Mutex::new(None),
     };
     let plan = ImageGenerationPlan {
         identity: &identity,
@@ -128,6 +141,7 @@ fn image_call(
     deployment: &ChatDeployment,
     prompt: &str,
     mut kwargs: IndexMap<String, Json>,
+    entry: Option<&ModelDeployment>,
 ) -> Result<ImageGenerationCall, ImageRouteFailure> {
     let image_count = count(kwargs.shift_remove("n"))?;
     let quality = text(&mut kwargs, "quality")?;
@@ -155,7 +169,7 @@ fn image_call(
         timeout: deployment.timeout_seconds,
         api_key: deployment.api_key.clone(),
         api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone()),
-        api_version: None,
+        api_version: entry.and_then(|found| found.litellm_params.api_version.clone()),
         custom_llm_provider: None,
         client_kind: None,
         now_seconds: now_seconds(),

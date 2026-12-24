@@ -14,6 +14,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -43,10 +44,11 @@ pub(crate) fn offline_setup(
     GenerationSetup::new(config, BTreeMap::new(), secrets)
 }
 
-fn loaded(model: &str, base: &str, key: Option<&str>) -> Config {
+fn loaded(model: &str, base: Option<&str>, key: Option<&str>) -> Config {
+    let base_line = base.map_or_else(String::new, |base| format!("      api_base: \"{base}\"\n"));
     let key_line = key.map_or_else(String::new, |key| format!("      api_key: {key}\n"));
     let source = format!(
-        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {model}\n      api_base: \"{base}\"\n{key_line}"
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {model}\n{base_line}{key_line}"
     );
     ConfigLoader {
         lookup: BTreeMap::new(),
@@ -62,6 +64,28 @@ fn calls(config: &Config, environment: BTreeMap<String, String>) -> ImageCalls {
         executor: Arc::new(executor),
         generation: offline_setup(config, environment),
     }
+}
+
+// the route's setup over a secret manager that answers the given names and records every name it is asked for
+fn recorded(config: &Config, answers: &[(&str, &str)]) -> (ImageCalls, Arc<RecordingReader>) {
+    let reader = Arc::new(RecordingReader::default());
+    reader.answers.lock().unwrap().extend(
+        answers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(7))
+        .expect("the executor builds");
+    let route = ImageCalls {
+        executor: Arc::new(executor),
+        generation: GenerationSetup::new(config, BTreeMap::new(), secrets),
+    };
+    (route, reader)
+}
+
+fn reads(reader: &RecordingReader) -> Vec<String> {
+    reader.reads.lock().unwrap().clone()
 }
 
 fn answering(body: &str) -> Serving {
@@ -99,7 +123,7 @@ async fn route_openai_deployment_sends_the_sdk_request() {
     let serving = answering(OPENAI_REPLY);
     let base = format!("http://{}/v1", serving.address);
     let route = calls(
-        &loaded("openai/dall-e-2", &base, Some("sk-openai")),
+        &loaded("openai/dall-e-2", Some(&base), Some("sk-openai")),
         BTreeMap::new(),
     );
     let answer = generated(&route, &sized("256x256"))
@@ -126,7 +150,7 @@ async fn route_openai_deployment_sends_a_null_prompt_as_given() {
     let serving = answering(OPENAI_REPLY);
     let base = format!("http://{}/v1", serving.address);
     let route = calls(
-        &loaded("openai/dall-e-2", &base, Some("sk-openai")),
+        &loaded("openai/dall-e-2", Some(&base), Some("sk-openai")),
         BTreeMap::new(),
     );
     let optional = IndexMap::from([(String::from("prompt"), Json::Null)]);
@@ -141,7 +165,7 @@ async fn route_dashscope_deployment_posts_the_multimodal_body() {
     let serving = answering(DASHSCOPE_REPLY);
     let base = format!("http://{}{DASHSCOPE_PATH}", serving.address);
     let route = calls(
-        &loaded("dashscope/qwen-image-plus", &base, Some("sk-dash")),
+        &loaded("dashscope/qwen-image-plus", Some(&base), Some("sk-dash")),
         BTreeMap::new(),
     );
     let answer = generated(&route, &sized("1024x1024"))
@@ -167,24 +191,21 @@ async fn route_dashscope_deployment_posts_the_multimodal_body() {
     assert_eq!(request["parameters"]["size"], "1024*1024");
 }
 
-// with no key the QwenCloud config reads QWENCLOUD_API_KEY first and DASHSCOPE_API_KEY only after it
+// with no key the QwenCloud config asks for QWENCLOUD_API_KEY first and DASHSCOPE_API_KEY only when that is unset
 #[rstest]
-#[case::brand_key(&[("QWENCLOUD_API_KEY", "sk-brand"), ("DASHSCOPE_API_KEY", "sk-dash")][..], "sk-brand")]
-#[case::dashscope_key(&[("DASHSCOPE_API_KEY", "sk-dash")][..], "sk-dash")]
+#[case::brand_key(&[("QWENCLOUD_API_KEY", "sk-brand"), ("DASHSCOPE_API_KEY", "sk-dash")][..], "sk-brand", &["QWENCLOUD_API_KEY"][..])]
+#[case::dashscope_key(&[("DASHSCOPE_API_KEY", "sk-dash")][..], "sk-dash", &["QWENCLOUD_API_KEY", "DASHSCOPE_API_KEY"][..])]
 #[tokio::test]
 async fn route_qwencloud_deployment_reads_the_key_chain(
-    #[case] names: &[(&str, &str)],
+    #[case] answers: &[(&str, &str)],
     #[case] expected: &str,
+    #[case] asked: &[&str],
 ) {
     let serving = answering(DASHSCOPE_REPLY);
     let base = format!("http://{}{DASHSCOPE_PATH}", serving.address);
-    let environment = names
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    let route = calls(
-        &loaded("qwencloud/qwen-image-plus", &base, None),
-        environment,
+    let (route, reader) = recorded(
+        &loaded("qwencloud/qwen-image-plus", Some(&base), None),
+        answers,
     );
     generated(&route, &IndexMap::new())
         .await
@@ -192,13 +213,19 @@ async fn route_qwencloud_deployment_reads_the_key_chain(
     let sent = serving.finish().expect("the request");
     let header = format!("authorization: bearer {expected}");
     assert!(sent.head.to_lowercase().contains(&header));
+    // the deployment's base is an image base, so the image base secret is never read
+    assert_eq!(reads(&reader), asked);
 }
 
 // with neither key set the brand's own ValueError answers and nothing is sent
 #[tokio::test]
 async fn route_qwencloud_deployment_without_a_key_raises_the_brand_message() {
     let route = calls(
-        &loaded("qwencloud/qwen-image-plus", "http://127.0.0.1:9", None),
+        &loaded(
+            "qwencloud/qwen-image-plus",
+            Some("http://127.0.0.1:9"),
+            None,
+        ),
         BTreeMap::new(),
     );
     let Err(failure) = generated(&route, &IndexMap::new()).await else {
@@ -217,7 +244,11 @@ async fn route_modelscope_deployment_posts_the_openai_shape() {
     let serving = answering(OPENAI_REPLY);
     let base = format!("http://{}/v1", serving.address);
     let route = calls(
-        &loaded("modelscope/Qwen/Qwen-Image", &base, Some("sk-modelscope")),
+        &loaded(
+            "modelscope/Qwen/Qwen-Image",
+            Some(&base),
+            Some("sk-modelscope"),
+        ),
         BTreeMap::new(),
     );
     generated(&route, &sized("1024x1024"))
@@ -235,13 +266,58 @@ async fn route_modelscope_deployment_posts_the_openai_shape() {
     assert_eq!(request["n"], 1);
 }
 
+// with neither key nor base on the deployment, get_llm_provider asks for MODELSCOPE_API_BASE and then MODELSCOPE_API_KEY
+#[tokio::test]
+async fn route_modelscope_deployment_reads_its_base_and_key_at_the_call() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let answers = [
+        ("MODELSCOPE_API_BASE", base.as_str()),
+        ("MODELSCOPE_API_KEY", "sk-vault"),
+    ];
+    let (route, reader) = recorded(&loaded("modelscope/Qwen/Qwen-Image", None, None), &answers);
+    generated(&route, &IndexMap::new())
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer sk-vault")
+    );
+    assert_eq!(
+        reads(&reader),
+        ["MODELSCOPE_API_BASE", "MODELSCOPE_API_KEY"]
+    );
+}
+
+// a deployment that sets its own key and base sends them and asks the secret manager for neither
+#[tokio::test]
+async fn route_modelscope_deployment_with_its_own_key_reads_nothing() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let config = loaded("modelscope/Qwen/Qwen-Image", Some(&base), Some("sk-own"));
+    let (route, reader) = recorded(&config, &[("MODELSCOPE_API_KEY", "sk-vault")]);
+    generated(&route, &IndexMap::new())
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer sk-own")
+    );
+    assert!(reads(&reader).is_empty());
+}
+
 // a tag whose arm the route does not have yet answers LiteLLM's not-supported ValueError before any send
 #[tokio::test]
 async fn route_recraft_deployment_answers_not_supported() {
     let route = calls(
         &loaded(
             "recraft/recraftv3",
-            "http://127.0.0.1:9",
+            Some("http://127.0.0.1:9"),
             Some("sk-recraft"),
         ),
         BTreeMap::new(),

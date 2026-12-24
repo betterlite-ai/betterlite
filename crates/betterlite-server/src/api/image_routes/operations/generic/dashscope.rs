@@ -1,4 +1,4 @@
-use betterlite_core::api::image_generation_call::error::{provider_failure, value_failure};
+use betterlite_core::api::image_generation_call::error::value_failure;
 use betterlite_core::api::image_generation_call::operations::{BranchAnswer, GenericRequest};
 use betterlite_error::dispatch::RawException;
 use betterlite_http::client_kind::ClientKind;
@@ -21,11 +21,11 @@ use betterlite_provider::api::image_generation_http::{
 use betterlite_provider::regional_host_dispatch::configs::{
     ImageSecretAnswers, RegionalImageConfig, RegionalImageKind,
 };
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
-use super::super::seam::{RouteImageOperations, unwired};
+use super::super::seam::{RouteImageOperations, looked_up, not_supported};
 use super::{RouteClients, UnrecordedPreCall, raised};
 
 #[derive(Debug, thiserror::Error)]
@@ -36,9 +36,10 @@ enum DashscopeGenerationError {
     Image(#[from] DashscopeImageError),
 }
 
-// B8172's config behind B2450's handler, holding the key and image base the call's own reads answered
+// B8172's config behind B2450's handler, with the key and image base the call's own reads answered and the headers its key check built
 struct DashscopeGeneration {
     config: DashscopeImageConfig,
+    auth: ImageHeaders,
 }
 
 impl BaseImageGenerationConfig for DashscopeGeneration {
@@ -66,13 +67,11 @@ impl BaseImageGenerationConfig for DashscopeGeneration {
         self.config.complete_url(request.api_base)
     }
 
+    // the key check ran once before the handler, so its headers go over the caller's as the config writes them
     fn validate_environment(&self, request: ImageEnvironment<'_>) -> ImageHeaders {
-        let api_key = request.api_key.map(|key| key.expose_secret());
-        // the missing key was raised before the handler ran, so the config always holds a key here
-        match self.config.validate_environment(api_key, request.headers) {
-            Ok(headers) => headers,
-            Err(_missing) => request.headers.clone(),
-        }
+        let mut headers = request.headers.clone();
+        headers.extend(self.auth.clone());
+        headers
     }
 
     // ast-grep-ignore: no-long-names
@@ -108,9 +107,9 @@ pub(super) async fn send(
     request: &GenericRequest<'_>,
     brand: DashscopeFamily,
 ) -> Result<BranchAnswer, Box<RawException>> {
-    let config = resolved_config(operations, request, brand).await?;
+    let generation = resolved_config(operations, request, brand).await?;
     let deps = ImageGenerationDeps {
-        config: &DashscopeGeneration { config },
+        config: &generation,
         source: &RouteClients {
             client: operations.calls.executor.client.clone(),
         },
@@ -150,7 +149,8 @@ async fn resolved_config(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
     brand: DashscopeFamily,
-) -> Result<DashscopeImageConfig, Box<RawException>> {
+) -> Result<DashscopeGeneration, Box<RawException>> {
+    let secrets = &operations.calls.generation.secrets;
     let kind = RegionalImageKind::Family(brand);
     let names = kind.secret_names();
     let key = match request
@@ -158,20 +158,36 @@ async fn resolved_config(
         .filter(|key| !key.expose_secret().is_empty())
     {
         Some(key) => Some(key.clone()),
-        None => looked_up(operations.secrets.first_str(names.keys).await, request)?,
+        None => looked_up(
+            secrets.first_str(names.keys).await,
+            request.model,
+            request.provider,
+        )?,
     };
     let answers = ImageSecretAnswers { key, base: None };
     let RegionalImageConfig::DashscopeFamily(mut config) = kind.config(answers) else {
-        return Err(unwired(request.provider, request.model));
+        return Err(not_supported(request.provider, request.model));
     };
-    if let Err(missing) = config.validate_environment(None, &ImageHeaders::new()) {
-        let message = missing.to_string();
-        return Err(Box::new(value_failure(
-            &message,
-            request.model,
-            Some(request.provider),
-        )));
-    }
+    let auth = config
+        .validate_environment(None, &ImageHeaders::new())
+        .map_err(|missing| {
+            let message = missing.to_string();
+            Box::new(value_failure(
+                &message,
+                request.model,
+                Some(request.provider),
+            ))
+        })?;
+    config.identity.env_image_base = image_base(secrets, request, names.base).await?;
+    Ok(DashscopeGeneration { config, auth })
+}
+
+// the brand's image base secret is read only when the call's own base is empty or chat-shaped
+async fn image_base(
+    secrets: &LiveSecrets,
+    request: &GenericRequest<'_>,
+    name: &str,
+) -> Result<Option<String>, Box<RawException>> {
     let given_base = match request.litellm_params.get("api_base") {
         Some(Json::Text(base)) => Some(base.as_str()),
         None
@@ -179,26 +195,13 @@ async fn resolved_config(
             None
         }
     };
-    if explicit_image_base(given_base).is_none() {
-        let base = looked_up(operations.secrets.secret_str(names.base).await, request)?;
-        config.identity.env_image_base = base.map(|value| value.expose_secret().to_owned());
+    if explicit_image_base(given_base).is_some() {
+        return Ok(None);
     }
-    Ok(config)
-}
-
-// a failed secret manager read surfaces as the call's failure, the way get_secret_str raises
-fn looked_up<Answer>(
-    answer: Result<Answer, SecretLookupError>,
-    request: &GenericRequest<'_>,
-) -> Result<Answer, Box<RawException>> {
-    answer.map_err(|source| {
-        let message = source.to_string();
-        Box::new(provider_failure(
-            500,
-            &message,
-            request.model.unwrap_or_default(),
-            request.provider,
-            "Exception",
-        ))
-    })
+    let base = looked_up(
+        secrets.secret_str(name).await,
+        request.model,
+        request.provider,
+    )?;
+    Ok(base.map(|value| value.expose_secret().to_owned()))
 }
