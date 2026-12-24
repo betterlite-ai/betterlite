@@ -52,12 +52,13 @@ pub fn deployment_inputs(
         let declared_id = id_text(&model_info);
         // the builder hashed the row's params before it converted their numbers, as LiteLLM does
         let handed = generated_ids.get(index).cloned().flatten();
-        let unset = matches!(model_info.get("id"), None | Some(Json::Null));
-        if let Some(id) = handed.filter(|_| unset) {
+        let filled = match (handed, model_info.get("id")) {
+            (Some(id), None | Some(Json::Null)) => Some(id),
+            (_, None) => Some(generate_model_id(&entry.model_name, &entry.litellm_params)),
+            _ => None,
+        };
+        if let Some(id) = filled {
             model_info.insert("id".to_owned(), Json::Text(id));
-        } else if !model_info.contains_key("id") {
-            let generated = generate_model_id(&entry.model_name, &entry.litellm_params);
-            model_info.insert("id".to_owned(), Json::Text(generated));
         }
         let input = DeploymentInput {
             model_name: entry.model_name.clone(),
