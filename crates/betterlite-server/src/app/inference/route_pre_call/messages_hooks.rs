@@ -161,9 +161,7 @@ fn raised(exception: FailureException<'_>) -> Result<ProxyHookError, HookError> 
                 message: error.to_string(),
             })
         }
-        FailureException::Proxy(exception) => {
-            Ok(ProxyHookError::Proxy(Box::new(exception.clone())))
-        }
+        FailureException::Proxy(proxy) => Ok(ProxyHookError::Proxy(Box::new(proxy.clone()))),
         // an HTTPException's detail is a string or a JSON value the hook reads as text
         FailureException::Http { status, detail } => Ok(ProxyHookError::Http {
             status,
