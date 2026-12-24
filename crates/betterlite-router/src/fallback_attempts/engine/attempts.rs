@@ -4,10 +4,12 @@ use betterlite_models::decisions::Json;
 use rand::Rng;
 
 use crate::fallback_attempts::engine::{
-    ChainHop, FailedHop, FallbackRun, FallbackSuccessors, Walk, async_function_with_fallbacks,
+    ChainHop, FailedHop, FallbackSuccessors, Walk, async_function_with_fallbacks,
 };
 use crate::fallback_attempts::error::FallbackError;
-use crate::fallback_attempts::hops::{HopSource, handler_name};
+use crate::fallback_attempts::hops::{
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck, HopSource, handler_name,
+};
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::{
     PROVIDER_SCOPED_CREATIONS, apply_target, references_provider_resource, stamp_hop_metadata,
@@ -181,10 +183,14 @@ async fn eligible(
     if level.same_model_group_only && level.original_model_group.as_deref() != Some(group) {
         return false;
     }
-    if !authorized(walk.run, target, level, request).await {
+    let hop = HopCheck {
+        request,
+        caller: walk.run.caller,
+    };
+    if !authorized(walk.run.access, target, level, &hop).await {
         return false;
     }
-    if !within_budget(walk.run, target, level, request).await {
+    if !within_budget(walk.run.budget, target, level, &hop).await {
         return false;
     }
     walk.state.attempted.keys.insert(attempt_key(target))
@@ -225,12 +231,12 @@ async fn prepare_target(
 
 // _is_fallback_target_authorized: the failed group and a pre-routing repeat need no authorization
 async fn authorized(
-    run: &FallbackRun<'_>,
+    check: Option<&dyn FallbackAccessCheck>,
     target: &FallbackTarget,
     level: &Level,
-    request: &JsonMap,
+    hop: &HopCheck<'_>,
 ) -> bool {
-    let Some(access) = run.access else {
+    let Some(access) = check else {
         return true;
     };
     let group = target_model_group(target);
@@ -239,20 +245,20 @@ async fn authorized(
     {
         return true;
     }
-    access.authorized(group, request, run.caller).await
+    access.authorized(group, hop).await
 }
 
 // _is_fallback_target_within_budget: only a repeat of the failed group skips the recheck
 async fn within_budget(
-    run: &FallbackRun<'_>,
+    check: Option<&dyn FallbackBudgetCheck>,
     target: &FallbackTarget,
     level: &Level,
-    request: &JsonMap,
+    hop: &HopCheck<'_>,
 ) -> bool {
     let group = target_model_group(target);
     let repeat = level.original_model_group.as_deref() == Some(group);
-    match run.budget {
-        Some(budget) => repeat || budget.within_budget(group, request, run.caller).await,
+    match check {
+        Some(budget) => repeat || budget.within_budget(group, hop).await,
         None => true,
     }
 }

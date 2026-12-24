@@ -10,7 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_router::fallback_attempts::hops::{
-    FallbackAccessCheck as _, FallbackBudgetCheck as _,
+    FallbackAccessCheck as _, FallbackBudgetCheck as _, HopCheck,
 };
 use betterlite_router::router_predicates::JsonMap;
 use clap::Parser;
@@ -86,12 +86,12 @@ async fn access_refuses_a_narrow_key_when_enforced() {
     };
     let body = request_of(NO_KEY);
     let narrow = caller(NARROW_KEY);
-    assert!(access.authorized(ALLOWED_MODEL, &body, Some(&narrow)).await);
-    assert!(
-        !access
-            .authorized(FALLBACK_GROUP, &body, Some(&narrow))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&narrow),
+    };
+    assert!(access.authorized(ALLOWED_MODEL, &hop).await);
+    assert!(!access.authorized(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -107,11 +107,11 @@ async fn access_applies_the_configured_model_group_alias() {
     };
     let body = request_of(NO_KEY);
     let narrow = caller(NARROW_KEY);
-    assert!(
-        access
-            .authorized(FALLBACK_GROUP, &body, Some(&narrow))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&narrow),
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -127,11 +127,11 @@ async fn access_applies_the_global_model_alias_map() {
     };
     let body = request_of(NO_KEY);
     let narrow = caller(NARROW_KEY);
-    assert!(
-        access
-            .authorized(FALLBACK_GROUP, &body, Some(&narrow))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&narrow),
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -147,11 +147,11 @@ async fn access_infers_a_provider_with_the_bundled_catalog() {
     };
     let body = request_of(NO_KEY);
     let provider = caller(PROVIDER_KEY);
-    assert!(
-        access
-            .authorized(ALLOWED_MODEL, &body, Some(&provider))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&provider),
+    };
+    assert!(access.authorized(ALLOWED_MODEL, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -168,17 +168,13 @@ async fn access_flag_is_read_on_every_call() {
     };
     let body = request_of(NO_KEY);
     let narrow = caller(NARROW_KEY);
-    assert!(
-        access
-            .authorized(FALLBACK_GROUP, &body, Some(&narrow))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&narrow),
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &hop).await);
     access.state = Arc::downgrade(&enforced);
-    assert!(
-        !access
-            .authorized(FALLBACK_GROUP, &body, Some(&narrow))
-            .await
-    );
+    assert!(!access.authorized(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -193,7 +189,11 @@ async fn access_passes_a_request_without_a_key() {
         state: Arc::downgrade(&state),
     };
     let keyless = request_of(NO_KEY);
-    assert!(access.authorized(FALLBACK_GROUP, &keyless, None).await);
+    let hop = HopCheck {
+        request: &keyless,
+        caller: None,
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &hop).await);
     assert_eq!(Arc::strong_count(&state), 1);
     fixture.close_async().await.expect("the fixture closes");
 }
@@ -207,11 +207,11 @@ async fn budget_refuses_an_over_budget_key_by_default() {
     };
     let body = request_of(NO_KEY);
     let spent = caller(SPENT_KEY);
-    assert!(
-        !budget
-            .within_budget(FALLBACK_GROUP, &body, Some(&spent))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&spent),
+    };
+    assert!(!budget.within_budget(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -227,11 +227,11 @@ async fn budget_passes_when_enforcement_is_turned_off() {
     };
     let body = request_of(NO_KEY);
     let spent = caller(SPENT_KEY);
-    assert!(
-        budget
-            .within_budget(FALLBACK_GROUP, &body, Some(&spent))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&spent),
+    };
+    assert!(budget.within_budget(FALLBACK_GROUP, &hop).await);
     assert_eq!(Arc::strong_count(&state), 1);
     fixture.close_async().await.expect("the fixture closes");
 }
@@ -249,17 +249,13 @@ async fn budget_flag_is_read_on_every_call() {
     };
     let body = request_of(NO_KEY);
     let spent = caller(SPENT_KEY);
-    assert!(
-        budget
-            .within_budget(FALLBACK_GROUP, &body, Some(&spent))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&spent),
+    };
+    assert!(budget.within_budget(FALLBACK_GROUP, &hop).await);
     budget.state = Arc::downgrade(&enforced);
-    assert!(
-        !budget
-            .within_budget(FALLBACK_GROUP, &body, Some(&spent))
-            .await
-    );
+    assert!(!budget.within_budget(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -271,7 +267,11 @@ async fn budget_passes_a_request_without_a_key() {
         state: Arc::downgrade(&state),
     };
     let keyless = request_of(NO_KEY);
-    assert!(budget.within_budget(FALLBACK_GROUP, &keyless, None).await);
+    let hop = HopCheck {
+        request: &keyless,
+        caller: None,
+    };
+    assert!(budget.within_budget(FALLBACK_GROUP, &hop).await);
     assert_eq!(Arc::strong_count(&state), 1);
     fixture.close_async().await.expect("the fixture closes");
 }
@@ -291,11 +291,11 @@ async fn budget_fails_closed_when_the_spend_reader_is_gone() {
     };
     let body = request_of(NO_KEY);
     let spent = caller(SPENT_KEY);
-    assert!(
-        !budget
-            .within_budget(FALLBACK_GROUP, &body, Some(&spent))
-            .await
-    );
+    let hop = HopCheck {
+        request: &body,
+        caller: Some(&spent),
+    };
+    assert!(!budget.within_budget(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -312,16 +312,16 @@ async fn caller_narrow_key_is_refused_though_the_body_names_a_wide_one() {
     let wide_body = request_of(WIDE_KEY);
     let wide = caller(WIDE_KEY);
     let narrow = caller(NARROW_KEY);
-    assert!(
-        access
-            .authorized(FALLBACK_GROUP, &wide_body, Some(&wide))
-            .await
-    );
-    assert!(
-        !access
-            .authorized(FALLBACK_GROUP, &wide_body, Some(&narrow))
-            .await
-    );
+    let wide_hop = HopCheck {
+        request: &wide_body,
+        caller: Some(&wide),
+    };
+    let narrow_hop = HopCheck {
+        request: &wide_body,
+        caller: Some(&narrow),
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &wide_hop).await);
+    assert!(!access.authorized(FALLBACK_GROUP, &narrow_hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -335,16 +335,16 @@ async fn caller_over_budget_is_not_lifted_by_a_body_key_with_budget_left() {
     let uncapped_body = request_of(UNCAPPED_KEY);
     let uncapped = caller(UNCAPPED_KEY);
     let spent = caller(SPENT_KEY);
-    assert!(
-        budget
-            .within_budget(FALLBACK_GROUP, &uncapped_body, Some(&uncapped))
-            .await
-    );
-    assert!(
-        !budget
-            .within_budget(FALLBACK_GROUP, &uncapped_body, Some(&spent))
-            .await
-    );
+    let uncapped_hop = HopCheck {
+        request: &uncapped_body,
+        caller: Some(&uncapped),
+    };
+    let spent_hop = HopCheck {
+        request: &uncapped_body,
+        caller: Some(&spent),
+    };
+    assert!(budget.within_budget(FALLBACK_GROUP, &uncapped_hop).await);
+    assert!(!budget.within_budget(FALLBACK_GROUP, &spent_hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -367,8 +367,12 @@ async fn caller_absent_passes_both_checks_whatever_the_body_names(#[case] text: 
         state: Arc::downgrade(&state),
     };
     let body = request_of(text);
-    assert!(access.authorized(FALLBACK_GROUP, &body, None).await);
-    assert!(budget.within_budget(FALLBACK_GROUP, &body, None).await);
+    let hop = HopCheck {
+        request: &body,
+        caller: None,
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &hop).await);
+    assert!(budget.within_budget(FALLBACK_GROUP, &hop).await);
     assert_eq!(Arc::strong_count(&state), 1);
     fixture.close_async().await.expect("the fixture closes");
 }
@@ -384,10 +388,14 @@ async fn dropped_state_answers_false_for_both_checks() {
         state: Arc::downgrade(&state),
     };
     let keyless = request_of(NO_KEY);
-    assert!(access.authorized(FALLBACK_GROUP, &keyless, None).await);
-    assert!(budget.within_budget(FALLBACK_GROUP, &keyless, None).await);
+    let hop = HopCheck {
+        request: &keyless,
+        caller: None,
+    };
+    assert!(access.authorized(FALLBACK_GROUP, &hop).await);
+    assert!(budget.within_budget(FALLBACK_GROUP, &hop).await);
     drop(state);
-    assert!(!access.authorized(FALLBACK_GROUP, &keyless, None).await);
-    assert!(!budget.within_budget(FALLBACK_GROUP, &keyless, None).await);
+    assert!(!access.authorized(FALLBACK_GROUP, &hop).await);
+    assert!(!budget.within_budget(FALLBACK_GROUP, &hop).await);
     fixture.close_async().await.expect("the fixture closes");
 }

@@ -27,7 +27,7 @@ use crate::fallback_attempts::engine::{
 };
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::{
-    FallbackAccessCheck, FallbackBudgetCheck, HopRequest, HopSource,
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck, HopRequest, HopSource,
 };
 use crate::fallback_attempts::metadata;
 use crate::fallback_observations::observer::{
@@ -182,12 +182,7 @@ pub(super) struct Accesses {
 
 #[async_trait]
 impl FallbackAccessCheck for Accesses {
-    async fn authorized(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        _caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
+    async fn authorized(&self, model_group: &str, _hop: &HopCheck<'_>) -> bool {
         self.allowed.lock().unwrap().push(model_group.to_owned());
         !self.denied.iter().any(|denied| denied == model_group)
     }
@@ -201,12 +196,7 @@ pub(super) struct Budgets {
 
 #[async_trait]
 impl FallbackBudgetCheck for Budgets {
-    async fn within_budget(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        _caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
+    async fn within_budget(&self, model_group: &str, _hop: &HopCheck<'_>) -> bool {
         self.checked.lock().unwrap().push(model_group.to_owned());
         !self.over.iter().any(|over| over == model_group)
     }

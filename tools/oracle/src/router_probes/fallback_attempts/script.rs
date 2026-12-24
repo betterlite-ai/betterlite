@@ -2,12 +2,11 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::hops::{
-    FallbackAccessCheck, FallbackBudgetCheck, HopRequest, HopSource,
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck, HopRequest, HopSource,
 };
 use betterlite_router::fallback_attempts::metadata;
 use betterlite_router::retry_policy::eligibility::Availability;
@@ -73,24 +72,14 @@ impl Checks {
 
 #[async_trait]
 impl FallbackAccessCheck for Checks {
-    async fn authorized(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        _caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
+    async fn authorized(&self, model_group: &str, _hop: &HopCheck<'_>) -> bool {
         self.record(&Kind::Access, model_group)
     }
 }
 
 #[async_trait]
 impl FallbackBudgetCheck for Checks {
-    async fn within_budget(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        _caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
+    async fn within_budget(&self, model_group: &str, _hop: &HopCheck<'_>) -> bool {
         self.record(&Kind::Budget, model_group)
     }
 }

@@ -7,7 +7,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use super::{
     GROUP, Harness, Services, Step, group, groups, json, name, one_hop, script, with_metadata,
 };
-use crate::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
+use crate::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck, HopCheck};
 use crate::router_predicates::JsonMap;
 
 // each check's (target group, caller team) pairs, in the order the walk asked
@@ -17,35 +17,25 @@ struct CallerChecks {
     budget: Mutex<Vec<(String, Option<String>)>>,
 }
 
-fn seen(model_group: &str, caller: Option<&UserAPIKeyAuth>) -> (String, Option<String>) {
+fn seen(model_group: &str, hop: &HopCheck<'_>) -> (String, Option<String>) {
     (
         model_group.to_owned(),
-        caller.and_then(team_id).map(str::to_owned),
+        hop.caller.and_then(team_id).map(str::to_owned),
     )
 }
 
 #[async_trait]
 impl FallbackAccessCheck for CallerChecks {
-    async fn authorized(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
-        self.access.lock().unwrap().push(seen(model_group, caller));
+    async fn authorized(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
+        self.access.lock().unwrap().push(seen(model_group, hop));
         true
     }
 }
 
 #[async_trait]
 impl FallbackBudgetCheck for CallerChecks {
-    async fn within_budget(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
-        self.budget.lock().unwrap().push(seen(model_group, caller));
+    async fn within_budget(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
+        self.budget.lock().unwrap().push(seen(model_group, hop));
         true
     }
 }

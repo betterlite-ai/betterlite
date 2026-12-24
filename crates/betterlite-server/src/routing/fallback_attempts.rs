@@ -13,8 +13,9 @@ use betterlite_auth::fallback_budget::{
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
-use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::fallback_attempts::hops::{
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck,
+};
 
 use crate::api::file_content_route::catalog::ConfigCatalog;
 use crate::app::spend::cli_writer_store;
@@ -32,19 +33,14 @@ pub struct FallbackAccess {
 
 #[async_trait]
 impl FallbackAccessCheck for FallbackAccess {
-    async fn authorized(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
+    async fn authorized(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
         if !state.auth_model_grants.enforce_fallback_model_access {
             return true;
         }
-        let Some(token) = caller else {
+        let Some(token) = hop.caller else {
             return true;
         };
         let Some(ports) = install_ports(&state) else {
@@ -111,12 +107,7 @@ pub struct FallbackBudget {
 
 #[async_trait]
 impl FallbackBudgetCheck for FallbackBudget {
-    async fn within_budget(
-        &self,
-        model_group: &str,
-        _request: &JsonMap,
-        caller: Option<&UserAPIKeyAuth>,
-    ) -> bool {
+    async fn within_budget(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
@@ -126,7 +117,7 @@ impl FallbackBudgetCheck for FallbackBudget {
         if !enforced_by_general_settings(budget_settings) {
             return true;
         }
-        let Some(token) = caller else {
+        let Some(token) = hop.caller else {
             return true;
         };
         let Some(ports) = install_ports(&state) else {
