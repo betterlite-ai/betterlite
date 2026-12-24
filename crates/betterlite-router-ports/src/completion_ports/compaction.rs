@@ -107,7 +107,10 @@ pub(super) fn deployment_limits(
         None,
         &mut keys,
     );
-    let info = read.now_or_never().and_then(Result::ok).flatten();
+    let info = match read.now_or_never() {
+        Some(Ok(info)) => info,
+        Some(Err(_)) | None => None,
+    };
     // a deployment the cost map does not map still declares its own window, as LiteLLM's deployment registration keeps it
     let source = info.as_ref().unwrap_or(model_info);
     let field = |key: &str| {
