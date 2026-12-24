@@ -40,7 +40,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_provider_configs::ProviderRealtimeConfigs;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -53,12 +53,14 @@ use crate::completion::setup::runtime_config;
 
 use super::error::SessionError;
 use super::wiring::{self, ChainCredentials, SessionSections};
+use crate::cost::settings::SettingsWire;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct SessionWire {
     environment: Option<BTreeMap<String, String>>,
     litellm_settings: Option<Json>,
+    cost: SettingsWire,
 }
 
 // what every call of one session shares: the process environment, the loaded settings, the pooled client and the production realtime pieces
@@ -106,13 +108,6 @@ struct SessionTransport {
     bedrock_runtime: SdkRuntime,
 }
 
-// the redactor, the empty callback registry and the lifecycle one session records through
-struct SessionLogging {
-    redactor: Arc<Redactor>,
-    callbacks: Arc<CallbackRegistry>,
-    lifecycle: Arc<LoggingLifecycle>,
-}
-
 impl RealtimeSession {
     pub(crate) fn build(settings: &str) -> Result<Self, SessionError> {
         let wire: SessionWire = serde_json::from_str(settings)?;
@@ -126,7 +121,7 @@ impl RealtimeSession {
             .map_err(SessionError::HttpSettings)?;
         let sections = SessionSections::load(&document, &environment)?;
         let pieces = transport(&environment, &sections)?;
-        let logging = logging_pieces(&sections)?;
+        let logging = wiring::logging_pieces(&sections, wire.cost)?;
         Ok(Self {
             environment,
             http_settings,
@@ -258,24 +253,6 @@ fn transport(
         configs,
         tokens,
         bedrock_runtime,
-    })
-}
-
-// the redactor, the empty callback registry and the lifecycle one session records through
-#[cfg_attr(test, mutants::skip)]
-fn logging_pieces(sections: &SessionSections) -> Result<SessionLogging, SessionError> {
-    let redactor =
-        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
-    let callbacks = Arc::new(CallbackRegistry::new(16));
-    let lifecycle = wiring::lifecycle(
-        Arc::clone(&redactor),
-        Arc::clone(&callbacks),
-        sections.base64_limit,
-    )?;
-    Ok(SessionLogging {
-        redactor,
-        callbacks,
-        lifecycle,
     })
 }
 

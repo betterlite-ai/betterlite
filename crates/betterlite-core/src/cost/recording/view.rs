@@ -2,6 +2,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use super::identity::{object_value, text_value};
+use crate::cost::completion::usage::UsageConversionError;
 use crate::cost::context::CostResponse;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
 use crate::cost::usage::{BillingResponse, BillingUsage, ResponseKind};
@@ -24,6 +25,8 @@ pub enum JsonResponseError {
     Hidden,
     #[error("the terminal event must carry a response object")]
     Response,
+    #[error("the realtime session usage could not be projected: {0}")]
+    RealtimeUsage(#[source] Box<UsageConversionError>),
 }
 
 // A mapping body exposes only its keys, the same view the dictionary cost path reads.

@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Final, NoReturn, Protocol, runtime_checkable
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
 from betterlite._completion.errors import UnsupportedCallArgument, raise_native_error
@@ -10,6 +10,7 @@ from betterlite._endpoints.payload import CallPayload, CallValue, to_call_payloa
 from betterlite._endpoints.runner import AsyncNativeCall
 from betterlite._endpoints.settings import read_settings
 from betterlite._native import NativeRealtimeError, NativeRealtimeSession
+from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite.types.realtime import (
     RealtimeClientSecretResponse,
 )
@@ -98,8 +99,16 @@ def raise_realtime_error(error: NativeRealtimeError) -> NoReturn:
             raise_native_error(error)
 
 
+# the session prices its success log over the cost engine's settings as they stand at the call
 def realtime_session() -> NativeRealtimeSession:
-    settings: dict[str, JsonValue] = {"litellm_settings": read_settings(SETTINGS)}
+    settings = {
+        "litellm_settings": read_settings(SETTINGS),
+        "cost": {
+            "model_cost": model_cost,
+            "cost_discount_config": cost_discount_config,
+            "cost_margin_config": cost_margin_config,
+        },
+    }
     return NativeRealtimeSession(json.dumps(settings))
 
 
