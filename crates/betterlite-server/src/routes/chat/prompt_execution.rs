@@ -185,8 +185,10 @@ fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
     let executor = Arc::clone(&state.executor);
     let calls = ChatCalls::new(&state.config, Arc::clone(&executor), state)
         .map_err(|source| ExecutionError::Calls(Box::new(source)))?;
+    let counter = Arc::clone(&calls.counter);
     Ok(ChatRouteState {
         executor,
+        counter,
         calls: Arc::new(calls),
         include_call_id: state
             .config

@@ -46,7 +46,8 @@ use super::super::arming::{StreamArm, StreamProducer, arm_deferred_stream_dispat
 use super::super::{DeferredGuardrailSource, DeferredGuardrails, DeferredSuccess, RequestParking};
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, GuardrailEvent, HookOverrides, ProxyCallback,
+    GuardrailCallback, GuardrailEvent, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback,
+    ProxyCallbackSource, RequestHooks, StreamingHooks, pass_through,
 };
 use crate::guardrails::catalog_apply::ports::NoSpans;
 use crate::guardrails::hook_execution::execute::{
@@ -74,11 +75,11 @@ use crate::pre_call::route_type::RouteType;
 use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::stream_guardrails::{CallbackContract, StreamParts, StreamTranslations};
 
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn object(pairs: &[(&str, Json)]) -> Json {
+pub(crate) fn object(pairs: &[(&str, Json)]) -> Json {
     Json::Object(
         pairs
             .iter()
@@ -87,18 +88,18 @@ pub(super) fn object(pairs: &[(&str, Json)]) -> Json {
     )
 }
 
-pub(super) fn text(value: &str) -> Json {
+pub(crate) fn text(value: &str) -> Json {
     Json::Text(value.to_owned())
 }
 
-pub(super) fn assembled_response() -> Json {
+pub(crate) fn assembled_response() -> Json {
     object(&[
         ("object", text("chat.completion")),
         ("id", text("chatcmpl-parked")),
     ])
 }
 
-pub(super) fn stream_state() -> LoggingState {
+pub(crate) fn stream_state() -> LoggingState {
     let init = LoggingInit {
         model: "gpt-4o".to_owned(),
         call_type: "acompletion".to_owned(),
@@ -133,12 +134,12 @@ pub(super) fn stream_state() -> LoggingState {
     .expect("the logging state")
 }
 
-pub(super) fn caller_key() -> Arc<UserAPIKeyAuth> {
+pub(crate) fn caller_key() -> Arc<UserAPIKeyAuth> {
     Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("the key"))
 }
 
 // The cost the failure row is billed with; None makes the calculator refuse
-pub(super) struct FixedCost(pub(super) Option<Decimal>);
+pub(crate) struct FixedCost(pub(crate) Option<Decimal>);
 
 impl ResponseCostService for FixedCost {
     fn completion_cost(&self, _request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
@@ -149,18 +150,18 @@ impl ResponseCostService for FixedCost {
 
 // What one success dispatch received, and the logging metadata it would build the spend log from
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Dispatched {
-    pub(super) response: Json,
-    pub(super) cache_hit: Option<bool>,
-    pub(super) prefer_async_handlers: bool,
-    pub(super) timed: bool,
-    pub(super) metadata: Option<Json>,
-    pub(super) call_params: Option<Json>,
+pub(crate) struct Dispatched {
+    pub(crate) response: Json,
+    pub(crate) cache_hit: Option<bool>,
+    pub(crate) prefer_async_handlers: bool,
+    pub(crate) timed: bool,
+    pub(crate) metadata: Option<Json>,
+    pub(crate) call_params: Option<Json>,
 }
 
-pub(super) struct RecordedSuccess {
-    pub(super) state: Arc<Mutex<LoggingState>>,
-    pub(super) dispatched: Mutex<Vec<Dispatched>>,
+pub(crate) struct RecordedSuccess {
+    pub(crate) state: Arc<Mutex<LoggingState>>,
+    pub(crate) dispatched: Mutex<Vec<Dispatched>>,
 }
 
 impl DeferredSuccess for RecordedSuccess {
@@ -187,8 +188,8 @@ impl DeferredSuccess for RecordedSuccess {
 }
 
 #[derive(Default)]
-pub(super) struct RecordedQueue {
-    pub(super) jobs: Mutex<Vec<StreamLoggingJob>>,
+pub(crate) struct RecordedQueue {
+    pub(crate) jobs: Mutex<Vec<StreamLoggingJob>>,
 }
 
 impl StreamLoggingQueue for RecordedQueue {
@@ -198,7 +199,7 @@ impl StreamLoggingQueue for RecordedQueue {
     }
 }
 
-pub(super) fn flagged_job(ran: &Arc<Mutex<bool>>) -> StreamLoggingJob {
+pub(crate) fn flagged_job(ran: &Arc<Mutex<bool>>) -> StreamLoggingJob {
     let flag = Arc::clone(ran);
     StreamLoggingJob {
         kind: StreamJobKind::Success,
@@ -210,19 +211,19 @@ pub(super) fn flagged_job(ran: &Arc<Mutex<bool>>) -> StreamLoggingJob {
 
 // What the guardrail answers to should_run_guardrail for post_call
 #[derive(Clone, Copy)]
-pub(super) enum Gate {
+pub(crate) enum Gate {
     Run(bool),
     TagMode,
 }
 
-pub(super) struct FakeGuard {
-    pub(super) name: &'static str,
-    pub(super) gate: Gate,
-    pub(super) asked: Mutex<Vec<(GuardrailEvent, JsonMap)>>,
+pub(crate) struct FakeGuard {
+    pub(crate) name: &'static str,
+    pub(crate) gate: Gate,
+    pub(crate) asked: Mutex<Vec<(GuardrailEvent, JsonMap)>>,
 }
 
 impl FakeGuard {
-    pub(super) fn new(name: &'static str, gate: Gate) -> Self {
+    pub(crate) fn new(name: &'static str, gate: Gate) -> Self {
         Self {
             name,
             gate,
@@ -272,19 +273,19 @@ impl GuardrailCallback for FakeGuard {
 }
 
 // A callback whose post_call_success hook records what it saw and answers what the test set
-pub(super) struct Hooked {
-    pub(super) class: &'static str,
-    pub(super) hooks: HookOverrides,
-    pub(super) native: bool,
-    pub(super) guardrail: Option<FakeGuard>,
-    pub(super) answer: Result<Option<JsonValue>, ProxyHookError>,
-    pub(super) seen: Mutex<Vec<(JsonMap, JsonValue)>>,
+pub(crate) struct Hooked {
+    pub(crate) class: &'static str,
+    pub(crate) hooks: HookOverrides,
+    pub(crate) native: bool,
+    pub(crate) guardrail: Option<FakeGuard>,
+    pub(crate) answer: Result<Option<JsonValue>, ProxyHookError>,
+    pub(crate) seen: Mutex<Vec<(JsonMap, JsonValue)>>,
     // the metadata bucket the hook marks as checked
-    pub(super) bucket: &'static str,
+    pub(crate) bucket: &'static str,
 }
 
 impl Hooked {
-    pub(super) fn named(
+    pub(crate) fn named(
         class: &'static str,
         answer: Result<Option<JsonValue>, ProxyHookError>,
     ) -> Self {
@@ -299,12 +300,12 @@ impl Hooked {
         }
     }
 
-    pub(super) fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         lock(&self.seen).len()
     }
 
     // what should_run_guardrail was asked, by event and by the request data it read
-    pub(super) fn asked(&self) -> Vec<(GuardrailEvent, JsonMap)> {
+    pub(crate) fn asked(&self) -> Vec<(GuardrailEvent, JsonMap)> {
         self.guardrail
             .as_ref()
             .map(|guard| lock(&guard.asked).clone())
@@ -357,8 +358,71 @@ impl ProxyCallback for Hooked {
     }
 }
 
+// The guardrail callbacks startup lists beside litellm.callbacks
+pub(crate) struct Listed(pub(crate) Vec<Arc<dyn ProxyCallback>>);
+
+impl ProxyCallbackSource for Listed {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        let listed = self.0.clone();
+        Box::pin(async move { listed })
+    }
+}
+
+// the key DataWriter puts into the request data while the stream runs
+pub(crate) const WRITTEN: &str = "written_during_stream";
+
+// A plain callback with an iterator override that writes into the request data as its stage starts
+pub(crate) struct DataWriter;
+
+#[async_trait]
+impl ProxyCallback for DataWriter {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides {
+            apply_guardrail: false,
+            filter_listed_models: false,
+            request: RequestHooks::default(),
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+            streaming: StreamingHooks {
+                chunk: false,
+                iterator: true,
+            },
+        }
+    }
+
+    fn class_name(&self) -> &'static str {
+        "DataWriter"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    fn iterator_hook<'stream>(
+        &'stream self,
+        source: ItemStream<'stream>,
+        mut call: IteratorCall<'stream>,
+    ) -> HookStream<'stream> {
+        call.request_data
+            .insert(WRITTEN.to_owned(), GuardrailValue::Boolean(true));
+        pass_through(source)
+    }
+}
+
 // B10309's pipeline source: it records the data the streamable pipelines are read from and merges a marker in
-pub(super) struct FakePipelines {
+pub(crate) struct FakePipelines {
     gated: BTreeSet<String>,
     streamed_from: Arc<Mutex<Vec<RequestData>>>,
 }
@@ -392,11 +456,11 @@ impl PipelineSource for FakePipelines {
     }
 }
 
-pub(super) struct FakeSource {
-    pub(super) callbacks: Vec<Arc<dyn ProxyCallback>>,
-    pub(super) gated: BTreeSet<String>,
-    pub(super) streamed_from: Arc<Mutex<Vec<RequestData>>>,
-    pub(super) hooks: Option<Arc<HookExecution>>,
+pub(crate) struct FakeSource {
+    pub(crate) callbacks: Vec<Arc<dyn ProxyCallback>>,
+    pub(crate) gated: BTreeSet<String>,
+    pub(crate) streamed_from: Arc<Mutex<Vec<RequestData>>>,
+    pub(crate) hooks: Option<Arc<HookExecution>>,
 }
 
 impl DeferredGuardrailSource for FakeSource {
@@ -414,7 +478,7 @@ impl DeferredGuardrailSource for FakeSource {
 }
 
 // Each callback's CustomGuardrail settings carry the event_hook the test names for its class
-pub(super) struct FakeBases(pub(super) BTreeMap<&'static str, Option<LitellmParamsMode>>);
+pub(crate) struct FakeBases(pub(crate) BTreeMap<&'static str, Option<LitellmParamsMode>>);
 
 impl GuardrailBases for FakeBases {
     fn base(&self, callback: &dyn ProxyCallback) -> Option<Arc<GuardrailBase>> {
@@ -525,7 +589,7 @@ impl PipelineCallbacks for OwnHooksOnly {
 }
 
 // What startup installs on the proxy, carrying the given hook execution
-pub(super) fn installed_parts(hooks: &Arc<HookExecution>) -> StreamParts {
+pub(crate) fn installed_parts(hooks: &Arc<HookExecution>) -> StreamParts {
     let executor = PipelineExecutor {
         lookup: Arc::new(RegisteredGuardrails(Vec::new())),
         unified: Arc::new(OwnHooksOnly),
@@ -548,7 +612,7 @@ pub(super) fn installed_parts(hooks: &Arc<HookExecution>) -> StreamParts {
     }
 }
 
-pub(super) fn hook_execution(bases: FakeBases) -> Arc<HookExecution> {
+pub(crate) fn hook_execution(bases: FakeBases) -> Arc<HookExecution> {
     Arc::new(HookExecution {
         unified: Arc::new(OwnHooksOnly),
         balancer: Arc::new(OwnHooksOnly),
@@ -562,18 +626,19 @@ pub(super) fn hook_execution(bases: FakeBases) -> Arc<HookExecution> {
 }
 
 // One request armed over fakes: the parking, the request data and what the completions reach
-pub(super) struct Harness {
-    pub(super) parking: RequestParking,
-    pub(super) data: SharedRequestData,
-    pub(super) success: Arc<RecordedSuccess>,
-    pub(super) queue: Arc<RecordedQueue>,
-    pub(super) streamed_from: Arc<Mutex<Vec<RequestData>>>,
-    pub(super) hooks: Option<Arc<HookExecution>>,
+pub(crate) struct Harness {
+    pub(crate) parking: RequestParking,
+    pub(crate) data: SharedRequestData,
+    pub(crate) success: Arc<RecordedSuccess>,
+    pub(crate) queue: Arc<RecordedQueue>,
+    pub(crate) streamed_from: Arc<Mutex<Vec<RequestData>>>,
+    pub(crate) hooks: Option<Arc<HookExecution>>,
 }
 
 impl Harness {
-    pub(super) fn with_cost(cost: Option<Decimal>) -> Self {
+    pub(crate) fn with_cost(cost: Option<Decimal>) -> Self {
         let state = Arc::new(Mutex::new(stream_state()));
+        let data = SharedRequestData(Arc::new(Mutex::new(RequestData::new())));
         Self {
             success: Arc::new(RecordedSuccess {
                 state: Arc::clone(&state),
@@ -583,16 +648,17 @@ impl Harness {
                 state,
                 parked_job: Mutex::new(None),
                 costs: Arc::new(FixedCost(cost)),
+                request_data: SharedRequestData::clone(&data),
                 tasks: TaskTracker::new(),
             },
-            data: SharedRequestData(Arc::new(Mutex::new(RequestData::new()))),
+            data,
             queue: Arc::new(RecordedQueue::default()),
             streamed_from: Arc::new(Mutex::new(Vec::new())),
             hooks: None,
         }
     }
 
-    pub(super) fn arm(
+    pub(crate) fn arm(
         &self,
         producer: StreamProducer,
         route_type: RouteType,
@@ -608,14 +674,13 @@ impl Harness {
         self.arm_with(producer, route_type, Arc::new(source));
     }
 
-    pub(super) fn arm_with(
+    pub(crate) fn arm_with(
         &self,
         producer: StreamProducer,
         route_type: RouteType,
         guardrails: Arc<dyn DeferredGuardrailSource>,
     ) {
         let success: Arc<dyn DeferredSuccess> = Arc::<RecordedSuccess>::clone(&self.success);
-        let worker: Arc<dyn StreamLoggingQueue> = Arc::<RecordedQueue>::clone(&self.queue);
         arm_deferred_stream_dispatch(StreamArm {
             producer,
             route_type,
@@ -623,29 +688,28 @@ impl Harness {
             request_data: Arc::new(self.data.clone()),
             guardrails,
             success,
-            worker,
             parking: &self.parking,
         });
     }
 
-    pub(super) fn park(&self, response: Json, cache_hit: Option<bool>) -> bool {
+    pub(crate) fn park(&self, response: Json, cache_hit: Option<bool>) -> bool {
         lock(&self.parking.state).park_assembled(response, cache_hit)
     }
 
-    pub(super) fn armed(&self) -> bool {
+    pub(crate) fn armed(&self) -> bool {
         lock(&self.parking.state).parked.on_complete.is_some()
     }
 
-    pub(super) async fn drain(&self) {
+    pub(crate) async fn drain(&self) {
         self.parking.tasks.close();
         self.parking.tasks.wait().await;
     }
 
-    pub(super) fn dispatched(&self) -> Vec<Dispatched> {
+    pub(crate) fn dispatched(&self) -> Vec<Dispatched> {
         lock(&self.success.dispatched).clone()
     }
 
-    pub(super) fn call_detail(&self, key: &str) -> Option<Json> {
+    pub(crate) fn call_detail(&self, key: &str) -> Option<Json> {
         lock(&self.parking.state)
             .model_call_details
             .get(key)
