@@ -1,6 +1,7 @@
 pub mod params;
 
 mod failure;
+mod redis_reads;
 mod reinit;
 mod runtime;
 
@@ -12,6 +13,7 @@ use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -80,6 +82,8 @@ pub struct CacheAttachTargets {
 // every collaborator _init_cache reads besides the stored params
 pub struct CacheRuntimeEnv {
     pub environment: BTreeMap<String, String>,
+    // the Redis cache and its usage client read their REDIS_* names through the manager on every open
+    pub secrets: LiveSecrets,
     pub wiring: Arc<RedisCacheWiring>,
     pub router: Arc<RouterHandle>,
     pub enable_redis_auth_cache: bool,

@@ -13,6 +13,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
@@ -44,6 +45,8 @@ pub(super) struct Shared {
     pub(super) reloads: Arc<PeriodicReloads>,
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
+    // the one get_secret reader over the manager bootstrap_secrets installed and the map the overlay writes
+    pub(super) live_secrets: LiveSecrets,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) auth_cache: Arc<GatewayAuthCache>,
     pub(super) proxy_logging: Arc<ProxyLogging>,
@@ -149,6 +152,10 @@ pub(super) fn shared(
         reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),
+        live_secrets: LiveSecrets {
+            lookup: Arc::clone(&resolved.secrets),
+            environment: Arc::clone(&resolved.environment),
+        },
         redis_factory: Arc::clone(&resolved.redis_factory),
         auth_cache,
         proxy_logging: Arc::new(proxy_logging),

@@ -21,6 +21,7 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
 use betterlite_server_inference::routing_plugins::PluginResolveError;
@@ -40,6 +41,7 @@ pub struct CacheBootInputs<'inputs> {
     pub config: &'inputs Config,
     pub secrets: &'inputs SecretLookup,
     pub environment: &'inputs BTreeMap<String, String>,
+    pub live_secrets: &'inputs LiveSecrets,
     pub usage_redis: Option<Arc<RedisCache>>,
     pub attach: CacheAttachTargets,
     pub wiring: Arc<RedisCacheWiring>,
@@ -100,6 +102,7 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
         inputs.attach,
         CacheRuntimeEnv {
             environment: inputs.environment.clone(),
+            secrets: inputs.live_secrets.clone(),
             wiring: inputs.wiring,
             router: inputs.router,
             enable_redis_auth_cache: auth_cache,

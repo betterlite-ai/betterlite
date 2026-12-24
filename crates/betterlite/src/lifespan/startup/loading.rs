@@ -204,6 +204,7 @@ fn caches(
         config,
         secrets: shared.secrets.as_ref(),
         environment: &runner.inputs.environment,
+        live_secrets: &shared.live_secrets,
         usage_redis: None,
         attach: CacheAttachTargets {
             spend_counter,

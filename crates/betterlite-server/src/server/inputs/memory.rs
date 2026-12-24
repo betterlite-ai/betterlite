@@ -240,6 +240,10 @@ fn cache_runtime(
     };
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         wiring: Arc::new(wiring),
         router: Arc::clone(router),
         enable_redis_auth_cache: false,
