@@ -1,6 +1,7 @@
 mod assistants;
 pub mod batch_create;
 pub mod batch_retrieve;
+pub mod decisions;
 pub mod embedder;
 pub mod error;
 mod executors;
@@ -21,6 +22,8 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
+use self::decisions::executors::decisions_executors;
+use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
@@ -36,6 +39,8 @@ type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, and the single calls beside chat.
 pub struct RouterCalls {
     pub completion: Arc<RouterCompletion>,
+    // the call without a router; the adecisions and asystemone executors hold this same instance
+    pub decisions: Arc<ServerDecisions>,
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
@@ -56,13 +61,17 @@ fn assemble(
     executors: CallExecutors,
 ) -> Result<RouterCalls, RouterCallsError> {
     let ports = call_ports(state, &completion)?;
-    let router = RouterGeneric::new(ports.generic.clone(), executors.clone())
+    // built once: RouterCalls hands the client out, and its two executors lead the call type list
+    let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
+    let mut listed = decisions_executors(&decisions);
+    listed.extend(executors);
+    let router = RouterGeneric::new(ports.generic.clone(), listed.clone())
         .map_err(RouterCallsError::Executors)?;
     let single_calls = RouterSingleCalls::new(
         completion.clone(),
         ports.blocking,
         ports.checks,
-        executors.clone(),
+        listed.clone(),
     )
     .map_err(RouterCallsError::Executors)?;
     let single = Arc::new(single_calls);
@@ -80,11 +89,12 @@ fn assemble(
         }),
     };
     let engine = Arc::clone(&generic);
-    let table = call_types(source, engine, &ports.generic, executors, owners)
+    let table = call_types(source, engine, &ports.generic, listed, owners)
         .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
         call_types: table,
         completion: Arc::new(completion),
+        decisions,
         generic,
         single,
     })
