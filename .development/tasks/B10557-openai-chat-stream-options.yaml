@@ -82,6 +82,7 @@ description: >-
   set their own stream_options before the provider.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/pre_call/adapters.rs"
     - crates/betterlite-provider/src/prepared/body.rs
     - crates/betterlite-openai/src/credentials.rs
     - crates/betterlite-openai/src/credentials/stream_options.rs
