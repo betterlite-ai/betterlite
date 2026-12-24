@@ -16,7 +16,11 @@ const STRATEGY_MARKER_PREFIX: &str = "auto_router/";
 #[derive(Clone, Copy)]
 struct Screening<'team>(Option<&'team str>, bool);
 
-fn matched(group: String, found: Vec<DeploymentSpec>, aliases: Vec<AliasStep>) -> CatalogMatch {
+const fn matched(
+    group: String,
+    found: Vec<DeploymentSpec>,
+    aliases: Vec<AliasStep>,
+) -> CatalogMatch {
     CatalogMatch {
         group,
         candidates: Candidates::Pool(found),

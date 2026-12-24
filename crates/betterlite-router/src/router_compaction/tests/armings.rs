@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::router_compaction::{ContextCompaction, ContextCompactionConfig};
+use betterlite_config::types::Config;
 use rstest::rstest;
 
 use crate::router_compaction::armings::{Arming, Armings, ArmingsError, ComplexityArming};
@@ -11,13 +12,16 @@ use crate::tier_definitions::error::{DefinitionConflict, TierDefinitionsError};
 
 const COMPLEXITY: &str = "auto_router/complexity_router";
 
-fn built(rows: &str) -> Result<Armings, ArmingsError> {
-    let config = ConfigLoader {
+fn loaded(rows: &str) -> Config {
+    ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(&format!("model_list:\n{rows}"))
-    .unwrap();
-    Armings::from_config(&config)
+    .unwrap()
+}
+
+fn built(rows: &str) -> Result<Armings, ArmingsError> {
+    Armings::from_config(&loaded(rows))
 }
 
 fn armings(rows: &str) -> Armings {
