@@ -1,0 +1,44 @@
+kind: http_scenario
+name: claude-skill-write-route-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+  environment_variables:
+    ANTHROPIC_API_BASE: "{{upstream}}"
+env: {ANTHROPIC_API_KEY: sk-provider}
+setup:
+  users: [{user_id: alice}]
+  keys: [{token: sk-alice-token, user_id: alice}]
+steps:
+  - name: create-anthropic
+    request:
+      method: POST
+      path: /v1/skills?beta=true
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: display_title, text: Forecast}
+          - {name: 'files[]', filename: forecast.zip, content_type: application/zip, text: contents}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: skill_upload, display_title: Forecast, source: custom, type: skill, created_at: '2025-01-02T03:04:05Z', updated_at: '2025-01-02T03:04:05Z'}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [anthropic-version, anthropic-beta, x-api-key]
+  - name: delete-anthropic
+    request:
+      method: DELETE
+      path: /v1/skills/skill_old
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {skill_id: ignored}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: skill_old, type: skill_deleted}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [anthropic-version, anthropic-beta, x-api-key]

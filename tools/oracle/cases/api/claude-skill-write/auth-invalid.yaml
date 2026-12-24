@@ -1,0 +1,17 @@
+name: claude-skill-write-auth-invalid
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: DELETE
+  path: /v1/skills/first?custom_llm_provider=litellm_proxy
+  headers: {authorization: Bearer sk-invalid, content-type: application/json}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
