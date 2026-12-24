@@ -22,7 +22,6 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_server_guardrails::guardrail_dispatch::decisions::GuardDecisions;
 use betterlite_server_guardrails::guardrail_dispatch::decisions::error::GuardDecisionsError;
 use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
-use betterlite_server_guardrails::guardrail_dispatch::vendor_hook::VendorHook as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -240,13 +239,8 @@ async fn decisions_held_guardrail_blocks_a_flagged_request_through_the_slot() {
     .await
     .unwrap();
     start(&state).await;
-    let live = state
-        .shared
-        .guardrails
-        .classes
-        .by_name("guard-decisions")
-        .await
-        .unwrap();
+    let classes = &state.shared.guardrails.classes;
+    let live = classes.by_name("guard-decisions").await.unwrap();
     let LiveGuardrail::Vendor(hook) = live.as_ref() else {
         panic!("the decision model guardrail is not a vendor hook");
     };
@@ -263,12 +257,8 @@ async fn decisions_held_guardrail_blocks_a_flagged_request_through_the_slot() {
         panic!("the flagged check let the request through");
     };
     assert_eq!(status, 400);
-    assert_eq!(
-        detail.get("flagged_checks"),
-        Some(&GuardrailValue::Array(vec![GuardrailValue::Text(
-            String::from("risk")
-        )]))
-    );
+    let flagged = GuardrailValue::Array(vec![GuardrailValue::Text(String::from("risk"))]);
+    assert_eq!(detail.get("flagged_checks"), Some(&flagged));
     let sent = mock.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/decisions HTTP/1.1");
     assert!(
