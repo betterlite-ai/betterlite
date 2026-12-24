@@ -760,12 +760,12 @@ fn seam_arc_span_sink_forwards_emit() {
 }
 
 #[tokio::test]
-async fn seam_custom_code_stops_startup() {
+async fn seam_mcp_security_stops_startup() {
     let (held, store) = runtime(ports());
     let config = Settings {
         guardrails: vec![row(
             "custom",
-            r#"{"guardrail":"custom_code","mode":"pre_call"}"#,
+            r#"{"guardrail":"mcp_security","mode":"pre_call"}"#,
         )],
         rejected: Vec::new(),
     };
@@ -778,7 +778,7 @@ async fn seam_custom_code_stops_startup() {
     );
     let message = failure.to_string();
     assert!(message.contains("guard-custom"));
-    assert!(message.contains("custom_code has no runtime"));
+    assert!(message.contains("guardrail mcp_security has no runtime"));
 }
 
 #[tokio::test]

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::custom_code::runtime::{CallOutput, LoadFailure, RuntimeFailure};
 use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;

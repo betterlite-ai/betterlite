@@ -323,7 +323,7 @@ async fn handoff_custom_code_without_code_is_skipped() {
     })
     .await;
     // LiteLLM's initializer raises a ValueError for the missing custom_code, and startup logs it and goes on
-    handoff.startup.as_ref().unwrap();
+    handoff.started();
     handoff.stop().await;
 }
 
