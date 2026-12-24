@@ -284,12 +284,19 @@ fn vertex_request(name: &str, value: &str) -> Request {
         .unwrap()
 }
 
+// an empty x-litellm-api-key would win over Authorization in get_api_key, so the copy drops it
+#[rstest]
+#[case::provider_token("authorization", "Bearer google-access-token")]
+#[case::empty_custom_key("x-litellm-api-key", "")]
 #[tokio::test]
-async fn vertex_key_auth_reads_the_explicit_key_and_keeps_the_request() {
+async fn vertex_key_auth_reads_the_explicit_key_and_keeps_the_request(
+    #[case] name: &str,
+    #[case] value: &str,
+) {
     let adapter = KeyAuthAdapter {
         state: master_state(),
     };
-    let mut request = vertex_request("authorization", "Bearer google-access-token");
+    let mut request = vertex_request(name, value);
 
     let token = adapter
         .authenticate(&SecretString::from("Bearer sk-master"), &mut request)
@@ -298,10 +305,7 @@ async fn vertex_key_auth_reads_the_explicit_key_and_keeps_the_request() {
 
     let seen: SeenKey = serde_json::from_slice(&serde_json::to_vec(&token).unwrap()).unwrap();
     assert_eq!(seen.api_key.as_deref(), Some("litellm_proxy_master_key"));
-    assert_eq!(
-        request.headers()["authorization"],
-        "Bearer google-access-token"
-    );
+    assert_eq!(request.headers()[name], value);
     let body = to_bytes(mem::take(request.body_mut()), usize::MAX)
         .await
         .unwrap();
@@ -346,21 +350,4 @@ async fn vertex_key_auth_ignores_the_request_key_headers(#[case] name: &str) {
 
     assert!(checked.is_err());
     assert_eq!(request.headers()[name], "sk-master");
-}
-
-#[tokio::test]
-async fn vertex_key_auth_reads_the_explicit_key_past_an_empty_custom_key_header() {
-    let adapter = KeyAuthAdapter {
-        state: master_state(),
-    };
-    let mut request = vertex_request("x-litellm-api-key", "");
-
-    let token = adapter
-        .authenticate(&SecretString::from("Bearer sk-master"), &mut request)
-        .await
-        .unwrap();
-
-    let seen: SeenKey = serde_json::from_slice(&serde_json::to_vec(&token).unwrap()).unwrap();
-    assert_eq!(seen.api_key.as_deref(), Some("litellm_proxy_master_key"));
-    assert_eq!(request.headers()["x-litellm-api-key"], "");
 }
