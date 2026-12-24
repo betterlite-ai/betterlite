@@ -233,7 +233,7 @@ fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, Completi
 
 async fn drive(
     transport: &TextCompletionTransport<HttpCompletionConstructor>,
-    mut call: CompletionSend<'_>,
+    call: CompletionSend<'_>,
     provider: ProviderId,
 ) -> Result<TextCompletionOutcome, CompletionFailure> {
     let redactor = call.redactor;
