@@ -41,6 +41,7 @@ use super::supported;
 #[case::minimax("MiniMax-M2", "minimax", "reasoning_split", "reasoning_effort")]
 #[case::nlp_cloud("dolphin", "nlp_cloud", "presence_penalty", "seed")]
 #[case::hosted_vllm("meta-llama/Llama-3.1-8B-Instruct", "hosted_vllm", "thinking", "user")]
+#[case::vllm("facebook/opt-125m", "vllm", "thinking", "user")]
 #[case::oobabooga("local-model", "oobabooga", "max_retries", "reasoning_effort")]
 #[case::lm_studio("qwen2.5-7b-instruct", "lm_studio", "max_retries", "reasoning_effort")]
 #[case::llamafile("LLaMA_CPP", "llamafile", "max_retries", "reasoning_effort")]
@@ -60,7 +61,7 @@ fn each_dispatch_family_answers_its_list(
     assert!(!names.contains(&absent.to_owned()), "{model}: {names:?}");
 }
 
-// the gated names follow the cost map entry the dispatch reads, and a model with no entry gets none of them
+// the gated names follow the cost map entry the dispatch reads; a Fireworks model with no entry keeps its tools, as get_provider_info defaults function calling on
 #[rstest]
 #[case::fireworks_tools(
     "accounts/fireworks/models/gpt-oss-120b",
@@ -78,6 +79,12 @@ fn each_dispatch_family_answers_its_list(
     "accounts/fireworks/models/not-in-the-cost-map",
     "fireworks_ai",
     "tools",
+    true
+)]
+#[case::fireworks_without_entry_tool_choice(
+    "accounts/fireworks/models/not-in-the-cost-map",
+    "fireworks_ai",
+    "tool_choice",
     false
 )]
 #[case::groq_web_search("openai/gpt-oss-120b", "groq", "web_search_options", true)]

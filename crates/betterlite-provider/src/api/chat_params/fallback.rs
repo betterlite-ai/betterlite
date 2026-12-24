@@ -56,7 +56,7 @@ fn early(provider: &str) -> Option<Family> {
         "groq" => Family::Hosted(HostedPlatform::Groq),
         "bedrock_mantle" => Family::Platform(PlatformConfig::BedrockMantleChat),
         "hosted_vllm" => Family::SelfHosted(SelfHosted::HostedVllm),
-        "vllm" => Family::Compatible(CompatibleConfig::Vllm),
+        "vllm" => Family::SelfHosted(SelfHosted::Vllm),
         "deepseek" => Family::Compatible(CompatibleConfig::DeepSeekChat),
         "tencent" => Family::Regional(Regional::Tencent),
         "cohere_chat" | "cohere" => Family::Constant(ConstantConfig::CohereChat),

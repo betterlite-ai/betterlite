@@ -96,7 +96,6 @@ macro_rules! families {
     };
 }
 
-// VLLMConfig takes hosted_vllm's list, while the self-hosted dispatch sends vllm the plain OpenAI one, so vllm is a compatible member
 families! {
     hosted: [
         FireworksAi => FireworksAi, TogetherAiChat => TogetherAi, GroqChat => Groq,
@@ -111,7 +110,7 @@ families! {
     self_hosted: [
         HostedVllmChat => HostedVllm, Oobabooga => Oobabooga, LmStudioChat => LmStudio,
         LlamafileChat => Llamafile, DockerModelRunnerChat => DockerModelRunner, Ollama => Ollama,
-        OllamaChat => OllamaChat, Triton => Triton, Petals => Petals,
+        OllamaChat => OllamaChat, Triton => Triton, Petals => Petals, Vllm => Vllm,
     ],
     constant: [
         A2a, AmazonNovaChat, AnthropicText, AzureOpenAiText, Baseten, BytezChat, Clarifai,
@@ -129,7 +128,7 @@ families! {
     ],
     compatible: [
         ChatGpt, RagFlow, JsonProvider, DeepSeekChat, GdcGemini, LitellmProxyChat, Openrouter,
-        SagemakerChat, SagemakerNova, SailChat, Sambanova, VercelAiGateway, Vllm,
+        SagemakerChat, SagemakerNova, SailChat, Sambanova, VercelAiGateway,
     ],
     reasoning: [Cerebras, DeepInfra, EdenAiChat, Mistral, MoonshotChat, Wandb, XaiChat, ZaiChat],
     platform: [AzureAiStudio, AzureModelRouter, BedrockMantleChat, GithubCopilot],

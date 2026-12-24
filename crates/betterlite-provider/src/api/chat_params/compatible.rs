@@ -8,7 +8,6 @@ use betterlite_openai::deepseek_chat::options as deepseek;
 use betterlite_openai::edenai_chat;
 use betterlite_openai::gdc_policy;
 use betterlite_openai::hosted_chat_options::cerebras;
-use betterlite_openai::hosted_vllm::chat as hosted_vllm;
 use betterlite_openai::json_provider_policy::{ChatCapabilities, ChatPolicy};
 use betterlite_openai::mistral_options;
 use betterlite_openai::openai_base_config::{
@@ -47,7 +46,6 @@ pub(super) enum CompatibleConfig {
     SailChat,
     Sambanova,
     VercelAiGateway,
-    Vllm,
 }
 
 // The configs that add a name when supports_reasoning answers true under their own provider name.
@@ -96,7 +94,6 @@ pub(super) async fn names(
         CompatibleConfig::VercelAiGateway => {
             VercelAiGatewayConfig { base: parent }.supported_params(model, catalog)
         }
-        CompatibleConfig::Vllm => hosted_vllm::supported_params(model, catalog),
     };
     Some(listed.into_iter().map(str::to_owned).collect())
 }

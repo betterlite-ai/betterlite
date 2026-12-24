@@ -96,7 +96,8 @@ pub(crate) fn supported_names(
     model: &str,
     catalog: &CatalogCapabilities,
 ) -> Vec<&'static str> {
-    if matches!(member, SelfHosted::HostedVllm) {
+    // VLLMConfig extends HostedVLLMChatConfig and overrides nothing, so vllm checks and maps its params as hosted_vllm does
+    if matches!(member, SelfHosted::HostedVllm | SelfHosted::Vllm) {
         return hosted_vllm::chat::supported_params(model, catalog);
     }
     // the native members each declare their own list, as their provider configs do
@@ -143,7 +144,7 @@ fn mapped(
         settings: OpenAiSettings::default(),
     };
     let mut optional = OpenAiObject::new();
-    if matches!(member, SelfHosted::HostedVllm) {
+    if matches!(member, SelfHosted::HostedVllm | SelfHosted::Vllm) {
         hosted_vllm::chat::ChatConfig {
             base,
             thresholds: ThinkingBudgetThresholds::default(),
