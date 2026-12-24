@@ -78,7 +78,6 @@ async fn build(args: &QualifireArgs) -> QualifireGuardrail {
     let client = base_builder().build().unwrap();
     QualifireGuardrail::new(args, &secrets, &BTreeMap::new(), client)
         .await
-        .await
         .unwrap()
 }
 
