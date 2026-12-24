@@ -1,0 +1,35 @@
+# The Prompt Compression tab lists the guardrails over /v2/guardrails/list, posts a Headroom guardrail with the name the form trimmed, pre_call mode, a local API base and default_on, and lists again. No completion runs, so nothing ever calls the Headroom base.
+name: ui-cost-compression-form
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request: {method: GET, path: /v2/guardrails/list, headers: &admin {authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /guardrails
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        guardrail:
+          guardrail_name: headroom-compression
+          litellm_params: {guardrail: headroom, mode: pre_call, api_base: "http://127.0.0.1:9/headroom", default_on: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: each proxy mints its own guardrail id}
+  - request: {method: GET, path: /v2/guardrails/list, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: each proxy mints its own guardrail id}
+        - {pointer: /guardrails/0/created_at, why: each proxy stamps the row with its own clock}
+        - {pointer: /guardrails/0/updated_at, why: each proxy stamps the row with its own clock}

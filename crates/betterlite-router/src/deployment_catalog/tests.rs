@@ -184,7 +184,7 @@ fn answer(
     }
 }
 
-// flags: team=id admin specific for_request ghost alias=a>b map=a>b fallback=m provider=p reservation=text group=ids no_access=ids no_reserve=ids
+// flags: team=id admin specific for_request pending ghost alias=a>b map=a>b fallback=m provider=p reservation=text group=ids no_access=ids no_reserve=ids
 fn lookup(rows: &[Row], model: &str, team: Option<&str>, flags: &str) -> String {
     let mut catalog = built(rows);
     let (mut view, mut aliases, mut map) = (View::default(), BTreeMap::new(), BTreeMap::new());
@@ -197,6 +197,7 @@ fn lookup(rows: &[Row], model: &str, team: Option<&str>, flags: &str) -> String 
         },
     };
     let mut for_request = false;
+    let mut pending = false;
     for token in flags.split_whitespace() {
         let (key, value) = token.split_once('=').unwrap_or((token, ""));
         match key {
@@ -204,6 +205,7 @@ fn lookup(rows: &[Row], model: &str, team: Option<&str>, flags: &str) -> String 
             "team" => request.authority.team_id = Some(value),
             "specific" => request.specific_deployment = true,
             "for_request" => for_request = true,
+            "pending" => pending = true,
             "no_team_index" => catalog.team_index.clear(),
             "ghost" => catalog
                 .index_patterns(&spec("ghost-*", "ghost", "openai/*", "", ""))
@@ -234,6 +236,12 @@ fn lookup(rows: &[Row], model: &str, team: Option<&str>, flags: &str) -> String 
         model_alias_map: &map,
         view: &view,
     };
+    if pending {
+        return match resolver.resolve_compaction(&request) {
+            Ok(found) => describe(&found),
+            Err(error) => format!("{error:?}"),
+        };
+    }
     answer(&resolver, &request, for_request)
 }
 
@@ -295,6 +303,18 @@ fn lookup(rows: &[Row], model: &str, team: Option<&str>, flags: &str) -> String 
 #[case::routing_group_members_are_used(BASE, "g", None, "group=b", "g|pool|b@azure/gpt4o|")]
 #[case::admin_reaches_a_team_name(TEAM, "team-gpt", None, "admin", "team-gpt|pool|t1d@openai/m|")]
 #[case::strategy_markers_are_dropped(MARKERS, "g", None, "", "g|pool|r@openai/g|")]
+#[case::pending_keeps_the_only_marker(&MARKERS[..1], "g", None, "pending", "g|pool|m@auto_router/x|")]
+#[case::pending_drops_a_marker_beside_a_deployment(
+    MARKERS,
+    "g",
+    None,
+    "pending",
+    "g|pool|r@openai/g|"
+)]
+#[case::pending_keeps_a_marker_for_a_specific_litellm_model(&MARKERS[..1], "auto_router/x", None, "specific pending", "auto_router/x|pool|m@auto_router/x|")]
+#[case::pending_keeps_a_marker_by_deployment_id(&MARKERS[..1], "m", None, "pending", "auto_router/x|one|m@auto_router/x|DeploymentId:m>auto_router/x")]
+#[case::pending_keeps_a_marker_by_litellm_model(&MARKERS[..1], "auto_router/x", None, "pending", "auto_router/x|pool|m@auto_router/x|")]
+#[case::pending_keeps_a_marker_through_an_alias(&MARKERS[..1], "smart", None, "pending alias=smart>g", "g|pool|m@auto_router/x|ModelGroupAlias:smart>g")]
 #[case::team_name_beats_a_global_one(
     TEAM_AND_GLOBAL,
     "team-gpt",
@@ -355,6 +375,8 @@ fn deployment_catalog_behaviors(
 #[case::unknown_model(BASE, "nope", "", r#"NoHealthyDeployments { model: "nope" }"#)]
 #[case::only_markers(&MARKERS[..1], "g", "", r#"OnlyStrategyMarkers { model: "g" }"#)]
 #[case::only_markers_by_litellm_model(&MARKERS[..1], "auto_router/x", "specific", r#"OnlyStrategyMarkers { model: "auto_router/x" }"#)]
+#[case::only_markers_by_deployment_id(&MARKERS[..1], "m", "", r#"OnlyStrategyMarkers { model: "auto_router/x" }"#)]
+#[case::pending_reservation_filter_empties_the_pool(&MARKERS[..1], "g", "pending no_reserve=m", r#"NoHealthyDeployments { model: "g" }"#)]
 #[case::two_teams_are_ambiguous(
     TWO_TEAMS,
     "shared",
