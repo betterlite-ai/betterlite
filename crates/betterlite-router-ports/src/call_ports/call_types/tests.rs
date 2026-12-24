@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::responses::{Launcher, Source, whole_response};
-use super::vector::Embeddings;
+use super::vector::{Embeddings, VectorContext};
 use super::{Owners, call_types, container_model};
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::{DeploymentsConfig, GenericDeploymentsAdapter};
@@ -52,6 +52,7 @@ use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_transcribe::vector_store_contracts::router::VectorStoreRouter as _;
 use bytes::Bytes;
+use opentelemetry::Context;
 use rstest::rstest;
 use std::sync::Arc;
 
@@ -82,8 +83,12 @@ impl EmbeddingFactory for Fake {
     fn build(
         &self,
         _request: &RequestMap,
-    ) -> Result<Arc<dyn VectorStoreEmbeddingExecutor>, GenericError> {
-        Ok(Arc::new(Self))
+        router: Option<Arc<RouterCallTypes>>,
+    ) -> Result<Context, GenericError> {
+        Ok(Context::current_with_value(VectorContext {
+            router,
+            embedding: Arc::new(Self),
+        }))
     }
 }
 #[async_trait]
@@ -102,6 +107,16 @@ impl VectorStoreEmbeddingExecutor for Fake {
 #[async_trait]
 impl GenericCallExecutor for Fake {
     async fn call(&self, mut request: GenericRequest) -> Answer {
+        let scope = Context::current();
+        let search = scope.get::<VectorContext>();
+        if matches!(
+            request.call_type.as_str(),
+            "vector_store_search" | "avector_store_search"
+        ) {
+            assert!(search.unwrap().router.is_none());
+        } else {
+            assert!(search.is_none());
+        }
         if request.call_type == "aresponses"
             && request.args.get("stream") == Some(&Json::Bool(true))
         {

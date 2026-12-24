@@ -12,6 +12,7 @@ use betterlite_provider::api::vector_store_contracts::error::BaseLlmException;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::EmbeddingFactory;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_single_calls::{AsyncCall, BlockingCall, RouterSingleCalls};
@@ -20,7 +21,14 @@ use betterlite_transcribe::vector_store_contracts::metadata::vector_store_reques
 use betterlite_transcribe::vector_store_contracts::router::{
     RouterEmbeddingExecutor, VectorStoreRouter,
 };
+use opentelemetry::Context;
 use std::sync::Arc;
+
+// The provider depends on the SDK through Bedrock, so its executor type stays on this side of the port.
+pub struct VectorContext {
+    pub router: Option<Arc<RouterCallTypes>>,
+    pub embedding: Arc<dyn VectorStoreEmbeddingExecutor>,
+}
 
 pub struct VectorAdapter {
     pub source: Arc<dyn RouterSource>,
@@ -35,20 +43,25 @@ impl EmbeddingFactory for VectorAdapter {
     fn build(
         &self,
         request: &RequestMap,
-    ) -> Result<Arc<dyn VectorStoreEmbeddingExecutor>, GenericError> {
+        router: Option<Arc<RouterCallTypes>>,
+    ) -> Result<Context, GenericError> {
         let _router = self.source.current()?;
         let fields = request
             .iter()
             .filter(|(key, _)| matches!(key.as_str(), "metadata" | "litellm_metadata"))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        Ok(Arc::new(RouterEmbeddingExecutor {
+        let embedding = Arc::new(RouterEmbeddingExecutor {
             router: Embeddings {
                 source: Arc::clone(&self.source),
                 single: Arc::clone(&self.single),
             },
             metadata: vector_store_request_metadata(&fields),
             direct: (self.direct)()?,
+        });
+        Ok(Context::current_with_value(VectorContext {
+            router,
+            embedding,
         }))
     }
 }

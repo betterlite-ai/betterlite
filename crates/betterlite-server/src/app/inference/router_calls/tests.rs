@@ -802,7 +802,7 @@ async fn call_types_assistants_uses_supplied_client() {
 }
 
 use betterlite_provider::api::vector_store_contracts::config::{EmbeddingEntry, Params};
-use betterlite_sdk::router_call_types::ports::VectorContext;
+use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
 use opentelemetry::Context as TraceContext;
 struct Query;
 

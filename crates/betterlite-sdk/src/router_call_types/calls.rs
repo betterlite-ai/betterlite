@@ -7,7 +7,7 @@ use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
 use std::sync::Arc;
 
-use super::ports::{Answer, VectorContext};
+use super::ports::Answer;
 use crate::router_call_contract::{GenericOutcome, GenericRequest};
 use crate::router_generic::{CUSTOM_LLM_PROVIDER, MODEL};
 use crate::router_single_calls::CLIENT;
@@ -137,13 +137,8 @@ impl RouterCallTypes {
     fn search_context(self: &Arc<Self>, args: &mut RequestMap) -> Result<Context, GenericError> {
         args.shift_remove("_direct_vector_store_embedding_executor");
         args.shift_remove("router");
-        let embedding = self.embeddings.build(args)?;
         let router = text(args, MODEL)?.is_none().then(|| Arc::clone(self));
-        // Scope the typed handles to the whole call so fallback attempts see the same embedding executor.
-        Ok(Context::current_with_value(VectorContext {
-            embedding,
-            router,
-        }))
+        self.embeddings.build(args, router)
     }
 }
 

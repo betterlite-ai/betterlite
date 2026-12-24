@@ -8,7 +8,7 @@ use crate::router_completion::types::Deployment;
 use crate::router_generic::RouterGeneric;
 use crate::router_passthrough::route_passthrough_call;
 use async_trait::async_trait;
-use betterlite_provider::api::vector_store_contracts::config::VectorStoreEmbeddingExecutor;
+use opentelemetry::Context;
 
 pub type Answer = Result<GenericOutcome, GenericError>;
 pub type Executor = Arc<dyn GenericCallExecutor>;
@@ -67,14 +67,10 @@ pub trait Moderation: Send + Sync {
     -> Result<(), GenericError>;
 }
 
-pub struct VectorContext {
-    pub router: Option<Arc<RouterCallTypes>>,
-    pub embedding: Arc<dyn VectorStoreEmbeddingExecutor>,
-}
-
 pub trait EmbeddingFactory: Send + Sync {
     fn build(
         &self,
         request: &RequestMap,
-    ) -> Result<Arc<dyn VectorStoreEmbeddingExecutor>, GenericError>;
+        router: Option<Arc<RouterCallTypes>>,
+    ) -> Result<Context, GenericError>;
 }

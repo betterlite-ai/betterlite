@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::ports::{Answer, Executor, VectorContext};
+use super::ports::{Answer, Executor};
 use super::{
     Assistants, CallRoute, Container, EmbeddingFactory, Engine, Moderation, Responses,
     RouterCallType, RouterCallTypes, Search, route_for,
@@ -14,11 +14,6 @@ use crate::router_completion::types::Deployment;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_codecs::response::build_response_id;
 use betterlite_models::decisions::Json;
-use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_provider::api::vector_store_contracts::config::{
-    EmbeddingEntry, Params, VectorStoreEmbeddingExecutor,
-};
-use betterlite_provider::api::vector_store_contracts::error::VectorStoreEmbeddingError;
 use opentelemetry::Context;
 use rstest::rstest;
 use std::sync::{Arc, Mutex};
@@ -151,14 +146,16 @@ fn table_routes(#[case] name: &str, #[case] expected: CallRoute) {
 #[derive(Default)]
 struct Fake(Mutex<Vec<String>>);
 
+struct SearchScope(Option<Arc<RouterCallTypes>>);
+
 #[async_trait]
 impl GenericCallExecutor for Fake {
     async fn call(&self, mut request: GenericRequest) -> Answer {
         self.0.lock().unwrap().push(request.call_type);
-        if let Some(search) = Context::current().get::<VectorContext>() {
+        if let Some(search) = Context::current().get::<SearchScope>() {
             request
                 .args
-                .insert("direct".to_owned(), Json::Bool(search.router.is_some()));
+                .insert("direct".to_owned(), Json::Bool(search.0.is_some()));
         }
         if request.args.contains_key("fail") {
             return Err(GenericError::from(plain_error("failure")));
@@ -258,22 +255,11 @@ impl EmbeddingFactory for Fake {
     fn build(
         &self,
         request: &RequestMap,
-    ) -> Result<Arc<dyn VectorStoreEmbeddingExecutor>, GenericError> {
+        router: Option<Arc<RouterCallTypes>>,
+    ) -> Result<Context, GenericError> {
         assert!(request.contains_key("metadata"));
         self.0.lock().unwrap().push("embedding".to_owned());
-        Ok(Arc::new(Self::default()))
-    }
-}
-#[async_trait]
-impl VectorStoreEmbeddingExecutor for Fake {
-    async fn embed(
-        &self,
-        _entry: EmbeddingEntry,
-        _model: &str,
-        _query: &str,
-        _configuration: &Params,
-    ) -> Result<EmbeddingResponse, VectorStoreEmbeddingError> {
-        panic!("building the executor must not issue an embedding")
+        Ok(Context::current_with_value(SearchScope(router)))
     }
 }
 
@@ -424,7 +410,7 @@ async fn vector_search_handles(
     assert!(!args.contains_key("router"));
     assert!(!args.contains_key("_direct_vector_store_embedding_executor"));
     assert!(!args.contains_key("custom_llm_provider"));
-    assert!(Context::current().get::<VectorContext>().is_none());
+    assert!(Context::current().get::<SearchScope>().is_none());
 }
 #[rstest]
 #[case::sync("vector_store_retrieve", Some("routed true"), false)]
