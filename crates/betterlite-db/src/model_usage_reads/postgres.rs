@@ -2,7 +2,6 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use rust_decimal::Decimal;
-use rust_decimal::prelude::FromPrimitive as _;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
@@ -148,11 +147,11 @@ fn task_usage(row: &Row) -> Result<TaskUsage, ModelUsageReadError> {
     })
 }
 
-// spend is a double precision column, read as the float Prisma returns and kept as a Decimal from there on
+// spend is a double precision column; from_f64_retain keeps the float Prisma returns whole instead of rounding it to its shortest digits, so the sum prints back as the same float and two distinct sums never rank as a tie
 fn usage_sums(row: &Row) -> Result<UsageSums, ModelUsageReadError> {
     let spend: f64 = column!(row, "spend");
     Ok(UsageSums {
-        spend: Decimal::from_f64(spend).ok_or(ModelUsageReadError::NonFiniteSpend)?,
+        spend: Decimal::from_f64_retain(spend).ok_or(ModelUsageReadError::NonFiniteSpend)?,
         prompt_tokens: column!(row, "prompt_tokens"),
         completion_tokens: column!(row, "completion_tokens"),
         request_count: column!(row, "request_count"),

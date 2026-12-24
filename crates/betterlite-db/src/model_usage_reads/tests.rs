@@ -217,3 +217,23 @@ async fn a_window_without_rows_reads_nothing_from_any_group() {
     );
     case.close().await;
 }
+
+#[tokio::test]
+async fn a_spend_sum_keeps_the_float_it_was_read_as() {
+    let case = ModelUsageCase::new().await;
+    case.execute(r#"INSERT INTO "LiteLLM_DailyModelUsage" (date, model_group, model, custom_llm_provider, task_type, spend, prompt_tokens, completion_tokens, request_count, successful_requests, failed_requests, updated_at) VALUES
+('2026-01-10', 'chat', 'gpt-4o', 'openai', 'classification', 0.1, 1, 1, 1, 1, 0, now()),
+('2026-01-10', 'chat', 'gpt-4o', 'openai', 'translation', 0.2, 1, 1, 1, 1, 0, now())"#)
+        .await;
+    let reads = PostgresModelUsageReads {
+        store: Arc::new(case.store.clone()),
+    };
+    let rows = reads
+        .by_date(&window("2026-01-10", "2026-01-10"))
+        .await
+        .unwrap();
+    let float_sum = Decimal::from_f64_retain(0.300_000_000_000_000_04).unwrap();
+    assert_eq!(rows[0].sums.spend, float_sum);
+    assert_ne!(rows[0].sums.spend, Decimal::new(3, 1));
+    case.close().await;
+}

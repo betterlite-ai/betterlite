@@ -2,9 +2,9 @@ task: B8272
 deviations:
   - what: >-
       A task's value and share are Decimal sums and a Decimal quotient, turned into a float only when the response is
-      written, and each spend sum is read from PostgreSQL as a float and kept as a Decimal from there on. LiteLLM adds and
-      divides Python floats, so a share such as one third of the grand total can differ from LiteLLM in the last printed
-      digit.
+      written. Each spend sum is read from PostgreSQL as a float and kept whole as a Decimal, so a row's own spend prints
+      as LiteLLM prints it. LiteLLM adds and divides Python floats for value and share, so a sum of several rows or a
+      share such as one third of the grand total can differ from LiteLLM in the last printed digit.
     why: rules.yaml money-is-decimal keeps spend in Decimal from the moment it is read and denies float arithmetic. The
       oracle cases stop before any row is read, so no case compares a float sum.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_insights_endpoints.py#L131-L157
