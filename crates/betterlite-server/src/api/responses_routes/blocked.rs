@@ -2,6 +2,8 @@ use crate::api::responses_read_routes::{
     error::{failure_response, internal},
     processor::ProviderFailure,
 };
+use crate::api::vector_file_routes::failure::exception_response;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
 use async_trait::async_trait;
 use axum::{
     Json,
@@ -9,6 +11,7 @@ use axum::{
     response::{IntoResponse as _, Response},
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
 use betterlite_openai::openai_base_config::Object;
@@ -107,36 +110,47 @@ pub(super) async fn answer(
     {
         return failure_response(&failure, None);
     }
-    stamped_answer(error, stream)
+    match error.original_response.as_ref().map(transcode).transpose() {
+        Ok(original) => blocked_body(&error.message, &error.model, original.as_ref(), stream),
+        Err(cause) => internal(&cause.to_string()),
+    }
 }
 
-fn stamped_answer(error: &ModifyResponseFailure, stream: bool) -> Response {
-    let original = match error.original_response.as_ref().map(transcode).transpose() {
-        Ok(original) => original,
-        Err(cause) => return internal(&cause.to_string()),
-    };
+// the create handler's ModifyResponseException branch answers a call hook's block in the Responses shape; any other hook error goes through _handle_llm_api_exception
+pub(super) fn hook_answer(error: ProxyHookError, stream: bool) -> Response {
+    match error {
+        ProxyHookError::ModifyResponse(modified) => blocked_body(
+            &modified.message,
+            &modified.model,
+            modified.original_response.as_ref(),
+            stream,
+        ),
+        other @ (ProxyHookError::Http { .. }
+        | ProxyHookError::Proxy(_)
+        | ProxyHookError::GuardrailRaised { .. }
+        | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::Other(_)) => {
+            exception_response(&hook_exception(other, RaisedAt::Handler))
+        }
+    }
+}
+
+fn blocked_body(
+    message: &str,
+    model: &str,
+    original: Option<&JsonValue>,
+    stream: bool,
+) -> Response {
     let stamp = BlockStamp {
         response_id: format!("resp_{}", Uuid::new_v4()),
         message_id: format!("msg_{}", Uuid::new_v4()),
         created_at: chrono::Utc::now().timestamp(),
     };
     if !stream {
-        return Json(build_blocked_response(
-            &error.message,
-            &error.model,
-            original.as_ref(),
-            &stamp,
-        ))
-        .into_response();
+        return Json(build_blocked_response(message, model, original, &stamp)).into_response();
     }
-    match build_block_sse_chunks(
-        &error.message,
-        &error.model,
-        original.as_ref(),
-        false,
-        None,
-        &stamp,
-    ) {
+    match build_block_sse_chunks(message, model, original, false, None, &stamp) {
         Ok(mut frames) => {
             frames.push(b"data: [DONE]\n\n".to_vec());
             (

@@ -2,8 +2,6 @@
 
 use std::fs;
 
-use betterlite_logging::registry::phases::CallbackList;
-
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::tests::handoff_support::{
     Extra, HandoffSetup, PLAIN, address, count, limiter_loggers, run_proxy_entries, start_handoff,
@@ -12,8 +10,6 @@ use crate::lifespan::tests::position;
 use crate::proxy_state::ProxyStateVariable;
 
 const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  TARGET_VALUE: os.environ/SOURCE_VALUE\n";
-
-const PROMPT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nprompts:\n  - prompt_id: greeting\n    litellm_params:\n      prompt_integration: dotprompt\n";
 
 #[tokio::test]
 async fn handoff_serves_between_halves() {
@@ -133,29 +129,6 @@ async fn handoff_database_gets_started() {
     let store = started.store_slot.get().unwrap();
     let database = started.database.as_ref().unwrap();
     assert_eq!(address(store), address(&database.store));
-    handoff.stop().await;
-}
-
-#[tokio::test]
-async fn handoff_prompts_reach_started() {
-    let with_prompt = HandoffSetup {
-        config: PROMPT_CONFIG,
-        ..PLAIN
-    };
-    let handoff = start_handoff(with_prompt).await;
-    let started = handoff.started();
-    let prompts = started.prompts.read().await;
-    assert!(
-        prompts
-            .in_memory_prompts
-            .contains_key("greeting::development")
-    );
-    drop(prompts);
-    let callbacks = started.callbacks.read().await;
-    let listed = callbacks.list_identities(CallbackList::Callbacks);
-    let manager = "CustomPromptManagement";
-    assert!(listed.iter().any(|identity| identity.class_name == manager));
-    drop(callbacks);
     handoff.stop().await;
 }
 

@@ -1,0 +1,6 @@
+task: B10553
+deviations:
+  - what: A pending compaction request whose model group holds only strategy marker deployments selects a marker deployment instead of raising only_strategy_marker_deployments; a non-pending request still drops markers and fails for a marker-only group, and a pending mixed group still drops its markers.
+    why: RouterCompletion's selection runs no pre-routing hook until B10423, so a pending compaction call naming the marker group would otherwise have no deployment to reach the compaction stand-in. Once the hook picks the tier deployment before routing, the marker row is never selected and this deviation goes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12906-L12921
+kept_bugs: []
