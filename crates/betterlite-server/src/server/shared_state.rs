@@ -177,6 +177,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         proxy_config: values.startup.proxy_config,
         prompts: values.startup.prompts,
         agents: derived.agents,
+        vector_stores: values.startup.vector_stores,
         budget: derived.budget,
         trace_receiver: values.startup.trace_receiver,
         pass_through_logging: OnceLock::new(),

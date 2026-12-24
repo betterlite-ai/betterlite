@@ -1,5 +1,4 @@
 use axum::Json;
-use axum::http::HeaderMap;
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
@@ -9,11 +8,8 @@ use std::sync::Arc;
 
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::chat_reply;
-use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 
 use super::blocked::hook_answer;
-use super::call_hooks::Hooked;
 use super::failure::internal_failure;
 use super::headers::success_headers;
 use super::{CallContext, PreparedChat, Stepped};
@@ -54,21 +50,9 @@ pub(super) async fn completion_response(
         ..
     } = stepped;
     let logging = Arc::clone(&step.logging);
-    let post_call = hook_with_write_back(&mut step, body, &mut response_headers);
+    let post_call = step.post_call(body, &mut response_headers);
     match exit.log_around_hook(&logging, reply, post_call).await {
         Ok(answered) => (response_headers, Json(answered)).into_response(),
         Err(error) => hook_answer(error, &prepared.request, call),
     }
-}
-
-// the post-call hook, then what it recorded in the request's metadata copied onto the logging state the deferred log reads
-async fn hook_with_write_back(
-    step: &mut Hooked,
-    body: JsonValue,
-    headers: &mut HeaderMap,
-) -> Result<JsonValue, ProxyHookError> {
-    let before = metadata_snapshot(&step.data);
-    let answered = step.hooks.answer(&mut step.data, body, headers).await;
-    write_back_edits(&step.logging, &before, &step.data);
-    answered
 }
