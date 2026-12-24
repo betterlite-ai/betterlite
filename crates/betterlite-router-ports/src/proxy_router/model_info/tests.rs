@@ -355,6 +355,12 @@ async fn live_ollama_chat_params() {
     );
     let registered = registered_entry(&router, "test-runtime");
     assert_eq!(registered.get("supported_openai_params"), Some(&expected));
+    assert!(
+        router
+            .model_info("ollama_chat/test-runtime", None)
+            .is_none()
+    );
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
