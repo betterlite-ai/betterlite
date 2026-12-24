@@ -1,0 +1,28 @@
+# A started login with no SSO callback and no browser confirmation polls as pending and stays readable, so a second poll is pending too.
+name: sso-cli-poll-started-but-unverified
+config: |
+  general_settings:
+    master_key: sk-b8771-started-unverified
+env: {}
+upstream: []
+steps:
+  - request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+    captures:
+      - {name: login, source: {body: {pointer: /login_id}}}
+      - {name: secret, secret: true, source: {body: {pointer: /poll_secret}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /login_id, why: Each proxy generates its own handle}
+        - {pointer: /poll_secret, why: Each proxy generates its own polling secret}
+        - {pointer: /user_code, why: Each proxy generates its own verification code}
+  - &poll
+    request:
+      method: GET
+      path: "/sso/cli/poll/{{capture:login:query}}"
+      headers: {x-litellm-cli-poll-secret: "{{capture:secret:raw}}"}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - *poll
