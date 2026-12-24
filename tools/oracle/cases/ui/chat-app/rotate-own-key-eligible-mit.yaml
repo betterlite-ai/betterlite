@@ -50,7 +50,7 @@ steps:
       {pointer: /created_at, why: independent database clocks},
       {pointer: /updated_at, why: independent database clocks}],
       expected_difference: *router}
-  # the rotated key keeps its row and its created_at, so it still lists before the seeded session key
+  # the rotated key keeps its row under the new token; the list never shows the litellm-dashboard session token
   - request: {method: GET, path: "/key/list?user_id=chat-user&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
       headers: *session, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
@@ -58,6 +58,4 @@ steps:
       {pointer: /keys/0/key_name, why: derived from the secret minted by each proxy},
       {pointer: /keys/0/created_at, why: independent database clocks},
       {pointer: /keys/0/updated_at, why: independent database clocks},
-      {pointer: /keys/0/settings_updated_at, why: independent database clocks},
-      {pointer: /keys/1/created_at, why: independent database clocks},
-      {pointer: /keys/1/updated_at, why: independent database clocks}]}
+      {pointer: /keys/0/settings_updated_at, why: independent database clocks}]}

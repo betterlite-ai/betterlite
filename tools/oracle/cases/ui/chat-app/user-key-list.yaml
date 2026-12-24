@@ -12,8 +12,9 @@ database:
     teams: [{team_id: litellm-dashboard}]
     keys:
       - {token: sk-chat-session, user_id: chat-user, team_id: litellm-dashboard, role: internal_user, models: [gpt-4o]}
+      - {token: sk-chat-desktop, user_id: chat-user, models: [gpt-4o]}
 steps:
-  # the user's second key, made with an alias, a budget and limits so the panel's columns have values
+  # a key made with an alias, a budget and limits so the panel's columns have values
   - request: {method: POST, path: /key/generate,
       headers: {authorization: Bearer sk-test, content-type: application/json},
       body: {user_id: chat-user, key_alias: chat-laptop, models: [gpt-4o], max_budget: 5.5, tpm_limit: 1000, rpm_limit: 10}}
@@ -38,7 +39,7 @@ steps:
           rust: {}
           why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
-  # newest first: the generated key, then the seeded session key
+  # newest first: the generated key, then the seeded desktop key; the list never shows the litellm-dashboard session token
   - request: {method: GET, path: "/key/list?user_id=chat-user&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
       headers: {authorization: Bearer sk-chat-session, content-type: application/json}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
