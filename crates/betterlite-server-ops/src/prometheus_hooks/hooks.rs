@@ -8,17 +8,20 @@ use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::prometheus::budget_gauges::small_gauges::track_provider_budget;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_logging::prometheus::failure::exception::LabelException;
 use betterlite_logging::prometheus_exporter::PrometheusCollectors;
 use betterlite_logging::prometheus_rate_limits::RemainingModelGroupUsage;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use rust_decimal::Decimal;
 
 use betterlite_server_spend::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
 
 use super::budget::BudgetLookupPort;
 use super::error::PrometheusHookError;
 use super::failure;
+use super::gauges::provider_remaining_gauge;
 use super::metrics::HookMetrics;
 use super::provider::{CatalogAdapter, ProviderResolution};
 use super::proxy_hooks;
@@ -104,6 +107,16 @@ impl PrometheusHooks {
         if let Err(error) = failure::record_failure(self, Some(&event.payload), event).await {
             tracing::error!("prometheus Layer Error(): Exception occurred - {error}");
         }
+    }
+
+    // RouterBudgetLimiting._track_provider_remaining_budget_prometheus: the budget limit less the spend, labelled by the provider alone
+    pub fn track_provider_remaining(&self, provider: &str, spend: Decimal, limit: Decimal) {
+        track_provider_budget(
+            &provider_remaining_gauge(&self.collectors),
+            provider,
+            Some(spend),
+            Some(limit),
+        );
     }
 
     pub fn async_post_call_success_hook() -> impl Future<Output = ()> + Send {

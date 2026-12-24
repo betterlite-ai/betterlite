@@ -10,7 +10,7 @@ use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_core::candidates::{CandidateSet, deployment_ids};
 use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
-use betterlite_router::routing_budgets::{BudgetError, Filter};
+use betterlite_router::routing_budgets::{BudgetExceeded, Filter};
 use betterlite_server::routing::routing_budgets::Providers;
 use futures_executor::block_on;
 use indexmap::IndexMap;
@@ -120,12 +120,7 @@ pub(crate) fn run(
     };
     let selected = match block_on(policy.filter(CandidateSet { deployments }, &input.tags)) {
         Ok(pool) => Some(deployment_ids(&pool.deployments)),
-        Err(BudgetError::Exceeded) => None,
-        Err(BudgetError::Routing(error)) => {
-            return Err(OperationError::InvalidRequest {
-                message: error.to_string(),
-            });
-        }
+        Err(BudgetExceeded) => None,
     };
     Ok(ProbeOutput::RoutingBudgets(Output { selected }))
 }
