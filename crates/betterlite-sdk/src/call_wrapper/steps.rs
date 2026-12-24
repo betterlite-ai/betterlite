@@ -95,7 +95,7 @@ pub(super) fn assemble<E>(
     Ok(CallOutcome::Response(assembled.unwrap_or(Json::Null)))
 }
 
-pub(super) async fn update_metadata<E>(
+pub(super) async fn update_metadata<E: Sync>(
     wrapper: &CallWrapper<E>,
     logging: Option<&LoggingHandle>,
     call: &CallView<'_>,
