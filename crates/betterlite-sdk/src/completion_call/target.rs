@@ -105,7 +105,7 @@ impl CompletionTarget<'_> {
         ) else {
             return Err(CompletionCallError::MissingMock);
         };
-        plan.prompt_tokens = call.prompt_tokens.and_then(|n| u64::try_from(n).ok());
+        plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
         if call.call.stream {
