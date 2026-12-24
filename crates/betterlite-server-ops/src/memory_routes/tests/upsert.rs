@@ -2,14 +2,15 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 
-use super::fakes::{Call, FakeTable, Write, admin, member, routes_over, row, send};
+use super::fakes::{Call, FakeTable, Write, member, routes_over, row, send};
 use crate::memory_records::models::MemoryRow;
 use crate::memory_routes::table::{MemoryChanges, NewMemory};
 
-fn alice_note() -> Option<MemoryRow> {
-    Some(row("mem-1", "k", Some("alice"), Some("team-a")))
+fn alice_note() -> MemoryRow {
+    row("mem-1", "k", Some("alice"), Some("team-a"))
 }
 
 fn changes(value: Option<&str>, metadata: Option<&str>, updated_by: &str) -> MemoryChanges {
@@ -22,14 +23,14 @@ fn changes(value: Option<&str>, metadata: Option<&str>, updated_by: &str) -> Mem
 
 #[tokio::test]
 async fn put_without_value_or_metadata_is_a_400() {
-    let table = Arc::new(FakeTable::seen(vec![alice_note()]));
+    let table = Arc::new(FakeTable::seen(vec![Some(alice_note())]));
     let body = r#"{"value":null,"user_id":"alice"}"#;
     let (status, text) = send(
         &routes_over(&table),
         "PUT",
         "/v1/memory/k",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -52,13 +53,13 @@ async fn put_without_value_or_metadata_is_a_400() {
 )]
 #[tokio::test]
 async fn put_updates_only_the_fields_sent(#[case] body: &str, #[case] expected: MemoryChanges) {
-    let table = Arc::new(FakeTable::seen(vec![alice_note()]));
+    let table = Arc::new(FakeTable::seen(vec![Some(alice_note())]));
     let (status, _) = send(
         &routes_over(&table),
         "PUT",
         "/v1/memory/k",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -72,13 +73,13 @@ async fn put_updates_only_the_fields_sent(#[case] body: &str, #[case] expected: 
 
 #[tokio::test]
 async fn put_on_a_teammates_row_is_a_403() {
-    let table = Arc::new(FakeTable::seen(vec![alice_note()]));
+    let table = Arc::new(FakeTable::seen(vec![Some(alice_note())]));
     let (status, text) = send(
         &routes_over(&table),
         "PUT",
         "/v1/memory/k",
         r#"{"value":"x"}"#,
-        member("bob", "team-a"),
+        Some(member("bob", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -97,7 +98,7 @@ async fn put_create_needs_a_value() {
         "PUT",
         "/v1/memory/k",
         r#"{"metadata":{"tag":"x"}}"#,
-        admin(),
+        Some(master_caller()),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -119,7 +120,7 @@ async fn put_creates_with_the_path_key(#[case] body: &str, #[case] metadata: Opt
         "PUT",
         "/v1/memory/team/notes",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -141,7 +142,14 @@ async fn put_creates_with_the_path_key(#[case] body: &str, #[case] metadata: Opt
 async fn put_create_honors_the_admin_scope() {
     let table = Arc::new(FakeTable::seen(vec![None]));
     let body = r#"{"value":"v","user_id":"carol","team_id":null}"#;
-    let (status, _) = send(&routes_over(&table), "PUT", "/v1/memory/k", body, admin()).await;
+    let (status, _) = send(
+        &routes_over(&table),
+        "PUT",
+        "/v1/memory/k",
+        body,
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let calls = table.calls();
     let [Call::Lookup(_), Call::Create(created)] = calls.as_slice() else {
@@ -152,14 +160,19 @@ async fn put_create_honors_the_admin_scope() {
 }
 
 #[rstest]
-#[case::owner_updates_after_the_race(member("alice", "team-a"), alice_note(), StatusCode::OK, 4)]
+#[case::owner_updates_after_the_race(
+    Some(member("alice", "team-a")),
+    Some(alice_note()),
+    StatusCode::OK,
+    4
+)]
 #[case::teammate_refused_after_the_race(
-    member("bob", "team-a"),
-    alice_note(),
+    Some(member("bob", "team-a")),
+    Some(alice_note()),
     StatusCode::FORBIDDEN,
     3
 )]
-#[case::invisible_winner_is_a_409(member("alice", "team-a"), None, StatusCode::CONFLICT, 3)]
+#[case::invisible_winner_is_a_409(Some(member("alice", "team-a")), None, StatusCode::CONFLICT, 3)]
 #[tokio::test]
 async fn put_race_reads_the_row_again(
     #[case] who: Option<AuthContext>,
@@ -197,7 +210,7 @@ async fn invisible_race_winner_answers_the_duplicate_text() {
         "PUT",
         "/v1/memory/k",
         r#"{"value":"x"}"#,
-        admin(),
+        Some(master_caller()),
     )
     .await;
     assert_eq!(text, r#"{"detail":"Memory with key 'k' already exists."}"#);
@@ -205,8 +218,8 @@ async fn invisible_race_winner_answers_the_duplicate_text() {
 
 #[rstest]
 #[case::create_failure(vec![None], Write::Fails, Write::Succeeds, false)]
-#[case::update_failure(vec![alice_note()], Write::Succeeds, Write::Fails, false)]
-#[case::lookup_failure(vec![alice_note()], Write::Succeeds, Write::Succeeds, true)]
+#[case::update_failure(vec![Some(alice_note())], Write::Succeeds, Write::Fails, false)]
+#[case::lookup_failure(vec![Some(alice_note())], Write::Succeeds, Write::Succeeds, true)]
 #[tokio::test]
 async fn store_failures_become_the_upsert_error(
     #[case] lookups: Vec<Option<MemoryRow>>,
@@ -224,7 +237,7 @@ async fn store_failures_become_the_upsert_error(
         "PUT",
         "/v1/memory/k",
         r#"{"value":"x"}"#,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -236,7 +249,7 @@ async fn store_failures_become_the_upsert_error(
 
 #[tokio::test]
 async fn update_that_finds_no_row_is_a_404() {
-    let mut fake = FakeTable::seen(vec![alice_note()]);
+    let mut fake = FakeTable::seen(vec![Some(alice_note())]);
     fake.update = Write::Missing;
     let table = Arc::new(fake);
     let (status, text) = send(
@@ -244,7 +257,7 @@ async fn update_that_finds_no_row_is_a_404() {
         "PUT",
         "/v1/memory/k",
         r#"{"value":"x"}"#,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);

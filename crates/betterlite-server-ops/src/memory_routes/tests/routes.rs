@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
-use serde_json::json;
 
-use super::fakes::{
-    Call, FakeTable, Write, admin, member, routes_over, row, send, without_database,
-};
+use super::fakes::{Call, FakeTable, Write, member, routes_over, row, send, without_database};
 use crate::memory_routes::table::{MemoryPage, NewMemory};
 
 const NOTE: &str = r#"{"key":"note","value":"remember"}"#;
@@ -27,10 +26,19 @@ async fn valid_requests_without_a_database_are_the_db_500(
     #[case] uri: &str,
     #[case] body: &str,
 ) {
-    let (status, text) = send(&without_database(), method, uri, body, admin()).await;
+    let (status, text) = send(
+        &without_database(),
+        method,
+        uri,
+        body,
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let expected = json!({"detail": CommonProxyErrors::DbNotConnectedError.as_str()});
-    assert_eq!(text, expected.to_string());
+    let expected = DetailBody {
+        detail: CommonProxyErrors::DbNotConnectedError.as_str(),
+    };
+    assert_eq!(text, serde_json::to_string(&expected).unwrap());
 }
 
 #[rstest]
@@ -70,7 +78,14 @@ async fn validation_runs_before_the_database_check(
     #[case] status: StatusCode,
     #[case] expected: &str,
 ) {
-    let (answered, text) = send(&without_database(), method, uri, body, admin()).await;
+    let (answered, text) = send(
+        &without_database(),
+        method,
+        uri,
+        body,
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(answered, status);
     assert_eq!(text, expected);
 }
@@ -101,7 +116,7 @@ async fn nested_key_reaches_the_scoped_lookup() {
         "GET",
         "/v1/memory/team/notes/today",
         "",
-        admin(),
+        Some(master_caller()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -127,7 +142,7 @@ async fn invisible_key_is_a_404() {
         "GET",
         "/v1/memory/k",
         "",
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -142,28 +157,35 @@ async fn lookup_failure_reaches_the_global_handler(#[case] method: &str) {
     let mut fake = FakeTable::seen(Vec::new());
     fake.reads_fail = true;
     let table = Arc::new(fake);
-    let (status, text) = send(&routes_over(&table), method, "/v1/memory/k", "", admin()).await;
+    let (status, text) = send(
+        &routes_over(&table),
+        method,
+        "/v1/memory/k",
+        "",
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(text, GLOBAL_500);
 }
 
 #[rstest]
 #[case::member_search(
-    member("alice", "team-a"),
+    Some(member("alice", "team-a")),
     "search=notes",
     r#"{"AND":[{"OR":[{"key":{"startsWith":"notes"}},{"memory_id":"notes"}]},{"OR":[{"user_id":"alice"},{"team_id":"team-a"}]}]}"#
 )]
 #[case::member_without_key_filter(
-    member("alice", "team-a"),
+    Some(member("alice", "team-a")),
     "",
     r#"{"OR":[{"user_id":"alice"},{"team_id":"team-a"}]}"#
 )]
 #[case::admin_prefix(
-    admin(),
+    Some(master_caller()),
     "key_prefix=notes/&key=ignored",
     r#"{"key":{"startsWith":"notes/"}}"#
 )]
-#[case::admin_without_key_filter(admin(), "", "null")]
+#[case::admin_without_key_filter(Some(master_caller()), "", "null")]
 #[tokio::test]
 async fn list_joins_key_and_visibility_under_one_and(
     #[case] who: Option<AuthContext>,
@@ -196,7 +218,7 @@ async fn list_pages_with_skip_and_take() {
         "GET",
         "/v1/memory?page=3&page_size=20",
         "",
-        admin(),
+        Some(master_caller()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -215,7 +237,14 @@ async fn list_failure_is_the_listing_error() {
     let mut fake = FakeTable::seen(Vec::new());
     fake.reads_fail = true;
     let table = Arc::new(fake);
-    let (status, text) = send(&routes_over(&table), "GET", "/v1/memory", "", admin()).await;
+    let (status, text) = send(
+        &routes_over(&table),
+        "GET",
+        "/v1/memory",
+        "",
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         text,
@@ -241,7 +270,7 @@ async fn create_writes_metadata_only_when_given(
         "POST",
         "/v1/memory",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -262,7 +291,14 @@ async fn create_writes_metadata_only_when_given(
 async fn admin_create_takes_the_requested_scope() {
     let table = Arc::new(FakeTable::seen(Vec::new()));
     let body = r#"{"key":"note","value":"v","user_id":"carol","team_id":"team-b"}"#;
-    let (status, text) = send(&routes_over(&table), "POST", "/v1/memory", body, admin()).await;
+    let (status, text) = send(
+        &routes_over(&table),
+        "POST",
+        "/v1/memory",
+        body,
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         text.contains(r#""user_id":"carol","team_id":"team-b""#),
@@ -298,7 +334,7 @@ async fn member_create_keeps_its_own_scope(
         "POST",
         "/v1/memory",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(answered, status);
@@ -326,32 +362,39 @@ async fn create_failures(
     let mut fake = FakeTable::seen(Vec::new());
     fake.create = answer;
     let table = Arc::new(fake);
-    let (answered, text) = send(&routes_over(&table), "POST", "/v1/memory", NOTE, admin()).await;
+    let (answered, text) = send(
+        &routes_over(&table),
+        "POST",
+        "/v1/memory",
+        NOTE,
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(answered, status);
     assert_eq!(text, expected);
 }
 
 #[rstest]
 #[case::owner_deletes(
-    member("alice", "team-a"),
+    Some(member("alice", "team-a")),
     Write::Succeeds,
     StatusCode::OK,
     r#"{"key":"k","deleted":true}"#
 )]
 #[case::teammate_refused(
-    member("bob", "team-a"),
+    Some(member("bob", "team-a")),
     Write::Succeeds,
     StatusCode::FORBIDDEN,
     r#"{"detail":"You do not have permission to modify this memory entry."}"#
 )]
 #[case::row_gone(
-    member("alice", "team-a"),
+    Some(member("alice", "team-a")),
     Write::Missing,
     StatusCode::NOT_FOUND,
     r#"{"detail":"Memory with key 'k' not found"}"#
 )]
 #[case::delete_failure(
-    member("alice", "team-a"),
+    Some(member("alice", "team-a")),
     Write::Fails,
     StatusCode::INTERNAL_SERVER_ERROR,
     r#"{"detail":"Internal error deleting memory entry."}"#
@@ -381,7 +424,7 @@ async fn delete_of_an_invisible_key_is_a_404() {
         "DELETE",
         "/v1/memory/k",
         "",
-        member("bob", "team-a"),
+        Some(member("bob", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);

@@ -26,17 +26,14 @@ pub(crate) const WORKFLOW_ROUTES: [&str; 4] = [
 
 // proxy_server.py L19994 includes workflow_management_router; B3159 owns the run routes and B3160 the event and message routes
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let (runs, events) = match state.shared.db.as_ref() {
-        Some(store) => {
-            let tables = Arc::new(PostgresWorkflows {
-                store: Arc::clone(store),
-            });
-            let run_store: Arc<dyn WorkflowRunStore> = Arc::<PostgresWorkflows>::clone(&tables);
-            let event_store: Arc<dyn WorkflowEventStore> = tables;
-            (Some(run_store), Some(event_store))
-        }
-        None => (None, None),
-    };
+    let (runs, events) = state.shared.db.as_ref().map_or((None, None), |store| {
+        let tables = Arc::new(PostgresWorkflows {
+            store: Arc::clone(store),
+        });
+        let run_store: Arc<dyn WorkflowRunStore> = Arc::<PostgresWorkflows>::clone(&tables);
+        let event_store: Arc<dyn WorkflowEventStore> = tables;
+        (Some(run_store), Some(event_store))
+    });
     let run_routes = workflow_runs::router::router(WorkflowRunsState {
         store: runs.as_ref().map(Arc::clone),
     });

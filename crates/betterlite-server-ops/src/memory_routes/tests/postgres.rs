@@ -9,12 +9,13 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::TeamBase;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_base::auth_context::testing::master_caller;
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use super::fakes::{admin, member, routes_over, send};
+use super::fakes::{member, routes_over, send};
 use crate::memory_records::access::TeamRows;
 use crate::memory_records::filter::MemoryWhere;
 use crate::memory_records::models::{ListResponse, MemoryRow};
@@ -153,13 +154,21 @@ async fn create_reads_back_and_refuses_a_duplicate_key() {
     let database = Database::start().await;
     let routes = database.routes();
     let body = r#"{"key":"team/notes","value":"v","metadata":{"tag":"x"}}"#;
-    let (created_status, created_text) = send(&routes, "POST", "/v1/memory", body, admin()).await;
+    let (created_status, created_text) =
+        send(&routes, "POST", "/v1/memory", body, Some(master_caller())).await;
     assert_eq!(created_status, StatusCode::OK, "{created_text}");
     let created: MemoryRow = serde_json::from_str(&created_text).unwrap();
     assert_eq!(created.created_by.as_deref(), Some("default_user_id"));
     assert_eq!(created.updated_by.as_deref(), Some("default_user_id"));
     assert!(created.created_at.is_some());
-    let (read_status, read_text) = send(&routes, "GET", "/v1/memory/team/notes", "", admin()).await;
+    let (read_status, read_text) = send(
+        &routes,
+        "GET",
+        "/v1/memory/team/notes",
+        "",
+        Some(master_caller()),
+    )
+    .await;
     assert_eq!(read_status, StatusCode::OK);
     assert_eq!(
         serde_json::from_str::<MemoryRow>(&read_text).unwrap(),
@@ -170,7 +179,7 @@ async fn create_reads_back_and_refuses_a_duplicate_key() {
         "POST",
         "/v1/memory",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(again_status, StatusCode::CONFLICT);
@@ -183,7 +192,7 @@ async fn create_reads_back_and_refuses_a_duplicate_key() {
 
 async fn listed(routes: &Router, query: &str, user_id: &str, team_id: &str) -> ListResponse {
     let uri = format!("/v1/memory?{query}");
-    let (_, text) = send(routes, "GET", &uri, "", member(user_id, team_id)).await;
+    let (_, text) = send(routes, "GET", &uri, "", Some(member(user_id, team_id))).await;
     serde_json::from_str(&text).unwrap()
 }
 
@@ -233,7 +242,14 @@ async fn search_stays_inside_the_caller_visibility() {
     assert_eq!(keys(&by_id), vec!["notes/1"]);
     let hidden = listed(&routes, "search=mem-1", "carol", "team-b").await;
     assert_eq!((hidden.total, keys(&hidden)), (0, Vec::<&str>::new()));
-    let (_, text) = send(&routes, "GET", "/v1/memory?search=notes/", "", admin()).await;
+    let (_, text) = send(
+        &routes,
+        "GET",
+        "/v1/memory?search=notes/",
+        "",
+        Some(master_caller()),
+    )
+    .await;
     let everything: ListResponse = serde_json::from_str(&text).unwrap();
     assert_eq!(everything.total, 4);
     database.close().await;
@@ -252,7 +268,7 @@ async fn put_race_updates_the_row_the_caller_owns() {
         "PUT",
         "/v1/memory/k",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -281,7 +297,7 @@ async fn put_race_on_a_hidden_row_is_a_409() {
         "PUT",
         "/v1/memory/k",
         body,
-        member("alice", "team-a"),
+        Some(member("alice", "team-a")),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -298,7 +314,7 @@ async fn put_race_on_a_hidden_row_is_a_409() {
 async fn put_keeps_absent_metadata_and_stores_an_explicit_null() {
     let database = Database::start().await;
     let routes = database.routes();
-    let alice = || member("alice", "team-a");
+    let alice = || Some(member("alice", "team-a"));
     let body = r#"{"key":"k","value":"v","metadata":{"tag":"x"}}"#;
     send(&routes, "POST", "/v1/memory", body, alice()).await;
     let (_, kept) = send(&routes, "PUT", "/v1/memory/k", r#"{"value":"w"}"#, alice()).await;
@@ -335,8 +351,8 @@ async fn put_keeps_absent_metadata_and_stores_an_explicit_null() {
 async fn teammate_reads_a_personal_row_but_cannot_change_it() {
     let database = Database::start().await;
     let routes = database.routes();
-    let alice = || member("alice", "team-a");
-    let bob = || member("bob", "team-a");
+    let alice = || Some(member("alice", "team-a"));
+    let bob = || Some(member("bob", "team-a"));
     send(
         &routes,
         "POST",

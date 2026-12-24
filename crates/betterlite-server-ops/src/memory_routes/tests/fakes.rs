@@ -10,7 +10,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::TeamBase;
 use betterlite_server_base::auth_context::AuthContext;
-use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::team_logging_controls::access::NoOrgRoles;
 use tower::ServiceExt as _;
@@ -85,7 +85,7 @@ impl FakeTable {
         lock(&self.calls).push(call);
     }
 
-    fn written(&self, answer: Write, row: MemoryRow) -> Result<Option<MemoryRow>, TableError> {
+    fn written(answer: Write, row: MemoryRow) -> Result<Option<MemoryRow>, TableError> {
         match answer {
             Write::Succeeds => Ok(Some(row)),
             Write::Missing => Ok(None),
@@ -133,17 +133,17 @@ impl MemoryRows for FakeTable {
 
 #[async_trait]
 impl MemoryTable for FakeTable {
-    async fn create(&self, new: &NewMemory) -> Result<MemoryRow, TableError> {
-        self.record(Call::Create(new.clone()));
-        let mut created = row(
+    async fn create(&self, row: &NewMemory) -> Result<MemoryRow, TableError> {
+        self.record(Call::Create(row.clone()));
+        // the parameter keeps the trait's name, so the row helper is reached through its module path
+        let mut created = self::row(
             "mem-new",
-            &new.key,
-            new.user_id.as_deref(),
-            new.team_id.as_deref(),
+            &row.key,
+            row.user_id.as_deref(),
+            row.team_id.as_deref(),
         );
-        new.value.clone_into(&mut created.value);
-        self.written(self.create, created)?
-            .ok_or(TableError::MissingRow)
+        row.value.clone_into(&mut created.value);
+        Self::written(self.create, created)?.ok_or(TableError::MissingRow)
     }
 
     async fn count(&self, filter: Option<&MemoryWhere>) -> Result<i64, TableError> {
@@ -171,12 +171,12 @@ impl MemoryTable for FakeTable {
         self.record(Call::Update(memory_id.to_owned(), changes.clone()));
         let mut updated = row(memory_id, "updated", None, None);
         updated.value = changes.value.clone().unwrap_or_default();
-        self.written(self.update, updated)
+        Self::written(self.update, updated)
     }
 
     async fn delete(&self, memory_id: &str) -> Result<Option<MemoryRow>, TableError> {
         self.record(Call::Delete(memory_id.to_owned()));
-        self.written(self.delete, row(memory_id, "deleted", None, None))
+        Self::written(self.delete, row(memory_id, "deleted", None, None))
     }
 }
 
@@ -209,15 +209,11 @@ pub(super) fn without_database() -> Router {
     memory_routes(MemoryRouteState { database: None })
 }
 
-pub(super) fn admin() -> Option<AuthContext> {
-    Some(master_caller())
-}
-
 // an internal user on a team key, an admin of no team
-pub(super) fn member(user_id: &str, team_id: &str) -> Option<AuthContext> {
-    Some(caller_through_key_stage(&format!(
+pub(super) fn member(user_id: &str, team_id: &str) -> AuthContext {
+    caller_through_key_stage(&format!(
         r#"{{"user_id":"{user_id}","team_id":"{team_id}","user_role":"internal_user"}}"#
-    )))
+    ))
 }
 
 pub(super) async fn send(

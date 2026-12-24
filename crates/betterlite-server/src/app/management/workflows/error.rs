@@ -5,7 +5,7 @@ use crate::workflow_events::store::WriteError;
 use crate::workflow_runs::store::StoreError;
 
 #[derive(Debug, Error)]
-pub enum WorkflowTableError {
+pub(super) enum WorkflowTableError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error("a workflow statement failed: {0}")]

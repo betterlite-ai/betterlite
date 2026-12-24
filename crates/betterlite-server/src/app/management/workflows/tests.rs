@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::slice;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -176,7 +177,10 @@ async fn send(app: &Router, method: Method, path: &str, key: Option<&str>, body:
     }
 }
 
-fn success<Decoded: DeserializeOwned>(reply: &Reply) -> Decoded {
+fn success<Decoded>(reply: &Reply) -> Decoded
+where
+    Decoded: DeserializeOwned,
+{
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     serde_json::from_str(&reply.body).unwrap()
 }
@@ -270,9 +274,9 @@ async fn assert_foreign_refusal(app: &Router, run_id: &str) {
     assert_eq!(listed.runs[0].run_id, bob_run.run_id);
     let path = format!("{RUNS}/{run_id}");
     not_found(&send(app, Method::GET, &path, Some(BOB), "").await, run_id);
-    let patch = r#"{"status":"completed"}"#;
+    let completed = r#"{"status":"completed"}"#;
     not_found(
-        &send(app, Method::PATCH, &path, Some(BOB), patch).await,
+        &send(app, Method::PATCH, &path, Some(BOB), completed).await,
         run_id,
     );
     let events = format!("{path}/events");
@@ -322,8 +326,14 @@ async fn append_history(app: &Router, run_id: &str) -> WorkflowEventRow {
     let reply = r#"{"role":"assistant","content":"waiting for approval"}"#;
     let second: WorkflowMessageRow =
         success(&send(app, Method::POST, &messages, Some(MASTER_KEY), reply).await);
-    assert_eq!([started.sequence_number, waiting.sequence_number], [0, 1]);
-    assert_eq!([first.sequence_number, second.sequence_number], [0, 1]);
+    assert_eq!(
+        [started.sequence_number, waiting.sequence_number],
+        [0_i32, 1_i32]
+    );
+    assert_eq!(
+        [first.sequence_number, second.sequence_number],
+        [0_i32, 1_i32]
+    );
     assert_eq!(first.session_id.as_deref(), Some("conversation-one"));
     let owners = [
         &started.run_id,
@@ -339,7 +349,7 @@ async fn assert_history(app: &Router, run_id: &str, latest: &WorkflowEventRow) {
     let path = format!("{RUNS}/{run_id}");
     let run: WorkflowRunRow = success(&send(app, Method::GET, &path, Some(MASTER_KEY), "").await);
     assert_eq!(run.status, "paused");
-    assert_eq!(run.events.as_deref(), Some(std::slice::from_ref(latest)));
+    assert_eq!(run.events.as_deref(), Some(slice::from_ref(latest)));
     let events_path = format!("{path}/events");
     let events: EventList =
         success(&send(app, Method::GET, &events_path, Some(MASTER_KEY), "").await);
@@ -348,7 +358,7 @@ async fn assert_history(app: &Router, run_id: &str, latest: &WorkflowEventRow) {
         .iter()
         .map(|row| row.sequence_number)
         .collect();
-    assert_eq!((events.count, event_numbers), (2, vec![0, 1]));
+    assert_eq!((events.count, event_numbers), (2, vec![0_i32, 1_i32]));
     let messages_path = format!("{path}/messages");
     let messages: MessageList =
         success(&send(app, Method::GET, &messages_path, Some(MASTER_KEY), "").await);
