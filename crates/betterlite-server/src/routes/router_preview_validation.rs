@@ -1,7 +1,7 @@
 use crate::{
     auth::auth_identity::AuthContext,
     error_body::{denial_response, unauthenticated},
-    routes::team_create::engine::fresh_cipher,
+    routes::{team_create::engine::fresh_cipher, with_request_timeout},
     state::{ServerState, central_auth_checks::fetches::now, jwt_provisioning::build::build},
 };
 use axum::{
@@ -42,7 +42,8 @@ use futures_util::{
     future::{BoxFuture, Shared},
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::time::timeout;
 
 const AVAILABILITY: &str = "/auto_router/availability";
 
@@ -73,7 +74,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         });
         initial_sync = Some(ready.boxed().shared());
     }
-    Router::new()
+    let router = Router::new()
         .route(AVAILABILITY, post(handle))
         .route(
             "/auto_router/validate_complexity_router_config",
@@ -82,7 +83,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(Preview {
             server: Arc::clone(state),
             initial_sync,
-        })
+        });
+    with_request_timeout(router)
 }
 
 async fn handle(
@@ -140,7 +142,8 @@ async fn run(
         let request: Request = parse(&bytes)?;
         let access = authorize(&caller, request.team_id.as_deref(), rows).await?;
         if let Some(ready) = preview.initial_sync {
-            ready.await;
+            // A timeout only drops this waiter. The catalog may already be published.
+            let _outcome = timeout(Duration::from_secs(5), ready).await;
         }
         return available(state, &caller, &access, &request).await;
     }
@@ -159,7 +162,8 @@ async fn available(
     let catalog = shared
         .router
         .get()
-        .and_then(|_router| shared.model_sync.auto_router_catalog.catalog());
+        .and_then(|_router| shared.model_sync.auto_router_catalog.catalog())
+        .ok_or(PreviewError::Unavailable)?;
     let mut baseline = None;
     if let (Some(_), Some(writer)) = (&request.saved_model_id, shared.db.as_deref()) {
         let client = PrismaClient {
@@ -179,7 +183,7 @@ async fn available(
         caller,
         access,
         request,
-        catalog.as_deref().map(Vec::as_slice),
+        Some(catalog.as_slice()),
         baseline.as_ref().map(|row| &row.param_value),
     )?;
     Ok(Json(view).into_response())

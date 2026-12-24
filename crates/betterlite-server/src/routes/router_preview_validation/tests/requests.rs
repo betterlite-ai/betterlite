@@ -1,9 +1,13 @@
 #![cfg(test)]
 
 use super::{
-    AVAILABILITY, Body, StatusCode, VALIDATION, caller_through_key_stage, empty_config, post,
-    rstest, state_for, to_bytes,
+    AVAILABILITY, Body, StatusCode, VALIDATION, caller_through_key_stage, empty_config,
+    master_caller, post, rstest, state_for, to_bytes,
 };
+use axum::body::Bytes;
+use futures_util::{FutureExt as _, stream::pending};
+use std::convert::Infallible;
+use tokio::time::{Duration, advance, timeout};
 
 const NON_OBJECT: &str =
     r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Input should be an object"}]}"#;
@@ -48,4 +52,19 @@ async fn router_preview_validation_boundaries(
         to_bytes(response.into_body(), 1024).await.unwrap(),
         expected
     );
+}
+
+#[rstest]
+#[case::validation(VALIDATION)]
+#[case::availability(AVAILABILITY)]
+#[tokio::test(start_paused = true)]
+async fn router_preview_validation_behaviors(#[case] path: &'static str) {
+    let server = state_for(&empty_config());
+    let body = Body::from_stream(pending::<Result<Bytes, Infallible>>());
+    let mut request = Box::pin(post(&server, Some(master_caller()), path, body));
+    assert!(request.as_mut().now_or_never().is_none());
+    advance(Duration::from_secs(29)).await;
+    assert!(request.as_mut().now_or_never().is_none());
+    let response = timeout(Duration::from_secs(2), request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 }
