@@ -3,6 +3,8 @@ use std::sync::Arc;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_pre_post::hooks::{PostCallEvent, PreCallEvent};
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use pyo3::exceptions::PyValueError;
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -59,61 +61,55 @@ const PRE_CALL: Methods = Methods {
     function: "log_input_event",
 };
 
-impl PythonTarget {
-    // async_success_handler hands a logger model_call_details after its redaction hook, a function the details as they are, and both the session's messages as response_obj, since _success_handler_helper_fn keeps a list result unnormalized
-    pub(crate) fn success<'py>(
-        &self,
-        py: Python<'py>,
-        event: &LoggerEvent,
-        call: &SuccessCall,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let details = json_value(py, &call.call_details)?;
-        details.set_item(
-            intern!(py, "standard_logging_object"),
-            json_value(py, event.payload.as_ref())?,
-        )?;
-        let kwargs = match self.kind {
-            Kind::Logger => {
-                let redaction = PyDict::new(py);
-                redaction.set_item(intern!(py, "model_call_details"), details)?;
-                self.callback.bind(py).call_method(
-                    intern!(
-                        py,
-                        "redact_standard_logging_payload_from_model_call_details"
-                    ),
-                    (),
-                    Some(&redaction),
-                )?
-            }
-            Kind::Function => details,
-        };
-        let response = json_value(py, &call.response)?;
-        let keywords = event_keywords(py, kwargs, response, event.payload.as_ref())?;
-        self.call(py, SUCCESS, &keywords)
-    }
+// the failure dispatch hands a logger only the event, so kwargs is its payload and its metadata (B251)
+#[derive(Serialize)]
+struct FailureKwargs<'event> {
+    standard_logging_object: &'event StandardLoggingPayload,
+    litellm_metadata: &'event IndexMap<String, Json>,
+}
 
-    // the failure dispatch hands a logger only the event, so kwargs is its payload and its metadata (B251)
-    pub(crate) fn failure<'py>(
+// What one dispatch hands a callback: the call's details on success, only the event on failure, whose sync and async handlers call different methods
+#[derive(Clone, Copy)]
+pub(crate) enum Outcome<'call> {
+    Success(&'call SuccessCall),
+    Failure(Timing),
+}
+
+impl PythonTarget {
+    // the session's messages are the success response_obj, since _success_handler_helper_fn keeps a list result unnormalized; a failure's is None
+    pub(crate) fn logged<'py>(
         &self,
         py: Python<'py>,
         event: &LoggerEvent,
-        timing: Timing,
+        outcome: Outcome<'_>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item(
-            intern!(py, "standard_logging_object"),
-            json_value(py, event.payload.as_ref())?,
-        )?;
-        kwargs.set_item(
-            intern!(py, "litellm_metadata"),
-            json_value(py, event.litellm_metadata.as_ref())?,
-        )?;
-        let response = py.None().into_bound(py);
-        let keywords = event_keywords(py, kwargs.into_any(), response, event.payload.as_ref())?;
-        match timing {
-            Timing::Async => self.call(py, ASYNC_FAILURE, &keywords),
-            Timing::Sync => self.call(py, SYNC_FAILURE, &keywords),
-        }
+        let (methods, kwargs, response) = match outcome {
+            Outcome::Success(call) => {
+                let details = json_value(py, &call.call_details)?;
+                details.set_item(
+                    intern!(py, "standard_logging_object"),
+                    json_value(py, event.payload.as_ref())?,
+                )?;
+                let kwargs = match self.kind {
+                    Kind::Logger => redacted(self.callback.bind(py), details)?,
+                    Kind::Function => details,
+                };
+                (SUCCESS, kwargs, json_value(py, &call.response)?)
+            }
+            Outcome::Failure(timing) => {
+                let failed = FailureKwargs {
+                    standard_logging_object: event.payload.as_ref(),
+                    litellm_metadata: event.litellm_metadata.as_ref(),
+                };
+                let methods = match timing {
+                    Timing::Async => ASYNC_FAILURE,
+                    Timing::Sync => SYNC_FAILURE,
+                };
+                (methods, json_value(py, &failed)?, py.None().into_bound(py))
+            }
+        };
+        let keywords = event_keywords(py, kwargs, response, event.payload.as_ref())?;
+        self.call(py, methods, &keywords)
     }
 
     pub(crate) fn pre_call(&self, py: Python<'_>, event: &PreCallEvent<'_>) -> PyResult<()> {
@@ -205,4 +201,22 @@ fn json_value<'py, T: Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'
         serde_json::to_string(value).map_err(|error| PyValueError::new_err(error.to_string()))?;
     py.import(intern!(py, "json"))?
         .call_method1(intern!(py, "loads"), (text,))
+}
+
+// async_success_handler hands a logger model_call_details after its redaction hook, a function the details as they are
+fn redacted<'py>(
+    logger: &Bound<'py, PyAny>,
+    details: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = logger.py();
+    let redaction = PyDict::new(py);
+    redaction.set_item(intern!(py, "model_call_details"), details)?;
+    logger.call_method(
+        intern!(
+            py,
+            "redact_standard_logging_payload_from_model_call_details"
+        ),
+        (),
+        Some(&redaction),
+    )
 }

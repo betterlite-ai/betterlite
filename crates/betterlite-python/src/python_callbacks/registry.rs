@@ -194,7 +194,7 @@ impl SessionCallbacks {
             // a full list is skipped with the registry's own warning, as LiteLLM's MAX_CALLBACKS check skips it
             let _registration = self.registry.register(
                 planned.identity.clone(),
-                CallbackSink::Logger(Arc::clone(&logger)),
+                CallbackSink::Logger(Arc::<PythonLogger>::clone(&logger)),
                 list,
             );
         }

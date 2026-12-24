@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3_async_runtimes::into_future_with_locals;
 
 use super::entry::Timing;
-use super::target::PythonTarget;
+use super::target::{Outcome, PythonTarget};
 
 // The handlers LiteLLM runs for an async call: pre_call's input_callback, the two async lists and the executor's sync failure_handler
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,7 +49,11 @@ impl PythonLogger {
             .shared
             .tasks
             .spawn_blocking(move || {
-                Python::attach(|py| target.failure(py, &event, Timing::Sync).map(|_answer| ()))
+                Python::attach(|py| {
+                    target
+                        .logged(py, &event, Outcome::Failure(Timing::Sync))
+                        .map(|_answer| ())
+                })
             })
             .await;
         ran.map_err(|error| PyRuntimeError::new_err(error.to_string()))?
@@ -71,7 +75,7 @@ impl CallbackLogger for PythonLogger {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.on_loop(|py| self.target.success(py, &event, &call))
+        self.on_loop(|py| self.target.logged(py, &event, Outcome::Success(&call)))
             .await
             .map_err(|error| LoggerError::Delivery {
                 callback: self.name.clone(),
@@ -82,8 +86,11 @@ impl CallbackLogger for PythonLogger {
     // the async handler runs first, and a raising one still leaves the sync handler its turn
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let asynchronous = if self.handlers.contains(&Handler::AsyncFailure) {
-            self.on_loop(|py| self.target.failure(py, &event, Timing::Async))
-                .await
+            self.on_loop(|py| {
+                self.target
+                    .logged(py, &event, Outcome::Failure(Timing::Async))
+            })
+            .await
         } else {
             Ok(())
         };

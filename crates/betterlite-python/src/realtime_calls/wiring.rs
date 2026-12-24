@@ -259,7 +259,7 @@ pub(crate) fn callbacks(
         callback_settings: callback_settings.callback_settings.clone(),
         tracker: TaskTracker::new(),
         shutdown: CancellationToken::new(),
-        aws: Arc::clone(&transport.chain),
+        aws: Arc::<AwsCredentialChain>::clone(&transport.chain),
     });
     Python::attach(|py| build_registry(py, python, &catalog)).map_err(SessionError::Callbacks)
 }
