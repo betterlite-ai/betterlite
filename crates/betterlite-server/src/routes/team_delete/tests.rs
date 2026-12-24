@@ -35,6 +35,21 @@ fn delete_route_audits_through_the_shared_pipeline() {
     assert!(Arc::ptr_eq(&audit.key_audit.scheduler, &parts.scheduler));
 }
 
+#[test]
+fn team_delete_engine_shares_the_server_values() {
+    let state = state_for(&shared_config());
+    let engine = build(&state);
+    assert!(std::ptr::eq(
+        &*engine.reconcile_lock,
+        &*state.shared.model_reconcile_lock
+    ));
+    assert!(Arc::ptr_eq(
+        &engine.eviction,
+        &state.shared.model_sync.eviction
+    ));
+    assert!(engine.usage_redis.is_none());
+}
+
 async fn with_dev_token(body: Bytes) -> Response {
     let state = state_for(&empty_config());
     let engine = Arc::new(build(&state));

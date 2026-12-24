@@ -15,7 +15,6 @@ use super::error::ModelTeamAssignmentError;
 use crate::jobs::ptu::attribution::PtuAttribution;
 use crate::model_ptu_pricing::catalog::LoadedCatalog;
 use crate::model_reconcile_lock::ModelReconcileLock;
-use crate::model_reload::cache::ServingRouter;
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::team_fields::rows::TeamObjectCache;
 use crate::team_model_cleanup::deployments::DeploymentRows;
@@ -115,13 +114,12 @@ pub struct PatchSources<'sources> {
     pub attribution: &'sources dyn PtuAttribution,
 }
 
-// Prisma's transaction handle, the config sync publication and the router eviction delete_team_models orders.
+// Prisma's transaction handle, the config sync publication and the eviction delete_team_models orders.
 pub struct DeleteEffects<'effects> {
     pub deletion: &'effects dyn TeamDeletion,
     pub publisher: &'effects dyn ConfigChangePublisher,
     pub lock: &'effects ModelReconcileLock,
-    pub catalog: &'effects mut dyn AutoRouterCatalog,
-    pub router: Option<&'effects mut dyn ServingRouter>,
+    pub eviction: &'effects dyn ModelEviction,
 }
 
 #[async_trait]
@@ -137,6 +135,9 @@ pub trait ConfigChangePublisher: Send + Sync {
     async fn publish(&self, object_type: &str) -> Result<(), ModelTeamAssignmentError>;
 }
 
-pub trait AutoRouterCatalog: Send + Sync {
-    fn remove_catalog_entries(&mut self, model_ids: &BTreeSet<String>);
+// The auto-router catalog and the live router, which a route evicts deleted models from while it holds the reconcile lock
+pub trait ModelEviction: Send + Sync {
+    fn remove_catalog_entries(&self, model_ids: &BTreeSet<String>);
+
+    fn delete_deployment(&self, model_id: &str);
 }

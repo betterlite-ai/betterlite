@@ -4,6 +4,7 @@
     reason = "the lock events slot starts empty and the server's logging wiring fills it once"
 )]
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -22,6 +23,7 @@ use betterlite_logging::logging_service_events::pod_lock::PipelineSlot;
 use betterlite_server_inference::router_preview_validation::catalog::{
     AutoRouterCatalog, AutoRouterCatalogEntry,
 };
+use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use thiserror::Error;
@@ -52,6 +54,13 @@ impl AutoRouterCatalog for NoCatalog {
     }
 }
 
+// no catalog and no router are loaded, so there is nothing to evict
+impl ModelEviction for NoCatalog {
+    fn remove_catalog_entries(&self, _model_ids: &BTreeSet<String>) {}
+
+    fn delete_deployment(&self, _model_id: &str) {}
+}
+
 impl SharedModelSync {
     // the group a test builds a ServerState over: no database, no read-through, the bundled cost map and a lock manager without Redis
     pub fn offline(client: &ProxiedClient) -> Result<Self, ModelSyncOfflineError> {
@@ -77,6 +86,7 @@ impl SharedModelSync {
         Ok(Self {
             deployment_sync: Arc::new(NoDeploymentSync),
             auto_router_catalog: Arc::new(NoCatalog),
+            eviction: Arc::new(NoCatalog),
             model_read_through: None,
             cost_map: catalog_service(&settings),
             beta_headers: Arc::new(beta),
