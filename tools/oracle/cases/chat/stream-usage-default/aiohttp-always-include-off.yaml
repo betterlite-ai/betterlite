@@ -28,6 +28,6 @@ compare:
   upstream_headers: [authorization, content-type]
   ignore:
     - {pointer: /error/message, why: betterlite writes its own message}
-    - {pointer: /error/type, why: LiteLLM wraps every aiohttp upstream failure in its own error type, so the error envelope is not what this case compares}
+    - {pointer: /error/type, why: "LiteLLM wraps every aiohttp upstream failure in its own error type, so the error envelope is not what this case compares"}
     - {pointer: /error/param, why: the error envelope is not what this case compares; the upstream request body is}
     - {pointer: /error/code, why: the error envelope is not what this case compares; the upstream request body is}
