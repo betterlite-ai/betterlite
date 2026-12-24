@@ -427,9 +427,9 @@ fn generic_failure_keeps_a_class_status(#[case] error: GenericError, #[case] sta
 
 #[test]
 fn routed_json_moves_the_hidden_params_out_of_the_body() {
-    let body: Json =
+    let answer: Json =
         serde_json::from_str(r#"{"id":"one","_hidden_params":"not an object"}"#).unwrap();
-    let Ok(MessagesOutcome::Message { body, hidden }) = routed(GenericOutcome::Json(body)) else {
+    let Ok(MessagesOutcome::Message { body, hidden }) = routed(GenericOutcome::Json(answer)) else {
         panic!("the JSON body was not a message");
     };
     assert!(hidden.is_empty());
