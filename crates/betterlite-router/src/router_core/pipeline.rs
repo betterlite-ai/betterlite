@@ -130,6 +130,10 @@ pub fn resolve_catalog(
         specific_deployment: request.specific_deployment,
         authority: request.authority,
     };
+    // an armed request still names the marker group until the pre-routing hook lands
+    if request.facts.compaction_pending {
+        return Ok(resolver.resolve_compaction(&lookup)?);
+    }
     Ok(resolver.resolve(&lookup)?)
 }
 

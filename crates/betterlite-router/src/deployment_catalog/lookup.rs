@@ -13,38 +13,17 @@ use crate::wildcard_catalog::PatternCatalog;
 
 const STRATEGY_MARKER_PREFIX: &str = "auto_router/";
 
-// Router._drop_strategy_markers: a strategy marker is never a callable deployment.
-fn drop_markers(
-    model: &str,
-    deployments: Vec<DeploymentSpec>,
-) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-    let had_any = !deployments.is_empty();
-    let selectable: Vec<DeploymentSpec> = deployments
-        .into_iter()
-        .filter(|spec| !litellm_model(spec).starts_with(STRATEGY_MARKER_PREFIX))
-        .collect();
-    if had_any && selectable.is_empty() {
-        return Err(CatalogLookupError::OnlyStrategyMarkers {
-            model: model.to_owned(),
-        });
-    }
-    Ok(selectable)
-}
+#[derive(Clone, Copy)]
+struct Screening<'team>(Option<&'team str>, bool);
 
-fn matched(
-    group: String,
-    found: Vec<DeploymentSpec>,
-    aliases: Vec<AliasStep>,
-) -> Result<CatalogMatch, CatalogLookupError> {
-    let pool = drop_markers(&group, found)?;
-    Ok(CatalogMatch {
+fn matched(group: String, found: Vec<DeploymentSpec>, aliases: Vec<AliasStep>) -> CatalogMatch {
+    CatalogMatch {
         group,
-        candidates: Candidates::Pool(pool),
+        candidates: Candidates::Pool(found),
         aliases,
-    })
+    }
 }
 
-// The snapshot, the alias maps and the caller's authorized view for one lookup.
 pub struct CatalogResolver<'catalog> {
     pub catalog: &'catalog DeploymentCatalog,
     pub model_group_alias: &'catalog BTreeMap<String, String>,
@@ -61,7 +40,6 @@ impl CatalogResolver<'_> {
             .filter(|target| !target.is_empty())
     }
 
-    // Router._get_deployment_by_litellm_model
     fn by_litellm_model(&self, model: &str) -> Vec<DeploymentSpec> {
         self.catalog
             .models
@@ -71,18 +49,28 @@ impl CatalogResolver<'_> {
             .collect()
     }
 
-    // Router._filter_reserved_deployments
+    // Router._filter_reserved_deployments and _drop_strategy_markers; only a pending compaction keeps markers.
     fn reserved(
         &self,
         model: &str,
         deployments: Vec<DeploymentSpec>,
-        team_id: Option<&str>,
+        screen: Screening<'_>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        self.view
-            .filter_reserved(drop_markers(model, deployments)?, team_id)
+        let (markers, selectable): (Vec<_>, Vec<_>) = deployments
+            .into_iter()
+            .partition(|spec| litellm_model(spec).starts_with(STRATEGY_MARKER_PREFIX));
+        let kept = if !selectable.is_empty() || markers.is_empty() {
+            selectable
+        } else if screen.1 {
+            markers
+        } else {
+            return Err(CatalogLookupError::OnlyStrategyMarkers {
+                model: model.to_owned(),
+            });
+        };
+        self.view.filter_reserved(kept, screen.0)
     }
 
-    // Router.deployments_for_request
     pub fn deployments_for_request(
         &self,
         request: &LookupRequest<'_>,
@@ -100,7 +88,7 @@ impl CatalogResolver<'_> {
     fn by_deployment_id(
         &self,
         model: &str,
-        team_id: Option<&str>,
+        screen: Screening<'_>,
     ) -> Result<Option<CatalogMatch>, CatalogLookupError> {
         if self.catalog.model_names.contains(model) {
             return Ok(None);
@@ -114,7 +102,7 @@ impl CatalogResolver<'_> {
             return Ok(None);
         };
         let group = litellm_model(registered).to_owned();
-        let kept = self.reserved(&group, vec![registered.clone()], team_id)?;
+        let kept = self.reserved(&group, vec![registered.clone()], screen)?;
         let aliases = vec![AliasStep {
             source: AliasSource::DeploymentId,
             from: model.to_owned(),
@@ -131,16 +119,34 @@ impl CatalogResolver<'_> {
         }))
     }
 
-    // Router._common_checks_available_deployment
     pub fn resolve(&self, request: &LookupRequest<'_>) -> Result<CatalogMatch, CatalogLookupError> {
         let team_id = request.authority.team_id.filter(|team| !team.is_empty());
+        let screen = Screening(team_id, false);
+        self.resolve_screened(request, screen)
+    }
+
+    // a compaction-pending request may select a group whose only deployments are strategy markers
+    pub fn resolve_compaction(
+        &self,
+        request: &LookupRequest<'_>,
+    ) -> Result<CatalogMatch, CatalogLookupError> {
+        let team_id = request.authority.team_id.filter(|team| !team.is_empty());
+        let screen = Screening(team_id, true);
+        self.resolve_screened(request, screen)
+    }
+
+    fn resolve_screened(
+        &self,
+        request: &LookupRequest<'_>,
+        screen: Screening<'_>,
+    ) -> Result<CatalogMatch, CatalogLookupError> {
         let mut model = request.model.to_owned();
         let mut aliases = Vec::new();
         if request.specific_deployment {
-            let found = self.reserved(&model, self.by_litellm_model(&model), team_id)?;
-            return matched(model, found, aliases);
+            let found = self.reserved(&model, self.by_litellm_model(&model), screen)?;
+            return Ok(matched(model, found, aliases));
         }
-        if let Some(found) = self.by_deployment_id(&model, team_id)? {
+        if let Some(found) = self.by_deployment_id(&model, screen)? {
             return Ok(found);
         }
         if let Some(target) = self.group_alias(&model) {
@@ -151,20 +157,20 @@ impl CatalogResolver<'_> {
             });
             target.clone_into(&mut model);
         }
-        let grouped = self.view.routing_group(&model, team_id);
+        let grouped = self.view.routing_group(&model, screen.0);
         if grouped.is_none()
             && let Some(found) = early_deployments(
                 self.catalog,
                 &|name: &str| self.view.inferred_provider(name),
                 &model,
-                team_id,
+                screen.0,
                 request.authority.proxy_admin,
             )?
         {
-            let kept = self.reserved(&model, found, team_id)?;
-            return matched(model, kept, aliases);
+            let kept = self.reserved(&model, found, screen)?;
+            return Ok(matched(model, kept, aliases));
         }
-        self.named_pool(model, grouped, team_id, aliases)
+        self.named_pool(model, grouped, screen, aliases)
     }
 
     // The group or name lookup, retried by litellm model, then screened; the flag says a non-empty source was emptied by the screens.
@@ -172,17 +178,17 @@ impl CatalogResolver<'_> {
         &self,
         model: &str,
         grouped: Option<Vec<DeploymentSpec>>,
-        team_id: Option<&str>,
+        screen: Screening<'_>,
     ) -> Result<(Vec<DeploymentSpec>, bool), CatalogLookupError> {
-        let mut source = grouped.unwrap_or_else(|| all_deployments(self.catalog, model, team_id));
+        let mut source = grouped.unwrap_or_else(|| all_deployments(self.catalog, model, screen.0));
         if source.is_empty() {
             source = self.by_litellm_model(model);
         }
         let had_source = !source.is_empty();
         let screened = self.reserved(
             model,
-            self.view.filter_access_groups(model, source, team_id),
-            team_id,
+            self.view.filter_access_groups(model, source, screen.0),
+            screen,
         )?;
         let emptied = had_source && screened.is_empty();
         Ok((screened, emptied))
@@ -193,10 +199,10 @@ impl CatalogResolver<'_> {
         &self,
         mut model: String,
         grouped: Option<Vec<DeploymentSpec>>,
-        team_id: Option<&str>,
+        screen: Screening<'_>,
         mut aliases: Vec<AliasStep>,
     ) -> Result<CatalogMatch, CatalogLookupError> {
-        let (mut healthy, access_emptied) = self.first_pass(&model, grouped, team_id)?;
+        let (mut healthy, access_emptied) = self.first_pass(&model, grouped, screen)?;
         if healthy.is_empty() {
             if !access_emptied && let Some(fallback) = self.view.default_fallback() {
                 model = fallback;
@@ -204,10 +210,10 @@ impl CatalogResolver<'_> {
                     &model,
                     self.view.filter_access_groups(
                         &model,
-                        all_deployments(self.catalog, &model, team_id),
-                        team_id,
+                        all_deployments(self.catalog, &model, screen.0),
+                        screen.0,
                     ),
-                    team_id,
+                    screen,
                 )?;
             }
             if healthy.is_empty() {
@@ -222,7 +228,7 @@ impl CatalogResolver<'_> {
             });
             model.clone_from(mapped);
         }
-        matched(model, healthy, aliases)
+        Ok(matched(model, healthy, aliases))
     }
 }
 
