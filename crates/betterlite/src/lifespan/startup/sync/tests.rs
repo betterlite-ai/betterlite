@@ -57,6 +57,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
             .unwrap();
     Resolved {
         secrets,
+        references: environment.clone(),
         environment: Arc::new(AsyncMutex::new(environment)),
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),

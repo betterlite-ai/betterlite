@@ -46,7 +46,7 @@ pub(super) const BEDROCK_EMBEDDING_MODELS: [&str; 7] = [
     "twelvelabs.marengo-embed-3-0-v1:0",
 ];
 
-pub(super) const BEDROCK_CONVERSE_MODELS: [&str; 58] = [
+pub const BEDROCK_CONVERSE_MODELS: [&str; 58] = [
     "qwen.qwen3-coder-480b-a35b-v1:0",
     "qwen.qwen3-coder-next",
     "qwen.qwen3-235b-a22b-2507-v1:0",

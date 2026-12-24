@@ -1,0 +1,6 @@
+task: B10416
+deviations:
+  - what: Without Redis, the provider budget reset time is now plus the seconds left in the memory window, and a window whose expiry has passed answers no reset time. LiteLLM's in-memory async_get_ttl returns the stored absolute expiry timestamp, and _get_current_provider_budget_reset_at adds that whole timestamp to now, so its reset time lands about 56 years out.
+    why: No setup can use a reset time decades away. betterlite gives the same answer the Redis path gives, since Redis's TTL is the remaining seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L271-L275
+kept_bugs: []

@@ -1,21 +1,18 @@
-use std::str::FromStr as _;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_router::capability_classifier::call::{CapabilityCall, CapabilityCompletion};
 use betterlite_router::capability_classifier::decision::redact_prompt_text;
 use betterlite_router::capability_classifier::service::CapabilityRequest;
-use betterlite_router::llm_classifier::call::{ClassifierCallError, ClassifierReply};
-use rust_decimal::Decimal;
+use betterlite_router_ports::classifier_ports::RouterClassifier;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
 use self::output::{call_out, outcome_of};
 use self::service::{invalid, service};
-use self::wire::{Fields, Function, Payload, Reply};
+use self::wire::{Fields, Function, Payload};
 use crate::router_probes::ProbeOutput;
 use crate::router_probes::error::OperationError;
+use crate::router_probes::llm_classifier::router::{Scripted, ScriptedRouter};
 use crate::router_probes::random::InjectedRandom;
 
 mod output;
@@ -51,8 +48,14 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
 }
 
 async fn classify(payload: &Payload) -> Result<Fields, OperationError> {
-    let completion = Arc::new(Completion::new(&payload.reply));
-    let classifier = service(payload, Arc::clone(&completion))?;
+    let router = Arc::new(ScriptedRouter::new(vec![Scripted {
+        content: Some(payload.reply.content.clone()),
+        cost: payload.reply.cost.clone(),
+        timeout: false,
+        hang: false,
+    }]));
+    let shared: Arc<ScriptedRouter> = Arc::clone(&router);
+    let classifier = service(payload, Arc::new(RouterClassifier { router: shared }))?;
     let request = CapabilityRequest {
         prompt: &payload.prompt,
         request_kwargs: payload.request_kwargs.as_ref(),
@@ -66,7 +69,11 @@ async fn classify(payload: &Payload) -> Result<Fields, OperationError> {
         .map_err(|error| invalid(&error))?;
     Ok(Fields {
         outcome: Some(outcome_of(&classification)),
-        calls: completion.calls().iter().map(call_out).collect(),
+        calls: router
+            .calls()
+            .iter()
+            .map(call_out)
+            .collect::<Result<Vec<Json>, OperationError>>()?,
         decision: None,
     })
 }
@@ -80,49 +87,5 @@ fn decision(payload: &Payload) -> Fields {
             payload.request_kwargs.as_ref(),
             false,
         ))),
-    }
-}
-
-// the scripted provider: it names the one call it received and answers with the case's verdict
-struct Completion {
-    content: String,
-    cost: Option<Decimal>,
-    calls: Mutex<Vec<CapabilityCall>>,
-}
-
-impl Completion {
-    fn new(reply: &Reply) -> Self {
-        Self {
-            content: reply.content.clone(),
-            cost: reply
-                .cost
-                .as_deref()
-                .and_then(|text| Decimal::from_str(text).ok()),
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn calls(&self) -> Vec<CapabilityCall> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-#[async_trait]
-impl CapabilityCompletion for Completion {
-    async fn complete(
-        &self,
-        call: &CapabilityCall,
-    ) -> Result<ClassifierReply, ClassifierCallError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call.clone());
-        Ok(ClassifierReply {
-            content: self.content.clone(),
-            cost: self.cost,
-        })
     }
 }
