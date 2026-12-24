@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion and strategy registration slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -76,6 +76,7 @@ use crate::passthrough_runtime::PassThroughRuntime;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routing::strategy_registration::LiveStrategies;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::startup::SpendProducerHandle;
@@ -160,6 +161,8 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<RouterCompletion>,
+    // the router's strategy registries, which server start fills and the deployment sync shares
+    pub strategies: Arc<OnceLock<Arc<LiveStrategies>>>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);

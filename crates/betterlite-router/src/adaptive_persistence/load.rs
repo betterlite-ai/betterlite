@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use crate::adaptive_classification::config::{AdaptiveRouterConfig, AdaptiveRouterPreferences};
 use crate::adaptive_classification::request_type::RequestType;
 use crate::adaptive_selection::costs::normalized_cost;
+use crate::adaptive_selection::snapshot::snapshot_cells;
 use crate::adaptive_selection::{REQUEST_TYPES, SnapshotCell, default_preferences};
 use crate::bandit_math::error::BanditMathError;
 use crate::bandit_math::{BanditCell, Candidate, initial_cell, pick_best};
@@ -124,19 +125,12 @@ where
     S: AdaptiveStore,
 {
     let cells = service.cells.read().unwrap_or_else(PoisonError::into_inner);
-    let mut snapshot = Vec::with_capacity(cells.len());
-    for ((request_type, model), cell) in cells.iter() {
-        snapshot.push(SnapshotCell {
-            request_type: *request_type,
-            model: model.clone(),
-            alpha: cell.alpha,
-            beta: cell.beta,
-            samples: cell.total_samples(),
-            quality_mean: cell.quality_mean(),
-        });
-    }
+    let snapshot = snapshot_cells(
+        cells
+            .iter()
+            .map(|((request_type, model), cell)| (*request_type, model.as_str(), cell)),
+    );
     drop(cells);
-    snapshot.sort_by_cached_key(|cell| (cell.request_type.to_string(), cell.model.clone()));
     snapshot
 }
 

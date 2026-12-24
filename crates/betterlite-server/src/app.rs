@@ -53,7 +53,7 @@ pub fn mount_public(application: Router, state: &Arc<ServerState>) -> Router {
 #[cfg_attr(test, mutants::skip)]
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     mcp::start(state).await;
-    inference::start(state).await;
+    inference::start(state).await?;
     pass_through::start(state).await;
     agents::start(state).await;
     cache_secrets::start(state).await;

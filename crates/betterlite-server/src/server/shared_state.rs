@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the pass-through logging, MCP area, router completion and strategy registration slots start empty and their owners fill each once"
 )]
 
 use std::collections::BTreeMap;
@@ -180,6 +180,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
+        strategies: Arc::new(OnceLock::new()),
     }
 }
 

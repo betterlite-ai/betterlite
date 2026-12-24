@@ -1,6 +1,7 @@
 pub mod costs;
 pub mod error;
 pub mod pre_routing;
+pub mod snapshot;
 
 mod tests;
 
@@ -16,6 +17,7 @@ use crate::adaptive_classification::config::{
 use crate::adaptive_classification::constants::CHOSEN_MODEL_KEY;
 use crate::adaptive_classification::minimum_quality::minimum_quality_tier;
 use crate::adaptive_classification::request_type::RequestType;
+use crate::adaptive_persistence::service::AdaptivePersistenceParts;
 use crate::bandit_math::sampler::QualitySampler;
 use crate::bandit_math::{BanditCell, Candidate, initial_cell, pick_best};
 
@@ -24,6 +26,7 @@ use self::error::AdaptiveSelectionError;
 use self::pre_routing::{
     PreRoutingRequest, PreRoutingResponse, RouterKind, RoutingCause, RoutingDecision,
 };
+use self::snapshot::{adopt_cell, typed_snapshot};
 
 const DEFAULT_QUALITY_TIER: u8 = 2;
 
@@ -149,20 +152,6 @@ impl AdaptiveSelection {
 
     #[must_use]
     pub fn state_snapshot(&self) -> StateSnapshot {
-        let mut cells = Vec::new();
-        for (request_type, per_model) in &self.cells {
-            for (model, cell) in per_model {
-                cells.push(SnapshotCell {
-                    request_type: *request_type,
-                    model: model.clone(),
-                    alpha: cell.alpha,
-                    beta: cell.beta,
-                    samples: cell.total_samples(),
-                    quality_mean: cell.quality_mean(),
-                });
-            }
-        }
-        cells.sort_by_cached_key(|cell| (cell.request_type.to_string(), cell.model.clone()));
         StateSnapshot {
             router_name: self.router_name.clone(),
             available_models: self.available_models.clone(),
@@ -172,7 +161,29 @@ impl AdaptiveSelection {
                 .iter()
                 .map(|(model, cost)| (model.clone(), *cost))
                 .collect(),
-            cells,
+            cells: typed_snapshot(&self.cells),
+        }
+    }
+
+    // what this router's persistence is built from, so its deltas load over the same priors it selects with
+    #[must_use]
+    pub fn persistence_parts(&self, sampler: QualitySampler) -> AdaptivePersistenceParts {
+        AdaptivePersistenceParts {
+            router_name: self.router_name.clone(),
+            config: AdaptiveRouterConfig {
+                available_models: self.available_models.clone(),
+                weights: self.weights,
+            },
+            preferences: self.preferences.clone(),
+            costs: self.model_costs.clone(),
+            sampler,
+        }
+    }
+
+    // load_state_from_db writes the router's own cells, so selection and the snapshot read the loaded posterior
+    pub fn adopt_cells(&mut self, loaded: &[SnapshotCell]) {
+        for cell in loaded {
+            adopt_cell(&mut self.cells, cell);
         }
     }
 

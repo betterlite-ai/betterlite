@@ -11,6 +11,7 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use betterlite_semantic::{EmbedError, Embedder, Vector};
@@ -135,18 +136,32 @@ impl Embedder for RouterModelEmbedder {
         let answer = self
             .single
             .async_call(&request.model, AsyncCall::Embedding(input), arguments)
-            .await
-            // _embed_all catches provider exceptions even when they carry an HTTP status.
-            .map_err(|error| EmbedError::Other(error.to_string()))?;
-        let AsyncAnswer::Response(body) = answer else {
-            return Err(EmbedError::Other(String::from(
-                "the router answered an embedding with a stream",
-            )));
-        };
-        let parsed: EmbeddingData = serde_json::to_value(&body)
-            .and_then(serde_json::from_value)
-            .map_err(|error| EmbedError::Other(error.to_string()))?;
-        Ok(parsed.data.into_iter().map(|item| item.embedding).collect())
+            .await;
+        answer_vectors(answer.map(async_body))
+    }
+}
+
+// the vectors of a router embedding answer, which the route embedder decodes the same way; a stream is an error
+pub(super) fn answer_vectors(
+    answer: Result<Option<Box<Json>>, GenericError>,
+) -> Result<Vec<Vector>, EmbedError> {
+    // _embed_all catches provider exceptions even when they carry an HTTP status.
+    let Some(body) = answer.map_err(|error| EmbedError::Other(error.to_string()))? else {
+        return Err(EmbedError::Other(String::from(
+            "the router answered an embedding with a stream",
+        )));
+    };
+    let parsed: EmbeddingData = serde_json::to_value(&body)
+        .and_then(serde_json::from_value)
+        .map_err(|error| EmbedError::Other(error.to_string()))?;
+    Ok(parsed.data.into_iter().map(|item| item.embedding).collect())
+}
+
+// an async answer's body, None when the router answered with a stream
+pub(super) fn async_body(answer: AsyncAnswer) -> Option<Box<Json>> {
+    match answer {
+        AsyncAnswer::Response(body) => Some(body),
+        AsyncAnswer::Stream(_) => None,
     }
 }
 
