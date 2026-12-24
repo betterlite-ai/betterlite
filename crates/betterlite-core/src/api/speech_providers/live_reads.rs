@@ -16,9 +16,6 @@ use crate::api::deepgram::transcription::request::{
 };
 use crate::api::polly::speech::region::{REGION_NAME_VARIABLE, REGION_VARIABLE};
 
-pub const MINIMAX_API_KEY_VARIABLE: &str = "MINIMAX_API_KEY";
-pub const MINIMAX_API_BASE_VARIABLE: &str = "MINIMAX_API_BASE";
-
 #[derive(Clone, Copy, Debug)]
 pub enum AudioProvider {
     ElevenLabsSpeech,
@@ -26,7 +23,6 @@ pub enum AudioProvider {
     Deepgram,
     Soniox,
     AwsPolly,
-    MinimaxSpeech,
 }
 
 // the call's own values; a set one stops LiteLLM's chain before the name it covers
@@ -43,7 +39,7 @@ pub async fn provider_answers(
     call: &CallValues<'_>,
     secrets: &LiveSecrets,
 ) -> Result<BTreeMap<String, String>, SecretLookupError> {
-    // the speech, MiniMax and Soniox chains use `api_base or`, the ElevenLabs and Deepgram transcriptions `if api_base is None`
+    // the speech and Soniox chains use `api_base or`, the ElevenLabs and Deepgram transcriptions `if api_base is None`
     let blank_base = call.api_base.is_none_or(str::is_empty);
     let no_base = call.api_base.is_none();
     let (key_name, base_name, reads_base) = match provider {
@@ -51,11 +47,6 @@ pub async fn provider_answers(
         AudioProvider::ElevenLabsTranscription => (ELEVENLABS_KEY, ELEVENLABS_BASE, no_base),
         AudioProvider::Deepgram => (DEEPGRAM_KEY, DEEPGRAM_BASE, no_base),
         AudioProvider::Soniox => (SONIOX_KEY, SONIOX_BASE, blank_base),
-        AudioProvider::MinimaxSpeech => (
-            MINIMAX_API_KEY_VARIABLE,
-            MINIMAX_API_BASE_VARIABLE,
-            blank_base,
-        ),
         AudioProvider::AwsPolly => return region_answers(call, secrets).await,
     };
     let keyed = iter::once(call.api_key)

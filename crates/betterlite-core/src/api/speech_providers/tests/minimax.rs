@@ -25,12 +25,13 @@ use crate::api::speech_call::operations::{SpeechConfigOperation as _, SpeechOper
 // MiniMax answers JSON with the audio hex-encoded under data.audio; 617564696f is "audio"
 const AUDIO_REPLY: &str = r#"{"data":{"audio":"617564696f"},"status":0}"#;
 
-// the MiniMax call as speech() hands it on, sent through a real client to a mock on its api_base
+// the MiniMax call as speech() hands it on, sent through a real client to a mock on its api_base when with_base
 async fn minimax_call(
     recording: &Arc<RecordingReader>,
     litellm_settings: &str,
     voice: SpeechVoice,
     key: Option<&str>,
+    with_base: bool,
 ) -> (Result<BinaryContent, SpeechCallError>, Option<Request>) {
     let headers = [("content-type", "application/json")];
     let served = serve(reply("200 OK", &headers, AUDIO_REPLY), Duration::ZERO).unwrap();
@@ -58,7 +59,10 @@ async fn minimax_call(
     operation.model = String::from("speech-02-hd");
     operation.voice = mapped_voice;
     operation.optional_params = mapped_params;
-    operation.litellm_params = call_params(Some(&base), key);
+    // validate_environment updates the caller's dict in place, so these two lose to MiniMax's own
+    let extra = r#"{"x-request-id":"speech-test","Authorization":"Bearer extra-key","Content-Type":"text/plain"}"#;
+    operation.extra_headers = Some(object(extra));
+    operation.litellm_params = call_params(with_base.then_some(base.as_str()), key);
     let answer = operations.execute(operation).await;
     // a call that never reached the mock leaves finish() an empty connection to read
     (answer, served.finish().ok())
@@ -68,7 +72,7 @@ async fn minimax_call(
 async fn speech_minimax_posts_the_t2a_body_with_bearer_the_call_key() {
     let recording = reader(&[("MINIMAX_API_KEY", "reader-key")]);
     let voice = SpeechVoice::Name(String::from("alloy"));
-    let (answer, request) = minimax_call(&recording, "{}", voice, Some("call-key")).await;
+    let (answer, request) = minimax_call(&recording, "{}", voice, Some("call-key"), true).await;
     let audio = answer.unwrap();
     assert_eq!(audio.status, 200);
     assert_eq!(audio.body, b"audio");
@@ -78,6 +82,8 @@ async fn speech_minimax_posts_the_t2a_body_with_bearer_the_call_key() {
     assert!(head.contains("authorization: bearer call-key"), "{head}");
     assert!(head.contains("content-type: application/json"), "{head}");
     assert!(head.contains("x-request-id: speech-test"), "{head}");
+    assert!(!head.contains("extra-key"), "{head}");
+    assert!(!head.contains("text/plain"), "{head}");
     let body = object(&sent.body);
     assert_eq!(sent_text(&body, &["model"]), Some("speech-02-hd"));
     assert_eq!(sent_text(&body, &["text"]), Some("hello"));
@@ -104,18 +110,24 @@ async fn speech_minimax_without_a_call_key_asks_for_minimax_api_key_after_litell
 ) {
     let recording = reader(&[("MINIMAX_API_KEY", "reader-key")]);
     let voice = SpeechVoice::Name(String::from("alloy"));
-    let (answer, request) = minimax_call(&recording, litellm_settings, voice, None).await;
+    let (answer, request) = minimax_call(&recording, litellm_settings, voice, None, true).await;
     answer.unwrap();
     assert_eq!(reads(&recording), expected);
     let head = request.unwrap().head.to_ascii_lowercase();
     assert!(head.contains(&format!("authorization: {bearer}")), "{head}");
 }
 
+// LiteLLM raises inside validate_environment, so get_complete_url never asks for MINIMAX_API_BASE
+#[rstest]
+#[case::with_a_call_base(true)]
+#[case::with_no_base_either(false)]
 #[tokio::test]
-async fn speech_minimax_with_no_key_anywhere_raises_the_litellm_value_error() {
+async fn speech_minimax_with_no_key_anywhere_raises_the_litellm_value_error(
+    #[case] with_base: bool,
+) {
     let recording = reader(&[]);
     let voice = SpeechVoice::Name(String::from("alloy"));
-    let (answer, request) = minimax_call(&recording, "{}", voice, None).await;
+    let (answer, request) = minimax_call(&recording, "{}", voice, None, with_base).await;
     let failure = answer.unwrap_err();
     let SpeechCallError::Sdk { class, message } = failure else {
         panic!("a missing MiniMax key is LiteLLM's ValueError, got {failure:?}");
@@ -143,7 +155,7 @@ async fn speech_minimax_dict_voice_sends_its_first_non_empty_id(
 ) {
     let recording = reader(&[]);
     let voice = SpeechVoice::Options(object(fields));
-    let (answer, request) = minimax_call(&recording, "{}", voice, Some("call-key")).await;
+    let (answer, request) = minimax_call(&recording, "{}", voice, Some("call-key"), true).await;
     answer.unwrap();
     let body = object(&request.unwrap().body);
     let voice_id = sent_text(&body, &["voice_setting", "voice_id"]);

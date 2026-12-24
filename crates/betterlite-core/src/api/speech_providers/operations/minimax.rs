@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
@@ -14,16 +12,15 @@ use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret;
 
-use super::super::live_reads::{
-    AudioProvider, CallValues, MINIMAX_API_BASE_VARIABLE, MINIMAX_API_KEY_VARIABLE,
-    provider_answers,
-};
 use super::transport;
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
 use crate::api::speech_call::service::SPEECH_BODY_LIMIT;
+
+const API_KEY_VARIABLE: &str = "MINIMAX_API_KEY";
+const API_BASE_VARIABLE: &str = "MINIMAX_API_BASE";
 
 // text_to_speech_handler over MinimaxTextToSpeechConfig: the t2a request, then the audio decoded out of its JSON reply
 pub(super) async fn speech<T>(
@@ -56,36 +53,32 @@ where
     })
 }
 
-// validate_environment reads MINIMAX_API_KEY past `api_key or litellm.api_key`, then get_complete_url MINIMAX_API_BASE past the call's base
+// validate_environment raises a missing key before get_complete_url reads MINIMAX_API_BASE past the call's base
 async fn request(
     operation: &SpeechOperation<'_>,
     settings: &Settings,
     secrets: &LiveSecrets,
 ) -> Result<OutboundRequest, SpeechCallError> {
-    let explicit = transport::explicit_key(operation);
+    let headers = authenticated_headers(operation, settings, secrets).await?;
     let call_base = operation
         .litellm_params
         .get("api_base")
         .and_then(|value| value.as_str())
         .filter(|base| !base.is_empty());
-    let global_key = settings
-        .api_key
-        .as_ref()
-        .filter(|key| !key.expose_secret().is_empty());
-    let call = CallValues {
-        api_key: explicit.as_ref(),
-        api_base: call_base,
-        settings_keys: [global_key, None],
-        explicit_region: false,
+    let environment_base = if call_base.is_none() {
+        secrets
+            .secret_str(API_BASE_VARIABLE)
+            .await
+            .map_err(|source| SpeechCallError::Internal {
+                message: source.to_string(),
+            })?
+    } else {
+        None
     };
-    let answers = provider_answers(AudioProvider::MinimaxSpeech, &call, secrets)
-        .await
-        .map_err(|source| SpeechCallError::Internal {
-            message: source.to_string(),
-        })?;
-    let headers = authenticated_headers(operation, [explicit.as_ref(), global_key], &answers)?;
-    let environment_base = answers.get(MINIMAX_API_BASE_VARIABLE).map(String::as_str);
-    let url = get_complete_url(call_base, environment_base);
+    let url = get_complete_url(
+        call_base,
+        environment_base.as_ref().map(ExposeSecret::expose_secret),
+    );
     transport::request(
         operation.timeout_seconds,
         &url,
@@ -94,21 +87,36 @@ async fn request(
     )
 }
 
-// validate_environment over the caller's extra_headers: the Bearer key and the JSON content type
-fn authenticated_headers(
+// validate_environment updates the caller's extra_headers in place with `api_key or litellm.api_key or MINIMAX_API_KEY` as the Bearer key and the JSON content type
+async fn authenticated_headers(
     operation: &SpeechOperation<'_>,
-    [explicit, global_key]: [Option<&SecretString>; 2],
-    answers: &BTreeMap<String, String>,
+    settings: &Settings,
+    secrets: &LiveSecrets,
 ) -> Result<HeaderMap, SpeechCallError> {
-    let environment_key = answers
-        .get(MINIMAX_API_KEY_VARIABLE)
-        .map(|key| SecretString::from(key.as_str()));
+    let explicit = transport::explicit_key(operation);
+    let global_key = settings
+        .api_key
+        .as_ref()
+        .filter(|key| !key.expose_secret().is_empty());
+    let environment_key = if explicit.is_none() && global_key.is_none() {
+        secrets
+            .secret_str(API_KEY_VARIABLE)
+            .await
+            .map_err(|source| SpeechCallError::Internal {
+                message: source.to_string(),
+            })?
+    } else {
+        None
+    };
     let extra: Headers = transport::extra_headers(operation)?.into_iter().collect();
-    let validated = validate_environment(&extra, explicit, global_key, environment_key.as_ref())
-        .map_err(|source| failure(&source))?;
-    let mut headers: IndexMap<String, String> = validated.into_iter().collect();
-    // the handler lays the caller's extra_headers over the provider's own after validate_environment
-    headers.extend(extra);
+    let validated = validate_environment(
+        &extra,
+        explicit.as_ref(),
+        global_key,
+        environment_key.as_ref(),
+    )
+    .map_err(|source| failure(&source))?;
+    let headers: IndexMap<String, String> = validated.into_iter().collect();
     transport::header_map(&headers)
 }
 
