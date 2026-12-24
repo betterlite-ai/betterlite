@@ -403,19 +403,18 @@ fn test_fixture() -> Fixture {
         Vec::new(),
     )));
     let fetcher = FakeFetcher::default();
-    let settings = DiscoverySettings::default();
     let discovery = Arc::new(DiscoverySlots::new(
         Arc::clone(&registry),
         fetcher.clone(),
         TokioClock,
-        settings.clone(),
+        DiscoverySettings::default(),
         TaskTracker::new(),
     ));
     Fixture {
         decryptor: FakeDecryptor,
         cipher: test_cipher(),
         fetcher,
-        settings,
+        settings: DiscoverySettings::default(),
         stdio: FakeStdioPolicy::default(),
         gate_slots: GateSlots::default(),
         prefixes: PrefixPolicy::default(),

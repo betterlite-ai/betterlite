@@ -38,7 +38,7 @@ use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use http::StatusCode;
 use tokio::sync::OnceCell;
-use tokio::time::timeout;
+use tokio::time;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
@@ -98,7 +98,7 @@ impl MetadataFetcher for HttpMetadataFetcher {
         &self,
         url: &str,
         headers: &[(String, String)],
-        wait: Duration,
+        timeout: Duration,
     ) -> Result<FetchedDocument, FetchError> {
         let mut request = self.client.client.get(url);
         for (name, value) in headers {
@@ -107,8 +107,8 @@ impl MetadataFetcher for HttpMetadataFetcher {
         let built = request.build().map_err(|error| FetchError {
             message: error.to_string(),
         })?;
-        let answered = timeout(
-            wait,
+        let answered = time::timeout(
+            timeout,
             self.client
                 .execute_buffered(built, self.client.limits.body_bytes),
         )
@@ -145,7 +145,7 @@ impl OpenApiToolSink for RegistryToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let transport: Arc<dyn OpenApiTransport> = Arc::clone(&self.transport);
+        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
         let handler = OpenApiToolHandler {
             tool: OpenApiTool::new(config),
             transport,

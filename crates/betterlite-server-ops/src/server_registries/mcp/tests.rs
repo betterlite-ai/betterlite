@@ -10,6 +10,7 @@ use axum::http::StatusCode as AxumStatus;
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::mcp_client_resources::types::Prompt;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -99,10 +100,13 @@ async fn mcp_config_load_and_reload_share_the_readers_registry() {
     let loaded = config();
     let registry = registry(&loaded);
     let instructions = Arc::new(CountingInstructions::default());
-    let installed: Arc<dyn InstructionsCache> = Arc::clone(&instructions);
+    let installed: Arc<dyn InstructionsCache> = Arc::<CountingInstructions>::clone(&instructions);
     assert!(registry.instructions.cache.set(installed).is_ok());
-    let servers = json!({"github": {"url": "https://mcp.example.com/mcp", "transport": "http"}});
-    let aliases = json!({"gh": "github"});
+    let servers: JsonValue = serde_json::from_str(
+        r#"{"github": {"url": "https://mcp.example.com/mcp", "transport": "http"}}"#,
+    )
+    .unwrap();
+    let aliases: JsonValue = serde_json::from_str(r#"{"gh": "github"}"#).unwrap();
     registry
         .load_servers_from_config(&servers, Some(&aliases))
         .await
@@ -213,7 +217,7 @@ fn mcp_instructions_cell_forwards_clear_only_after_set() {
     let instructions = Arc::new(CountingInstructions::default());
     registry.instructions.clear();
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 0);
-    let installed: Arc<dyn InstructionsCache> = Arc::clone(&instructions);
+    let installed: Arc<dyn InstructionsCache> = Arc::<CountingInstructions>::clone(&instructions);
     assert!(registry.instructions.cache.set(installed).is_ok());
     registry.instructions.clear();
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 1);
