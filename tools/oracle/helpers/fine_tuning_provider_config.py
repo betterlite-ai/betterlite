@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from typing import Literal, NotRequired, Protocol, TypedDict, cast
 
 from litellm.proxy.fine_tuning_endpoints import endpoints
@@ -27,16 +28,28 @@ class Input(TypedDict):
     steps: list[Step]
 
 
-def run(input_value: Input) -> JsonValue:
+def settings_steps(
+    input_value: Input,
+    setter: Callable[[JsonValue], None],
+    getter: Callable[[str], JsonValue],
+) -> JsonValue:
     os.environ.update(input_value["env"])
     results: list[JsonValue] = []
     for step in input_value["steps"]:
         if step["action"] == "set":
-            FINE_TUNING.set_fine_tuning_config(step.get("config"))
+            setter(step.get("config"))
             results.append(None)
         else:
             provider = step.get("provider")
             if provider is None:
                 raise ValueError("a get step carries no provider")
-            results.append(FINE_TUNING.get_fine_tuning_provider_config(provider))
+            results.append(getter(provider))
     return {"results": results}
+
+
+def run(input_value: Input) -> JsonValue:
+    return settings_steps(
+        input_value,
+        FINE_TUNING.set_fine_tuning_config,
+        FINE_TUNING.get_fine_tuning_provider_config,
+    )

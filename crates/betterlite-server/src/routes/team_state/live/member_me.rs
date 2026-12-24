@@ -12,7 +12,7 @@ use super::LiveDeps;
 #[async_trait]
 impl MemberMeReads for LiveDeps {
     fn connected(&self) -> bool {
-        self.store.is_some()
+        self.stores.is_some()
     }
 
     async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ReadError> {
