@@ -39,7 +39,7 @@ fn two_groups(
     second_weight: &str,
 ) -> String {
     format!(
-        "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {first_base}\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-two-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {second_base}\n      api_key: deployment-key\n{second_weight}  - model_name: other\n    model_info:\n      id: dep-other-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4.1\n      api_base: {other_base}\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n"
+        "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {first_base}\n      api_key: deployment-key\n  - model_name: chat\n    model_info:\n      id: dep-two-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {second_base}\n      api_key: deployment-key\n{second_weight}  - model_name: other\n    model_info:\n      id: dep-other-{id_suffix}\n    litellm_params:\n      model: openai/gpt-4.1\n      api_base: {other_base}\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  allowed_fails: 0\n"
     )
 }
 
