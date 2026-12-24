@@ -100,10 +100,12 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> JobFn {
         precreate_ahead: policy.precreate_ahead,
         clock: UtcPartitionClock,
     };
+    let lock = Arc::<PodLockManager<RedisLockCache>>::clone(&step.leases.manager);
+    let current_settings = live_general_settings(Arc::clone(&step.assembled.config_sync.overlay));
     cleanup_job(CleanupJobInputs {
         store,
-        lock: Arc::<PodLockManager<RedisLockCache>>::clone(&step.leases.manager),
-        current_settings: live_general_settings(Arc::clone(&step.assembled.config_sync.overlay)),
+        lock,
+        current_settings,
         environment: step.environment.clone(),
         partitions: Arc::new(SpendPartitions { manager }),
         clock: Arc::new(SystemCleanupClock),
