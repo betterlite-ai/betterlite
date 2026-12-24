@@ -33,7 +33,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use super::error::SearchFailure;
-use super::{SearchConfigLookup, SearchOptions, SearchRequest, SearchServices, asearch};
+use super::{
+    SearchConfigLookup, SearchOptions, SearchRequest, SearchServices, SearchTransport, asearch,
+};
 use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const ANSWER: &str = r#"{"results":[{"title":"Rust","url":"https://rust-lang.org","snippet":"A language"}],"took":3}"#;
@@ -260,11 +262,11 @@ impl Harness {
         }
     }
 
-    pub(super) async fn search(
-        &mut self,
-        request: &SearchRequest,
-        registry: &Registry,
-    ) -> Result<SearchResponse, SearchFailure<TestError>> {
+    // every search here runs over the harness's transport and logging state, the call itself arriving as the body
+    pub(super) async fn run<Answer, Body>(&mut self, body: Body) -> Answer
+    where
+        Body: AsyncFnOnce(SearchTransport<'_>, &mut LogContext<'_, '_>) -> Answer,
+    {
         let logger = |_details: &Json| -> Result<(), PrePostError> { Ok(()) };
         let env = PrePostEnv {
             debug: DebugSettings::default(),
@@ -280,8 +282,7 @@ impl Harness {
             logger_fn: Some(&logger),
             now: self.now,
         };
-        let services = SearchServices {
-            lookup: registry,
+        let transport = SearchTransport {
             pool: &self.pool,
             tls: &self.tls,
             proxy: &self.proxy,
@@ -292,7 +293,26 @@ impl Harness {
             state: &mut self.state,
             env: &env,
         };
-        asearch(request, &services, &mut context).await
+        body(transport, &mut context).await
+    }
+
+    pub(super) async fn search(
+        &mut self,
+        request: &SearchRequest,
+        registry: &Registry,
+    ) -> Result<SearchResponse, SearchFailure<TestError>> {
+        self.run(async |transport, log| {
+            let services = SearchServices {
+                lookup: registry,
+                pool: transport.pool,
+                tls: transport.tls,
+                proxy: transport.proxy,
+                core: transport.core,
+                network_mock: transport.network_mock,
+            };
+            asearch(request, &services, log).await
+        })
+        .await
     }
 }
 

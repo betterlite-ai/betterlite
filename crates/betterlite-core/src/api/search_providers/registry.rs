@@ -1,3 +1,4 @@
+pub mod call_secrets;
 pub mod config;
 pub mod error;
 pub mod names;

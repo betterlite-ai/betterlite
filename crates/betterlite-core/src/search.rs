@@ -20,6 +20,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod call_log;
 pub mod error;
+pub mod live;
 mod params;
 pub mod query;
 
@@ -60,6 +61,15 @@ pub struct SearchRequest {
 
 pub struct SearchServices<'deps, Lookup> {
     pub lookup: &'deps Lookup,
+    pub pool: &'deps ClientPool,
+    pub tls: &'deps TlsPolicy,
+    pub proxy: &'deps Arc<ProxyPolicy>,
+    pub core: &'deps CoreSettings,
+    pub network_mock: bool,
+}
+
+// the HTTP side of a search, which a live search hands to asearch next to the lookup it read
+pub struct SearchTransport<'deps> {
     pub pool: &'deps ClientPool,
     pub tls: &'deps TlsPolicy,
     pub proxy: &'deps Arc<ProxyPolicy>,

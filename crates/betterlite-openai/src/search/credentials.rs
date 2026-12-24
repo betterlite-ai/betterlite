@@ -3,6 +3,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use url::{Position, Url};
 
+pub mod live;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CredentialError {
     #[error(
