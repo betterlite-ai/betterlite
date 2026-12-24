@@ -27,9 +27,8 @@ pub struct VertexServicePrepared {
 }
 
 impl fmt::Debug for VertexServicePrepared {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("VertexServicePrepared")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VertexServicePrepared")
             .field("project", &self.project)
             .field("location", &self.location)
             .field("api_base", &self.api_base)

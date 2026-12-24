@@ -21,13 +21,14 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         let table = blocked_word_map(&input.blocked_words, None).or_value_error()?;
-        Ok(match check_blocked_words(&table, &input.text) {
-            Some(found) => json!({
-                "keyword": found.keyword,
-                "action": found.action,
-                "description": found.description,
+        Ok(
+            check_blocked_words(&table, &input.text).map_or(Value::Null, |found| {
+                json!({
+                    "keyword": found.keyword,
+                    "action": found.action,
+                    "description": found.description,
+                })
             }),
-            None => Value::Null,
-        })
+        )
     }
 }
