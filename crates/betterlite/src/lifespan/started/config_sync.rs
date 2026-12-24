@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::reload_routes::ports::ReloadConfigStore;
 use betterlite_server_ops::server_registries::PassThroughState;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -17,4 +18,6 @@ pub struct ConfigSync {
     pub runtime_overrides: Arc<RuntimeOverrides>,
     pub route_installer: Arc<RouteInstaller>,
     pub object_sync: Arc<DbObjectSync>,
+    // the timer's LiteLLM_Config rows for the reload routes; None without a database, as prisma_client None
+    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
 }

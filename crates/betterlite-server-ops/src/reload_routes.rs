@@ -19,16 +19,17 @@ use axum::Router;
 use axum::routing::{get, post};
 use betterlite_models::source::CatalogClock;
 
+use crate::periodic_reloads::sources::BetaHeadersSource;
 use crate::periodic_reloads::state::PeriodicReloads;
 
-use self::ports::{BetaHeadersReload, CatalogReload, ReloadConfigStore};
+use self::ports::{CatalogReload, ReloadConfigStore};
 
 #[derive(Clone)]
 pub struct ReloadRoutesState {
     // None is LiteLLM's prisma_client None: the cost map reload answers 500 outside its try, every other route wraps that 500
     pub config: Option<Arc<dyn ReloadConfigStore>>,
     pub catalog: Arc<dyn CatalogReload>,
-    pub beta_headers: Arc<dyn BetaHeadersReload>,
+    pub beta_headers: Arc<dyn BetaHeadersSource>,
     // the one B8385 state the timer checks write, so the status routes read this pod's own reload times
     pub reloads: Arc<PeriodicReloads>,
     pub clock: CatalogClock,

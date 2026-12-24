@@ -62,6 +62,7 @@ use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
@@ -96,6 +97,10 @@ pub struct SharedModelSync {
     pub model_read_through: Option<Arc<dyn ModelReadThrough>>,
     pub cost_map: Arc<CatalogService>,
     pub beta_headers: Arc<BetaConfigLoader>,
+    // the timer's own cost map source, so a manual reload is the one every cost read sees
+    pub catalog_reload: Arc<dyn CatalogReload>,
+    // the LiteLLM_Config rows the reload routes write; None without a database
+    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
     pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
     // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,

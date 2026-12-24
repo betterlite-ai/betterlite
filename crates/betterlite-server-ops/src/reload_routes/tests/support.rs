@@ -25,10 +25,10 @@ use chrono::{DateTime, TimeDelta, TimeZone as _, Utc};
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
+use crate::periodic_reloads::sources::{BetaHeadersSource, BetaMatrixFuture};
 use crate::periodic_reloads::state::PeriodicReloads;
 use crate::reload_routes::ports::{
-    BetaHeadersReload, BetaReloadFuture, CatalogReload, CatalogReloadFuture, ReloadConfigStore,
-    ReloadStoreError, StoreFuture,
+    CatalogReload, CatalogReloadFuture, ReloadConfigStore, ReloadStoreError, StoreFuture,
 };
 use crate::reload_routes::{ReloadRoutesState, routes};
 use betterlite_server_base::auth_context::AuthContext;
@@ -404,8 +404,8 @@ impl FakeBeta {
     }
 }
 
-impl BetaHeadersReload for FakeBeta {
-    fn reload(&self) -> BetaReloadFuture<'_> {
+impl BetaHeadersSource for FakeBeta {
+    fn reload(&self) -> BetaMatrixFuture<'_> {
         self.reloads.fetch_add(1, Ordering::SeqCst);
         let matrix = Arc::new(self.matrix.clone());
         Box::pin(async move { matrix })

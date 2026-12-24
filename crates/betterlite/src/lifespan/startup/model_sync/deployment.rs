@@ -71,6 +71,7 @@ pub(in crate::lifespan::startup) async fn complete(
         reload_sources: parts.reload.sources,
         cost_map: parts.reload.cost_map,
         beta_headers: parts.reload.beta_headers,
+        catalog_reload: parts.reload.catalog_reload,
         config_params: parts.config_params,
         spend_leases: Arc::clone(leases),
         deployment_sync,

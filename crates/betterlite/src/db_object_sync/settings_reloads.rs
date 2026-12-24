@@ -199,11 +199,12 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
 
     pub async fn reload_beta_headers(&self) {
         let _guard = self.reloader.lock().await;
-        let rows = self.beta_header_rows();
+        let rows = self.reload_config_rows();
         self.periodic_checks.check_beta_headers_reload(&rows).await;
     }
 
-    fn beta_header_rows(&self) -> ConfigReloadRows<Memory> {
+    // the timer's rows over the one cache and TTL, which the reload routes read and write too
+    pub(crate) fn reload_config_rows(&self) -> ConfigReloadRows<Memory> {
         ConfigReloadRows {
             handle: self.handle.clone(),
             ports: ReloadPorts {

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "reload_config_store_rows.rs"]
+mod reload_config_store_rows;
+
 use std::sync::{Arc, PoisonError};
 
 use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
