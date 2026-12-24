@@ -21,7 +21,7 @@ use crate::auth_cache::payload::PayloadError;
 use crate::auth_user_lookup::cache::{UserCache, UserCacheError};
 use crate::auth_user_lookup::cadence::{Cadence, CadenceClock, CadenceEntry};
 use crate::auth_user_lookup::error::{UserLookupError, user_read_failure};
-use crate::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
+use crate::auth_user_lookup::lookup::{UserDefaultsSource, UserLookup, UserLookupRequest};
 use crate::auth_user_lookup::ports::{BudgetResetCalculator, DefaultTeamEnrollment, PortError};
 use crate::auth_user_lookup::rows::UserCreateData;
 use crate::auth_user_lookup::store::{UserStore, UserStoreError, UserStoreResult};
@@ -443,6 +443,15 @@ impl DefaultTeamEnrollment for FakeEnrollment {
     }
 }
 
+// a config-only proxy: every create reads the same defaults
+struct FixedDefaults(DefaultUserParams);
+
+impl UserDefaultsSource for FixedDefaults {
+    fn defaults(&self) -> Option<DefaultUserParams> {
+        Some(self.0.clone())
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) store: Arc<FakeStore>,
     pub(crate) cache: Arc<FakeCache>,
@@ -517,7 +526,10 @@ impl Harness {
             budget_reset: reset,
             enrollment,
             tasks: TaskTracker::new(),
-            defaults: self.defaults.clone(),
+            defaults: self
+                .defaults
+                .clone()
+                .map(|params| -> Arc<dyn UserDefaultsSource> { Arc::new(FixedDefaults(params)) }),
             redactor: Arc::new(redactor),
         }
     }
@@ -543,6 +555,17 @@ pub(crate) fn harness_with_defaults(defaults: Option<DefaultUserParams>) -> Harn
 
 pub(crate) fn request(user_id: Option<&str>) -> UserLookupRequest<'_> {
     request_with(user_id, None, None)
+}
+
+// an upsert lookup creates the user it cannot find, so the create path runs
+pub(crate) fn upsert_request<'request>(
+    user_id: &'request str,
+    email: Option<&'request str>,
+) -> UserLookupRequest<'request> {
+    let mut built = request(Some(user_id));
+    built.user_email = email;
+    built.user_id_upsert = true;
+    built
 }
 
 pub(crate) fn request_with<'request>(

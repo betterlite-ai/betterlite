@@ -76,28 +76,7 @@ impl Database {
     }
 
     pub(super) async fn request(&self, body: &str, role: &str) -> (StatusCode, Fields) {
-        let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::from([
-            ("user_role".to_owned(), JsonData::String(role.to_owned())),
-            (
-                "user_id".to_owned(),
-                JsonData::String("test-admin".to_owned()),
-            ),
-        ])))
-        .unwrap();
-        let request = Request::post("/user/new")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_owned()))
-            .unwrap();
-        let response = self
-            .router
-            .clone()
-            .layer(Extension(auth))
-            .oneshot(request)
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        post(self.router.clone(), "/user/new", body, role).await
     }
 
     pub(super) async fn flag(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> bool {
@@ -130,3 +109,32 @@ pub(super) const TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id, membe
 pub(super) const MEMBERSHIP: &str = r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_TeamMembership" WHERE team_id='default-team' AND user_id=$1)"#;
 pub(super) const USER: &str =
     r#"SELECT EXISTS(SELECT 1 FROM "LiteLLM_UserTable" WHERE user_id=$1)"#;
+
+// one caller for every creation route, so a test of another route on this database posts the same way
+pub(super) async fn post(
+    router: Router,
+    path: &str,
+    body: &str,
+    role: &str,
+) -> (StatusCode, Fields) {
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(Fields::from([
+        ("user_role".to_owned(), JsonData::String(role.to_owned())),
+        (
+            "user_id".to_owned(),
+            JsonData::String("test-admin".to_owned()),
+        ),
+    ])))
+    .unwrap();
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = router
+        .layer(Extension(auth))
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}

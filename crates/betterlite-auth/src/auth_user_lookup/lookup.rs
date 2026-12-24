@@ -30,6 +30,11 @@ pub struct UserLookupRequest<'request> {
     pub check_db_only: Option<bool>,
 }
 
+// litellm.default_internal_user_params, read at each create since a stored litellm_settings row replaces it without a restart
+pub trait UserDefaultsSource: Send + Sync {
+    fn defaults(&self) -> Option<DefaultUserParams>;
+}
+
 pub struct UserLookup {
     pub cache: Arc<dyn UserCache>,
     pub store: Option<Arc<dyn UserStore>>,
@@ -38,7 +43,7 @@ pub struct UserLookup {
     pub budget_reset: Arc<dyn BudgetResetCalculator>,
     pub enrollment: Arc<dyn DefaultTeamEnrollment>,
     pub tasks: TaskTracker,
-    pub defaults: Option<DefaultUserParams>,
+    pub defaults: Option<Arc<dyn UserDefaultsSource>>,
     pub redactor: Arc<Redactor>,
 }
 

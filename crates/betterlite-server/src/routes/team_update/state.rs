@@ -33,7 +33,6 @@ pub(crate) struct TeamUpdateRouteState {
     pub(super) global_model_aliases: BTreeMap<String, String>,
     pub(super) catalog: Arc<ModelCatalog>,
     pub(super) router_configured: bool,
-    pub(super) member_defaults: MemberDefaults,
     pub(super) invalidation: Option<Arc<AuthInvalidation>>,
     pub(super) inflight: MembershipInflight<()>,
     pub(super) audit: Option<Arc<AuditEventSink>>,
@@ -74,7 +73,6 @@ impl TeamUpdateRouteState {
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
             catalog: Arc::clone(&state.shared.bundled_catalog),
             router_configured: !state.executor.deployments.is_empty(),
-            member_defaults: member_defaults(state),
             invalidation: Slot::composed(&state.auth_key_lookup)
                 .map(|composed| Arc::clone(&composed.invalidation)),
             inflight: MembershipInflight::default(),
@@ -154,16 +152,11 @@ fn info_text(info: &JsonObject, field: &str) -> Option<String> {
     }
 }
 
-// litellm.max_internal_user_budget and default_internal_user_params, as organization_member_add reads them
+// litellm.max_internal_user_budget and default_internal_user_params, read per request as organization_member_add reads them
 #[cfg_attr(test, mutants::skip)]
-fn member_defaults(state: &Arc<ServerState>) -> MemberDefaults {
+pub(super) fn member_defaults(state: &ServerState) -> MemberDefaults {
     MemberDefaults {
         settings: state.config.sections.member_row_write.clone(),
-        params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
+        params: state.creation_defaults.users().params,
     }
 }

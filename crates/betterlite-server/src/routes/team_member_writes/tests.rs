@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
 use betterlite_server_management::member_request_contracts::members::TeamMemberAddRequest;
+use betterlite_server_management::team_member_writes::error::MemberWriteError;
 
-use super::engine::build;
+use super::engine::{Engine, build};
 use super::respond::respond_error;
 use super::service::AddWiring;
 use crate::management_effects::fixtures::harness::actor_auth;
@@ -44,24 +46,30 @@ async fn member_writes_route_evicts_through_the_slot_invalidation() {
         .expect("the route holds the shared writer");
     assert!(Arc::ptr_eq(invalidation, &shared));
 }
-
-// a wrong-typed available_teams setting is a defect, not an absent setting: the add answers the generic 500
-#[tokio::test]
-async fn a_malformed_available_teams_setting_answers_internal_error() {
-    let state = state_for(&shared_config());
-    assert!(Slot::install(&state).await.is_some(), "the slot installs");
-    let mut engine = build(&state);
-    engine.available_teams = AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
+// the available_teams check runs before the first database read, so the add answers without a live database
+async fn add_error(engine: &Engine) -> MemberWriteError {
     let store = engine.store.clone().expect("a database store");
     let request: TeamMemberAddRequest =
         serde_json::from_str(r#"{"team_id":"team-a","member":{"role":"user","user_id":"user-1"}}"#)
             .expect("the member add request");
     let auth = actor_auth().expect("the caller");
-    let error = AddWiring::new(&engine, &store)
+    AddWiring::new(engine, &store)
         .expect("the add route is wired")
         .add(&request, &auth)
         .await
-        .unwrap_err();
+        .unwrap_err()
+}
+
+// a wrong-typed available_teams setting is a defect, not an absent setting: the add answers the generic 500
+#[tokio::test]
+async fn a_malformed_available_teams_setting_answers_internal_error() {
+    let mut config = shared_config();
+    config.sections.team_state.available_teams =
+        AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
+    let state = state_for(&config);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let engine = build(&state);
+    let error = add_error(&engine).await;
     assert_eq!(error.status(), 500);
     assert!(error.to_string().contains("available_teams"));
     let response = respond_error(&error);
@@ -71,4 +79,25 @@ async fn a_malformed_available_teams_setting_answers_internal_error() {
         &*body,
         br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
     );
+}
+
+// team_member_add reads default_internal_user_params per call, so a route built before a stored row applies the stored available_teams
+#[tokio::test]
+async fn db_override_default_internal_user_params_captured() {
+    let mut config = shared_config();
+    config.sections.team_state.available_teams =
+        AvailableTeams::Configured(vec!["team-a".to_owned()]);
+    let state = state_for(&config);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let engine = build(&state);
+    let stored: JsonValue =
+        serde_json::from_str(r#"{"available_teams": "team-a"}"#).expect("the stored row");
+    state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set("default_internal_user_params", stored);
+    let error = add_error(&engine).await;
+    assert_eq!(error.status(), 500);
+    assert!(error.to_string().contains("available_teams"));
 }

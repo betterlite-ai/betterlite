@@ -4,12 +4,10 @@ use std::time::Duration;
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::member_row_write::Settings as MemberSettings;
 use betterlite_config::sections::team_create::Settings as LegacyDefaults;
 use betterlite_config::sections::team_fields::Settings as TeamFieldsSettings;
-use betterlite_config::sections::team_limits::Settings as TeamLimitSettings;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
@@ -26,6 +24,7 @@ use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::creation_defaults::CreationDefaults;
 
 // Everything new_team reaches besides the request and its caller.
 pub(crate) struct Engine {
@@ -36,11 +35,12 @@ pub(crate) struct Engine {
     pub cipher_settings: CipherSettings,
     pub availability: Availability,
     pub notices: Arc<BugReportNotices>,
-    pub team_limits: TeamLimitSettings,
+    pub disable_admin_auto_add: bool,
     pub legacy: LegacyDefaults,
     pub budget_reset: BudgetResetSettings,
     pub member_settings: MemberSettings,
-    pub member_params: Option<DefaultUserParams>,
+    // new_team reads default_team_params and default_internal_user_params per call, which a stored row sets
+    pub defaults: Arc<CreationDefaults>,
     pub metadata_settings: TeamFieldsSettings,
     pub validators: TeamMetadataValidatorRegistry,
     pub catalog: Option<DeploymentCatalog>,
@@ -66,16 +66,11 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         cipher_settings: state.config.general_settings.cipher.clone(),
         availability: Availability::default(),
         notices: Arc::clone(&state.proxy_diagnostics.notices),
-        team_limits: state.config.sections.team_limits.clone(),
+        disable_admin_auto_add: state.config.sections.team_limits.disable_admin_auto_add,
         legacy: state.config.sections.team_create.clone(),
         budget_reset: state.config.sections.budget_reset.clone(),
         member_settings: state.config.sections.member_row_write.clone(),
-        member_params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
+        defaults: Arc::clone(&state.creation_defaults),
         metadata_settings: state.config.sections.team_fields.clone(),
         validators: TeamMetadataValidatorRegistry::default(),
         catalog,

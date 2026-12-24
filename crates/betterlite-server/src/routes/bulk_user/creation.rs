@@ -87,16 +87,16 @@ impl CreationCall<'_> {
         &self,
         users: &[BulkNewUserItem],
     ) -> Result<BulkNewUserResponse, Failure<BackendError>> {
-        let sections = &self.context.backend.server.config.sections;
+        let server = &self.context.backend.server;
+        let sections = &server.config.sections;
+        // the bulk create reads litellm.default_internal_user_params per call, which a stored row sets
+        let defaults = server.creation_defaults.users();
         let service = Service::<_, NoOpMetric> {
             backend: self.context,
             caller: self.call.auth,
             access: &self.access,
             settings: &sections.user_fields,
-            defaults: sections
-                .auth_user_lookup
-                .default_internal_user_params
-                .as_ref(),
+            defaults: defaults.params.as_ref(),
             clock: self.clock,
             writes: Writes {
                 users: &self.table,

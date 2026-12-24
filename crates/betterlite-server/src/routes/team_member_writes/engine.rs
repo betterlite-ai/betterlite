@@ -3,12 +3,10 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::member_row_write::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
-use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
@@ -23,6 +21,7 @@ use jiff::tz::TimeZoneDatabase;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::creation_defaults::CreationDefaults;
 
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
 
@@ -58,10 +57,10 @@ pub(crate) struct Engine {
     pub gauge: GaugeField<NoOpMetric>,
     pub labels: PrometheusLabelSettings,
     pub settings: Settings,
-    pub params: Option<DefaultUserParams>,
+    // team_member_add reads default_internal_user_params and its available_teams per call, which a stored row sets
+    pub defaults: Arc<CreationDefaults>,
     pub reset: BudgetResetSettings,
     pub general_settings: GeneralSettingsMap,
-    pub available_teams: AvailableTeams,
     pub availability: Availability,
     pub database: TimeZoneDatabase,
     pub deadline_seconds: f64,
@@ -87,17 +86,11 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         },
         labels: PrometheusLabelSettings::with_defaults(),
         settings: state.config.sections.member_row_write.clone(),
-        params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
+        defaults: Arc::clone(&state.creation_defaults),
         reset: state.config.sections.budget_reset.clone(),
         general_settings: GeneralSettingsMap {
             entries: general_settings_entries(state),
         },
-        available_teams: state.config.sections.team_state.available_teams.clone(),
         availability: Availability::default(),
         database: TimeZoneDatabase::from_env(),
         deadline_seconds: state.config.sections.database_failures.deadline_seconds,

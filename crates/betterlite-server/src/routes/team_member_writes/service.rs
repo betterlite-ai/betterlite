@@ -130,6 +130,7 @@ impl<'deps> AddWiring<'deps> {
         request: &TeamMemberAddRequest,
         auth: &UserAPIKeyAuth,
     ) -> Result<TeamAddMemberResponse, MemberWriteError> {
+        let defaults = self.engine.defaults.users();
         let session = PostgresMemberAdd {
             client: PrismaClient {
                 writer: self.store,
@@ -137,18 +138,21 @@ impl<'deps> AddWiring<'deps> {
                 availability: &self.engine.availability,
             },
             settings: &self.engine.settings,
-            params: self.engine.params.as_ref(),
+            params: defaults.params.as_ref(),
             budget: &self.selection,
             timeout: MEMBER_ADD_TX_TIMEOUT,
         };
-        self.service(&session)?.add_members(request, auth).await
+        self.service(&session, &defaults.available_teams)?
+            .add_members(request, auth)
+            .await
     }
 
     fn service<'service>(
         &'service self,
         session: &'service PostgresMemberAdd<'_>,
+        configured: &'service AvailableTeams,
     ) -> Result<TeamMemberAdd<'service, NoOpMetric>, MemberWriteError> {
-        let available_teams = match &self.engine.available_teams {
+        let available_teams = match configured {
             AvailableTeams::Configured(teams) => Some(teams.as_slice()),
             AvailableTeams::Absent => None,
             AvailableTeams::Invalid(defect) => {
