@@ -43,14 +43,16 @@ where
     let Some(catalog) = router else {
         return Ok(None);
     };
-    let candidates: Vec<&str> = match selection.model {
-        Some(model) => vec![model],
-        None => selection
-            .target_model_names
-            .iter()
-            .map(String::as_str)
-            .collect(),
-    };
+    let candidates: Vec<&str> = selection.model.map_or_else(
+        || {
+            selection
+                .target_model_names
+                .iter()
+                .map(String::as_str)
+                .collect()
+        },
+        |model| vec![model],
+    );
     authorize_executed(catalog, grants, &candidates, probe, selection).await?;
     if selection.explicit_storage.is_some() {
         return Ok(None);
