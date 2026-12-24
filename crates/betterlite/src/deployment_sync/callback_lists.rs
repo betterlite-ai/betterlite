@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_logging::callback_config::{CallbackVars, FeatureFlags};
 use betterlite_logging::registry::error::RegistryError;
@@ -7,9 +7,8 @@ use betterlite_logging::registry::phases::{CallbackList as RegistryList, Callbac
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
-use tokio::sync::RwLock;
 
-use self::access::{append_entries, logger_names, try_guard};
+use self::access::{append_entries, logger_names};
 use super::callbacks::{CallbackEntry, CallbackEvent, CallbackList, CallbackLists};
 
 mod access;
@@ -30,21 +29,17 @@ impl RegistryCallbackLists {
     where
         F: FnOnce(&mut CallbackRegistry, RegistryList, CallbackIdentity),
     {
-        let Some(mut registry) = try_guard(
-            self.registry.try_write(),
-            &format!("callback {} in {list:?}", entry_identity(entry).class_name),
-        ) else {
-            return;
-        };
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         edit(&mut registry, mapped_list(list), entry_identity(entry));
     }
 }
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let Some(registry) = try_guard(self.registry.try_read(), "all callback lists") else {
-            return Vec::new();
-        };
+        let registry = self.registry.read().unwrap_or_else(PoisonError::into_inner);
         let known_loggers = logger_names(&registry);
         let mut entries = Vec::new();
         for (list, mapped) in [
@@ -61,12 +56,10 @@ impl CallbackLists for RegistryCallbackLists {
     }
 
     fn add_name(&self, list: CallbackList, name: &str) {
-        let Some(mut registry) = try_guard(
-            self.registry.try_write(),
-            &format!("callback {name} in {list:?}"),
-        ) else {
-            return;
-        };
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let mapped = mapped_list(list);
         let identity = identity_for(name);
         let outcome = registry.register(identity, CallbackSink::Tracing, mapped);
@@ -84,12 +77,10 @@ impl CallbackLists for RegistryCallbackLists {
             CallbackEvent::Success => (RegistryList::Success, CallbackPhase::Success),
             CallbackEvent::Failure => (RegistryList::Failure, CallbackPhase::Failure),
         };
-        let Some(mut registry) = try_guard(
-            self.registry.try_write(),
-            &format!("callback {name} in {mapped:?}"),
-        ) else {
-            return;
-        };
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let identity = identity_for(name);
         let known_loggers = logger_names(&registry);
         let listed = registry

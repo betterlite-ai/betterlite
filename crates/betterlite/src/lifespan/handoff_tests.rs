@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::fs;
+use std::sync::Arc;
 
 use betterlite_logging::registry::phases::CallbackList;
 
@@ -137,11 +138,32 @@ async fn handoff_prompts_reach_started() {
             .contains_key("greeting::development")
     );
     drop(prompts);
-    let callbacks = started.callbacks.read().await;
+    let callbacks = started.callbacks.read().unwrap();
     let listed = callbacks.list_identities(CallbackList::Callbacks);
     let manager = "CustomPromptManagement";
     assert!(listed.iter().any(|identity| identity.class_name == manager));
     drop(callbacks);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_callbacks_are_shared() {
+    let handoff = start_handoff(HandoffSetup {
+        config: PROMPT_CONFIG,
+        ..PLAIN
+    })
+    .await;
+    let started = handoff.started();
+    let handed = started.outputs().callbacks;
+    assert!(Arc::ptr_eq(&handed, &started.callbacks));
+    let has_prompt_entry = handed
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .iter()
+        .any(|identity| identity.class_name == "CustomPromptManagement");
+    assert!(has_prompt_entry);
+    drop(handed);
     handoff.stop().await;
 }
 

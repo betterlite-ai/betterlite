@@ -3,6 +3,7 @@ pub mod error;
 pub mod identity;
 pub mod phases;
 pub mod sink;
+mod startup;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};

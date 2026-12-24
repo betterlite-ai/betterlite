@@ -12,7 +12,6 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::guardrail_identity::item::CallbackArgs;
 use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_runtime};
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::{Config, ProxyTrust};
@@ -27,8 +26,6 @@ use betterlite_guardrails::custom_code_execution::execution::error::SandboxError
 use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
-use betterlite_guardrails::guardrail_startup::error::StartupError;
-use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, LegacyPlan};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
@@ -203,43 +200,4 @@ pub(crate) fn boot_guardrail_config(
         usage: Arc::new(Mutex::new(None)),
     };
     boot_guardrails(inputs).expect("the guardrails boot")
-}
-
-pub(crate) struct FakeStarter {
-    started: Vec<String>,
-    pub(crate) calls: Vec<LegacyPlan>,
-    pub(crate) fail: bool,
-}
-
-impl FakeStarter {
-    pub(crate) fn with_started(started: &[&str]) -> Self {
-        Self {
-            started: started.iter().map(|name| (*name).to_owned()).collect(),
-            calls: Vec::new(),
-            fail: false,
-        }
-    }
-}
-
-impl LegacyCallbackStarter for FakeStarter {
-    fn is_started(&self, callback: &str) -> bool {
-        self.started.iter().any(|name| name == callback)
-    }
-
-    fn start(
-        &mut self,
-        callbacks: &[String],
-        callback_args: &CallbackArgs,
-    ) -> Result<(), StartupError> {
-        self.calls.push(LegacyPlan {
-            callbacks: callbacks.to_vec(),
-            callback_args: callback_args.clone(),
-        });
-        if self.fail {
-            return Err(StartupError::Legacy {
-                message: "boom".to_owned(),
-            });
-        }
-        Ok(())
-    }
 }

@@ -25,7 +25,7 @@ use betterlite_server_ops::redis_cache_wiring::build::{
 };
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -45,6 +45,7 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::reload::CatalogService;
 use betterlite_policy::attachment::AttachmentRegistry;
@@ -130,6 +131,7 @@ pub struct Shared {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     // the one holder of the semantic tool filter hook, listed by proxy_logging as litellm.callbacks lists it
     pub semantic_filter: Arc<SemanticFilterSlot>,
     pub guardrails: SharedGuardrails,

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
@@ -17,6 +17,7 @@ use betterlite_env::EnvError;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redact::error::RedactionError;
@@ -48,6 +49,9 @@ use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeE
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
 use crate::state::shared::{CacheEvents, SharedGuardrails, SharedModelSync, SharedRedis};
+
+// LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
+const MAX_CALLBACKS: usize = 100;
 
 type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
 
@@ -120,6 +124,7 @@ impl StartupOutputs {
             attachment_registry: Arc::clone(&values.services.policies.attachments),
             policies: values.services.policies,
             proxy_logging: values.services.proxy_logging,
+            callbacks: Arc::new(RwLock::new(CallbackRegistry::new(MAX_CALLBACKS))),
             router: values.router,
             credentials: Arc::default(),
             periodic_reloads: Arc::new(reloads),

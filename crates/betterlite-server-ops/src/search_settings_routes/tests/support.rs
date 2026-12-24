@@ -16,8 +16,7 @@ use betterlite_logging::registry::{
 };
 use betterlite_server_base::auth_context::{AuthContext, testing::master_caller};
 use indexmap::IndexMap;
-use std::sync::{Arc, Mutex};
-use tokio::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use tower::ServiceExt as _;
 
 #[derive(Default)]

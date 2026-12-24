@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -681,7 +681,7 @@ async fn prompt_cache_success_delivery_carries_only_paired_exchange(
     );
     assert_eq!(registration, Registration::Registered);
     let handler = OwnedSuccessHandler {
-        registry: Arc::new(registry),
+        registry: Arc::new(RwLock::new(registry)),
         payload_builder: Arc::new(NoPayload),
         stream_assembler: Arc::new(NoStreamAssembly),
         clock: Arc::new(TestClock),

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -85,7 +85,7 @@ pub async fn replay_batch(
 // Replays a batch through the server's B250 success and B251 failure handlers, which own the callback fan-out.
 pub struct CallbackReplayer {
     lifecycle: Arc<LoggingLifecycle>,
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     redactor: Arc<Redactor>,
 }
 
@@ -93,7 +93,7 @@ impl CallbackReplayer {
     #[must_use]
     pub const fn new(
         lifecycle: Arc<LoggingLifecycle>,
-        registry: Arc<CallbackRegistry>,
+        registry: Arc<RwLock<CallbackRegistry>>,
         redactor: Arc<Redactor>,
     ) -> Self {
         Self {

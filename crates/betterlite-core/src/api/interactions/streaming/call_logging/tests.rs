@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -303,7 +303,7 @@ fn owned_handler(
     clock: Arc<dyn SuccessClock>,
 ) -> Arc<OwnedSuccessHandler> {
     Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(registry(recording)),
+        registry: Arc::new(RwLock::new(registry(recording))),
         payload_builder: Arc::new(RecordingBuilder(Arc::clone(recording))),
         stream_assembler: Arc::new(RecordingAssembler(Arc::clone(recording))),
         clock,

@@ -15,8 +15,10 @@ use betterlite_logging::registry::{
 use betterlite_server_base::auth_context::testing::master_caller;
 use indexmap::IndexMap;
 use rstest::rstest;
-use std::{collections::BTreeSet, sync::Arc};
-use tokio::sync::RwLock;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, RwLock},
+};
 use tower::ServiceExt as _;
 
 #[rstest]
@@ -70,7 +72,7 @@ struct Metadata {
 async fn lists_live_registry_without_credentials() {
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(20)));
     let app = router(Arc::clone(&registry)).layer(Extension(master_caller()));
-    let mut callbacks = registry.write().await;
+    let mut callbacks = registry.write().unwrap();
     register_fixtures(&mut callbacks);
     drop(callbacks);
     let response = app

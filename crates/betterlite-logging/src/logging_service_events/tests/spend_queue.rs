@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_db::redis_spend::events::{RedisBufferEvent, RedisBufferEventSink};
 use betterlite_db::redis_spend::keys::SpendBufferQueue;
@@ -52,7 +52,7 @@ fn filled_slot() -> (Arc<RecordingSink>, Arc<ServicePipeline>, PipelineSlot) {
             settings: WorkerSettings::default(),
             clock: Arc::new(FixedClock(moment())),
             sink: Arc::<RecordingSink>::clone(&sink),
-            registry: Arc::new(CallbackRegistry::new(8)),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
         })
         .unwrap(),
     );

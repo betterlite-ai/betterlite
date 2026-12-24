@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -124,7 +124,7 @@ pub(crate) fn tokens(
 // The lifecycle B10215 lists over the session's empty registry: the package registers no Python callbacks
 pub(crate) fn lifecycle(
     redactor: Arc<Redactor>,
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     base64_limit: i64,
 ) -> Result<Arc<LoggingLifecycle>, SessionError> {
     let payload = PayloadBuilder::new(PayloadBuilderConfig {

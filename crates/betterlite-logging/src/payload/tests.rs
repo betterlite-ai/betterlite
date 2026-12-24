@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::io::{Error as IoError, Result as IoResult, Write};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_config::sections::logging_privacy::Settings;
@@ -246,7 +246,7 @@ impl SyncFailureExecutor for RejectingExecutor {
 
 fn lifecycle(builder: PayloadBuilder, emitter: Arc<Recorder>) -> LoggingLifecycle {
     LoggingLifecycle::new(LoggingLifecycleConfig {
-        registry: Arc::new(CallbackRegistry::new(10)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(10))),
         payload: builder,
         stream_assembler: Arc::new(FixedAssembler),
         success_clock: Arc::new(SuccessClockAt(end())),
@@ -661,7 +661,7 @@ async fn logging_payloads_logging_payload_tests_behavior(#[case] behavior: Behav
                 start_time: Some(start()),
                 end_time: Some(end()),
             };
-            let registry = CallbackRegistry::new(10);
+            let registry = RwLock::new(CallbackRegistry::new(10));
             let callbacks = FailureCallbacks {
                 registry: &registry,
                 dynamic: None,

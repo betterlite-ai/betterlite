@@ -220,16 +220,15 @@ async fn inputs_application_registers_the_limiter_first() {
     let refused = app.oneshot(missing).await.unwrap();
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
     let wiring = logging_wiring::Slot::wiring(&state).unwrap();
-    let listed = wiring
-        .success
-        .registry
-        .list_identities(CallbackList::Callbacks);
+    let registry = wiring.success.registry.read().unwrap();
+    let listed = registry.list_identities(CallbackList::Callbacks);
     assert_eq!(
         listed.first().map(|entry| entry.class_name.as_str()),
         Some(LIMITER)
     );
     let limiters = listed.iter().filter(|entry| entry.class_name == LIMITER);
     assert_eq!(limiters.count(), 1_usize);
+    drop(registry);
     wiring.pipeline.stop().await;
     tasks.close();
     tasks.wait().await;

@@ -6,7 +6,7 @@
 pub mod model_sync;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
@@ -85,7 +85,7 @@ pub struct Started {
     pub secrets: Arc<SecretLookup>,
     pub environment: Arc<AsyncMutex<Env>>,
     pub router: Arc<RouterHandle>,
-    pub callbacks: Arc<AsyncRwLock<CallbackRegistry>>,
+    pub callbacks: Arc<RwLock<CallbackRegistry>>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
     pub router_guardrails: Arc<Vec<RouterGuardrail>>,

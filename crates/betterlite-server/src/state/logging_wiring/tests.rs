@@ -10,8 +10,8 @@ use rand::rngs::StdRng;
 
 use super::Slot;
 use crate::server::chat_setup::chat_executor;
+use crate::server::logging_start::start_logging;
 use crate::server::shared_state::shared;
-use crate::server::start_logging_empty;
 use crate::state::ServerState;
 
 fn server_state() -> Arc<ServerState> {
@@ -35,7 +35,12 @@ fn server_state() -> Arc<ServerState> {
 }
 
 fn built(state: &ServerState) -> LoggingWiring {
-    start_logging_empty(&state.config, Arc::clone(&state.shared.stream_assembler)).unwrap()
+    start_logging(
+        &state.config,
+        Arc::clone(&state.shared.callbacks),
+        Arc::clone(&state.shared.stream_assembler),
+    )
+    .unwrap()
 }
 
 #[tokio::test]

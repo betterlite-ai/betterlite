@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -76,7 +76,7 @@ pub(crate) struct RealtimeSession {
     pub(crate) configs: Arc<ProviderRealtimeConfigs>,
     pub(crate) tokens: Arc<VertexTokenSource>,
     pub(crate) lifecycle: Arc<LoggingLifecycle>,
-    pub(crate) callbacks: Arc<CallbackRegistry>,
+    pub(crate) callbacks: Arc<RwLock<CallbackRegistry>>,
     pub(crate) worker: Arc<LoggingWorker<RealtimeLogJob>>,
     pub(crate) logged_event_types: LoggedEventTypes,
     pub(crate) max_message_size_bytes: usize,
@@ -109,7 +109,7 @@ struct SessionTransport {
 // the redactor, the empty callback registry and the lifecycle one session records through
 struct SessionLogging {
     redactor: Arc<Redactor>,
-    callbacks: Arc<CallbackRegistry>,
+    callbacks: Arc<RwLock<CallbackRegistry>>,
     lifecycle: Arc<LoggingLifecycle>,
 }
 
@@ -266,7 +266,7 @@ fn transport(
 fn logging_pieces(sections: &SessionSections) -> Result<SessionLogging, SessionError> {
     let redactor =
         Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
-    let callbacks = Arc::new(CallbackRegistry::new(16));
+    let callbacks = Arc::new(RwLock::new(CallbackRegistry::new(16)));
     let lifecycle = wiring::lifecycle(
         Arc::clone(&redactor),
         Arc::clone(&callbacks),

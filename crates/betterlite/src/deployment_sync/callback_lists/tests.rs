@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, RwLock};
+use std::thread;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -11,7 +13,6 @@ use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
 use indexmap::IndexMap;
-use tokio::sync::RwLock;
 
 use super::RegistryCallbackLists;
 use crate::db_config_overlay::route_installer::tests::capture_logs;
@@ -95,7 +96,7 @@ async fn add_name_registers_a_name_only_once() {
     lists.add_name(CallbackList::SuccessCallback, "custom_callback");
     lists.add_name(CallbackList::SuccessCallback, "custom_callback");
 
-    let stored = registry.read().await;
+    let stored = registry.read().unwrap();
     let identities = stored.list_identities(RegistryList::Success);
     assert_eq!(identities.len(), 1);
     assert_eq!(identities[0].class_name, "custom_callback");
@@ -131,7 +132,7 @@ async fn custom_logger_displaces_plain_name_and_restore_brings_it_back() {
     assert!(
         registry
             .read()
-            .await
+            .unwrap()
             .loggers(CallbackPhase::Success)
             .is_empty()
     );
@@ -165,7 +166,7 @@ async fn custom_logger_reaches_both_events_only_once() {
         logger_count(&entries, CallbackList::AsyncFailureCallback, &logger),
         1
     );
-    let stored = registry.read().await;
+    let stored = registry.read().unwrap();
     assert_eq!(stored.list_identities(RegistryList::Success).len(), 1);
     assert_eq!(stored.list_identities(RegistryList::Failure).len(), 1);
 }
@@ -263,26 +264,28 @@ async fn remove_and_restore_cover_names_and_loggers() {
     assert!(restored.contains(&(CallbackList::AsyncSuccessCallback, logger_entry)));
 }
 
-#[tokio::test]
-async fn busy_registry_skips_the_sync_operation() {
+#[test]
+fn a_held_read_guard_makes_the_sync_write_wait_and_register() {
     let registry = registry_with(&[]);
     let lists = RegistryCallbackLists::new(Arc::clone(&registry));
-    let guard = registry.write().await;
-
-    assert!(lists.entries().is_empty());
-    lists.add_name(CallbackList::SuccessCallback, "busy_name");
-    lists.add_custom_logger("langfuse", CallbackEvent::Success);
-    lists.remove_entry(
-        CallbackList::SuccessCallback,
-        &CallbackEntry::Name("busy_name".to_owned()),
+    let (held_sender, held) = sync_channel(1);
+    let (release, released) = sync_channel(1);
+    thread::scope(|scope| {
+        let reader = &registry;
+        scope.spawn(move || {
+            let guard = reader.read().unwrap();
+            held_sender.send(()).unwrap();
+            released.recv().unwrap();
+            drop(guard);
+        });
+        held.recv().unwrap();
+        release.send(()).unwrap();
+        lists.add_name(CallbackList::SuccessCallback, "waiting_name");
+    });
+    assert_eq!(
+        lists.entries(),
+        vec![named(CallbackList::SuccessCallback, "waiting_name")]
     );
-    lists.restore_entry(
-        CallbackList::SuccessCallback,
-        &CallbackEntry::Name("busy_name".to_owned()),
-    );
-    drop(guard);
-
-    assert!(lists.entries().is_empty());
 }
 
 #[tokio::test]

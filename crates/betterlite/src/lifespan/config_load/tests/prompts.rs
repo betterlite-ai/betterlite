@@ -3,18 +3,19 @@
     reason = "the prompt callback scenarios drive the registry, the model attributes and the removal across lists in one flow"
 )]
 
-use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, RwLock};
+use std::thread;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::Attribute;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::prompt_contracts::PromptManagementClient;
-use tokio::sync::RwLock;
+use tokio::runtime::Builder;
 
 use super::super::error::ConfigLoadError;
 use super::super::prompts::load_prompts;
-use crate::config_boot::test_support::capture_logs;
 use crate::lifespan::router_boot::tests::support::config_from;
 
 const PROMPTS_CONFIG: &str = "model_list: []\nprompts:\n  - prompt_id: greeting\n    litellm_params:\n      prompt_integration: dotprompt\n";
@@ -40,7 +41,7 @@ async fn a_config_with_prompts_fills_the_registry_and_registers_the_callback() {
     assert_eq!(client.prompt_id.as_deref(), Some("greeting"));
     assert!(client.prompt_template_model.is_none());
     drop(registry);
-    let callback_registry = callbacks.read().await;
+    let callback_registry = callbacks.read().unwrap();
     let identities = callback_registry.list_identities(CallbackList::Callbacks);
     assert_eq!(identities.len(), 1);
     assert_eq!(identities[0].class_name, "CustomPromptManagement");
@@ -93,7 +94,7 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
     manager.add_litellm_callback(&with_model);
     manager.add_litellm_callback(&anonymous);
     drop(manager);
-    let added_registry = callbacks.read().await;
+    let added_registry = callbacks.read().unwrap();
     assert_eq!(
         added_registry
             .list_identities(CallbackList::Callbacks)
@@ -125,12 +126,12 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
     drop(added_registry);
     let identity = callbacks
         .read()
-        .await
+        .unwrap()
         .list_identities(CallbackList::Callbacks)
         .first()
         .expect("the prompt identity is registered")
         .clone();
-    let mut success_registry = callbacks.write().await;
+    let mut success_registry = callbacks.write().unwrap();
     let _first = success_registry.register(
         identity.clone(),
         CallbackSink::Tracing,
@@ -157,7 +158,7 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
     let mut remover = loaded.callbacks.lock().await;
     remover.remove_callback_from_all_lists(&client);
     drop(remover);
-    let final_registry = callbacks.read().await;
+    let final_registry = callbacks.read().unwrap();
     assert_eq!(
         final_registry
             .list_identities(CallbackList::Callbacks)
@@ -183,39 +184,38 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
     drop(final_registry);
 }
 
-#[tokio::test]
-async fn a_busy_callback_registry_lock_still_loads_the_prompt_and_logs_the_skip() {
+#[test]
+fn a_held_read_guard_makes_the_prompt_callback_write_wait_and_register() {
     let config = config_from(PROMPTS_CONFIG);
     let callbacks = Arc::new(RwLock::new(CallbackRegistry::new(30)));
-    let locked = callbacks.write().await;
-    let (logs, guard) = capture_logs();
-    let loaded = load_prompts(&config, None, Arc::clone(&callbacks))
-        .await
-        .expect("the prompt still loads");
-    drop(guard);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (held_sender, held) = sync_channel(1);
+    let (release, released) = sync_channel(1);
+    let loaded = thread::scope(|scope| {
+        let reader = &callbacks;
+        scope.spawn(move || {
+            let guard = reader.read().unwrap();
+            held_sender.send(()).unwrap();
+            released.recv().unwrap();
+            drop(guard);
+        });
+        held.recv().unwrap();
+        release.send(()).unwrap();
+        runtime.block_on(load_prompts(&config, None, Arc::clone(&callbacks)))
+    })
+    .unwrap();
+    let prompts = runtime.block_on(loaded.registry.read());
     assert!(
-        loaded
-            .registry
-            .read()
-            .await
+        prompts
             .in_memory_prompts
             .contains_key("greeting::development")
     );
-    assert!(
-        logs.contents().contains(
-            "the prompt callback registry operation was skipped because its lock is busy"
-        ),
-        "{}",
-        logs.contents()
-    );
-    drop(locked);
-    assert!(
-        callbacks
-            .read()
-            .await
-            .list_identities(CallbackList::Callbacks)
-            .is_empty()
-    );
+    drop(prompts);
+    let registry = callbacks.read().unwrap();
+    let identities = registry.list_identities(CallbackList::Callbacks);
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].class_name, "CustomPromptManagement");
+    drop(registry);
 }
 
 #[tokio::test]
@@ -236,7 +236,7 @@ async fn a_full_callback_registry_keeps_the_prompt_and_skips_the_callback() {
     assert!(
         callbacks
             .read()
-            .await
+            .unwrap()
             .list_identities(CallbackList::Callbacks)
             .is_empty()
     );
@@ -253,7 +253,7 @@ async fn a_config_without_prompts_returns_an_empty_registry() {
     assert!(
         callbacks
             .read()
-            .await
+            .unwrap()
             .list_identities(CallbackList::Callbacks)
             .is_empty()
     );
@@ -272,7 +272,7 @@ async fn a_config_without_prompts_returns_an_empty_registry() {
     assert!(
         callbacks
             .read()
-            .await
+            .unwrap()
             .list_identities(CallbackList::Callbacks)
             .is_empty()
     );

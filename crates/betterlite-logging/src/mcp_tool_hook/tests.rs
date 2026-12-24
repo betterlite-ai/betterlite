@@ -2,7 +2,7 @@
 
 use std::io::{Result as IoResult, Write};
 use std::iter::once;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -365,7 +365,11 @@ fn registry_for(
 fn execute(scenario: &Scenario) -> Outcome {
     let runs = Arc::new(Mutex::new(Vec::new()));
     let received_costs = Arc::new(Mutex::new(Vec::new()));
-    let registry = registry_for(&scenario.global_success, &runs, &received_costs);
+    let registry = RwLock::new(registry_for(
+        &scenario.global_success,
+        &runs,
+        &received_costs,
+    ));
     let mut logging = state(&scenario.dynamic_success);
     logging.model_call_details.insert(
         "original_response".to_owned(),
@@ -689,7 +693,7 @@ async fn a_logger_with_the_default_hook_leaves_the_result_unchanged() {
     };
     let final_result = async_post_mcp_tool_call_hook(
         &mut logging,
-        &registry,
+        &RwLock::new(registry),
         result.clone(),
         start_time(),
         end_time(),

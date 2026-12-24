@@ -19,12 +19,9 @@ use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_logging::logging_service_events::middleware::service_events;
-use betterlite_logging::logging_service_events::wiring::LoggingWiring;
-use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use inputs::ServerInputs;
-use logging_start::start_logging;
 use shared_state::shared_from_startup;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -180,17 +177,6 @@ pub(crate) async fn application(
         .layer(Extension(intake_recorder))
         .layer(from_fn_with_state(events, service_events));
     Ok((app, state))
-}
-
-pub(crate) fn start_logging_empty(
-    config: &Config,
-    stream_assembler: Arc<dyn StreamAssembler>,
-) -> Result<LoggingWiring, ServerError> {
-    start_logging(
-        config,
-        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
-        stream_assembler,
-    )
 }
 
 #[derive(serde::Serialize)]

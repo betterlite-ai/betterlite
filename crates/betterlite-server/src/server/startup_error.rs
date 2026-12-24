@@ -1,6 +1,7 @@
 use std::io;
 
 use betterlite_error::envelope::EnvelopeError;
+use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::registry::error::RegistryError;
 use thiserror::Error;
@@ -60,6 +61,13 @@ pub enum ServerError {
     // the registry's error already names the callback, so startup reports it as it is
     #[error(transparent)]
     CallbackLoggers(#[from] RegistryError),
+    #[error(transparent)]
+    LegacyGuardrails(#[from] StartupError),
+    // LiteLLM builds this hook from a legacy guardrail, so starting it as a no-op logger would never run it
+    #[error(
+        "the legacy guardrail callback '{callback}' is a proxy hook that startup does not build from litellm_settings.guardrails"
+    )]
+    LegacyHookCallback { callback: String },
     #[error("could not install SDK callbacks: {source}")]
     SdkCallbacks {
         #[from]

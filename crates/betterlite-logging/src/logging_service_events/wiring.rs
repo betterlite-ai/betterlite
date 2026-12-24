@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::service_callback::SettingsValues;
 use betterlite_db::database_diagnostics::level::LogLevel;
@@ -11,8 +11,8 @@ use crate::logging_success::ports::{
     StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost,
 };
 use crate::payload::builder::{PayloadBuilder, PayloadBuilderConfig};
-use crate::registry::CallbackRegistry;
 use crate::registry::phases::CallbackList;
+use crate::registry::{CallbackRegistry, Registration};
 use crate::worker::{DEFAULT_SHUTDOWN_DRAIN, DEFAULT_TIMEOUT_SUMMARY_WINDOW, WorkerSettings};
 
 // Everything the server hands the logging parts once, so the pipeline and the success handler share them
@@ -20,7 +20,7 @@ pub struct LoggingInputs<'config> {
     pub settings: &'config SettingsValues,
     pub clock: Arc<dyn SuccessClock>,
     pub sink: Arc<dyn ServiceEventSink>,
-    pub registry: CallbackRegistry,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub success: SuccessInputs,
 }
@@ -45,10 +45,15 @@ pub struct LoggingWiring {
 }
 
 impl LoggingWiring {
-    pub fn start(mut inputs: LoggingInputs<'_>) -> Result<Self, PipelineError> {
+    pub fn start(inputs: LoggingInputs<'_>) -> Result<Self, PipelineError> {
         // an unknown LITELLM_LOG stops the server here, as it stops LiteLLM when _logging imports
         let log_level = inputs.settings.resolve_log_level()?;
-        register_service_callbacks(&mut inputs.registry, &inputs.settings.service_callbacks);
+        let mut registry = inputs
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        register_service_callbacks(&mut registry, &inputs.settings.service_callbacks);
+        drop(registry);
         let worker_settings = WorkerSettings {
             max_queue_size: inputs.settings.max_queue_size,
             concurrency: inputs.settings.concurrency,
@@ -56,13 +61,11 @@ impl LoggingWiring {
             shutdown_drain: DEFAULT_SHUTDOWN_DRAIN,
             timeout_summary_window: DEFAULT_TIMEOUT_SUMMARY_WINDOW,
         };
-        // the registry is filled before the one Arc is made, so the handler's lookups never race a write
-        let shared_registry = Arc::new(inputs.registry);
         let privacy = inputs.success.payload.privacy;
         let payload_builder: Arc<dyn StandardPayloadBuilder> =
             Arc::new(PayloadBuilder::new(inputs.success.payload));
         let success_handler = Arc::new(OwnedSuccessHandler {
-            registry: Arc::clone(&shared_registry),
+            registry: Arc::clone(&inputs.registry),
             payload_builder,
             stream_assembler: Arc::clone(&inputs.stream_assembler),
             clock: Arc::clone(&inputs.clock),
@@ -75,7 +78,7 @@ impl LoggingWiring {
             settings: worker_settings,
             clock: inputs.clock,
             sink: inputs.sink,
-            registry: shared_registry,
+            registry: inputs.registry,
         })?;
         Ok(Self {
             pipeline: Arc::new(pipeline),
@@ -100,6 +103,10 @@ fn register_service_callbacks(registry: &mut CallbackRegistry, names: &[String])
             },
         );
         match registered {
+            Ok(Registration::NotBuilt) => tracing::warn!(
+                service_callback = %name,
+                "service callback is not installed"
+            ),
             Ok(registration) => tracing::debug!(
                 service_callback = %name,
                 ?registration,

@@ -1,7 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
+use betterlite_guardrails::guardrail_startup::legacy::start_legacy_guardrails;
+use betterlite_guardrails::guardrail_startup::starter::RegistryStarter;
+use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_service_events::sink::{ServiceEventSink, TracingSink};
@@ -18,8 +21,11 @@ use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::proxy_logging::startup::register_callback_loggers;
+use crate::state::ServerState;
+use crate::state::callback_loggers::HOOK_CALLBACKS;
 
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Debug, Error)]
 pub enum SuccessInputsError {
@@ -40,9 +46,9 @@ pub enum SuccessInputsError {
     },
 }
 
-pub(super) fn start_logging(
+pub(crate) fn start_logging(
     config: &Config,
-    registry: CallbackRegistry,
+    registry: Arc<RwLock<CallbackRegistry>>,
     stream_assembler: Arc<dyn StreamAssembler>,
 ) -> Result<LoggingWiring, ServerError> {
     let clock: Arc<dyn SuccessClock> = Arc::new(SystemClock);
@@ -55,6 +61,44 @@ pub(super) fn start_logging(
         stream_assembler,
         success: success_inputs(config)?,
     })?)
+}
+
+// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, then the proxy hooks
+pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
+    let mut registry = state
+        .shared
+        .callbacks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    registry.set_resolver(state.callback_loggers.resolver());
+    let registration = state.shared.budget.register(&mut registry);
+    tracing::debug!(?registration, "model max budget limiter registration");
+    register_callback_loggers(&mut registry, &config.sections.callback_settings)?;
+    let legacy = &config.sections.legacy_guardrails;
+    let hook = legacy
+        .items
+        .iter()
+        .filter(|item| item.default_on)
+        .flat_map(|item| &item.callbacks)
+        .find(|callback| HOOK_CALLBACKS.contains(&callback.as_str()));
+    if let Some(callback) = hook {
+        return Err(ServerError::LegacyHookCallback {
+            callback: callback.clone(),
+        });
+    }
+    let mut starter = RegistryStarter {
+        registry: &mut registry,
+        flags: FeatureFlags {
+            otel_v2_enabled: false,
+        },
+    };
+    start_legacy_guardrails(legacy, &mut starter)?;
+    // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
+    let logging = &state.shared.proxy_logging;
+    logging.register_limiter_loggers(&mut registry);
+    logging.register_builtin_loggers(&mut registry);
+    drop(registry);
+    Ok(())
 }
 
 fn success_inputs(config: &Config) -> Result<SuccessInputs, SuccessInputsError> {

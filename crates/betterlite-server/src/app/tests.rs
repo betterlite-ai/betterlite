@@ -191,7 +191,7 @@ async fn start_stops_on_a_configured_hook_name_naming_it() {
 async fn application_fills_the_success_registry_through_the_resolver() {
     let state = started_state(&loaded("litellm_settings:\n  callbacks: [prometheus]\n")).await;
     let wiring = logging_wiring::Slot::wiring(&state).unwrap();
-    let registry = &wiring.success.registry;
+    let registry = wiring.success.registry.read().unwrap();
     let classes: Vec<String> = registry
         .list_identities(CallbackList::Callbacks)
         .iter()
@@ -210,6 +210,7 @@ async fn application_fills_the_success_registry_through_the_resolver() {
         ]
     );
     assert!(registry.failure_counter().is_some());
+    drop(registry);
     assert!(state.shared.proxy_logging.skills_hook().is_some());
     wiring.pipeline.stop().await;
 }
@@ -261,14 +262,13 @@ async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
     let state = started_state(&config).await;
     drop(guard);
     let wiring = logging_wiring::Slot::wiring(&state).unwrap();
-    let installed = wiring
-        .success
-        .registry
-        .list_identities(CallbackList::Service);
+    let registry = wiring.success.registry.read().unwrap();
+    let installed = registry.list_identities(CallbackList::Service);
     assert_eq!(
         installed.iter().any(|entry| entry.class_name == name),
         !warned
     );
+    drop(registry);
     let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     let line = format!("service_callback={name}");
     assert_eq!(

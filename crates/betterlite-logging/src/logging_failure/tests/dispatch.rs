@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
@@ -35,7 +35,7 @@ fn async_init() -> LoggingInit {
 
 async fn dispatch_setup(
     logging_init: LoggingInit,
-    registry: &CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
     harness: &Harness,
     prefer_async_handlers: bool,
 ) -> (LoggingState, FailureRecord) {
@@ -121,7 +121,7 @@ fn test_a_rejected_job_does_not_take_the_sync_claim() -> Pin<Box<dyn Future<Outp
 }
 
 async fn dispatch_twice(
-    registry: &CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
     harness: &Harness,
     prefer_async_handlers: [bool; 2],
 ) -> LoggingState {

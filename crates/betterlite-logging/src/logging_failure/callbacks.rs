@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::callback_logger::CallbackLogger;
 use crate::dynamic_callbacks::{DynamicCallback, DynamicCallbackLists};
@@ -6,7 +6,7 @@ use crate::registry::CallbackRegistry;
 use crate::registry::phases::CallbackPhase;
 
 pub struct FailureCallbacks<'callbacks> {
-    pub registry: &'callbacks CallbackRegistry,
+    pub registry: &'callbacks RwLock<CallbackRegistry>,
     pub dynamic: Option<&'callbacks DynamicCallbackLists>,
 }
 
@@ -37,7 +37,12 @@ impl FailureCallbacks<'_> {
                 loggers.push(Arc::clone(logger));
             }
         }
-        for logger in self.registry.loggers(CallbackPhase::Failure) {
+        let registered = self
+            .registry
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .loggers(CallbackPhase::Failure);
+        for logger in registered {
             if !loggers.iter().any(|kept| Arc::ptr_eq(kept, &logger)) {
                 loggers.push(logger);
             }
@@ -56,11 +61,10 @@ impl FailureCallbacks<'_> {
                     .iter()
                     .any(|callback| matches!(callback, DynamicCallback::Name(_)))
             });
-        let legacy_registry = self.registry.loggers(CallbackPhase::Failure).len()
-            < self
-                .registry
-                .phase_identities(CallbackPhase::Failure)
-                .count();
+        let registry = self.registry.read().unwrap_or_else(PoisonError::into_inner);
+        let legacy_registry = registry.loggers(CallbackPhase::Failure).len()
+            < registry.phase_identities(CallbackPhase::Failure).count();
+        drop(registry);
         legacy_dynamic || legacy_registry
     }
 }

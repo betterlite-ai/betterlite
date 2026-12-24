@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -200,7 +200,7 @@ impl Fixture {
         });
         Self {
             handler: OwnedSuccessHandler {
-                registry: Arc::new(registry),
+                registry: Arc::new(RwLock::new(registry)),
                 payload_builder,
                 stream_assembler,
                 clock,

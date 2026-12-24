@@ -1,5 +1,5 @@
 use std::future::{Future, ready};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::logging_service_events::sink::{ServiceEventError, ServiceEventSink};
 use crate::logging_service_events::types::ServiceEvent;
@@ -11,7 +11,7 @@ use crate::worker::Callback;
 // One accepted service event on B191: the callbacks hear the phase and the sink writes it, with no re-enqueue.
 pub struct Delivery {
     pub sink: Arc<dyn ServiceEventSink>,
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub event: ServiceEvent,
 }
 
@@ -23,9 +23,12 @@ impl Callback for Delivery {
     }
 
     fn call(self) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.registry.deliver(&CallbackEvent {
-            phase: CallbackPhase::Service,
-        });
+        self.registry
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .deliver(&CallbackEvent {
+                phase: CallbackPhase::Service,
+            });
         ready(self.sink.emit(&self.event))
     }
 }

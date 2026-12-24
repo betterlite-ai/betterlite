@@ -194,10 +194,10 @@ impl BudgetServices {
         self.spend.clone()
     }
 
-    // the callback list gets the limiter once; a second registration finds the same identity and keeps the list unchanged
+    // LiteLLM adds the limiter at import, so it goes first even after start registered entries; a second call keeps the list
     #[must_use]
     pub fn register(&self, registry: &mut CallbackRegistry) -> Registration {
-        registry.register(
+        registry.register_first(
             self.identity.clone(),
             CallbackSink::Logger(Arc::clone(&self.callback)),
             CallbackList::Callbacks,

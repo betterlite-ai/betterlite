@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_models::decisions::Json;
@@ -27,7 +27,7 @@ use crate::otel::proxy_runtime::slot::{enter_request_slot, enter_request_slot_sy
 use crate::registry::CallbackRegistry;
 
 pub struct SuccessHandler<'handler> {
-    pub registry: &'handler CallbackRegistry,
+    pub registry: &'handler RwLock<CallbackRegistry>,
     pub payload_builder: &'handler dyn StandardPayloadBuilder,
     pub stream_assembler: &'handler dyn StreamAssembler,
     pub clock: &'handler dyn SuccessClock,

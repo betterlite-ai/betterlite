@@ -4,7 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 
 use crate::server::ServerError;
-use crate::server::start_logging_empty;
+use crate::server::logging_start::start_logging;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -38,7 +38,7 @@ impl Slot {
         stored
     }
 
-    // Reads what the one install stored; a state built in a test starts its own over an empty registry, as audit_sink builds its parts.
+    // Reads what the one install stored; a state built in a test starts its own over the shared registry, as audit_sink builds its parts.
     pub(crate) fn wiring(state: &Arc<ServerState>) -> Result<Arc<LoggingWiring>, ServerError> {
         let slot = &state.logging;
         let mut installed = slot
@@ -48,8 +48,9 @@ impl Slot {
         if let Some(installed_wiring) = installed.as_ref() {
             return Ok(Arc::clone(installed_wiring));
         }
-        let built = Arc::new(start_logging_empty(
+        let built = Arc::new(start_logging(
             &state.config,
+            Arc::clone(&state.shared.callbacks),
             Arc::clone(&state.shared.stream_assembler),
         )?);
         *installed = Some(Arc::clone(&built));

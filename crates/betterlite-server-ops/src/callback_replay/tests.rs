@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
@@ -756,7 +756,7 @@ fn replayer() -> (
         ),
         Registration::Registered
     );
-    let registry = Arc::new(callbacks);
+    let registry = Arc::new(RwLock::new(callbacks));
     let emitter = Arc::new(RecordingEmitter::default());
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),

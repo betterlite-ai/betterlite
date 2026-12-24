@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_config::sections::logging_privacy::Settings;
@@ -98,7 +98,9 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     let logger: Arc<dyn CallbackLogger> = Arc::new(NamedLogger {
         name: "datadog".to_owned(),
     });
-    let registry = CallbackRegistry::new(16).with_resolver(Arc::new(FixedResolver { logger }));
+    let registry = Arc::new(RwLock::new(
+        CallbackRegistry::new(16).with_resolver(Arc::new(FixedResolver { logger })),
+    ));
     let clock: Arc<dyn SuccessClock> = Arc::new(FixedClock);
     let stream_assembler: Arc<dyn StreamAssembler> = Arc::new(ChatStreamAssembler);
     let privacy = Settings {
@@ -125,9 +127,11 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     let success = &wiring.success;
     assert!(Arc::ptr_eq(&success.stream_assembler, &stream_assembler));
     assert!(Arc::ptr_eq(&success.clock, &clock));
-    let service = success.registry.list_identities(CallbackList::Service);
+    let registered = success.registry.read().unwrap();
+    let service = registered.list_identities(CallbackList::Service);
     assert_eq!(service.len(), 1);
     assert_eq!(service[0].class_name, "datadog");
+    drop(registered);
     assert_eq!(success.excluded_fields, ["messages".to_owned()]);
     assert_eq!(success.privacy, privacy);
     let known = success.known_callback.as_ref();

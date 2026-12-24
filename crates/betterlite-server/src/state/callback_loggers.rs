@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
-use crate::app::callbacks::hooks::HOOK_NAMES;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
 use crate::state::shared::Shared;
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -24,17 +23,21 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 const AGENT_NAME: &str = "litellm_agent";
 
-// These server and legacy hook names have no fallback in the logger catalog.
-const SERVER_ONLY: [&str; 9] = [
-    "prometheus",
-    "datadog",
-    AGENT_NAME,
-    "generic_api",
-    "websearch_interception",
-    "code_interpreter_interception",
+// These server names have no fallback in the logger catalog.
+const SERVER_ONLY: [&str; 4] = ["prometheus", "datadog", AGENT_NAME, "generic_api"];
+
+// another startup step builds these from litellm_settings.callbacks, so the resolver leaves them to it
+pub const HOOK_CALLBACKS: [&str; 10] = [
+    "dynamic_rate_limiter",
+    "dynamic_rate_limiter_v3",
+    "anthropic_cache_control_hook",
+    "vector_store_pre_call_hook",
+    "compression_interception",
     "azure_content_safety",
     "lakera_prompt_injection",
     "aporia_prompt_injection",
+    "websearch_interception",
+    "code_interpreter_interception",
 ];
 
 // LiteLLMAgentModelResolver overrides no logging event, so every CustomLogger default stays
@@ -81,7 +84,7 @@ impl LoggerResolver for Slot {
         }
         // Only New Relic also has a global trace logger in the catalog.
         if SERVER_ONLY.contains(&name)
-            || HOOK_NAMES.contains(&name)
+            || HOOK_CALLBACKS.contains(&name)
             || self.server.generic_only.contains(name)
             || is_callback_compatible(&self.server.compatible, name)
         {

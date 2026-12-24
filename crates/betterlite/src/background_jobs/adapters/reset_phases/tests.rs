@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
@@ -148,7 +148,7 @@ fn logging_wiring(sink: Arc<RecordingSink>) -> LoggingWiring {
         settings: &settings,
         clock: Arc::new(SystemClock),
         sink,
-        registry: CallbackRegistry::new(8),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success: SuccessInputs {
             payload,

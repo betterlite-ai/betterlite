@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -148,7 +148,7 @@ fn harness_with(
             settings,
             clock: clock_source,
             sink: sink_source,
-            registry: Arc::new(registry),
+            registry: Arc::new(RwLock::new(registry)),
         })
         .unwrap(),
     );
@@ -229,7 +229,7 @@ async fn terminal_duration_comes_from_the_clock() {
             settings: WorkerSettings::default(),
             clock: SteppingClock::with_step(3),
             sink: sink_source,
-            registry: Arc::new(CallbackRegistry::new(16)),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
         })
         .unwrap(),
     );
@@ -477,7 +477,7 @@ fn delivery_names_the_service_event_callback() {
     let base = DateTime::parse_from_rfc3339(NOW).unwrap();
     let delivery = Delivery {
         sink: Arc::new(RecordingSink::default()),
-        registry: Arc::new(CallbackRegistry::new(1)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(1))),
         event: ServiceEvent {
             call_id: "call-1".to_owned(),
             payload: ServiceLoggerPayload {
@@ -504,7 +504,7 @@ async fn a_failing_sink_records_no_second_event() {
             settings: WorkerSettings::default(),
             clock,
             sink: Arc::new(FailingSink),
-            registry: Arc::new(CallbackRegistry::new(64)),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(64))),
         })
         .unwrap(),
     );
@@ -554,7 +554,7 @@ async fn a_zero_queue_size_keeps_the_pipeline_from_starting() {
         },
         clock: SteppingClock::new(),
         sink: Arc::new(RecordingSink::default()),
-        registry: Arc::new(CallbackRegistry::new(16)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
     })
     .err()
     .unwrap();
@@ -598,7 +598,7 @@ async fn wiring_worker_rejects_a_zero_concurrency() {
         settings: &settings,
         clock: SteppingClock::new(),
         sink: Arc::new(RecordingSink::default()),
-        registry: CallbackRegistry::new(16),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success: success_inputs(),
     })
@@ -624,7 +624,7 @@ async fn wiring_rejects_an_unknown_log_level() {
         settings: &settings,
         clock: SteppingClock::new(),
         sink: Arc::new(RecordingSink::default()),
-        registry: CallbackRegistry::new(16),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success: success_inputs(),
     })
@@ -688,7 +688,7 @@ async fn wiring_applies_the_resolved_queue_limit() {
         settings: &settings,
         clock: SteppingClock::new(),
         sink: sink_source,
-        registry: CallbackRegistry::new(16),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success: success_inputs(),
     })
@@ -722,7 +722,7 @@ async fn wiring_reports_callbacks_that_are_not_installed() {
             settings: &settings,
             clock: SteppingClock::new(),
             sink: Arc::new(RecordingSink::default()),
-            registry: CallbackRegistry::new(16),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
             stream_assembler: Arc::new(ChatStreamAssembler),
             success: success_inputs(),
         })
@@ -752,7 +752,7 @@ async fn wiring_starts_the_worker_from_the_resolved_settings() {
         settings: &settings,
         clock: SteppingClock::new(),
         sink: sink_source,
-        registry: CallbackRegistry::new(16),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(16))),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success: success_inputs(),
     })
