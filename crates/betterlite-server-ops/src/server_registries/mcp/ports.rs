@@ -41,18 +41,20 @@ use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
+// startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
+pub type DatabaseSlot = Arc<OnceCell<Arc<PostgresStore>>>;
 pub type ListedTools<'call> =
     Pin<Box<dyn Future<Output = Result<Vec<McpTool>, ToolListError>> + Send + 'call>>;
 
 // reload_servers_from_database reads every loadable row; a proxy without a database has none
 pub struct DbServerRows {
-    pub db: Option<Arc<PostgresStore>>,
+    pub db: DatabaseSlot,
     pub cipher: Arc<DbCipher>,
 }
 
 impl ServerRows for DbServerRows {
     async fn find_active(&self) -> Result<Vec<McpServerTable>, McpTableError> {
-        let Some(store) = &self.db else {
+        let Some(store) = self.db.get() else {
             return Ok(Vec::new());
         };
         let availability = Availability::default();
@@ -170,7 +172,7 @@ impl ToolPrefixSink for RegistryToolSink {
 }
 
 pub struct DbClientStore {
-    pub db: Option<Arc<PostgresStore>>,
+    pub db: DatabaseSlot,
 }
 
 impl DcrClientStore for DbClientStore {
@@ -180,7 +182,7 @@ impl DcrClientStore for DbClientStore {
         &self,
         server_id: &str,
     ) -> Result<Option<JsonValue>, StoreReadError<McpTableError>> {
-        let Some(store) = &self.db else {
+        let Some(store) = self.db.get() else {
             return Ok(None);
         };
         db_find_dcr_client_blob(store, server_id)

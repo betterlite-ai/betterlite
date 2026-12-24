@@ -104,6 +104,14 @@ impl McpRegistry {
         })
     }
 
+    // startup opens the database after the config load, then hands its store to the registry once
+    pub fn attach_database(&self, store: Arc<PostgresStore>) -> Result<(), McpRegistryError> {
+        self.parts
+            .database
+            .set(store)
+            .map_err(|_already| McpRegistryError::AlreadyInstalled { cell: "database" })
+    }
+
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();

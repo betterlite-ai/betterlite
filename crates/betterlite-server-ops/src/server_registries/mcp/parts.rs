@@ -5,7 +5,6 @@ use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolic
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
@@ -30,19 +29,20 @@ use betterlite_server_management::sso_identity_bridge::provider::{
     id_jag_assertion_capture_gap_at_startup as id_jag_gap,
 };
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
-use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::{OnceCell, RwLock as AsyncRwLock};
 use tokio_util::task::TaskTracker;
 
 use super::McpRegistryInputs;
 use super::error::McpRegistryError;
 use super::ports::{
-    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
+    DatabaseSlot, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
     RegistryToolSink,
 };
 use crate::cache_settings_read::route::stored_cipher;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
 pub(super) struct Collaborators {
+    pub(super) database: DatabaseSlot,
     pub(super) cipher: Arc<DbCipher>,
     pub(super) fetcher: HttpMetadataFetcher,
     pub(super) discovery: DiscoverySettings,
@@ -109,13 +109,15 @@ where
 {
     let config = inputs.config;
     let cipher = stored_cipher(config.general_settings.cipher.clone());
+    let database: DatabaseSlot = Arc::new(OnceCell::new_with(inputs.db));
     Collaborators {
+        database: Arc::clone(&database),
         cipher: Arc::clone(&cipher),
         fetcher,
         discovery,
         stdio: config.sections.mcp_env_values.stdio.clone(),
         rows: DbServerRows {
-            db: inputs.db.clone(),
+            db: Arc::clone(&database),
             cipher,
         },
         sink: RegistryToolSink {
@@ -127,7 +129,7 @@ where
             lists: Arc::clone(&readers.lists),
             oauth_metadata: readers.oauth_metadata.clone(),
         },
-        dcr: dcr_hydration(config, inputs.db),
+        dcr: dcr_hydration(config, database),
         tasks: inputs.tasks,
         spec_fetcher: spec_fetcher(config),
         client: inputs.http,
@@ -138,7 +140,7 @@ where
 }
 
 // DcrHydration owns its cipher, so it gets its own copy of the stored cipher settings
-fn dcr_hydration(config: &Config, db: Option<Arc<PostgresStore>>) -> DcrHydration<DbClientStore> {
+fn dcr_hydration(config: &Config, db: DatabaseSlot) -> DcrHydration<DbClientStore> {
     DcrHydration {
         store: DbClientStore { db },
         cipher: DbCipher {

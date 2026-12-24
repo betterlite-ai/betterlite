@@ -30,6 +30,7 @@ use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
 use secrecy::SecretString;
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 
@@ -133,7 +134,7 @@ async fn mcp_config_load_refuses_a_list_for_the_servers_mapping() {
 #[tokio::test]
 async fn mcp_server_rows_read_nothing_without_a_database() {
     let rows = DbServerRows {
-        db: None,
+        db: Arc::new(OnceCell::new()),
         cipher: Arc::new(cipher()),
     };
     assert!(rows.find_active().await.unwrap().is_empty());
