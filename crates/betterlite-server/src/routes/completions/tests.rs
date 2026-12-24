@@ -808,7 +808,7 @@ fn state_with_read_through(read_through: Option<Arc<dyn ModelReadThrough>>) -> A
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )

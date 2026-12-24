@@ -48,7 +48,7 @@ pub(super) fn install_key_model_rule(
     .map_err(|error| StageFailure::EntityModelAccess(Box::new(context_failure(&error))))?;
     let view = access_view::<ConfigCatalog>(None, &state.config)
         .map_err(StageFailure::EntityModelAccess)?;
-    let provider = BundledProvider(Arc::clone(&state.shared.bundled_catalog));
+    let provider = BundledProvider(Arc::clone(&state.shared.model_cost.load().catalog));
     request.extensions_mut().insert(Arc::new(EntityModelRule {
         key: Some(facts.token.clone()),
         user: None,

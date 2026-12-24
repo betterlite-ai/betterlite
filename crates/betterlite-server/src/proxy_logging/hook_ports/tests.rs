@@ -166,7 +166,7 @@ async fn load_config(outputs: &StartupOutputs) {
 }
 
 async fn loaded() -> StartupOutputs {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     load_config(&outputs).await;
     outputs
 }
@@ -341,7 +341,7 @@ async fn hook_ports_pipeline_callbacks_answer_streaming_support(
 ) {
     let [apply, native, success, iterator] = hooks;
     let [unified_execution, streaming_execution] = support;
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let mut fake = FakeCallback::named("fake", None);
     fake.overrides.apply_guardrail = apply;
     fake.native = native;
@@ -414,7 +414,7 @@ async fn hook_ports_standalone_pre_call_names_the_guardrails_that_run(
 
 #[tokio::test]
 async fn hook_ports_deferral_resolves_policies_over_the_live_registry() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let deferral = PolicyDeferral {
         policies: Arc::clone(&outputs.policy_registry),
         logging: Arc::downgrade(&outputs.proxy_logging),

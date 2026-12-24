@@ -101,7 +101,8 @@ struct AlertParts {
 }
 pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
     let views = Arc::clone(&parts.slot.router);
-    let catalog = &parts.state.shared.bundled_catalog;
+    let snapshot = parts.state.shared.model_cost.load();
+    let catalog = &snapshot.catalog;
     let model_group_alias = model_group_alias(&parts.state.config);
     let router = RouterParts {
         pricing: Arc::new(RouterPricing::new(Arc::clone(&views), catalog)),

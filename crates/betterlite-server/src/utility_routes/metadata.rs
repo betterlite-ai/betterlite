@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::types::{Config, LiteLlmParams};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::fireworks_catalog_metadata::{
     Catalog as FireworksCatalog, MODEL_COST_KEY_PREFIX,
@@ -12,17 +12,16 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use secrecy::ExposeSecret;
 use serde_json::value::RawValue;
 
-use super::UtilityRouteError;
 use super::decode;
-use super::internal;
 
-// The tables get_llm_provider and get_model_info read, built once per request from the config and the bundled catalog
+// The tables get_llm_provider and get_model_info read, built once per request from the config and the live cost map
 pub(super) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
-    pub(super) cost_map: ModelCostMap,
+    pub(super) cost_map: Arc<ModelCostMap>,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) known_model_names: BTreeSet<String>,
     pub(super) custom_providers: BTreeSet<String>,
@@ -32,15 +31,12 @@ pub(super) struct MetadataState {
 }
 
 impl MetadataState {
-    pub(super) fn build(
-        config: &Config,
-        catalog: Arc<ModelCatalog>,
-    ) -> Result<Self, UtilityRouteError> {
-        let bytes = (BundledCatalog::default().asset)().map_err(|error| internal(&error))?;
-        let cost_map = ModelCostMap::parse(&bytes).map_err(|error| internal(&error))?;
-        Ok(Self {
-            catalog,
-            cost_map,
+    // the request's one load of the store, so a swapped map reaches the next request without parsing the asset
+    #[must_use]
+    pub(super) fn build(config: &Config, snapshot: &CatalogSnapshot) -> Self {
+        Self {
+            catalog: Arc::clone(&snapshot.catalog),
+            cost_map: Arc::clone(&snapshot.cost_map),
             environment: environment_variables(config),
             known_model_names: config
                 .model_list
@@ -51,7 +47,7 @@ impl MetadataState {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::from(config),
-        })
+        }
     }
 
     #[must_use]

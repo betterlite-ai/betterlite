@@ -63,8 +63,9 @@ async fn authorized_with_state(
     let Some(view) = access_view_for(state, model_group) else {
         return false;
     };
+    let snapshot = state.shared.model_cost.load();
     let provider = CatalogProviderInference {
-        catalog: Some(&state.shared.bundled_catalog),
+        catalog: Some(&snapshot.catalog),
     };
     let view_ref: &dyn ModelAccessView = &view;
     let context = ModelAccessContext {

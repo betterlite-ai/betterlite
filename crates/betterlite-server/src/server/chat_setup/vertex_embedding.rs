@@ -138,7 +138,7 @@ fn vertex_mesh(
     tasks: &TaskTracker,
     aws: &AwsCredentialChain,
 ) -> Result<VertexMesh, VertexEmbeddingSetupError> {
-    let catalog = Arc::clone(&chat.bundled_catalog);
+    let catalog = Arc::clone(&chat.model_cost.load().catalog);
     let transport = Arc::new(chat.client.clone());
     let (clock, executor) = credential_parts(config, &chat.client, aws);
     let cache = Arc::new(CredentialCache::new(

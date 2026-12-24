@@ -73,7 +73,7 @@ impl TeamUpdateRouteState {
             budget,
             access,
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             router_configured: !state.executor.deployments.is_empty(),
             member_defaults: member_defaults(state),
             invalidation: Slot::composed(&state.auth_key_lookup)

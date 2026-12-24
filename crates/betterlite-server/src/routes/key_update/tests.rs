@@ -212,12 +212,13 @@ async fn occupied_port_stops_hook_server() {
     .load("model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n")
     .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let inputs = ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port,
-        startup: StartupOutputs::in_memory().unwrap(),
+        startup,
     };
     let error = run(inputs).await.unwrap_err();
     assert!(matches!(error, ServerError::Bind { .. }));

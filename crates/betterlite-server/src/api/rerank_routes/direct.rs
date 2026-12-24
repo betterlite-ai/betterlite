@@ -63,7 +63,7 @@ impl DirectRerank {
             cohere: config.sections.cohere_rerank_settings.clone(),
             host: config.sections.jina_infinity_rerank.clone(),
             environment,
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             known_model_names: config
                 .model_list
                 .iter()

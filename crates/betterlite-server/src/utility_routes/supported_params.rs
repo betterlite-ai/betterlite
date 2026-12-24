@@ -53,8 +53,7 @@ pub(super) fn lookup(
         .and_then(|deployment| deployment.litellm_params.model.clone())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| model.to_owned());
-    let metadata = MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
-        .map_err(|_error| could_not_map(model))?;
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
     let resolution = metadata.resolution();
     let (litellm_model, provider) =
         if let Some(declared) = authenticating_provider(Some(&target), None) {

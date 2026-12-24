@@ -55,7 +55,7 @@ impl ProductionOpener {
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
             settings,
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
         }
     }
 

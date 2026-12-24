@@ -55,8 +55,7 @@ pub(super) async fn lookup(
     model: &str,
     custom_llm_provider: Option<&str>,
 ) -> Result<ModelInfoResponse, UtilityRouteError> {
-    let metadata =
-        MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?;
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
     let mut typed = typed_model_info(state, &metadata, model, custom_llm_provider).await?;
     let missing = || not_in_map(model, custom_llm_provider);
     let key = text_field(&typed, "key").ok_or_else(missing)?;

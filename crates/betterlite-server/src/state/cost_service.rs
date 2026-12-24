@@ -41,12 +41,13 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
+        let snapshot = shared.model_cost.load();
         Self {
             service: build_cost_service(
                 config,
                 CostInputs {
                     environment: &shared.environment,
-                    bundled_catalog: &shared.bundled_catalog,
+                    bundled_catalog: &snapshot.catalog,
                     http: &shared.http,
                 },
                 TimeZoneDatabase::from_env(),

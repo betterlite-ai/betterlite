@@ -61,7 +61,7 @@ fn slot_with(source: &str, environment: &[(&str, &str)]) -> Slot {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     let values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )

@@ -117,8 +117,7 @@ fn error_body(error: &dyn Display) -> Json {
 }
 
 fn capture_chat(state: &ServerState, body: &JsonObject) -> Result<Json, UtilityRouteError> {
-    let metadata =
-        MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?;
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
     match chat_request(state, &metadata, body) {
         Ok(captured) => Ok(captured),
         Err(error) => Ok(error_body(&error)),

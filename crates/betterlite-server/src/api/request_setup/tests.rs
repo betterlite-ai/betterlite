@@ -53,7 +53,7 @@ fn server(config: &Config) -> Arc<ServerState> {
     let executor =
         chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(3)).expect("the executor");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

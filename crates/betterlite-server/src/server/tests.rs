@@ -191,12 +191,13 @@ fn inputs(mut config: Config, chat: ChatExecutor, port: u16) -> ServerInputs {
         .sections
         .budget_admission_handoff
         .disable_budget_reservation = true;
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port,
-        startup: StartupOutputs::in_memory().unwrap(),
+        startup,
     }
 }
 
@@ -373,7 +374,7 @@ impl SemanticToolIndex for NoTools {
 async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
     let config = empty_config();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let startup = StartupOutputs::in_memory().unwrap();
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let slot = Arc::new(SemanticFilterSlot::default());
     install_semantic_filter(&startup.proxy_logging, Arc::clone(&slot)).unwrap();
     let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)

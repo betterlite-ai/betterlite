@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod tls;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -13,6 +15,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_openai::chat::execution::ChatError;
@@ -20,11 +23,9 @@ use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::ExposeSecret;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -36,43 +37,10 @@ use tower::ServiceExt as _;
 use crate::server::application;
 use crate::server::shared_state::shared_from_process;
 
-use super::{ChatSetupError, chat_executor};
+use self::tls::{serve_tls, server_identity};
+use super::{ChatSetupError, chat_executor, chat_executor_over};
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-
-fn server_identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    let key = KeyPair::generate().unwrap();
-    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    let certificate = params.self_signed(&key).unwrap();
-    (
-        certificate.der().clone(),
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-    )
-}
-
-async fn serve_tls(listener: &TcpListener, acceptor: &TlsAcceptor) {
-    let (socket, _) = listener.accept().await.unwrap();
-    let Ok(mut stream) = acceptor.accept(socket).await else {
-        return;
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        received.push(stream.read_u8().await.unwrap());
-    }
-    let head = String::from_utf8(received).unwrap();
-    let length: usize = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .map_or(0, |value| value.parse().unwrap());
-    let mut sent = vec![0_u8; length];
-    stream.read_exact(&mut sent).await.unwrap();
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{ANSWER}",
-        ANSWER.len()
-    );
-    stream.write_all(reply.as_bytes()).await.unwrap();
-    stream.shutdown().await.unwrap();
-}
 
 #[rstest]
 #[case::a_deployment_ssl_verify_reaches_its_client("      ssl_verify: false\n", "ok")]
@@ -989,4 +957,30 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
     let response = answered.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(sent_effort(&sent).as_deref(), Some("low"));
+}
+
+// the deployments resolve over the store the executor keeps, so an empty store leaves a bare model unplaced
+#[test]
+fn chat_executor_holds_the_store_it_is_given() {
+    let yaml = "model_list:\n  - model_name: g\n    litellm_params:\n      model: gpt-4o\n      api_key: k\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let store = Arc::new(CatalogStore::bundled());
+    let seeded = StdRng::seed_from_u64(1);
+    let chat = chat_executor_over(&config, &BTreeMap::new(), seeded, Arc::clone(&store)).unwrap();
+    assert!(Arc::ptr_eq(&chat.model_cost, &store));
+    let swapped = Arc::new(CatalogSnapshot::default());
+    store.store(Arc::clone(&swapped));
+    assert!(Arc::ptr_eq(&chat.model_cost.load(), &swapped));
+    let fresh = StdRng::seed_from_u64(1);
+    let unplaced = chat_executor_over(&config, &BTreeMap::new(), fresh, Arc::default());
+    assert!(matches!(
+        unplaced,
+        Err(ChatSetupError::Deployment {
+            source: DeploymentError::Resolution { .. }
+        })
+    ));
 }

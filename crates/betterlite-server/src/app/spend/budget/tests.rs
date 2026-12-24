@@ -27,8 +27,8 @@ use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease as _;
 use betterlite_models::call_helpers::metadata::MetadataMap;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -82,7 +82,7 @@ const CHARGED: &str = r#"{"id": "charge", "trace_id": "trace", "session_id": "se
 fn runtime_shared() -> Shared {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    shared(BundledCatalog::default().get(), client, BTreeMap::new()).unwrap()
+    shared(Arc::new(CatalogStore::bundled()), client, BTreeMap::new()).unwrap()
 }
 
 fn capped_token() -> UserAPIKeyAuth {
@@ -133,7 +133,7 @@ fn settled_shared() -> Shared {
     let budget = build(ProductionBudget {
         db: Some(Arc::new(PostgresStore { pool: None })),
         auth_cache: Arc::clone(&resources.auth_cache),
-        catalog: Arc::clone(&resources.bundled_catalog),
+        catalog: Arc::clone(&resources.model_cost.load().catalog),
         tasks: TaskTracker::new(),
         reservations_enabled: false,
         spend_counter_cache: Arc::clone(&resources.spend_counter_cache),

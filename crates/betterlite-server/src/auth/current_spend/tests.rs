@@ -28,7 +28,7 @@ use betterlite_db::database_failures::gate::{
     DbLookupStallTracker, LoopBoundSemaphore, SystemClock,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
@@ -55,7 +55,7 @@ fn slot(source: &str) -> Slot {
     .load(source)
     .expect("the test config loads");
     let shared = shared(
-        BundledCatalog::default().get(),
+        Arc::new(CatalogStore::bundled()),
         transport(),
         BTreeMap::new(),
     )

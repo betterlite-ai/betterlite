@@ -75,8 +75,9 @@ where
         let state = self.state.as_ref();
         let known_models: BTreeSet<String> = BTreeSet::new();
         let custom_providers: BTreeSet<String> = BTreeSet::new();
+        let snapshot = state.shared.model_cost.load();
         let resolution = ResolutionContext {
-            catalog: state.shared.bundled_catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &known_models,
             custom_providers: &custom_providers,
             environment: &state.shared.environment,

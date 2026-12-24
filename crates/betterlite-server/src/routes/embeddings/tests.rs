@@ -775,7 +775,7 @@ fn embedding_router(
     .load("model_list:\n")
     .expect("config");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
