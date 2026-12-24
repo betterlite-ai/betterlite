@@ -58,6 +58,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
             .unwrap();
     Resolved {
         secrets,
+        references: environment.clone(),
         environment: Arc::new(AsyncMutex::new(environment)),
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(None)),
@@ -226,6 +227,7 @@ async fn rows_fixture(path: String) -> RowsFixture {
     let logging = test_proxy_logging().unwrap().logging;
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };

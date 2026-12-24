@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
 use deadpool_postgres::{Manager, Pool};
@@ -30,7 +31,11 @@ fn unreachable_ports() -> (Pool, Arc<CentralPorts>) {
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(&state, || Some(Arc::clone(&store)), &tasks)
+        .install(
+            &state,
+            || Some(RoutedStores::writer_only(Arc::clone(&store))),
+            &tasks,
+        )
         .expect("the shared ports build over the unreachable store");
     (pool, ports)
 }

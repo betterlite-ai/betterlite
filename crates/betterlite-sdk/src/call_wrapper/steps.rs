@@ -6,7 +6,7 @@ use super::CallWrapper;
 use super::error::CallError;
 use super::fields::field;
 use super::max_tokens::MODIFIED_CALL_TYPES;
-use super::metadata::MetadataUpdate;
+use super::metadata::{MetadataUpdate, update_answer};
 use super::ports::{CallTimes, WrapperClock};
 use super::state::LoggingHandle;
 use crate::call_setup::RequestMap;
@@ -14,8 +14,9 @@ use crate::call_setup::correlation::CallOutcome;
 use crate::call_setup::credentials::load_credentials_from_list;
 use crate::call_setup::text::debug_text;
 
-// The request and the model the decorator read from it, as update_response_metadata and the failure log want them
+// The call type, the request and the model the decorator read from it, as update_response_metadata wants them
 pub(super) struct CallView<'view> {
+    pub(super) call_type: &'view str,
     pub(super) request: &'view RequestMap,
     pub(super) model: Option<&'view str>,
 }
@@ -94,25 +95,29 @@ pub(super) fn assemble<E>(
     Ok(CallOutcome::Response(assembled.unwrap_or(Json::Null)))
 }
 
-pub(super) fn update_metadata<E>(
+pub(super) async fn update_metadata<E>(
     wrapper: &CallWrapper<E>,
     logging: Option<&LoggingHandle>,
     call: &CallView<'_>,
     times: CallTimes,
-    outcome: &CallOutcome,
+    outcome: &mut CallOutcome,
 ) {
-    let Some(handle) = logging else {
+    if logging.is_none() {
         return;
+    }
+    let body = match outcome {
+        CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => body,
+        CallOutcome::ChatStream(stream) => &mut stream.model_response,
     };
-    wrapper.metadata.update(
-        handle,
-        MetadataUpdate {
-            outcome,
-            model: call.model,
-            request: call.request,
-            times,
-        },
-    );
+    let update = MetadataUpdate {
+        logging,
+        call_type: call.call_type,
+        model: call.model,
+        request: call.request,
+        times,
+        answer: None,
+    };
+    update_answer(wrapper.metadata.as_ref(), body, update).await;
 }
 
 pub(super) fn times(

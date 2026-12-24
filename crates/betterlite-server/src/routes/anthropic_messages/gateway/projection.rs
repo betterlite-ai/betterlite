@@ -93,5 +93,6 @@ fn field_error(name: &'static str, what: &'static str) -> MessagesCallError {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
