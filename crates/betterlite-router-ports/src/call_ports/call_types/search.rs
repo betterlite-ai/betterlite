@@ -38,31 +38,37 @@ pub(super) struct SearchAdapter {
     pub(super) settings: Arc<RouterSettings>,
     pub(super) config: Arc<FallbacksConfig>,
 }
-
+type Chain = Option<Vec<FallbackChainEntry>>;
+struct Successors {
+    ordinary: Chain,
+    window: Chain,
+    policy: Chain,
+}
 impl SearchAdapter {
-    fn plans(&self, args: &RequestMap) -> Result<Settings, GenericError> {
+    fn plans(&self, args: &RequestMap) -> Result<(Settings, Successors), GenericError> {
         let base = &self.settings;
         let chain = |key: &str, default: &Json| {
             serde_json::to_vec(args.get(key).unwrap_or(default))
-                .and_then(|wire| serde_json::from_slice::<Option<Vec<FallbackChainEntry>>>(&wire))
-                .map(Option::unwrap_or_default)
+                .and_then(|wire| serde_json::from_slice::<Chain>(&wire))
                 .map_err(|error| {
-                    fallback_error(FallbackError::InvalidField {
-                        field: format!("{key} ({error})"),
-                        expected: "a fallback list",
-                    })
-                    .class
+                    let field = format!("{key} ({error})");
+                    let expected = "a fallback list";
+                    fallback_error(FallbackError::InvalidField { field, expected }).class
                 })
         };
-        let window = chain("context_window_fallbacks", &base.context_window_fallbacks);
-        let policy = chain("content_policy_fallbacks", &base.content_policy_fallbacks);
-        Ok(Settings {
-            fallbacks: chain("fallbacks", &base.fallbacks)?,
-            context_window_fallbacks: window?,
-            content_policy_fallbacks: policy?,
+        let plans = Successors {
+            ordinary: chain("fallbacks", &base.fallbacks)?,
+            window: chain("context_window_fallbacks", &base.context_window_fallbacks)?,
+            policy: chain("content_policy_fallbacks", &base.content_policy_fallbacks)?,
+        };
+        let settings = Settings {
+            fallbacks: plans.ordinary.clone().unwrap_or_default(),
+            context_window_fallbacks: plans.window.clone().unwrap_or_default(),
+            content_policy_fallbacks: plans.policy.clone().unwrap_or_default(),
             max_fallbacks: self.config.max_fallbacks,
             expose_router_debug_in_errors: base.expose_router_debug_in_errors,
-        })
+        };
+        Ok((settings, plans))
     }
 }
 
@@ -76,8 +82,9 @@ impl Search for SearchAdapter {
         let deployment = DeploymentTimeouts::default();
         let plan = TimeoutPlan::new(Instant::now(), &config.timeouts, &timeouts, &deployment)
             .map_err(|error| fallback_error(FallbackError::from(error)).class)?;
+        let (settings, plans) = self.plans(&request.args)?;
         let run = FallbackRun {
-            settings: &self.plans(&request.args)?,
+            settings: &settings,
             names: &tables.provider_names(),
             retry: RetrySettings {
                 router_num_retries: config.num_retries,
@@ -96,7 +103,7 @@ impl Search for SearchAdapter {
         };
         let mut random =
             StdRng::try_from_rng(&mut SysRng).map_err(|error| plain_error(&error.to_string()))?;
-        let mut next = Successors;
+        let mut next = &plans;
         let future = run_search_with_fallbacks(route, request.args, &run, &mut next, &mut random);
         let result = future.await.map_err(|error| match error {
             SearchRunError::Selection(reason) => plain_error(&reason.to_string()),
@@ -114,23 +121,17 @@ struct ToolCall(Executor);
 impl SearchCall for ToolCall {
     async fn call(&self, picked: SearchAttempt) -> Result<Response, ErrorClass> {
         let mut args = picked.params;
-        let key = picked
-            .api_key
-            .map(|secret| secret.expose_secret().to_owned());
-        let provider = Some(picked.search_provider);
-        for (name, value) in [
-            ("search_provider", provider),
-            ("api_key", key),
-            ("api_base", picked.api_base),
-        ] {
-            if let Some(text) = value {
-                args.insert(name.to_owned(), Json::Text(text));
-            }
+        let provider = Json::Text(picked.search_provider);
+        args.insert("search_provider".to_owned(), provider);
+        if let Some(key) = picked.api_key {
+            let secret = Json::Text(key.expose_secret().to_owned());
+            args.insert("api_key".to_owned(), secret);
         }
-        let request = GenericRequest {
-            call_type: "asearch".to_owned(),
-            args,
-        };
+        if let Some(base) = picked.api_base {
+            args.insert("api_base".to_owned(), Json::Text(base));
+        }
+        let call_type = String::from("asearch");
+        let request = GenericRequest { call_type, args };
         let sent = self.0.call(request).await;
         let answer = sent.map_err(|error| router_from_generic(error).class)?;
         let GenericOutcome::Json(Json::Object(fields)) = answer else {
@@ -140,9 +141,8 @@ impl SearchCall for ToolCall {
     }
 }
 
-struct Successors;
 #[async_trait]
-impl FallbackSuccessors for Successors {
+impl FallbackSuccessors for &Successors {
     async fn fallback_after_failure<S, R>(
         &mut self,
         source: &mut S,
@@ -155,24 +155,23 @@ impl FallbackSuccessors for Successors {
         R: Rng + Send,
     {
         let metadata = request_metadata(failed.request);
-        if fallbacks_disabled_for_request(&metadata, false) {
-            return Err(failed.error);
-        }
         let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
-        let plans = walk.run.settings;
+        let plans = *self;
         let resolve = |entries| resolve_for_lookup_groups(entries, &lookup, walk.run.names);
         let class = failed.error.class();
-        if matches!(class, ErrorClass::GuardrailRaised(_)) {
+        if fallbacks_disabled_for_request(&metadata, false)
+            || matches!(class, ErrorClass::GuardrailRaised(_))
+        {
             return Err(failed.error);
         }
         let special = if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
-            &plans.context_window_fallbacks
+            plans.window.as_deref()
         } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
-            &plans.content_policy_fallbacks
+            plans.policy.as_deref()
         } else {
-            &plans.fallbacks
+            None
         };
-        let entries = &plans.fallbacks;
+        let entries = plans.ordinary.as_deref().unwrap_or_default();
         let targets = if matches!(entries.first(), Some(FallbackChainEntry::Target(_))) {
             entries
                 .iter()
@@ -182,8 +181,10 @@ impl FallbackSuccessors for Successors {
                 })
                 .collect()
         } else {
-            let selected = if special.is_empty() { entries } else { special };
-            resolve(selected).map_or_else(Vec::new, |found| found.targets)
+            let Some(found) = resolve(special.unwrap_or(entries)) else {
+                return Err(failed.error);
+            };
+            found.targets
         };
         let chain = targets.as_slice();
         let hop = ChainHop { failed, chain };

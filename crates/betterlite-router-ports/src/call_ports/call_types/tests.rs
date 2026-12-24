@@ -12,6 +12,7 @@ use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use crate::call_ports::providers::GenericProvidersAdapter;
 use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
+use crate::completion_ports::error_classes::context;
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{
     Target, completion, entry, fallbacks_adapter, parts, server_error, text,
@@ -22,6 +23,7 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::passthrough_call::{PassthroughBody, PassthroughReply};
 use betterlite_core::api::response_id_codecs::container::build_container_id;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::HiddenParams;
 use betterlite_models::decisions::Json;
@@ -733,14 +735,16 @@ async fn responses_resume_after_two_stream_failures() {
 }
 
 #[derive(Default)]
-struct RetryTool(Mutex<Vec<GenericRequest>>);
+struct RetryTool(Mutex<Vec<GenericRequest>>, Option<ErrorClass>);
 
 #[async_trait]
 impl GenericCallExecutor for RetryTool {
     async fn call(&self, request: GenericRequest) -> Answer {
         let mut attempts = self.0.lock().unwrap();
         let result = if attempts.is_empty() {
-            Err(GenericError::from(server_error()))
+            Err(GenericError::from(
+                self.1.clone().unwrap_or_else(server_error),
+            ))
         } else {
             Ok(GenericOutcome::Json(Json::Object(request.args.clone())))
         };
@@ -832,4 +836,59 @@ async fn search_rejects_malformed_fallbacks() {
         panic!("malformed fallbacks reached the search tool")
     };
     assert!(error.to_string().contains("fallbacks"));
+}
+
+#[rstest]
+#[case::window_absent("context_window_fallbacks", None, true)]
+#[case::policy_absent("content_policy_fallbacks", None, true)]
+#[case::window_null("context_window_fallbacks", Some("null"), true)]
+#[case::policy_null("content_policy_fallbacks", Some("null"), true)]
+#[case::window_empty("context_window_fallbacks", Some("[]"), false)]
+#[case::policy_empty("content_policy_fallbacks", Some("[]"), false)]
+#[case::window_unmatched("context_window_fallbacks", Some(r#"[{"other":["docs"]}]"#), false)]
+#[case::policy_unmatched("content_policy_fallbacks", Some(r#"[{"other":["docs"]}]"#), false)]
+#[case::window_match("context_window_fallbacks", Some(r#"[{"web":["docs"]}]"#), true)]
+#[case::policy_match("content_policy_fallbacks", Some(r#"[{"web":["docs"]}]"#), true)]
+#[tokio::test]
+async fn search_category_fallbacks(
+    #[case] field: &str,
+    #[case] chain: Option<&str>,
+    #[case] succeeds: bool,
+) {
+    let details = Box::new(ResponseDetails::from(context(
+        String::from("blocked"),
+        None,
+        None,
+    )));
+    let class = if field == "context_window_fallbacks" {
+        ErrorClass::ContextWindowExceeded(details)
+    } else {
+        ErrorClass::ContentPolicyViolation(details)
+    };
+    let mut args: RequestMap =
+        serde_json::from_str(r#"{"model":"web","num_retries":0,"fallbacks":[{"web":["docs"]}]}"#)
+            .unwrap();
+    if let Some(value) = chain {
+        args.insert(field.to_owned(), serde_json::from_str(value).unwrap());
+    }
+    let tool = Arc::new(RetryTool(Mutex::new(Vec::new()), Some(class)));
+    let executor = Arc::clone(&tool);
+    let request = GenericRequest {
+        call_type: String::from("asearch"),
+        args,
+    };
+    let outcome = search_adapter().search(request, executor).await;
+    let attempts = tool.0.lock().unwrap();
+    assert_search_attempt(&attempts[0], "primary");
+    if succeeds {
+        outcome.unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_search_attempt(&attempts[1], "secondary");
+    } else {
+        assert_eq!(attempts.len(), 1);
+        let Err(error) = outcome else {
+            panic!("ordinary fallback ran")
+        };
+        assert!(error.to_string().contains("blocked"));
+    }
 }
