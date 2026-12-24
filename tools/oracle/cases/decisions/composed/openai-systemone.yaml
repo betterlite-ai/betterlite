@@ -1,0 +1,77 @@
+kind: http_scenario
+name: decisions-composed-openai-systemone
+config: |-
+  model_list:
+    - model_name: luna
+      litellm_params:
+        model: openai/gpt-6-luna
+        api_key: sk-openai-oracle-dummy
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: systemone-questions-translate-and-drop-unmatched-answers
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-openai-systemone}
+      body:
+        model: luna
+        state: "Customer wrote: I was charged twice for order 4411."
+        questions:
+          is_refund:
+            type: noul
+            criteria: {"true": "The customer asks for money back", "false": "Anything else"}
+          urgency: {type: choice, criteria: {low: "can wait a week", high: "needs action today"}}
+          frustration: {type: score, criteria: [calm, angry]}
+          tone: {type: choice, instructions: "Is the message polite?", criteria: {polite: null, rude: null}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: gpt-6-luna-2026-05-14
+          answers:
+            - {type: predicate, name: is_refund, probability: 0.88}
+            - {type: refusal, name: urgency}
+            - type: choice
+              name: frustration
+              choice: calm
+              probabilities: [{value: calm, probability: 0.6}, {value: angry, probability: 0.4}]
+              confidence: 0.6
+            - type: choice
+              name: tone
+              choice: polite
+              probabilities: [{value: polite, probability: 0.83}, {value: rude, probability: 0.17}]
+              confidence: 0.83
+          usage:
+            input_tokens: 240
+            input_tokens_details: {cached_tokens: 32, cache_write_tokens: 0}
+            output_tokens: 11
+            output_tokens_details: {reasoning_tokens: 4}
+            total_tokens: 251
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: a-one-criterion-choice-fails-openai-conversion-before-transport
+    request:
+      method: POST
+      path: /systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-openai-one-option}
+      body:
+        model: luna
+        state: "Customer wrote: thanks for the quick fix."
+        questions:
+          acknowledged: {type: choice, instructions: "Pick the label", criteria: {thanked: "The customer says thanks"}}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error wording}
+      body: whole
