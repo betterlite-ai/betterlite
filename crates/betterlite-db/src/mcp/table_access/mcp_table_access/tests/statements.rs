@@ -149,6 +149,14 @@ fn server_predicates_render_the_status_and_submission_arms() {
         )
     );
     assert_eq!(
+        ServerFilter::Loadable.predicate(1),
+        (
+            "(\"approval_status\" IS NULL OR \"approval_status\" IN ('active', 'approved'))"
+                .to_owned(),
+            Vec::new()
+        )
+    );
+    assert_eq!(
         ServerFilter::SubmittedByActive {
             user_id: "u1".to_owned()
         }
