@@ -1,0 +1,40 @@
+# After a second login the browser's litellm_saml_authn cookie names the newer request, so an assertion for the first request is refused and one for the newer request signs in.
+name: sso-saml-callback-wrong-browser-cookie
+config: |
+  general_settings:
+    master_key: sk-b1626-browser-cookie
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: first, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: second, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: frank@example.org
+      attributes:
+        email: [frank@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: first
+      assertion_id: _b1626_first_request
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: frank@example.org
+      attributes:
+        email: [frank@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: second
+      assertion_id: _b1626_second_request
+    compare: {headers: [location], headers_present: [set-cookie], upstream_headers: [], ignore: []}

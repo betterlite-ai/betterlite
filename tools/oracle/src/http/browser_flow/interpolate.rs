@@ -6,7 +6,7 @@ use secrecy::ExposeSecret as _;
 use serde_json::Value;
 use url::form_urlencoded;
 
-use super::{BrowserFlowError, CapturedValue};
+use super::{BrowserFlowError, CapturedValue, StepState};
 use crate::case::browser_flow::{
     Encoding, PLACEHOLDER_PREFIX, PLACEHOLDER_SUFFIX, Step, find_placeholders,
 };
@@ -55,7 +55,7 @@ fn encode(encoding: Encoding, text: &str) -> String {
 }
 
 // A JSON body is interpolated leaf by leaf so a captured value can never break JSON syntax; a bytes body is decoded to UTF-8 first.
-pub(crate) fn resolve_body(
+fn resolve_body(
     index: usize,
     step: &Step,
     captures: &BTreeMap<String, CapturedValue>,
@@ -109,4 +109,32 @@ fn resolve_value(
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => Ok(value.clone()),
     }
+}
+
+pub(super) fn step_body(
+    index: usize,
+    step: &Step,
+    state: &mut StepState<'_>,
+) -> Result<RequestBody, BrowserFlowError> {
+    let Some(assertion) = &step.saml_assertion else {
+        return resolve_body(index, step, state.captures);
+    };
+    let request_value = match &assertion.request_id_capture {
+        Some(name) => Some(
+            state
+                .captures
+                .get(name)
+                .ok_or_else(|| BrowserFlowError::MissingCapture {
+                    index,
+                    name: name.clone(),
+                })?
+                .text
+                .expose_secret(),
+        ),
+        None => None,
+    };
+    state
+        .signer
+        .form_body(assertion, request_value)
+        .map_err(|source| BrowserFlowError::Saml { index, source })
 }
