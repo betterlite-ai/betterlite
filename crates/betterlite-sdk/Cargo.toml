@@ -19,6 +19,7 @@ betterlite-mcp = { path = "../betterlite-mcp" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-provider = { path = "../betterlite-provider" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 bytes = "1.12.1"
@@ -27,6 +28,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 hex.workspace = true
 http = "1.5.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
