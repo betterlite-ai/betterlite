@@ -277,10 +277,10 @@ where
             principal: holder.clone(),
         });
     }
-    reply(super::super::routes(state), request).await
+    respond(super::super::routes(state), request).await
 }
 
-async fn reply(application: Router, request: Request<Body>) -> Reply {
+async fn respond(application: Router, request: Request<Body>) -> Reply {
     let response = application.oneshot(request).await.unwrap();
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)

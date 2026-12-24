@@ -125,9 +125,10 @@ impl Case {
     }
 
     pub(super) fn handle(&self) -> DatabaseHandle {
+        let store = Arc::clone(&self.store);
         DatabaseHandle {
-            store: Arc::clone(&self.store),
-            reader: Arc::clone(&self.store),
+            reader: Arc::clone(&store),
+            store,
             availability: Arc::new(Availability::default()),
             reconnect: None,
         }
