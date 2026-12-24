@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::assistants::stream_outcome;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -23,6 +24,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::thread_runs::error::ThreadRunsError;
+use betterlite_openai::thread_runs::records::RunEvent;
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -34,6 +37,7 @@ use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_semantic::{EmbedError, Embedder as _};
 use futures_util::future::BoxFuture;
+use futures_util::{StreamExt as _, stream};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -58,7 +62,7 @@ use crate::state::ServerState;
 
 const EMBED_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: embed-two\n    model_info:\n      id: embed-two\n    litellm_params:\n      model: openai/text-embedding-3-large\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const DEPLOYMENT_ONLY: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n";
-const EMBEDDINGS: &str = r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
+const EMBEDDINGS: &str = r#"{"object":"list","usage":{"total_tokens":2,"prompt_tokens":2},"model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
 const PASSTHROUGH_ARGS: &str = r#"{"model":"primary","method":"POST","endpoint":"chat/completions","json":{"model":"primary","messages":[{"role":"user","content":"hi"}]}}"#;
 const MESSAGES_ARGS: &str =
     r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
@@ -762,4 +766,117 @@ async fn router_messages_read_the_proxy_call_settings() {
             .redact_string("Bearer abcdefghijklmnop")
             .contains("REDACTED")
     );
+}
+
+#[tokio::test]
+async fn call_types_assistants_reaches_dispatcher() {
+    let state = installed(EMBED_CONFIG);
+    let calls = router_calls(&state).unwrap();
+    let args = json_request(r#"{"operation":"list_assistants"}"#);
+    let Err(error) = calls.call_types.call("assistants", args).await else {
+        panic!("providerless call succeeded")
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("'custom_llm_provider' must be set"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn call_types_assistants_uses_supplied_client() {
+    let upstream = answering_upstream(r#"{"object":"list","data":[],"has_more":false}"#);
+    let state = installed(EMBED_CONFIG);
+    let calls = router_calls(&state).unwrap();
+    let args = json_request(&format!(
+        r#"{{"operation":"list_assistants","custom_llm_provider":"openai","client":{{"class":"async_open_ai","api_key":"test-key","api_base":"http://{}/v1"}}}}"#,
+        upstream.address
+    ));
+    let result = calls.call_types.call("assistants", args).await.unwrap();
+    let GenericOutcome::Json(Json::Object(page)) = result else {
+        panic!("no assistants page")
+    };
+    assert_eq!(page["data"], Json::List(Vec::new()));
+    assert!(upstream.finish().unwrap().line.contains("/assistants"));
+}
+
+use betterlite_provider::api::vector_store_contracts::config::{EmbeddingEntry, Params};
+use betterlite_sdk::router_call_types::ports::VectorContext;
+use opentelemetry::Context as TraceContext;
+struct Query;
+
+#[async_trait]
+impl GenericCallExecutor for Query {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let scope = TraceContext::current();
+        let context = scope.get::<VectorContext>().unwrap();
+        assert!(context.router.is_some());
+        let entry = if request.call_type == "avector_store_search" {
+            EmbeddingEntry::Aembedding
+        } else {
+            EmbeddingEntry::Embedding
+        };
+        let result = context
+            .embedding
+            .embed(entry, "embed", "needle", &Params::new())
+            .await
+            .unwrap();
+        Ok(GenericOutcome::Json(Json::Text(result.model)))
+    }
+}
+#[rstest]
+#[case::blocking("vector_store_search", "embedding")]
+#[case::asynchronous("avector_store_search", "aembedding")]
+#[tokio::test]
+async fn call_types_search_embeds_with_request_metadata(
+    #[case] search: &str,
+    #[case] embedding: &str,
+) {
+    let state = installed(EMBED_CONFIG);
+    let executor = Arc::new(FakeEmbeddings {
+        failure: None,
+        seen: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::clone(&executor);
+    let entries: CallExecutors = vec![
+        (search.to_owned(), Arc::new(Query)),
+        (embedding.to_owned(), shared),
+    ];
+    let calls = assemble(&state, completion_parts(&state).unwrap(), entries).unwrap();
+    let input =
+        json_request(r#"{"metadata":{"tag":"other"},"litellm_metadata":{"tag":"request"}}"#);
+    let outcome = calls.call_types.call(search, input).await.unwrap();
+    let GenericOutcome::Json(Json::Text(model)) = outcome else {
+        panic!("no embedding result")
+    };
+    assert_eq!(model, "text-embedding-3-small");
+    let seen = executor.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        object(seen[0].get("metadata"))["tag"],
+        Json::Text("request".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn call_types_assistants_stream() {
+    let event = RunEvent::Bare(serde_json::from_str(r#"{"ok":true}"#).unwrap());
+    let events = stream::iter([Ok(event), Err(ThreadRunsError::MissingApiKey)]).boxed();
+    let GenericOutcome::Stream(mut answer) = stream_outcome(events) else {
+        panic!("missing assistant stream")
+    };
+    assert_eq!(
+        answer.next_chunk().await.unwrap().unwrap(),
+        br#"{"ok":true}"#
+    );
+    assert!(
+        answer
+            .next_chunk()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("api_key")
+    );
+    assert!(answer.next_chunk().await.unwrap().is_none());
 }

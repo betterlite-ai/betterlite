@@ -1,0 +1,161 @@
+mod responses;
+mod search;
+mod tests;
+pub mod vector;
+
+use self::responses::ResponsesAdapter;
+use self::search::SearchAdapter;
+use super::batch_retrieve::ModelListAdapter;
+use super::support::text_of;
+use crate::router_source::RouterSource;
+use async_trait::async_trait;
+use betterlite_core::api::response_id_codecs::container::decode_container_id;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_batch_retrieve::ModelDeploymentList as _;
+use betterlite_sdk::router_call_contract::GenericRequest;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
+use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_call_types::ports::{
+    Answer, Assistants, Container, EmbeddingFactory, Executor, Moderation,
+};
+use betterlite_sdk::router_completion::RouterCompletionParts;
+use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
+use std::sync::Arc;
+
+pub struct Owners {
+    pub assistants: Arc<dyn Assistants>,
+    pub embeddings: Arc<dyn EmbeddingFactory>,
+}
+
+pub fn call_types(
+    source: Arc<dyn RouterSource>,
+    generic: Arc<RouterGeneric>,
+    parts: &RouterGenericParts,
+    entries: Vec<(String, Executor)>,
+    owners: Owners,
+) -> Result<Arc<RouterCallTypes>, DuplicateCallType> {
+    let executors = GenericExecutors::new(entries)?;
+    let settings = &parts.completion.settings;
+    let fallbacks = &parts.fallbacks;
+    Ok(Arc::new(RouterCallTypes {
+        moderation: Arc::new(ModerationAdapter {
+            source: Arc::clone(&source),
+            parts: Arc::clone(&parts.completion.parts),
+        }),
+        responses: Arc::new(ResponsesAdapter {
+            source: Arc::clone(&source),
+            generic: Arc::clone(&generic),
+            settings: Arc::clone(settings),
+            fallbacks: Arc::clone(fallbacks),
+        }),
+        search: Arc::new(SearchAdapter {
+            source: Arc::clone(&source),
+            settings: Arc::clone(settings),
+            fallbacks: Arc::clone(fallbacks),
+        }),
+        container: Arc::new(ContainerAdapter {
+            source,
+            generic: Arc::clone(&generic),
+        }),
+        generic,
+        executors,
+        assistants: owners.assistants,
+        embeddings: owners.embeddings,
+    }))
+}
+
+struct ModerationAdapter {
+    source: Arc<dyn RouterSource>,
+    parts: Arc<RouterCompletionParts>,
+}
+#[async_trait]
+impl Moderation for ModerationAdapter {
+    fn before(&self, model: &str, request: &mut RequestMap) -> Result<(), GenericError> {
+        self.parts
+            .fallbacks
+            .update(model, request)
+            .map_err(|error| GenericError::from(error.class))
+    }
+    fn known(&self, model: &str) -> Result<bool, GenericError> {
+        let list = ModelListAdapter {
+            source: Arc::clone(&self.source),
+        };
+        list.model_list(Some(model))
+            .map(|rows| !rows.is_empty())
+            .map_err(|error| GenericError::from(error.0.class))
+    }
+    async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
+        self.parts
+            .routing
+            .select(&Selection(model, &Json::Null, None, request, None))
+            .await
+            .map_err(|error| GenericError::from(error.class))
+    }
+    fn update(
+        &self,
+        deployment: &Deployment,
+        request: &mut RequestMap,
+    ) -> Result<(), GenericError> {
+        self.parts
+            .clients
+            .update(deployment, request)
+            .map_err(|error| GenericError::from(error.class))
+    }
+}
+
+struct ContainerAdapter {
+    source: Arc<dyn RouterSource>,
+    generic: Arc<RouterGeneric>,
+}
+
+// B903 decodes the managed id before a registered container executor sees the native id.
+fn container_model(args: &mut RequestMap) -> Option<String> {
+    let id = text_of(args, "container_id")?;
+    let decoded = decode_container_id(id);
+    if let Some(raw) = decoded.response_id.flatten() {
+        args.insert("container_id".to_owned(), Json::Text(raw));
+    }
+    if let Some(provider) = decoded
+        .custom_llm_provider
+        .flatten()
+        .filter(|name| !name.is_empty())
+        && text_of(args, "custom_llm_provider") == Some("openai")
+    {
+        args.insert("custom_llm_provider".to_owned(), Json::Text(provider));
+    }
+    decoded
+        .model_id
+        .flatten()
+        .filter(|model| !model.is_empty())
+        .or_else(|| {
+            text_of(args, "model_id")
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+#[async_trait]
+impl Container for ContainerAdapter {
+    async fn container(&self, mut request: GenericRequest, executor: Executor) -> Answer {
+        let _router = self.source.current()?;
+        let args = &mut request.args;
+        let managed = container_model(args);
+        let passthrough = managed.is_none();
+        if let Some(model) = managed {
+            args.insert("model".to_owned(), Json::Text(model));
+        } else if text_of(args, "model").is_none_or(|model| model.trim().is_empty()) {
+            return executor.call(request).await;
+        }
+        args.insert(
+            "passthrough_on_no_deployment".to_owned(),
+            Json::Bool(passthrough),
+        );
+        self.generic
+            .generic_call_with_fallbacks(&request.call_type, executor, None, request.args)
+            .await
+    }
+}

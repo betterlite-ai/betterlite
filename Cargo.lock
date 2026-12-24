@@ -4784,6 +4784,7 @@ dependencies = [
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-tokenizer",
+ "betterlite-transcribe",
  "betterlite-vertex",
  "bytes",
  "chrono",

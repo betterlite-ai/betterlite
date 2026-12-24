@@ -1,5 +1,28 @@
 #![cfg(test)]
 
+use super::ports::{Answer, VectorContext};
+use super::{
+    Assistants, CallRoute, Container, EmbeddingFactory, Engine, Moderation, Responses,
+    RouterCallType, RouterCallTypes, Search, route_for,
+};
+use crate::call_setup::RequestMap;
+use crate::call_wrapper::error::plain_error;
+use crate::router_call_contract::error::GenericError;
+use crate::router_call_contract::executors::GenericExecutors;
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_completion::types::Deployment;
+use async_trait::async_trait;
+use betterlite_core::api::response_id_codecs::response::build_response_id;
+use betterlite_models::decisions::Json;
+use betterlite_openai::embedding::EmbeddingResponse;
+use betterlite_provider::api::vector_store_contracts::config::{
+    EmbeddingEntry, Params, VectorStoreEmbeddingExecutor,
+};
+use betterlite_provider::api::vector_store_contracts::error::VectorStoreEmbeddingError;
+use opentelemetry::Context;
+use rstest::rstest;
+use std::sync::{Arc, Mutex};
+
 #[rstest]
 #[case::responses("responses", CallRoute::SyncGeneric)]
 #[case::generatecontent("generate_content", CallRoute::SyncGeneric)]
@@ -124,29 +147,6 @@ fn table_routes(#[case] name: &str, #[case] expected: CallRoute) {
     assert_eq!(kind.as_str(), name);
     assert_eq!(route_for(kind), expected);
 }
-
-use super::ports::{Answer, VectorContext};
-use super::{
-    Assistants, CallRoute, Container, EmbeddingFactory, Engine, Moderation, Responses,
-    RouterCallType, RouterCallTypes, Search, route_for,
-};
-use crate::call_setup::RequestMap;
-use crate::call_wrapper::error::plain_error;
-use crate::router_call_contract::error::GenericError;
-use crate::router_call_contract::executors::GenericExecutors;
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use crate::router_completion::types::Deployment;
-use async_trait::async_trait;
-use betterlite_core::api::response_id_codecs::response::build_response_id;
-use betterlite_models::decisions::Json;
-use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_provider::api::vector_store_contracts::config::{
-    EmbeddingEntry, Params, VectorStoreEmbeddingExecutor,
-};
-use betterlite_provider::api::vector_store_contracts::error::VectorStoreEmbeddingError;
-use opentelemetry::Context;
-use rstest::rstest;
-use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Fake(Mutex<Vec<String>>);
@@ -335,25 +335,29 @@ async fn table_rejects_unknown_accepts_unmatched() {
 }
 const WRAPPER: &str = r#"{"custom_llm_provider":"caller","client":"sdk","model":"group"}"#;
 #[rstest]
-#[case::realtime("arealtime_calls", "routed false", false, true)]
-#[case::delete("afile_delete", "routed false", true, true)]
-#[case::content("afile_content", "routed false", true, true)]
-#[case::sync("ocr", "routed true", false, false)]
-#[case::video("avideo_edit", "dispatch", false, false)]
-#[case::container("alist_containers", "containers", true, false)]
-#[case::assistants("assistants", "assistants branch", true, true)]
-#[case::stream("aresponses", "stream", false, false)]
-#[case::search("asearch", "search", false, false)]
+#[case::realtime("arealtime_calls", "routed false", (false, true))]
+#[case::delete("afile_delete", "routed false", (true, true))]
+#[case::content("afile_content", "routed false", (true, true))]
+#[case::sync("ocr", "routed true", (false, false))]
+#[case::video("avideo_edit", "dispatch", (false, false))]
+#[case::container("alist_containers", "containers", (true, false))]
+#[case::assistants("assistants", "assistants branch", (true, true))]
+#[case::stream("aresponses", "stream", (false, false))]
+#[case::search("asearch", "search", (false, false))]
 #[tokio::test]
 async fn table_wrapper_arguments(
     #[case] name: &str,
     #[case] branch: &str,
-    #[case] provider: bool,
-    #[case] client: bool,
+    #[case] forwarded: (bool, bool),
 ) {
     let args = invoke(name, WRAPPER, &[branch, name]).await;
-    assert_eq!(args.contains_key("custom_llm_provider"), provider);
-    assert_eq!(args.contains_key("client"), client);
+    assert_eq!(
+        (
+            args.contains_key("custom_llm_provider"),
+            args.contains_key("client")
+        ),
+        forwarded
+    );
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+mod assistants;
 pub mod batch_create;
 pub mod batch_retrieve;
 pub mod embedder;
@@ -6,7 +7,13 @@ mod executors;
 mod ports;
 pub(crate) mod stream_facts;
 mod tests;
+mod vector;
 
+use self::assistants::AssistantAdapter;
+use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
+use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
+use betterlite_router_ports::router_source::RouterSource;
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use std::sync::Arc;
 
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
@@ -30,6 +37,7 @@ type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 pub struct RouterCalls {
     pub completion: Arc<RouterCompletion>,
     pub generic: Arc<RouterGeneric>,
+    pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
 }
 
@@ -48,14 +56,40 @@ fn assemble(
     executors: CallExecutors,
 ) -> Result<RouterCalls, RouterCallsError> {
     let ports = call_ports(state, &completion)?;
-    let generic = RouterGeneric::new(ports.generic, executors.clone())
+    let engine = RouterGeneric::new(ports.generic.clone(), executors.clone())
         .map_err(RouterCallsError::Executors)?;
-    let single =
-        RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, executors)
-            .map_err(RouterCallsError::Executors)?;
+    let single_calls = RouterSingleCalls::new(
+        completion.clone(),
+        ports.blocking,
+        ports.checks,
+        executors.clone(),
+    )
+    .map_err(RouterCallsError::Executors)?;
+    let single = Arc::new(single_calls);
+    let generic = Arc::new(engine);
+    let handle = Arc::clone(&state.shared.router);
+    let source: Arc<dyn RouterSource> = handle;
+    let weak = Arc::downgrade(state);
+    let owners = Owners {
+        assistants: Arc::new(AssistantAdapter(Arc::downgrade(state))),
+        embeddings: Arc::new(VectorAdapter {
+            source: Arc::clone(&source),
+            single: Arc::clone(&single),
+            direct: Arc::new(move || vector::direct(&weak)),
+        }),
+    };
+    let table = call_types(
+        source,
+        Arc::clone(&generic),
+        &ports.generic,
+        executors,
+        owners,
+    )
+    .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
+        call_types: table,
         completion: Arc::new(completion),
-        generic: Arc::new(generic),
-        single: Arc::new(single),
+        generic,
+        single,
     })
 }
