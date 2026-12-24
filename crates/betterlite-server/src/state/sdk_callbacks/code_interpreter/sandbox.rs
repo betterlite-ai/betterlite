@@ -35,11 +35,11 @@ type Dispatch = SandboxDispatch<
 #[derive(Debug, Error)]
 pub enum InterceptionSandboxError {
     #[error(transparent)]
-    Dispatch(#[from] SandboxLifecycleError),
+    Dispatch(#[from] Box<SandboxLifecycleError>),
     #[error("the sandbox container could not be encoded")]
     Encode(#[from] serde_json::Error),
-    #[error("the sandbox container {id:?} was not created by this gateway")]
-    UnknownContainer { id: Option<String> },
+    #[error("the sandbox container was not created by this gateway")]
+    UnknownContainer,
 }
 
 // The proxy never passes a sandbox_config object: `None::<NoSandboxConfig>`; no value exists, so a mutant of its bodies never runs
@@ -71,6 +71,7 @@ pub struct DispatchRegistry {
 }
 
 impl DispatchRegistry {
+    #[must_use]
     pub fn new(client: &ProxiedClient, environment: &BTreeMap<String, String>) -> Self {
         Self {
             dispatch: SandboxDispatch {
@@ -102,7 +103,7 @@ impl DispatchRegistry {
             .unwrap_or_else(PoisonError::into_inner);
         let found = id.as_ref().and_then(|key| containers.get(key)).cloned();
         drop(containers);
-        found.ok_or(InterceptionSandboxError::UnknownContainer { id })
+        found.ok_or(InterceptionSandboxError::UnknownContainer)
     }
 }
 
@@ -140,7 +141,11 @@ impl SandboxRegistry for DispatchRegistry {
             ready_timeout: None,
             poll_interval: None,
         };
-        let created = self.dispatch.acreate_sandbox(&mut request).await?;
+        let created = self
+            .dispatch
+            .acreate_sandbox(&mut request)
+            .await
+            .map_err(Box::new)?;
         let handle: &ContainerHandle = match &created {
             SandboxContainer::E2b(handle) => handle,
             SandboxContainer::OpenSandbox(sandbox) => &sandbox.container,
@@ -176,7 +181,11 @@ impl SandboxRegistry for DispatchRegistry {
             ready_timeout: None,
             poll_interval: None,
         };
-        let result = self.dispatch.arun_code(&mut request).await?;
+        let result = self
+            .dispatch
+            .arun_code(&mut request)
+            .await
+            .map_err(Box::new)?;
         Ok(serde_json::to_value(&result)?)
     }
 
@@ -192,7 +201,10 @@ impl SandboxRegistry for DispatchRegistry {
             container: SandboxContainerRef::Container(&created),
             api_base: params.api_base.as_deref(),
         };
-        self.dispatch.adelete_sandbox(&mut request).await?;
+        self.dispatch
+            .adelete_sandbox(&mut request)
+            .await
+            .map_err(Box::new)?;
         let mut containers = self
             .containers
             .lock()

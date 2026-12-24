@@ -30,7 +30,7 @@ use super::BuildInputs;
 use super::list::SdkCallbackEntry;
 use sandbox::{DispatchRegistry, NoSandboxConfig, ToolRegistry};
 
-mod sandbox;
+pub mod sandbox;
 mod tests;
 
 const CALLBACK_NAME: &str = "code_interpreter_interception";

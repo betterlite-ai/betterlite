@@ -198,7 +198,7 @@ async fn the_gate_runs_for_a_code_execution_call(
 }
 
 #[rstest]
-#[case::inactive(r#"{}"#)]
+#[case::inactive("{}")]
 #[case::inactive_false(r#"{"_code_interpreter_interception_active": false}"#)]
 #[tokio::test]
 async fn the_gate_skips_a_call_the_hook_did_not_mark(#[case] kwargs: &str) {
