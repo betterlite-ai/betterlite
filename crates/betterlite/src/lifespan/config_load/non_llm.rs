@@ -7,11 +7,10 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
-use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver,
-};
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use tokio::runtime::Handle;
@@ -29,7 +28,7 @@ pub struct NonLlmInputs<'config> {
     pub clock: Arc<dyn CredentialClock>,
     pub executor: Arc<dyn CredentialExecutor>,
     pub resolve_provider: ProviderResolver,
-    pub secrets: PassThroughSecrets,
+    pub secrets: LiveSecrets,
 }
 
 pub struct LoadedNonLlm {
