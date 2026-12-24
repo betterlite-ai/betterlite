@@ -4,15 +4,13 @@ use std::time::Duration;
 use betterlite_auth::agent_store::AgentIdentityStore;
 use betterlite_auth::agent_store::cache::ManagementObjectCache;
 use betterlite_auth::auth_cache::AuthCache;
-use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_auth::session_token_codec::builders::SessionTokenCodec;
 use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
+use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
-use betterlite_http::tls::TlsError;
 use betterlite_mcp::credential_contracts::byok_cache::SystemClock;
 use betterlite_mcp::sso_assertions::cache::SsoAssertionCache;
 use betterlite_mcp::sso_assertions::store::DbSsoAssertionStore;
@@ -27,8 +25,8 @@ use betterlite_server_management::sso::dashboard::Database;
 use betterlite_server_management::sso_login_entry::state::{GoogleLogin, SharedEntropy};
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
-use thiserror::Error;
 
+use super::generation::SsoPortsError;
 use super::people::{UserEffects, UserRows};
 use super::teams::GroupTeams;
 use crate::app::management::onboarding::database::Database as KeyDatabase;
@@ -41,18 +39,6 @@ use crate::state::shared::routed_stores;
 type UserCache = AuthCache<DualCache<LocalMemoryOps>>;
 pub(super) type SsoPorts = Ports<RedisCache, UserCache, UserEffects, AgentIdentityStore>;
 type SsoDatabase = Database<UserEffects, AgentIdentityStore>;
-
-#[derive(Debug, Error)]
-pub(super) enum SsoPortsError {
-    #[error("the SAML metadata client cannot be built")]
-    Fetcher(#[from] TlsError),
-    #[error("the SSO user writes have no randomness for their retries")]
-    Jitter(#[from] LockError),
-    #[error("the SSO user creation caller cannot be built")]
-    Admin(#[from] AuthError),
-    #[error("the SSO user creation caller cannot be read")]
-    Caller(#[from] serde_json::Error),
-}
 
 // B063's ports over the server's one database, Redis usage cache, user cache and outbound client
 pub(super) fn sso_ports(state: &Arc<ServerState>) -> Result<SsoPorts, SsoPortsError> {
@@ -78,7 +64,7 @@ pub(super) fn sso_ports(state: &Arc<ServerState>) -> Result<SsoPorts, SsoPortsEr
                 diagnostics: TracingDiagnostics,
             },
             cache: Arc::new(assertions),
-            // The config sections carry no MCP server auth types, so only a stored oauth2_id_jag row turns retention on.
+            // the config.yaml MCP servers reach Shared with B9997, so until then only a stored oauth2_id_jag row turns retention on
             config_declares_id_jag: false,
         }),
         database: database(state)?,
@@ -101,7 +87,8 @@ fn database(state: &Arc<ServerState>) -> Result<Option<Arc<SsoDatabase>>, SsoPor
     let (Some(store), Some(stores)) = (state.shared.db.as_ref(), routed_stores(state)) else {
         return Ok(None);
     };
-    let Some(lookup) = state.auth_key_validation.user_lookup(state, None) else {
+    let tasks = Some(&state.auth_key_lookup.tasks);
+    let Some(lookup) = state.auth_key_validation.user_lookup(state, tasks) else {
         return Ok(None);
     };
     let auth = proxy_admin()?;

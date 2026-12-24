@@ -156,7 +156,6 @@ pub(crate) async fn application(
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
-    memory_sso::generation::load(&state).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     parallel_limiter::install(&state, &calls.counter, tasks)?;
@@ -169,6 +168,7 @@ pub(crate) async fn application(
     let include_call_id = error_body.include_call_id_in_error_body;
     let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
+    memory_sso::generation::load(&state).await?;
     let routed = routes::router(Arc::clone(&state), endpoints, embeddings)
         .layer(Extension(counter))
         .layer(Extension(tasks.clone()))

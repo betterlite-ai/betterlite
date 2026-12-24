@@ -9,6 +9,7 @@ pub mod offline;
 mod tests;
 
 use super::ServerState;
+use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
@@ -107,10 +108,12 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
-// B063's SSO settings generation, loaded once before the routes mount; the settings routes publish a new one and edit the environment
+// B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
 pub struct SharedSso {
     pub settings: watch::Sender<Arc<Generation>>,
     pub environment: Arc<SharedRuntimeEnvironment>,
+    pub keyed: Router,
+    pub public: Router,
 }
 
 pub struct SharedGuardrails {
