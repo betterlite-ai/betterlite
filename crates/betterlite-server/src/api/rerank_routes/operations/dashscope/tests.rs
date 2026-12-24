@@ -1,13 +1,9 @@
 #![cfg(test)]
 
-use std::time::Duration;
-
-use betterlite_core::api::request_destination::RequestData;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::Serving;
 
 use crate::api::rerank_routes::tests::error_body;
-use crate::api::rerank_routes::tests::live_secrets::{Live, authorization};
+use crate::api::rerank_routes::tests::live_secrets::{Live, assert_body, authorization, provider};
 
 const REPLY: &str = r#"{"id":"dash-1","results":[{"index":1,"relevance_score":0.2},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
 const FAMILY_NAMES: [&str; 6] = [
@@ -19,14 +15,9 @@ const FAMILY_NAMES: [&str; 6] = [
     "QWEN_AI_PLATFORM_API_BASE_RERANK",
 ];
 
-fn upstream() -> Serving {
-    let answer = reply("200 OK", &[("content-type", "application/json")], REPLY);
-    serve(answer, Duration::ZERO).expect("the fixture serves")
-}
-
 // the reader answers the QwenCloud key and points its rerank base at a fresh upstream
 fn pointed(live: &Live, key: &str) -> Serving {
-    let serving = upstream();
+    let serving = provider("200 OK", REPLY);
     live.recording.answers.lock().unwrap().extend([
         (String::from("QWENCLOUD_API_KEY"), String::from(key)),
         (
@@ -45,7 +36,7 @@ fn family(answers: &[(&str, &str)]) -> Live {
 #[tokio::test]
 async fn a_dashscope_call_key_and_base_post_the_qwen3_body_to_reranks() {
     let live = family(&[("DASHSCOPE_API_KEY", "vault-key")]);
-    let serving = upstream();
+    let serving = provider("200 OK", REPLY);
     let extra = format!(
         r#","api_key":"sk-call","api_base":"http://{}","top_n":1,"return_documents":true"#,
         serving.address
@@ -61,12 +52,10 @@ async fn a_dashscope_call_key_and_base_post_the_qwen3_body_to_reranks() {
         "{}",
         sent.head
     );
-    let body: RequestData = serde_json::from_str(&sent.body).expect("the provider body");
-    let expected: RequestData = serde_json::from_str(
+    assert_body(
+        &sent.body,
         r#"{"model":"qwen3-rerank","query":"q","documents":["a","b"],"top_n":1,"return_documents":true}"#,
-    )
-    .expect("the expected body");
-    assert_eq!(body, expected);
+    );
     assert!(live.reads().is_empty(), "{:?}", live.reads());
 }
 
@@ -76,7 +65,7 @@ async fn a_qwencloud_call_without_a_key_reads_the_brand_key_then_its_rerank_base
         ("QWENCLOUD_API_KEY", "vault-qwen"),
         ("DASHSCOPE_API_KEY", "vault-dashscope"),
     ]);
-    let serving = upstream();
+    let serving = provider("200 OK", REPLY);
     live.recording.answers.lock().unwrap().insert(
         String::from("QWENCLOUD_API_BASE_RERANK"),
         format!("http://{}/v1", serving.address),
@@ -101,7 +90,7 @@ async fn a_qwencloud_call_without_a_key_reads_the_brand_key_then_its_rerank_base
 #[tokio::test]
 async fn an_empty_dashscope_key_is_sent_as_given() {
     let live = family(&[("DASHSCOPE_API_KEY", "vault-key")]);
-    let serving = upstream();
+    let serving = provider("200 OK", REPLY);
     let extra = format!(r#","api_key":"","api_base":"http://{}""#, serving.address);
     assert_eq!(live.rerank("dashscope/qwen3-rerank", &extra).await.0, 200);
     assert_eq!(authorization(serving).as_deref(), Some("Bearer"));
@@ -111,7 +100,7 @@ async fn an_empty_dashscope_key_is_sent_as_given() {
 #[tokio::test]
 async fn an_empty_qwen_ai_platform_key_falls_through_to_its_names() {
     let live = family(&[("QWEN_AI_PLATFORM_API_KEY", "vault-platform")]);
-    let serving = upstream();
+    let serving = provider("200 OK", REPLY);
     let extra = format!(r#","api_key":"","api_base":"http://{}""#, serving.address);
     assert_eq!(
         live.rerank("qwen_ai_platform/qwen3-rerank", &extra).await.0,

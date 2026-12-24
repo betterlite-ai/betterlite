@@ -17,6 +17,10 @@ pub enum FamilyChoice {
     Family(RerankConfig),
     // B8171's config for the provider that named one of the three DashScope brands
     Dashscope(ProviderId),
+    // the three hosted configs LiteLLM's selector answers, each with its own key and base reads
+    AzureAi,
+    HuggingFace,
+    FireworksAi,
     HostedVllm,
     Nvidia,
     Refused(FamilyRefusal),
@@ -50,11 +54,12 @@ pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
         SelectedConfig::Voyage => FamilyChoice::Family(RerankConfig::Voyage),
         SelectedConfig::HostedVllm => FamilyChoice::HostedVllm,
         SelectedConfig::NvidiaRetrieval | SelectedConfig::NvidiaRanking => FamilyChoice::Nvidia,
-        SelectedConfig::AzureAi
-        | SelectedConfig::HuggingFace
-        | SelectedConfig::VertexAi
-        | SelectedConfig::FireworksAi
-        | SelectedConfig::Watsonx => FamilyChoice::Refused(FamilyRefusal::NotWired),
+        SelectedConfig::AzureAi => FamilyChoice::AzureAi,
+        SelectedConfig::HuggingFace => FamilyChoice::HuggingFace,
+        SelectedConfig::FireworksAi => FamilyChoice::FireworksAi,
+        SelectedConfig::VertexAi | SelectedConfig::Watsonx => {
+            FamilyChoice::Refused(FamilyRefusal::NotWired)
+        }
         SelectedConfig::Dashscope => FamilyChoice::Dashscope(ProviderId::Dashscope),
         SelectedConfig::Qwencloud => FamilyChoice::Dashscope(ProviderId::Qwencloud),
         SelectedConfig::QwenAiPlatform => FamilyChoice::Dashscope(ProviderId::QwenAiPlatform),
@@ -144,7 +149,10 @@ fn place_rank_fields(
 ) {
     let reads_params = matches!(
         config,
-        SelectedConfig::Cohere | SelectedConfig::CohereV2 | SelectedConfig::Infinity
+        SelectedConfig::Cohere
+            | SelectedConfig::CohereV2
+            | SelectedConfig::Infinity
+            | SelectedConfig::AzureAi
     );
     if !reads_params {
         return;

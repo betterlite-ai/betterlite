@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::extract::Extension;
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -57,8 +58,7 @@ impl Live {
     }
 
     pub(in crate::api::rerank_routes) async fn upstream(&self, name: &str, body: &str) -> Serving {
-        let answer = reply("200 OK", &[("content-type", "application/json")], body);
-        let serving = serve(answer, Duration::ZERO).expect("the fixture serves");
+        let serving = provider("200 OK", body);
         self.map
             .lock()
             .await
@@ -95,6 +95,19 @@ fn pairs(values: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
+}
+
+// a mock provider that answers every request with this status and JSON body
+pub(in crate::api::rerank_routes) fn provider(status: &str, body: &str) -> Serving {
+    let answer = reply(status, &[("content-type", "application/json")], body);
+    serve(answer, Duration::ZERO).expect("the fixture serves")
+}
+
+// the body the provider got, compared as JSON objects so the key order does not matter
+pub(in crate::api::rerank_routes) fn assert_body(sent: &str, expected: &str) {
+    let body: RequestData = serde_json::from_str(sent).expect("the provider body");
+    let wanted: RequestData = serde_json::from_str(expected).expect("the expected body");
+    assert_eq!(body, wanted);
 }
 
 pub(in crate::api::rerank_routes) fn authorization(serving: Serving) -> Option<String> {

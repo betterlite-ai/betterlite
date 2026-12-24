@@ -33,9 +33,14 @@ use crate::state::ServerState;
 
 use self::dashscope::{map_dashscope, send_dashscope};
 use self::hosted::{HostedVllmConfig, map_hosted};
+use self::hosted_family::{
+    map_azure_ai, map_fireworks_ai, map_hugging_face, send_azure_ai, send_fireworks_ai,
+    send_hugging_face,
+};
 
 mod dashscope;
 pub(super) mod hosted;
+mod hosted_family;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -149,6 +154,9 @@ impl<'call> ProxyOperations<'call> {
                 self.send_selected(&config, request, logging).await
             }
             FamilyChoice::Dashscope(brand) => send_dashscope(self, brand, request, logging).await,
+            FamilyChoice::AzureAi => send_azure_ai(self, request, logging).await,
+            FamilyChoice::HuggingFace => send_hugging_face(self, request, logging).await,
+            FamilyChoice::FireworksAi => send_fireworks_ai(self, request, logging).await,
             FamilyChoice::HostedVllm => {
                 let config = self.hosted();
                 self.send_selected(&config, request, logging).await
@@ -203,6 +211,9 @@ impl RerankOperations for ProxyOperations<'_> {
                 map_with(&self.family(kind, None), params, model, provider)
             }
             FamilyChoice::Dashscope(brand) => map_dashscope(brand, params, model, provider),
+            FamilyChoice::AzureAi => map_azure_ai(params, model, provider),
+            FamilyChoice::HuggingFace => map_hugging_face(params, model, provider),
+            FamilyChoice::FireworksAi => map_fireworks_ai(params, model, provider),
             FamilyChoice::HostedVllm => map_hosted(&self.hosted(), params, model, provider),
             FamilyChoice::Nvidia => match select_rerank_config(model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {
