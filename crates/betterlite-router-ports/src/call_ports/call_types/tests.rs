@@ -44,7 +44,6 @@ use betterlite_sdk::router_call_types::ports::Search as _;
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt as _};
 use secrecy::SecretString;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants, EmbeddingFactory, Executor};
@@ -59,7 +58,7 @@ use betterlite_transcribe::vector_store_contracts::router::VectorStoreRouter as 
 use bytes::Bytes;
 use opentelemetry::Context;
 use rstest::rstest;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 struct Fake;
 #[async_trait]
@@ -733,19 +732,20 @@ async fn responses_resume_after_two_stream_failures() {
     assert!(stream.next_chunk().await.unwrap().is_none());
 }
 
-struct RetryTool(AtomicUsize);
+#[derive(Default)]
+struct RetryTool(Mutex<Vec<GenericRequest>>);
 
 #[async_trait]
 impl GenericCallExecutor for RetryTool {
     async fn call(&self, request: GenericRequest) -> Answer {
-        assert_eq!(request.call_type, "asearch");
-        assert!(!request.args.contains_key("model"));
-        assert_eq!(request.args["api_key"], text("tool-key"));
-        assert_eq!(request.args["api_base"], text("https://search.example"));
-        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(GenericError::from(server_error()));
-        }
-        Ok(GenericOutcome::Json(Json::Object(request.args)))
+        let mut attempts = self.0.lock().unwrap();
+        let result = if attempts.is_empty() {
+            Err(GenericError::from(server_error()))
+        } else {
+            Ok(GenericOutcome::Json(Json::Object(request.args.clone())))
+        };
+        attempts.push(request);
+        result
     }
 }
 
@@ -789,25 +789,34 @@ fn search_adapter() -> SearchAdapter {
 #[tokio::test]
 async fn search_without_model_deployments(#[case] args: &str, #[case] provider: Option<&str>) {
     let adapter = search_adapter();
-    let tool = Arc::new(RetryTool(AtomicUsize::new(0)));
+    let tool = Arc::new(RetryTool::default());
     let request = GenericRequest {
         call_type: String::from("asearch"),
         args: serde_json::from_str(args).unwrap(),
     };
     let executor = Arc::clone(&tool);
     let outcome = adapter.search(request, executor).await;
+    let attempts = tool.0.lock().unwrap();
+    let mut expected_providers = vec![text("primary")];
+    expected_providers.extend(provider.map(text));
+    assert_eq!(attempts.len(), expected_providers.len());
+    for (attempt, selected) in attempts.iter().zip(expected_providers) {
+        assert_eq!(attempt.call_type, "asearch");
+        assert_eq!(attempt.args["search_provider"], selected);
+        assert!(!attempt.args.contains_key("model"));
+        assert_eq!(attempt.args["api_key"], text("tool-key"));
+        assert_eq!(attempt.args["api_base"], text("https://search.example"));
+    }
     if let Some(expected) = provider {
         let GenericOutcome::Json(Json::Object(answer)) = outcome.unwrap() else {
             panic!("no search result")
         };
         assert_eq!(answer["search_provider"], text(expected));
-        assert_eq!(tool.0.load(Ordering::SeqCst), 2);
     } else {
         let Err(error) = outcome else {
             panic!("fallback ran")
         };
         assert!(error.to_string().contains("deployment is down"));
-        assert_eq!(tool.0.load(Ordering::SeqCst), 1);
     }
 }
 
