@@ -56,37 +56,30 @@ async fn local_logger(
         .load()
         .await?
         .ok_or(VantageExportError::Unconfigured)?;
-    if !stored_row_non_empty(state).await? {
-        return Err(VantageExportError::Unconfigured);
-    }
-    build_logger(state, settings)
-}
-
-async fn stored_row_non_empty(state: &ExportState) -> Result<bool, VantageExportError> {
     let database = state
         .database
-        .as_deref()
+        .as_ref()
         .ok_or(VantageExportError::Database)?;
     let availability = Availability::default();
     let client = PrismaClient {
-        writer: database,
-        reader: database,
+        writer: database.as_ref(),
+        reader: database.as_ref(),
         availability: &availability,
     };
     let row = read_settings_row(Some(client), VANTAGE_SETTINGS_PARAM_NAME)
         .await
         .map_err(VantageStoreError::from)?;
-    Ok(row.is_some_and(|fields| !fields.is_empty()))
+    if !row.is_some_and(|fields| !fields.is_empty()) {
+        return Err(VantageExportError::Unconfigured);
+    }
+    build_logger(state, settings, database)
 }
 
 fn build_logger(
     state: &ExportState,
     settings: StoredSettings,
+    database: &Arc<PostgresStore>,
 ) -> Result<Arc<dyn VantageExportLogger>, VantageExportError> {
-    let database = state
-        .database
-        .as_ref()
-        .ok_or(VantageExportError::Database)?;
     let logger = VantageLogger::new(
         state.environment.as_ref(),
         VantageLoggerParams {

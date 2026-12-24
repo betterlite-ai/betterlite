@@ -81,11 +81,11 @@ fn totals(data: &UsageData, count: usize) -> Result<Json, VantageExportError> {
         ),
         (
             "total_spend".to_owned(),
-            decimal(sum_column(data, "spend")?)?,
+            Json::Number(number(sum_column(data, "spend")?)?),
         ),
         (
             "total_tokens".to_owned(),
-            decimal(sum_column(data, "total_tokens")?)?,
+            Json::Number(number(sum_column(data, "total_tokens")?)?),
         ),
         (
             "unique_teams".to_owned(),
@@ -107,10 +107,6 @@ fn number(value: Decimal) -> Result<Number, serde_json::Error> {
     text.parse()
 }
 
-fn decimal(value: Decimal) -> Result<Json, serde_json::Error> {
-    Ok(Json::Number(number(value)?))
-}
-
 fn row(table: &FocusTable, index: usize) -> Result<Json, serde_json::Error> {
     let mut fields = IndexMap::with_capacity(table.columns.len());
     for column in &table.columns {
@@ -119,7 +115,7 @@ fn row(table: &FocusTable, index: usize) -> Result<Json, serde_json::Error> {
                 .get(index)
                 .copied()
                 .flatten()
-                .map(decimal)
+                .map(|value| number(value).map(Json::Number))
                 .transpose()?,
             ColumnValues::Text(values) => values.get(index).cloned().flatten().map(Json::Text),
             ColumnValues::Timestamp(values) => values

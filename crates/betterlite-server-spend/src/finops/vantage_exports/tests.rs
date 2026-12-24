@@ -105,14 +105,15 @@ fn decode_rejects_bad_input(#[case] bytes: &[u8]) {
 
 #[test]
 fn replays_the_vantage_export_body_corpus() {
-    let files = fs::read_dir("../betterlite-server/fuzz/corpus/vantage_export_body").unwrap();
-    let mut count = 0_usize;
-    for file in files {
-        let bytes = fs::read(file.unwrap().path()).unwrap();
-        let _preview = decode_vantage_export_body(Operation::Preview, &bytes);
-        let _export = decode_vantage_export_body(Operation::Export, &bytes);
-        count = count.saturating_add(1);
-    }
+    let count = fs::read_dir("../betterlite-server/fuzz/corpus/vantage_export_body")
+        .unwrap()
+        .map(|file| {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            let _preview = decode_vantage_export_body(Operation::Preview, &bytes);
+            let _export = decode_vantage_export_body(Operation::Export, &bytes);
+            1_usize
+        })
+        .sum::<usize>();
     assert!(count >= 8);
 }
 
