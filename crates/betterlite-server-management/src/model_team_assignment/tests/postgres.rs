@@ -41,7 +41,7 @@ use super::super::types::{
     UpdateDeployment,
 };
 use super::support::{
-    FakeCache, FakeCatalog, FakeDeployments, FakeModelTable, FakePublisher, FakeRouter, FakeStore,
+    Evicted, FakeCache, FakeDeployments, FakeEviction, FakeModelTable, FakePublisher, FakeStore,
     FakeTeamRows, MergeSources, access, deployment_row, failing_cipher, number, object, opened,
     proxy_admin, text,
 };
@@ -675,24 +675,24 @@ async fn delete_two_teams(db: &Database) -> Vec<String> {
     let deletion = db.deletion();
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removals = catalog.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: None,
+        eviction: &eviction,
     };
     let deleted = delete_team_models(
         &[String::from("team-m1"), String::from("team-m2")],
-        &mut effects,
+        &effects,
     )
     .await
     .expect("the rows delete");
     assert_eq!(publisher.published(), vec![CONFIG_OBJECT_TYPE.to_owned()]);
-    let recorded = removals.lock().expect("the removals open");
-    assert_eq!(recorded[0], set(&["del-1", "del-2"]));
+    assert_eq!(
+        eviction.calls().first(),
+        Some(&(Evicted::Catalog(set(&["del-1", "del-2"])), true))
+    );
     deleted
 }
 
@@ -900,25 +900,23 @@ pub(crate) async fn delete_transaction_rollback(db: &Database) {
     let deletion = db.deletion();
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removals = catalog.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: None,
+        eviction: &eviction,
     };
     delete_team_models(
         &[String::from("team-r1"), String::from("team-r2")],
-        &mut effects,
+        &effects,
     )
     .await
     .expect_err("the locked row rolls the transaction back");
     assert_eq!(db.count("rollback-1").await, 1);
     assert_eq!(db.count("rollback-locked").await, 1);
     assert!(publisher.published().is_empty());
-    assert!(removals.lock().expect("the removals open").is_empty());
+    assert!(eviction.calls().is_empty());
 }
 
 pub(crate) async fn publish_failure_after_commit(db: &Database) {
@@ -932,20 +930,18 @@ pub(crate) async fn publish_failure_after_commit(db: &Database) {
     let deletion = db.deletion();
     let publisher = FakePublisher::failing();
     let lock = ModelReconcileLock::default();
-    let mut catalog = FakeCatalog::default();
-    let removals = catalog.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: None,
+        eviction: &eviction,
     };
-    delete_team_models(&[String::from("team-published")], &mut effects)
+    delete_team_models(&[String::from("team-published")], &effects)
         .await
         .expect_err("the publish fails");
     assert_eq!(db.count("published-1").await, 0);
-    assert!(removals.lock().expect("the removals open").is_empty());
+    assert!(eviction.calls().is_empty());
 }
 
 pub(crate) async fn reconcile_lock_before_router_removal(db: &Database) {
@@ -955,19 +951,15 @@ pub(crate) async fn reconcile_lock_before_router_removal(db: &Database) {
     let lock = ModelReconcileLock::default();
     let held = lock.clone();
     let guard = held.lock().await;
-    let mut catalog = FakeCatalog::default();
-    let removals = catalog.shared();
-    let mut router = FakeRouter::default();
-    let seen = router.shared();
-    let mut effects = DeleteEffects {
+    let eviction = FakeEviction::new(&lock);
+    let effects = DeleteEffects {
         deletion: &deletion,
         publisher: &publisher,
         lock: &lock,
-        catalog: &mut catalog,
-        router: Some(&mut router),
+        eviction: &eviction,
     };
     let team_ids = [String::from("team-locked")];
-    let mut future = Box::pin(delete_team_models(&team_ids, &mut effects));
+    let mut future = Box::pin(delete_team_models(&team_ids, &effects));
     assert!(
         timeout(Duration::from_millis(100), &mut future)
             .await
@@ -976,17 +968,15 @@ pub(crate) async fn reconcile_lock_before_router_removal(db: &Database) {
     );
     assert_eq!(db.count("locked-1").await, 0);
     assert_eq!(publisher.published(), vec![CONFIG_OBJECT_TYPE.to_owned()]);
-    assert!(removals.lock().expect("the removals open").is_empty());
-    assert!(seen.lock().expect("the deletions open").is_empty());
+    assert!(eviction.calls().is_empty());
     drop(guard);
     let deleted = future.await.expect("the delete finishes");
     assert_eq!(deleted, vec![String::from("locked-1")]);
     assert_eq!(
-        *seen.lock().expect("the deletions open"),
-        vec![String::from("locked-1")]
-    );
-    assert_eq!(
-        removals.lock().expect("the removals open")[0],
-        set(&["locked-1"])
+        eviction.calls(),
+        vec![
+            (Evicted::Catalog(set(&["locked-1"])), true),
+            (Evicted::Router(String::from("locked-1")), true),
+        ]
     );
 }
