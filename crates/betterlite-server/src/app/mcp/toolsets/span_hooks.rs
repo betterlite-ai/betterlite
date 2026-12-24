@@ -28,10 +28,10 @@ impl ManagementSpanHooks for TelemetrySpanHooks {
         payload: &ManagementPayload,
         parent: Option<&LiveSpan>,
     ) {
-        let Ok(()) = (match kind {
+        let Ok(()) = match kind {
             SpanHookKind::Success => self.telemetry.success_hook(payload, parent).await,
             SpanHookKind::Failure => self.telemetry.failure_hook(payload, parent).await,
-        });
+        };
     }
 }
 

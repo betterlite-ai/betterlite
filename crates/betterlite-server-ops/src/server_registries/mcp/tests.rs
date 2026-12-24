@@ -246,12 +246,9 @@ async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
 }
 
 fn server_row(url: &str) -> McpServerTable {
-    serde_json::from_value(json!({
-        "server_id": "github-id",
-        "server_name": "github",
-        "url": url,
-        "transport": "http",
-    }))
+    serde_json::from_str(&format!(
+        r#"{{"server_id":"github-id","server_name":"github","url":"{url}","transport":"http"}}"#
+    ))
     .unwrap()
 }
 
