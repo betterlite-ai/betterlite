@@ -1,0 +1,13 @@
+id: B10636
+milestone: M8 platform
+title: The reload routes' cost map, beta headers and config row ports get their production types and reach Shared
+status: todo
+depends_on: [B8586, B10055, B10375]
+file: tasks/B10636-reload-route-ports.yaml
+covers: []
+parent: null
+split_from: B8676
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
