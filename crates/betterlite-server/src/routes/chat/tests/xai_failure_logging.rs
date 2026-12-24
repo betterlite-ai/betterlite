@@ -6,6 +6,7 @@ use betterlite_core::routes::CallType;
 use betterlite_openai::chat::ChatRequest;
 use tokio::sync::OnceCell;
 
+use crate::app::inference::success_logging::SuccessExit;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{
     CallContext, ChatRouteState, ErrorLayer, PreparedChat, Stepped, execute_chat,
@@ -37,6 +38,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
         stream: None,
         stepped: Some(Stepped {
             hooked: hooked(&server, CallType::Acompletion, &logging),
+            exit: SuccessExit::for_server(&server).unwrap(),
             server: Arc::clone(&server),
             parts,
             client_model: None,
