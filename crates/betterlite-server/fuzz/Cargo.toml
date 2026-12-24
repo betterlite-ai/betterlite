@@ -380,3 +380,10 @@ path = "fuzz_targets/claude_skill_write.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "preview_config"
+path = "fuzz_targets/preview_config.rs"
+test = false
+doc = false
+bench = false

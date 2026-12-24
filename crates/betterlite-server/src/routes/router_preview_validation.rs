@@ -1,9 +1,185 @@
-use crate::state::ServerState;
-use axum::Router;
-use std::sync::Arc;
+use crate::{
+    auth::auth_identity::AuthContext,
+    error_body::{denial_response, unauthenticated},
+    routes::team_create::engine::fresh_cipher,
+    state::{ServerState, central_auth_checks::fetches::now, jwt_provisioning::build::build},
+};
+use axum::{
+    Json, Router,
+    body::{Body, to_bytes},
+    extract::{Extension, State},
+    http::Uri,
+    response::{IntoResponse as _, Response},
+    routing::post,
+};
+use betterlite_auth::{
+    auth_model_patterns::decision::ModelAccessContext, resolved_key::auth::UserAPIKeyAuth,
+};
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_db::{
+    auxiliary_repository::repository::PrismaClient, database_replica::availability::Availability,
+    resource_repository::config::ConfigRepository,
+};
+use betterlite_error::envelope::DetailBody;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_inference::{
+    auto_router_access::AutoRouterServices,
+    router_preview_validation::{
+        Access, MAX_BYTES, authorize, availability, calls::authorize_member, error::Error, parse,
+        validate,
+    },
+};
+use betterlite_server_management::{
+    member_router_writes::dependencies::{MemberCatalog, MemberRouterServices},
+    model_write_fields::{
+        error::Detail,
+        teams::{TeamRows, WriterTeamRows},
+    },
+};
+use std::{collections::BTreeMap, sync::Arc};
 
+const AVAILABILITY: &str = "/auto_router/availability";
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
+        .route(AVAILABILITY, post(handle))
+        .route(
+            "/auto_router/validate_complexity_router_config",
+            post(handle),
+        )
+        .with_state(Arc::clone(state))
 }
+
+async fn handle(
+    State(state): State<Arc<ServerState>>,
+    auth: Option<Extension<AuthContext>>,
+    uri: Uri,
+    body: Body,
+) -> Response {
+    let Some(key) = auth.and_then(|Extension(context)| context.principal.source_key.0) else {
+        return unauthenticated();
+    };
+    match run(&state, &key, &uri, body).await {
+        Ok(response) => response,
+        Err(error) => {
+            let refusal = error.rejection();
+            match refusal.detail {
+                Detail::Message(detail) => {
+                    (refusal.status, Json(DetailBody { detail })).into_response()
+                }
+                Detail::Error(message) => (
+                    refusal.status,
+                    Json(DetailBody {
+                        detail: BTreeMap::from([("error", message)]),
+                    }),
+                )
+                    .into_response(),
+                Detail::Proxy(exception) => denial_response(&exception),
+            }
+        }
+    }
+}
+
+async fn run(
+    state: &Arc<ServerState>,
+    key: &UserAPIKeyAuth,
+    uri: &Uri,
+    body: Body,
+) -> Result<Response, Error> {
+    let bytes = to_bytes(body, MAX_BYTES)
+        .await
+        .map_err(|_source| Error::TooLarge)?;
+    let request = parse(&bytes)?;
+    let caller = TeamCaller::try_from(key).map_err(|_source| Error::NoAccess)?;
+    let shared = &state.shared;
+    let teams = shared.db.clone().map(|writer| WriterTeamRows { writer });
+    let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
+    let access = authorize(&caller, request.team_id.as_deref(), rows).await?;
+    if uri.path() == AVAILABILITY {
+        let catalog = shared
+            .router
+            .get()
+            .and_then(|_router| shared.model_sync.auto_router_catalog.catalog());
+        let mut baseline = None;
+        if let (Some(_), Some(writer)) = (&request.saved_model_id, shared.db.as_deref()) {
+            let client = PrismaClient {
+                writer,
+                reader: writer,
+                availability: &Availability::default(),
+            };
+            match ConfigRepository::new(Some(client), true)
+                .get_param("auto_router_tuning_baseline_v3")
+                .await
+            {
+                Ok(row) => baseline = row,
+                Err(source) => tracing::warn!("Heuristic-v1 tuning baseline unavailable: {source}"),
+            }
+        }
+        let view = availability(
+            &caller,
+            &access,
+            &request,
+            catalog.as_deref().map(Vec::as_slice),
+            baseline.as_ref().map(|row| &row.param_value),
+        )?;
+        return Ok(Json(view).into_response());
+    }
+    validation(state, key, access, request.complexity_router_config).await
+}
+
+async fn validation(
+    state: &Arc<ServerState>,
+    key: &UserAPIKeyAuth,
+    access: Access,
+    input: Option<JsonObject>,
+) -> Result<Response, Error> {
+    let config = input.ok_or(Error::MissingConfig)?;
+    let verdict = validate(config.clone());
+    if verdict.valid
+        && let Access::Member(team) = access
+    {
+        check(state, key, &team, &config).await?;
+    }
+    Ok(Json(verdict).into_response())
+}
+
+async fn check(
+    state: &Arc<ServerState>,
+    key: &UserAPIKeyAuth,
+    team: &LiteLLMTeamTable,
+    config: &JsonObject,
+) -> Result<(), Error> {
+    let router = state.shared.router.get().ok_or(Error::NoAccess)?;
+    let ports = build(state).map_err(|_source| Error::NoAccess)?;
+    let shared = &ports.central.collaborators;
+    let models = ModelAccessContext {
+        view: Some(shared.view.as_ref()),
+        global_model_aliases: &shared.global_model_aliases,
+        provider: shared.provider.as_ref(),
+        compaction: None,
+        max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
+    };
+    let dependencies = MemberRouterServices {
+        objects: None,
+        admission: &shared.teams.admission(&models),
+        catalog: MemberCatalog {
+            catalog: &router.catalog_snapshot(),
+            model_group_alias: &router.aliases,
+            routing_groups: &router.routing_groups,
+            inferred_provider: router.inferred.as_ref(),
+        },
+        lookup: Some(&ports.teams),
+        cipher: &fresh_cipher(&state.config.general_settings.cipher),
+    };
+    let services = AutoRouterServices {
+        teams: &ports.teams,
+        memberships: &ports.memberships,
+        organizations: &ports.central.org,
+        dependencies: &dependencies,
+        now: now(),
+    };
+    authorize_member(config, None, key, team, &services).await?;
+    Ok(())
+}
+mod tests;
