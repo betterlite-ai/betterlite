@@ -53,6 +53,8 @@ scope:
   - crates/betterlite-router-ports/src/call_ports/call_types/**
   - crates/betterlite-server/src/app/inference/router_calls.rs
   - crates/betterlite-server/src/app/inference/router_calls/**
+  - crates/betterlite-router-ports/src/completion_ports/fallbacks.rs
+  - crates/betterlite-router-ports/src/call_ports/fallbacks.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6566-L6590
@@ -121,5 +123,5 @@ pitfalls:
   - "Vector store branches add `custom_llm_provider` only when the request has none, and never overwrite it."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1950
   max_new_expects: 0
