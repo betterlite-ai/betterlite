@@ -16,8 +16,9 @@ use crate::api::transcription_call::DEFAULT_TIMEOUT_SECONDS;
 use crate::api::transcription_call::call::{SuppliedClientKind, TranscriptionCall};
 use crate::api::transcription_call::dispatch::{TranscriptionAnswer, TranscriptionDispatch};
 use crate::api::transcription_call::error::TranscriptionError;
-use crate::api::transcription_call::plan::{
-    AzureCredentials, BranchCredentials, CredentialScheme, OpenAiCredentials, Plan, credentials,
+use crate::api::transcription_call::plan::Plan;
+use crate::api::transcription_call::plan::key_chains::{
+    AzureCredentials, BranchCredentials, CredentialScheme, OpenAiCredentials, credentials,
 };
 use crate::api::transcription_call::target::{
     AzureTranscription, InjectedTranscription, OpenAiTranscription, TranscriptionInput,

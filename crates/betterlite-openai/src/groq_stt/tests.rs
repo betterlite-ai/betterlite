@@ -1,9 +1,13 @@
 #![cfg(test)]
 
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper as _;
 use rstest::rstest;
 use serde_json::{Map, Value};
 
-use super::{MapParams, SUPPORTED_PARAMS, SUPPORTED_RESPONSE_FORMATS, map_openai_params_stt};
+use super::{
+    GroqSttMapper, MapParams, SUPPORTED_PARAMS, SUPPORTED_RESPONSE_FORMATS, map_openai_params_stt,
+};
 
 fn object(text: &str) -> Map<String, Value> {
     serde_json::from_str(text).expect("a JSON object")
@@ -110,5 +114,62 @@ fn an_existing_optional_value_is_overwritten_by_the_non_default_one() {
     assert_eq!(
         mapped(r#"{"prompt":"new"}"#, r#"{"prompt":"old"}"#, DropMode::None),
         object(r#"{"prompt":"new"}"#)
+    );
+}
+
+fn params(text: &str) -> Params {
+    serde_json::from_str(text).expect("a params map")
+}
+
+#[test]
+fn the_mapper_lists_groqs_supported_params() {
+    let mapper = GroqSttMapper {
+        global_drop_params: false,
+    };
+    assert_eq!(
+        mapper.supported_openai_params("whisper-large-v3"),
+        SUPPORTED_PARAMS.map(str::to_owned).to_vec()
+    );
+}
+
+// get_optional_params_transcription passes only the call's drop_params, so litellm.drop_params rides on the mapper
+#[rstest]
+#[case::global_drop(true, false, Ok(r#"{"language":"en"}"#))]
+#[case::call_drop(false, true, Ok(r#"{"language":"en"}"#))]
+#[case::no_drop(false, false, Err(400_u16))]
+fn the_mapper_drops_srt_under_either_flag(
+    #[case] global_drop_params: bool,
+    #[case] drop_params: bool,
+    #[case] expected: Result<&str, u16>,
+) {
+    let mapper = GroqSttMapper { global_drop_params };
+    let mapped = mapper.map_openai_params(
+        &params(r#"{"language":"en","response_format":"srt"}"#),
+        Params::new(),
+        "whisper-large-v3",
+        drop_params,
+    );
+    match expected {
+        Ok(text) => assert_eq!(mapped.expect("the mapped params"), params(text)),
+        Err(status) => assert_eq!(mapped.expect_err("srt is refused").status_code, status),
+    }
+}
+
+#[test]
+fn the_mapper_keeps_the_existing_params_under_the_new_ones() {
+    let mapper = GroqSttMapper {
+        global_drop_params: false,
+    };
+    let mapped = mapper
+        .map_openai_params(
+            &params(r#"{"response_format":"verbose_json"}"#),
+            params(r#"{"prompt":"keep"}"#),
+            "whisper-large-v3",
+            false,
+        )
+        .expect("the mapped params");
+    assert_eq!(
+        mapped,
+        params(r#"{"prompt":"keep","response_format":"verbose_json"}"#)
     );
 }
