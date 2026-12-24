@@ -40,6 +40,17 @@ struct FakeDispatch {
     calls: Mutex<Vec<JsonMap>>,
 }
 
+impl FakeDispatch {
+    // records the request and answers it back as the reply body
+    fn echo(&self, data: JsonMap) -> MessagesOutcome {
+        self.calls.lock().unwrap().push(data.clone());
+        MessagesOutcome::Message {
+            body: data,
+            hidden: JsonMap::new(),
+        }
+    }
+}
+
 #[async_trait]
 impl MessagesDispatch for FakeDispatch {
     async fn dispatch(
@@ -47,11 +58,7 @@ impl MessagesDispatch for FakeDispatch {
         data: JsonMap,
         _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        self.calls.lock().unwrap().push(data.clone());
-        Ok(MessagesOutcome::Message {
-            body: data,
-            hidden: JsonMap::new(),
-        })
+        Ok(self.echo(data))
     }
 }
 

@@ -23,6 +23,14 @@ use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::shared_stream::call::SharedSource;
 use crate::sse_data_generator::types::ItemStream;
 
+// a full reply with the given body and no hidden fields
+fn message(body: JsonMap) -> MessagesOutcome {
+    MessagesOutcome::Message {
+        body,
+        hidden: JsonMap::new(),
+    }
+}
+
 struct BodyDispatch {
     body: JsonMap,
 }
@@ -34,14 +42,14 @@ impl MessagesDispatch for BodyDispatch {
         _data: JsonMap,
         _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        Ok(MessagesOutcome::Message {
-            body: self.body.clone(),
-            hidden: JsonMap::new(),
-        })
+        Ok(message(self.body.clone()))
     }
 }
 
-struct FailingDispatch;
+// answers every dispatch with the failure the test gives it
+struct FailingDispatch {
+    failure: CallFailure,
+}
 
 #[async_trait]
 impl MessagesDispatch for FailingDispatch {
@@ -50,16 +58,7 @@ impl MessagesDispatch for FailingDispatch {
         _data: JsonMap,
         _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        Err(MessagesCallError::Call(Box::new(CallFailure {
-            status: Some(429_u16),
-            message: String::from("slow down"),
-            error_type: None,
-            param: Some(String::from("messages")),
-            headers: BTreeMap::new(),
-            timeout: None,
-            cooldown: None,
-            provider_headers: None,
-        })))
+        Err(MessagesCallError::Call(Box::new(self.failure.clone())))
     }
 }
 
@@ -118,6 +117,11 @@ impl RecordingDispatch {
         let mut calls = self.calls.lock().unwrap();
         take(&mut calls)
     }
+
+    fn record(&self, data: JsonMap) -> MessagesOutcome {
+        self.calls.lock().unwrap().push(data);
+        message(self.body.clone())
+    }
 }
 
 #[async_trait]
@@ -127,11 +131,7 @@ impl MessagesDispatch for RecordingDispatch {
         data: JsonMap,
         _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        self.calls.lock().unwrap().push(data);
-        Ok(MessagesOutcome::Message {
-            body: self.body.clone(),
-            hidden: JsonMap::new(),
-        })
+        Ok(self.record(data))
     }
 }
 
@@ -208,7 +208,18 @@ async fn skills_advisor_transport_direct_returns_the_reply_body() {
 #[tokio::test]
 async fn skills_advisor_transport_translates_gateway_failure() {
     let ports = Arc::new(AdvisorPorts {
-        dispatch: Arc::new(FailingDispatch),
+        dispatch: Arc::new(FailingDispatch {
+            failure: CallFailure {
+                status: Some(429_u16),
+                message: String::from("slow down"),
+                error_type: None,
+                param: Some(String::from("messages")),
+                headers: BTreeMap::new(),
+                timeout: None,
+                cooldown: None,
+                provider_headers: None,
+            },
+        }),
     });
     let transport = AdvisorTransport {
         ports: Arc::downgrade(&ports),

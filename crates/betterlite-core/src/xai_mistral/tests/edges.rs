@@ -26,7 +26,10 @@ impl EnvironmentLookup for Home {
 }
 
 // the runtime loads the xAI account from the config, so each fixture loads one over its environment
-fn loaded<L: EnvironmentLookup + Sync>(lookup: L) -> SubscriptionRuntime {
+fn loaded<L>(lookup: L) -> SubscriptionRuntime
+where
+    L: EnvironmentLookup + Sync,
+{
     let config = ConfigLoader { lookup }.load("{}").unwrap();
     SubscriptionRuntime::new(&config, &proxied_client())
 }
