@@ -216,14 +216,26 @@ fn the_media_cache_clock_reads_the_wall_clock() {
 fn a_vertex_deployment_builds_the_chat_runtime() {
     let config = load(DEPLOYMENTS);
     let chat = executor(&config);
-    let runtime =
-        vertex_chat_runtime(&config, &chat, &TaskTracker::new(), &chain()).expect("the runtime");
+    let runtime = vertex_chat_runtime(
+        &config,
+        &chat,
+        &TaskTracker::new(),
+        &chain(),
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .expect("the runtime");
     assert!(runtime.is_some());
     let plain = load(
         "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n",
     );
     let plain_chat = executor(&plain);
-    let plain_runtime = vertex_chat_runtime(&plain, &plain_chat, &TaskTracker::new(), &chain())
-        .expect("the runtime check");
+    let plain_runtime = vertex_chat_runtime(
+        &plain,
+        &plain_chat,
+        &TaskTracker::new(),
+        &chain(),
+        Arc::new(plain.sections.user_url_policy.clone()),
+    )
+    .expect("the runtime check");
     assert!(plain_runtime.is_none());
 }

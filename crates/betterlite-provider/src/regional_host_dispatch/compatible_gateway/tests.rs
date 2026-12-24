@@ -50,8 +50,13 @@ fn catalog() -> CatalogCapabilities {
 
 fn runtime() -> Arc<RegionalRuntime> {
     Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
     )
 }
 
@@ -188,7 +193,15 @@ fn compatible_slugs(
 fn reasoning_runtime(costs: &str) -> Arc<RegionalRuntime> {
     let catalog =
         ModelCatalog::parse(costs.as_bytes(), UnknownFields::Reject).expect("the model cost map");
-    Arc::new(RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime"))
+    Arc::new(
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(catalog),
+            Arc::new(config().sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
+    )
 }
 
 fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deployment {

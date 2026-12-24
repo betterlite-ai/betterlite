@@ -68,6 +68,7 @@ pub mod shared;
 pub mod spend_runtime;
 pub mod team_budget_admission;
 pub mod trusted_network;
+pub mod user_url_policy;
 pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 

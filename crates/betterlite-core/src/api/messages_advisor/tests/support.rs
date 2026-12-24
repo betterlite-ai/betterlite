@@ -99,6 +99,10 @@ impl AdvisorUrlValidation for Harness {
         let refused = self.validation_error.lock().unwrap().take();
         refused.map_or_else(|| Ok(()), Err)
     }
+
+    fn enabled(&self, fixed: bool) -> bool {
+        fixed
+    }
 }
 
 fn next_answer(answers: &Mutex<VecDeque<Answer>>) -> Result<Json, MessagesExecuteError> {

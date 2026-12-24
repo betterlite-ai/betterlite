@@ -4,6 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 
 use crate::state::shared::Shared;
+use crate::state::user_url_policy::live_policy;
 
 // the one Anthropic runtime a server builds; a configuration it cannot load fails here, at startup
 pub struct Slot {
@@ -18,6 +19,7 @@ impl Slot {
             &shared.client,
             Arc::clone(&shared.bundled_catalog),
             Arc::clone(&shared.model_sync.beta_headers),
+            live_policy(shared, config),
         )
         .map(Arc::new)
         .map_err(Arc::new);

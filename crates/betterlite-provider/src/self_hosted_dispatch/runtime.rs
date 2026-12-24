@@ -1,16 +1,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::compatible_embedding_settings;
 use betterlite_config::sections::self_hosted_dispatch::Settings as SectionSettings;
-use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::{SystemResolver, UserUrlPolicySource};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_prompts::factory::PromptFactory;
 use betterlite_prompts::factory::hub::Hub;
@@ -20,6 +17,8 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
+
+use crate::bedrock_dispatch::runtime::media_fetcher;
 
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
@@ -51,6 +50,7 @@ impl SelfHostedRuntime {
         environment: BTreeMap<String, String>,
         client: &Arc<ProxiedClient>,
         catalog: &Arc<ModelCatalog>,
+        urls: Arc<dyn UserUrlPolicySource>,
     ) -> Result<Self, SelfHostedRuntimeError> {
         let settings = config.sections.self_hosted_dispatch.clone();
         let globals = compatible_embedding_settings::Globals {
@@ -66,7 +66,7 @@ impl SelfHostedRuntime {
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             counter: Arc::new(runtime_counter(config, client, catalog)?),
-            fetcher: fetcher(config, client)?,
+            fetcher: media_fetcher(config, client, urls)?,
             prompt_factory: PromptFactory {
                 cache: Mutex::new(BTreeMap::new()),
                 hub: Hub::Unreachable,
@@ -74,30 +74,6 @@ impl SelfHostedRuntime {
             always_include_stream_usage: config.sections.pre_call.always_include_stream_usage,
         })
     }
-}
-
-// The ollama image fetch reads through the same user-url policy the Anthropic runtime applies.
-fn fetcher(config: &Config, client: &ProxiedClient) -> Result<Fetcher<SystemResolver>, CacheError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
-    let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    Fetcher::new(
-        client.clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
-        max_download_size_mb,
-        Arc::new(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-        }),
-    )
 }
 
 #[derive(Debug, thiserror::Error)]

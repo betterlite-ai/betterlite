@@ -160,8 +160,13 @@ fn lm_studio_experimental_handler_uses_base_handler_authorization_precedence(
     .load("model_list: []\n")
     .expect("the config");
     let regional = Arc::new(
-        RegionalRuntime::new(&config, &client(), Arc::new(ModelCatalog::default()))
-            .expect("the regional runtime"),
+        RegionalRuntime::new(
+            &config,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
+        )
+        .expect("the regional runtime"),
     );
     let mut built = deployment("http://host:8000/v1", Some("sk-own"), Some(&self_hosted));
     built.regional = Some(regional);

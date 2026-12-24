@@ -596,7 +596,14 @@ fn shared_environment(
 fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
     let (config, client, catalog) = shared_environment(BTreeMap::new());
     let beta = Arc::new(beta_config(&config, &client));
-    let runtime = AnthropicRuntime::new(&config, &client, catalog, beta).unwrap();
+    let runtime = AnthropicRuntime::new(
+        &config,
+        &client,
+        catalog,
+        beta,
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .unwrap();
     let mut deployment = listed("xai/responses/grok");
     deployment.anthropic = Some(Arc::new(runtime));
     deployment.api_base = format!("http://{address}/v1");
@@ -616,7 +623,14 @@ fn oauth_setup(address: SocketAddr, token_dir: &Path) -> (Arc<ProxiedClient>, De
         ),
     ]);
     let (config, client, catalog) = shared_environment(env.clone());
-    let runtime = SelfHostedRuntime::new(&config, env, &client, &catalog).unwrap();
+    let runtime = SelfHostedRuntime::new(
+        &config,
+        env,
+        &client,
+        &catalog,
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .unwrap();
     let subscription = SubscriptionRuntime::new(&config, &client);
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;

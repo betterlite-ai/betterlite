@@ -54,8 +54,13 @@ fn regional_runtime(experimental: bool) -> Arc<RegionalRuntime> {
     }
     .load("model_list: []\n")
     .expect("a config");
-    let mut built =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).expect("runtime");
+    let mut built = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .expect("runtime");
     built.hosted.experimental_handler = experimental;
     Arc::new(built)
 }

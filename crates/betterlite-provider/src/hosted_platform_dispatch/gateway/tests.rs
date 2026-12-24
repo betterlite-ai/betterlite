@@ -95,7 +95,15 @@ fn runtime_with_lookup(lookup: BTreeMap<String, String>) -> Arc<RegionalRuntime>
     let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(proxy)).unwrap();
     let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
-    Arc::new(RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap())
+    Arc::new(
+        RegionalRuntime::new(
+            &config,
+            &client,
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
+        )
+        .unwrap(),
+    )
 }
 
 fn deployment(model: &str, with_runtime: bool) -> Deployment {

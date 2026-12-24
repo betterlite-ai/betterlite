@@ -32,8 +32,13 @@ pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &st
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved

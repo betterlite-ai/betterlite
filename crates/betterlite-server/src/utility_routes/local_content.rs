@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
 use betterlite_config::tls::Verification;
-use betterlite_config::types::Config;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
@@ -19,6 +17,8 @@ use serde_json::value::RawValue;
 use super::TokenCountRequest;
 use super::decode;
 use super::local_count::LocalCountError;
+use crate::state::ServerState;
+use crate::state::user_url_policy::live_policy;
 
 type PreparedContent = (Option<Vec<Message>>, Vec<Vec<Box<RawValue>>>);
 
@@ -92,15 +92,14 @@ fn raw_items(items: &[Json]) -> Result<Vec<Box<RawValue>>, serde_json::Error> {
 // the content lists B196 cannot count as text: images and text blocks, through B196's media counter
 pub(super) async fn media_total(
     texter: &Texter<'_>,
-    config: &Config,
-    client: &Arc<ProxiedClient>,
+    state: &ServerState,
     media: Vec<Vec<Box<RawValue>>>,
     mut total: usize,
 ) -> Result<usize, LocalCountError> {
     if media.iter().all(Vec::is_empty) {
         return Ok(total);
     }
-    let fetcher = image_fetcher(config, client)?;
+    let fetcher = image_fetcher(state)?;
     let media_settings = MediaSettings::default();
     for items in media {
         if items.is_empty() {
@@ -120,22 +119,15 @@ pub(super) async fn media_total(
     Ok(total)
 }
 
-// B5083's fetcher: the resolved client, the user-URL policy and the image download size limit
-fn image_fetcher(
-    config: &Config,
-    client: &Arc<ProxiedClient>,
-) -> Result<Fetcher<SystemResolver>, LocalCountError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
+// B5083's fetcher: the resolved client, the user-URL policy read on every fetch and the image download size limit
+fn image_fetcher(state: &ServerState) -> Result<Fetcher<SystemResolver>, LocalCountError> {
+    let config = &state.config;
+    let urls = live_policy(&state.shared, config);
     Fetcher::new(
-        client.as_ref().clone(),
+        state.shared.client.clone(),
         UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
+            validator: UrlValidator::live(SystemResolver, urls, &Verification::Enabled),
+            validation: config.sections.user_url_policy.user_url_validation,
         },
         config.sections.image_url_download.max_download_size_mb,
         Arc::new(|| 0.0_f64),

@@ -15,11 +15,13 @@ use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::validate::UserUrlPolicySource;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::bedrock_dispatch::runtime::media_fetcher;
 use betterlite_provider::vertex_dispatch::execution::{LegacyEncodingError, LegacyState};
 use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use betterlite_provider::vertex_embedding_binding::calls::VertexEmbeddingCalls;
@@ -92,6 +94,7 @@ pub fn vertex_chat_runtime(
     chat: &ChatExecutor,
     tasks: &TaskTracker,
     aws: &AwsCredentialChain,
+    urls: Arc<dyn UserUrlPolicySource>,
 ) -> Result<Option<Arc<dyn VertexChatDispatch>>, VertexEmbeddingSetupError> {
     if chat
         .deployments
@@ -99,7 +102,7 @@ pub fn vertex_chat_runtime(
         .any(|deployment| vertex_entry(deployment).is_some())
     {
         let mesh = vertex_mesh(config, chat, tasks, aws)?;
-        return chat_composition(mesh, config, chat).map(Some);
+        return chat_composition(mesh, config, chat, urls).map(Some);
     }
     Ok(None)
 }
@@ -108,13 +111,16 @@ fn chat_composition(
     mesh: VertexMesh,
     config: &Config,
     chat: &ChatExecutor,
+    urls: Arc<dyn UserUrlPolicySource>,
 ) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
+    let fetcher = media_fetcher(config, &chat.client, urls)
+        .map_err(|source| VertexEmbeddingSetupError::Fetch { source })?;
     #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
         catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
-        transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
+        transport: chat.client.clone(), fetcher, counter: Arc::new(mesh.counter),
         hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
         legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
     });

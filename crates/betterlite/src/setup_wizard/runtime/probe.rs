@@ -113,6 +113,7 @@ fn calls(
                 &client,
                 Arc::clone(catalog),
                 Arc::new(beta_config(config, &client)),
+                Arc::new(config.sections.user_url_policy.clone()),
             )
             .ok()?,
         ))

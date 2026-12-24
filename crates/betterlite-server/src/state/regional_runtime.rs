@@ -6,6 +6,7 @@ use betterlite_provider::regional_host_dispatch::gateway::runtime::{
 };
 
 use crate::state::shared::Shared;
+use crate::state::user_url_policy::live_policy;
 
 // the one regional runtime a server builds; a configuration it cannot load fails here, at startup
 pub struct Slot {
@@ -15,10 +16,14 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime =
-            RegionalRuntime::new(config, &shared.client, Arc::clone(&shared.bundled_catalog))
-                .map(Arc::new)
-                .map_err(Arc::new);
+        let runtime = RegionalRuntime::new(
+            config,
+            &shared.client,
+            Arc::clone(&shared.bundled_catalog),
+            live_policy(shared, config),
+        )
+        .map(Arc::new)
+        .map_err(Arc::new);
         Self { runtime }
     }
 }

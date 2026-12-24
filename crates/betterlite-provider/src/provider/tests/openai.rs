@@ -61,8 +61,13 @@ fn experimental_deployment() -> Deployment {
     }
     .load("model_list: []\n")
     .expect("a config");
-    let mut runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).expect("runtime");
+    let mut runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .expect("runtime");
     runtime.hosted.experimental_handler = true;
     let mut entry = deployment();
     entry.regional = Some(Arc::new(runtime));

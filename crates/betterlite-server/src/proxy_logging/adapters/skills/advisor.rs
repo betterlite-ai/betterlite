@@ -2,6 +2,7 @@ use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
 use crate::state::ServerState;
+use crate::state::user_url_policy::live_policy;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::Verification;
@@ -30,11 +31,8 @@ pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
         let transport: Arc<dyn AdvisorSubCalls> = Arc::new(AdvisorTransport {
             ports: Weak::clone(weak),
         });
-        let validator = UrlValidator::new(
-            SystemResolver,
-            &state.config.sections.user_url_policy.user_url_allowed_hosts,
-            &Verification::Enabled,
-        );
+        let urls = live_policy(&state.shared, &state.config);
+        let validator = UrlValidator::live(SystemResolver, urls, &Verification::Enabled);
         let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
         let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler {
             settings: AdvisorSettings::from_config(&state.config),

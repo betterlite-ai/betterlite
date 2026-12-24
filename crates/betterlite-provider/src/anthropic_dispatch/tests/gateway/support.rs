@@ -158,6 +158,7 @@ fn runtime(client: &ProxiedClient) -> Arc<AnthropicRuntime> {
             client,
             Arc::new(ModelCatalog::default()),
             Arc::new(beta_config(&config, client)),
+            Arc::new(config.sections.user_url_policy.clone()),
         )
         .expect("the anthropic runtime"),
     )

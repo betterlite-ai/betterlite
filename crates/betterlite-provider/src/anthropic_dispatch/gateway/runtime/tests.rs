@@ -143,6 +143,7 @@ fn the_runtime_debug_view_names_only_the_type() {
         &client,
         Arc::new(ModelCatalog::default()),
         Arc::new(beta_config(&config, &client)),
+        Arc::new(config.sections.user_url_policy.clone()),
     )
     .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "AnthropicRuntime { .. }");

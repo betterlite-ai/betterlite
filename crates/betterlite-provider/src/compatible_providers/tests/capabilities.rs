@@ -28,7 +28,13 @@ async fn host_capabilities_follow_the_catalog(#[case] supported: bool) {
         r#"{{"deepseek/fixture":{{"litellm_provider":"deepseek","mode":"chat","supports_function_calling":{supported},"supports_reasoning":{supported},"supports_vision":{supported}}}}}"#
     );
     let catalog = ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).unwrap();
-    let runtime = RegionalRuntime::new(&config, &client, Arc::new(catalog)).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(catalog),
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .unwrap();
     let mut selected =
         Deployment::from_params(serde_json::from_str(r#"{"model":"fixture"}"#).unwrap()).unwrap();
     selected.regional = Some(Arc::new(runtime));

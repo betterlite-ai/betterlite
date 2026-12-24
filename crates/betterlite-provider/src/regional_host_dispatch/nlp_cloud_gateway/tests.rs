@@ -65,8 +65,13 @@ fn catalog() -> CatalogCapabilities {
 
 fn runtime() -> Arc<RegionalRuntime> {
     Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
     )
 }
 

@@ -4,14 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::gigachat_route::Settings as GigachatRoute;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
-use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::sections::{compatible_provider_settings, compatible_providers_m_z};
 use betterlite_config::types::Config;
 use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
 use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::validate::SystemResolver;
+use betterlite_http::user_url::validate::{SystemResolver, UserUrlPolicySource};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
@@ -42,7 +41,8 @@ pub(crate) struct ReasoningFlags {
 pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
     pub(crate) gigachat_route: GigachatRoute,
-    pub(super) policy: UserUrlPolicy,
+    // the user url policy every cached uploader reads on each image download, so a stored change reaches the old ones too
+    pub(super) urls: Arc<dyn UserUrlPolicySource>,
     pub(super) client: ProxiedClient,
     // the one bundled model cost map, for the capability answers a provider config asks the catalog
     pub(super) catalog: Arc<ModelCatalog>,
@@ -69,6 +69,7 @@ impl RegionalRuntime {
         config: &Config,
         client: &ProxiedClient,
         catalog: Arc<ModelCatalog>,
+        urls: Arc<dyn UserUrlPolicySource>,
     ) -> Result<Self, RegionalRuntimeError> {
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
             config.sections.gigachat_auth.clone(),
@@ -84,7 +85,7 @@ impl RegionalRuntime {
         Ok(Self {
             keys: config.sections.regional_host_keys.clone(),
             gigachat_route: config.sections.gigachat_route.clone(),
-            policy: config.sections.user_url_policy.clone(),
+            urls,
             client: client.clone(),
             catalog,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
@@ -134,7 +135,7 @@ impl RegionalRuntime {
         });
         let deps = GigachatUploadDeps {
             client: &self.client,
-            policy: &self.policy,
+            urls: &self.urls,
             bearer,
             ids,
         };

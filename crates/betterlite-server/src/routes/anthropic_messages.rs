@@ -37,6 +37,7 @@ use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
+use crate::state::user_url_policy::live_policy;
 
 use self::gateway::GatewayMessagesDispatch;
 
@@ -85,11 +86,8 @@ fn dispatch_and_routing(
         dispatch: Arc::clone(&dispatch_slot),
         routing: Arc::clone(&routing_slot),
     });
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &state.config.sections.user_url_policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
+    let urls = live_policy(&state.shared, &state.config);
+    let validator = UrlValidator::live(SystemResolver, urls, &Verification::Enabled);
     let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
     let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler {
         settings: AdvisorSettings::from_config(&state.config),

@@ -69,7 +69,15 @@ fn runtime_with(entries: &[(&str, &str)]) -> Arc<RegionalRuntime> {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     let config = ConfigLoader { lookup }.load("model_list: []\n").unwrap();
-    Arc::new(RegionalRuntime::new(&config, &client(), Arc::new(ModelCatalog::default())).unwrap())
+    Arc::new(
+        RegionalRuntime::new(
+            &config,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
+        )
+        .unwrap(),
+    )
 }
 
 fn listed(litellm_model: &str, api_base: &str, api_key: Option<&str>) -> ChatDeployment {

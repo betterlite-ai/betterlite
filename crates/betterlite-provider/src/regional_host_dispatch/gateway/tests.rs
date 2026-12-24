@@ -135,8 +135,13 @@ fn members_without_a_runtime_answer_unavailable(#[case] member: Regional) {
 #[case::volcengine(Regional::Volcengine)]
 fn built_members_prepare_a_chat_call(#[case] member: Regional) {
     let runtime = Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
     );
     let mut regional = deployment();
     regional.regional = Some(runtime);
@@ -151,8 +156,13 @@ fn built_members_prepare_a_chat_call(#[case] member: Regional) {
 #[test]
 fn gigachat_without_an_id_answers_unavailable() {
     let runtime = Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
     );
     let mut regional = deployment();
     regional.regional = Some(runtime);
@@ -168,8 +178,13 @@ fn gigachat_without_an_id_answers_unavailable() {
 // The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
 #[test]
 fn one_uploader_per_deployment() {
-    let runtime = RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-        .expect("the runtime");
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config().sections.user_url_policy.clone()),
+    )
+    .expect("the runtime");
     let settings = GigachatFilesSettings {
         api_base: Some("https://gigachat.example/api/v1"),
         api_base_env: None,
@@ -185,8 +200,13 @@ fn one_uploader_per_deployment() {
 // The hand-written Debug names the type and stops there: the token cache and the uploaders never print.
 #[test]
 fn debug_text_names_only_the_runtime() {
-    let runtime = RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-        .expect("the runtime");
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config().sections.user_url_policy.clone()),
+    )
+    .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "RegionalRuntime { .. }");
 }
 
@@ -201,8 +221,13 @@ const MODEL_COSTS: &str = r#"{
 fn the_cost_map_answers_supports_reasoning() {
     let catalog = ModelCatalog::parse(MODEL_COSTS.as_bytes(), UnknownFields::Reject)
         .expect("the model cost map");
-    let runtime =
-        RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime");
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::new(catalog),
+        Arc::new(config().sections.user_url_policy.clone()),
+    )
+    .expect("the runtime");
     let reasoning = runtime.reasoning_flags("MiniMax-M2", "minimax");
     assert!(reasoning.supports_reasoning);
     assert!(!reasoning.supports_adaptive_thinking);

@@ -20,7 +20,15 @@ fn runtime() -> Arc<RegionalRuntime> {
     }
     .load("model_list: []\n")
     .unwrap();
-    Arc::new(RegionalRuntime::new(&config, &client(), Arc::new(ModelCatalog::default())).unwrap())
+    Arc::new(
+        RegionalRuntime::new(
+            &config,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
+        )
+        .unwrap(),
+    )
 }
 
 fn gateway(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment {

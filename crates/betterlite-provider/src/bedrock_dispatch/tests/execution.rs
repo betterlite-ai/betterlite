@@ -92,6 +92,7 @@ fn configured_deployment(source: &str, environment: BTreeMap<String, String>) ->
         &client,
         Arc::new(ModelCatalog::default()),
         Arc::new(beta_config(&config, &client)),
+        Arc::new(config.sections.user_url_policy.clone()),
     )
     .unwrap();
     let deployments = resolved_deployments(&config);

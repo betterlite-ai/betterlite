@@ -44,8 +44,13 @@ use super::{catalog, client, config, deployment};
 
 fn built_runtime() -> Arc<RegionalRuntime> {
     Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
     )
 }
 
@@ -59,8 +64,13 @@ fn token_runtime() -> Arc<RegionalRuntime> {
     .load("model_list: []\n")
     .expect("the config");
     Arc::new(
-        RegionalRuntime::new(&loaded, &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &loaded,
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            Arc::new(loaded.sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
     )
 }
 

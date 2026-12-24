@@ -37,7 +37,13 @@ fn deployment_with_catalog(
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime = RegionalRuntime::new(&config, &client, catalog).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        catalog,
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
@@ -167,8 +173,13 @@ async fn runtime_carries_loaded_settings() {
         .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
+    )
+    .unwrap();
     assert_eq!(
         runtime
             .compatible_m_z
