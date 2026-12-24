@@ -8,6 +8,11 @@ pub enum StrategyDispatchError {
         "Invalid routing_strategy: '{value}'. Valid options: {valid}. Check 'router_settings.routing_strategy' in your config.yaml or the 'routing_strategy' parameter if using the Router SDK directly."
     )]
     InvalidRoutingStrategy { value: String, valid: &'static str },
+    #[error(
+        "router_settings.routing_strategy '{}' is not supported, only simple-shuffle is",
+        .strategy.wire_name()
+    )]
+    NotAccepted { strategy: RoutingStrategy },
     #[error("routing_strategy_args for '{strategy:?}' must be {expected}, not {supplied}")]
     ArgsMismatch {
         strategy: RoutingStrategy,
