@@ -188,14 +188,14 @@ fn tiers_keep_yaml_order() {
 #[test]
 fn tiers_drop_null_in_yaml_order() {
     let keys = "        tiers:
-          REASONING: opus
-          MEDIUM: null
           SIMPLE: small
+          MEDIUM: null
+          REASONING: opus
 ";
     let config = only(keys, &[]).unwrap().unwrap();
     let pools = config.tier_models.unwrap();
     let order: Vec<&str> = pools.keys().map(String::as_str).collect();
-    assert_eq!(order, ["REASONING", "SIMPLE"]);
+    assert_eq!(order, ["SIMPLE", "REASONING"]);
 }
 
 #[test]
