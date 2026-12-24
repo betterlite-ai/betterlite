@@ -6,6 +6,8 @@ use rstest::rstest;
 
 use crate::router_compaction::armings::{Arming, Armings, ArmingsError, ComplexityArming};
 use crate::strategy_router_kind::StrategyRouterKind;
+use crate::tier_definitions::checks::ClassifierKind;
+use crate::tier_definitions::error::{DefinitionConflict, TierDefinitionsError};
 
 const COMPLEXITY: &str = "auto_router/complexity_router";
 
@@ -131,19 +133,49 @@ fn custom_tiers_without_a_fallback_tier_are_refused() {
         "{CUSTOM_TIERS}        classifier_type: llm\n        classifier_llm_config: {{model: judge}}\n"
     );
     let outcome = built(&row("auto", COMPLEXITY, &config));
+    let Err(ArmingsError::Tiers { model, source }) = outcome else {
+        panic!("custom tiers resolved without a fallback tier");
+    };
+    assert_eq!(model, "auto");
     assert!(matches!(
-        outcome,
-        Err(ArmingsError::Tiers { model, .. }) if model == "auto"
+        source.as_ref(),
+        TierDefinitionsError::FallbackRequired
     ));
 }
 
+#[derive(Clone, Copy)]
+enum Refusal {
+    ClassifierCannotEmit,
+    DefaultModelFallback,
+}
+
 #[rstest]
-#[case::heuristic_classifier("")]
+#[case::heuristic_classifier("", Refusal::ClassifierCannotEmit)]
 #[case::default_model_fallback(
-    "        classifier_type: llm\n        classifier_llm_config: {model: judge}\n        classifier_fallback: default_model\n"
+    "        classifier_type: llm\n        classifier_llm_config: {model: judge}\n        classifier_fallback: default_model\n",
+    Refusal::DefaultModelFallback
 )]
-fn custom_tiers_the_classifier_settings_forbid_are_refused(#[case] classifier: &str) {
+fn custom_tiers_the_classifier_settings_forbid_are_refused(
+    #[case] classifier: &str,
+    #[case] refusal: Refusal,
+) {
     let config = format!("{CUSTOM_TIERS}{classifier}");
     let outcome = built(&row("auto", COMPLEXITY, &config));
-    assert!(matches!(outcome, Err(ArmingsError::Tiers { .. })));
+    let Err(ArmingsError::Tiers { model, source }) = outcome else {
+        panic!("the forbidden classifier settings resolved custom tiers");
+    };
+    assert_eq!(model, "auto");
+    let matched = match refusal {
+        Refusal::ClassifierCannotEmit => matches!(
+            source.as_ref(),
+            TierDefinitionsError::ClassifierCannotEmitTiers { classifier: found }
+                if *found == ClassifierKind::Heuristic
+        ),
+        Refusal::DefaultModelFallback => matches!(
+            source.as_ref(),
+            TierDefinitionsError::Conflicts { conflicts }
+                if matches!(conflicts.as_slice(), [DefinitionConflict::DefaultModelFallback])
+        ),
+    };
+    assert!(matched);
 }

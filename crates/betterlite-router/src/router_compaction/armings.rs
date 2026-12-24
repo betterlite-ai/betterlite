@@ -87,13 +87,14 @@ fn complexity_arming(
         .get(index)
         .and_then(Option::as_ref)
         .is_some_and(|row| row.enabled);
-    let tiers = sections
-        .tier_definitions
-        .deployments
-        .get(index)
-        .cloned()
-        .flatten()
-        .unwrap_or_default();
+    Ok(ComplexityArming {
+        compaction,
+        candidates: candidate_names(sections, index, model)?,
+        escalation,
+    })
+}
+
+fn tier_checks(sections: &Sections, index: usize) -> TierChecks<'static> {
     let classifier = sections
         .llm_classifier
         .deployments
@@ -101,7 +102,7 @@ fn complexity_arming(
         .cloned()
         .flatten()
         .unwrap_or_default();
-    let checks = TierChecks {
+    TierChecks {
         classifier_type: ClassifierKind::from(classifier.classifier_type),
         classifier_fallback: ClassifierFallback::from(classifier.classifier_fallback),
         fallback_tier: None,
@@ -110,7 +111,22 @@ fn complexity_arming(
         llm_system_prompt: None,
         classification_rubric: None,
         order_features: &[],
-    };
+    }
+}
+
+fn candidate_names(
+    sections: &Sections,
+    index: usize,
+    model: &str,
+) -> Result<Vec<String>, ArmingsError> {
+    let tiers = sections
+        .tier_definitions
+        .deployments
+        .get(index)
+        .cloned()
+        .flatten()
+        .unwrap_or_default();
+    let checks = tier_checks(sections, index);
     let set = TierSet::resolve(&tiers, &checks).map_err(|source| ArmingsError::Tiers {
         model: model.to_owned(),
         source: Box::new(source),
@@ -123,9 +139,5 @@ fn complexity_arming(
             }
         }
     }
-    Ok(ComplexityArming {
-        compaction,
-        candidates,
-        escalation,
-    })
+    Ok(candidates)
 }
