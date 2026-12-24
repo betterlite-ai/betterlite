@@ -41,7 +41,7 @@ pub(super) struct GenaiExecutor {
 }
 
 #[must_use]
-pub fn genai_executors(call: Arc<GoogleSdkCall>) -> Vec<(String, Arc<dyn GenericCallExecutor>)> {
+pub fn genai_executors(call: &Arc<GoogleSdkCall>) -> Vec<(String, Arc<dyn GenericCallExecutor>)> {
     let runtime = Arc::new(SdkRuntime {
         start: Instant::now(),
     });
@@ -49,7 +49,7 @@ pub fn genai_executors(call: Arc<GoogleSdkCall>) -> Vec<(String, Arc<dyn Generic
         .into_iter()
         .map(|entry| {
             let executor: Arc<dyn GenericCallExecutor> = Arc::new(GenaiExecutor {
-                call: Arc::clone(&call),
+                call: Arc::clone(call),
                 entry,
                 runtime: Arc::clone(&runtime),
             });
@@ -63,7 +63,7 @@ impl GenericCallExecutor for GenaiExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let mut logging = self.logging(&request)?;
         let data: JsonMap = converted(request.args)?;
-        let outcome = self.call.answer(data, &mut logging, self.entry).await?;
+        let outcome = Box::pin(self.call.answer(data, &mut logging, self.entry)).await?;
         match outcome {
             MessagesOutcome::Message { mut body, hidden } => {
                 body.insert(HIDDEN_PARAMS.to_owned(), JsonValue::Object(hidden));

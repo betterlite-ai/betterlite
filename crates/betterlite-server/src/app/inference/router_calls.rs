@@ -36,7 +36,7 @@ pub struct RouterCalls {
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
     let genai =
         GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
-    let mut executors = genai_executors(Arc::new(genai));
+    let mut executors = genai_executors(&Arc::new(genai));
     executors.extend(passthrough(state)?);
     let completion = completion_parts(state)?;
     assemble(state, completion, executors)

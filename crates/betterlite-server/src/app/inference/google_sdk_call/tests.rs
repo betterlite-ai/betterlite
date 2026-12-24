@@ -71,8 +71,8 @@ fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
 fn state_for(gemini: &Serving, openai: &Serving) -> Arc<ServerState> {
     let variables = environment();
     let source = CONFIG
-        .replace("{gemini}", &gemini.address.to_string())
-        .replace("{openai}", &openai.address.to_string());
+        .replace("GEMINI_HOST", &gemini.address.to_string())
+        .replace("OPENAI_HOST", &openai.address.to_string());
     let config = ConfigLoader {
         lookup: variables.clone(),
     }
@@ -146,7 +146,7 @@ async fn run(
     entry: Entry,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     let mut state = logging(&upstreams.call.session.redactor);
-    upstreams.call.call(fields, &mut state, entry).await
+    Box::pin(upstreams.call.call(fields, &mut state, entry)).await
 }
 
 fn text_of<'map>(map: &'map JsonMap, key: &str) -> Option<&'map str> {
@@ -392,7 +392,7 @@ fn blocking_completion_answers_the_adapter_error(
 #[tokio::test]
 async fn genai_executors_answer_the_two_entry_names_in_order() {
     let parts = upstreams(idle(), idle());
-    let names: Vec<String> = genai_executors(Arc::new(parts.call))
+    let names: Vec<String> = genai_executors(&Arc::new(parts.call))
         .into_iter()
         .map(|(name, _executor)| name)
         .collect();
@@ -405,7 +405,7 @@ async fn agenerate_content_executor_answers_json_with_the_router_model_id() {
     let parts = upstreams(gemini, idle());
     let fields = data("gemini/gemini-2.0-flash", Some("gemini-one"), &parts.gemini);
     let args = serde_json::from_value(JsonValue::Object(fields)).unwrap();
-    let executors = genai_executors(Arc::new(parts.call));
+    let executors = genai_executors(&Arc::new(parts.call));
     let outcome = executors[0]
         .1
         .call(GenericRequest {
@@ -467,7 +467,7 @@ async fn stream_executor_answers_the_frames_as_a_generic_stream() {
     let parts = upstreams(gemini, idle());
     let fields = data("gemini/gemini-2.0-flash", Some("gemini-one"), &parts.gemini);
     let args = serde_json::from_value(JsonValue::Object(fields)).unwrap();
-    let executors = genai_executors(Arc::new(parts.call));
+    let executors = genai_executors(&Arc::new(parts.call));
     let outcome = executors[1]
         .1
         .call(GenericRequest {

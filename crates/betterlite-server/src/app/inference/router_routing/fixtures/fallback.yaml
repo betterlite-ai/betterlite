@@ -4,14 +4,14 @@ model_list:
       id: primary-one
     litellm_params:
       model: gemini/gemini-2.0-flash
-      api_base: http://{primary}
+      api_base: http://PRIMARY_HOST
       api_key: studio-key
   - model_name: backup
     model_info:
       id: backup-one
     litellm_params:
       model: gemini/gemini-1.5-flash
-      api_base: http://{backup}
+      api_base: http://BACKUP_HOST
       api_key: studio-key
 router_settings:
   routing_strategy: simple-shuffle

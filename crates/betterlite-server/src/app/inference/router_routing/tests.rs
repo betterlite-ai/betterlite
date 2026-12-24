@@ -30,7 +30,6 @@ use super::failure::{class_failure, generic_failure, stream_failure};
 use super::{routed, router_routing, stream_items};
 use crate::app::inference::google_sdk_call::executors::SourceStream;
 use crate::app::inference::router_calls::router_calls;
-use crate::keepalive_interval::DeploymentLookup as _;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::proxy_router::handle::RouterHandle;
@@ -100,8 +99,8 @@ fn upstream(status: &str, headers: &[(&str, &str)], body: &str) -> Serving {
 fn fallback_state(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> {
     installed(
         &FALLBACK
-            .replace("{primary}", &primary.to_string())
-            .replace("{backup}", &backup.to_string()),
+            .replace("PRIMARY_HOST", &primary.to_string())
+            .replace("BACKUP_HOST", &backup.to_string()),
     )
 }
 
@@ -229,7 +228,7 @@ async fn agenerate_content_stream_answers_the_frames() {
 #[tokio::test]
 async fn a_caller_key_reaches_the_chat_deployment_the_router_copied() {
     let openai = upstream("200 OK", &JSON_HEADERS, CHAT_ANSWER);
-    let state = installed(&CHAT.replace("{openai}", &openai.address.to_string()));
+    let state = installed(&CHAT.replace("OPENAI_HOST", &openai.address.to_string()));
     let routing = routing_for("agenerate_content", &state);
     let mut data = request("chat");
     data.insert("api_key".to_owned(), JsonValue::from("caller-key"));

@@ -72,7 +72,7 @@ pub fn generic_failure(error: GenericError) -> MessagesCallError {
 
 // An event the stream could not produce ends it with its text, as LiteLLM's iterator raises it.
 #[must_use]
-pub fn stream_failure(message: String) -> StreamFailure {
+pub const fn stream_failure(message: String) -> StreamFailure {
     StreamFailure {
         message,
         error_type: FailureType::Missing,

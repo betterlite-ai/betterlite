@@ -4,7 +4,7 @@ model_list:
       id: chat-one
     litellm_params:
       model: openai/oracle-model
-      api_base: http://{openai}/v1
+      api_base: http://OPENAI_HOST/v1
       api_key: deployment-key
 router_settings:
   routing_strategy: simple-shuffle

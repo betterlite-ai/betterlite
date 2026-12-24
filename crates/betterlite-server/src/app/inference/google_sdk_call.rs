@@ -60,7 +60,7 @@ const NAMED_ARGUMENTS: [&str; 9] = [
 pub struct GoogleSdkCall {
     // B10197's countTokens translator reads the same session
     pub session: GenaiSession,
-    executor: Arc<ChatExecutor>,
+    pub executor: Arc<ChatExecutor>,
 }
 
 impl GoogleSdkCall {
@@ -93,7 +93,7 @@ impl GoogleSdkCall {
         logging: &mut LoggingState,
         entry: Entry,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        self.answer(data, logging, entry)
+        Box::pin(self.answer(data, logging, entry))
             .await
             .map_err(|class| class_failure(&class))
     }
@@ -128,11 +128,12 @@ impl GoogleSdkCall {
             state: logging,
             env: &env,
         };
-        let answer = self
-            .session
-            .run(&call.request(timeout), &adapter, &mut log, entry)
-            .await
-            .map_err(|failure| failure.class)?;
+        let answer = Box::pin(
+            self.session
+                .run(&call.request(timeout), &adapter, &mut log, entry),
+        )
+        .await
+        .map_err(|failure| failure.class)?;
         let mut hidden = JsonMap::new();
         if let Some(id) = model_id {
             hidden.insert("model_id".to_owned(), JsonValue::String(id));
