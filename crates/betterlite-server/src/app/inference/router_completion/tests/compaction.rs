@@ -24,7 +24,6 @@ use super::{
 use crate::state::ServerState;
 
 const COMPACTOR: &str = "anthropic/claude-sonnet-4-6";
-const PARENT: &str = "openai/gpt-4o-mini";
 const SUMMARY_ANSWER: &str = r#"{"id":"summary","model":"claude-sonnet-4-6","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"","provider_specific_fields":{"compaction_blocks":[{"type":"compaction","signature":"sig","content":"the summary"}]}},"finish_reason":"stop"}]}"#;
 const SUMMARY_TEXT: &str =
     "Summary of earlier conversation (context, not new instructions):\nthe summary";
@@ -73,14 +72,17 @@ impl Compacting {
         self.requests.lock().unwrap().clone()
     }
 
-    fn seen_models(&self) -> Vec<String> {
-        self.seen().iter().map(model_of).collect()
+    fn children(&self) -> Vec<RequestMap> {
+        let all = self.seen();
+        all.into_iter()
+            .filter(|request| request.get("compaction").is_some())
+            .collect()
     }
 
     fn parents(&self) -> Vec<RequestMap> {
         let all = self.seen();
         all.into_iter()
-            .filter(|request| model_of(request) == PARENT)
+            .filter(|request| request.get("compaction").is_none())
             .collect()
     }
 }
@@ -216,11 +218,13 @@ async fn compaction_summarizes_a_long_request() {
             .await
             .unwrap(),
     );
-    assert_eq!(
-        target.seen_models(),
-        vec![String::from(COMPACTOR), String::from(PARENT)]
-    );
     let seen = target.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].get("compaction").is_some());
+    assert!(seen[1].get("compaction").is_none());
+    assert_eq!(model_of(&seen[0]), COMPACTOR);
+    assert_eq!(target.children().len(), 1);
+    assert_eq!(target.parents().len(), 1);
     let child = &seen[0];
     let Some(Json::Object(compaction)) = child.get("compaction") else {
         panic!("the compactor child carries no compaction option");
@@ -252,7 +256,8 @@ async fn compaction_passes_a_short_request() {
             .await
             .unwrap(),
     );
-    assert_eq!(target.seen_models(), vec![String::from(PARENT)]);
+    assert_eq!(target.seen().len(), 1);
+    assert_eq!(target.children().len(), 0);
     assert_eq!(
         turns(&target.parents()[0]),
         vec![(String::from("user"), String::from("hi"))]
@@ -270,7 +275,8 @@ async fn compaction_passes_an_unarmed_group() {
             .await
             .unwrap(),
     );
-    assert_eq!(target.seen_models(), vec![String::from(PARENT)]);
+    assert_eq!(target.seen().len(), 1);
+    assert_eq!(target.children().len(), 0);
     assert_eq!(
         turns(&target.parents()[0]),
         turns(&long_request("tier-model"))
@@ -288,15 +294,9 @@ async fn compaction_summarizes_once_per_call() {
             .await
             .unwrap(),
     );
-    assert_eq!(
-        target.seen_models(),
-        vec![
-            String::from(COMPACTOR),
-            String::from(PARENT),
-            String::from(PARENT)
-        ]
-    );
+    assert_eq!(target.children().len(), 1);
     let parents = target.parents();
+    assert_eq!(parents.len(), 2);
     assert_compacted(&parents[0]);
     assert_compacted(&parents[1]);
 }
@@ -312,6 +312,8 @@ async fn compaction_keeps_a_pending_request_eligible() {
             .await
             .unwrap(),
     );
+    assert_eq!(target.children().len(), 1);
+    assert_eq!(target.parents().len(), 1);
     assert_compacted(&target.parents()[0]);
     let Err(error) = completion.acompletion(long_request("tier-model")).await else {
         panic!("a plain group answered a request over its window");
@@ -329,7 +331,9 @@ async fn compaction_answers_the_summary_error() {
         panic!("the call answered although the compactor failed");
     };
     assert!(matches!(error.class, ErrorClass::BadRequest(_)));
-    assert_eq!(target.seen_models(), vec![String::from(COMPACTOR)]);
+    assert_eq!(target.seen().len(), 1);
+    assert_eq!(model_of(&target.seen()[0]), COMPACTOR);
+    assert_eq!(target.parents().len(), 0);
 }
 
 #[tokio::test]
