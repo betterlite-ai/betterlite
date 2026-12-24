@@ -249,14 +249,12 @@ async fn full_list_keeps_prior_entries() {
     assert!(log_text(&log).contains("at capacity"));
     assert_only_identity(&registry, &[CallbackList::Success], "clickhouse");
     assert_only_identity(&registry, &[CallbackList::Failure], CALLBACK_NAME);
-    assert_eq!(
-        registry
-            .read()
-            .unwrap()
-            .list_identities(CallbackList::Callbacks)
-            .len(),
-        1
-    );
+    let callbacks = registry
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .len();
+    assert_eq!(callbacks, 1);
     started.session.close(&registry).await;
     assert_only_identity(&registry, &[CallbackList::Success], "clickhouse");
     assert_eq!(
