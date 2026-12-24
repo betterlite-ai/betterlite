@@ -70,7 +70,11 @@ pub(super) async fn names(lookup: &Lookup<'_>, model: &str) -> Option<Vec<String
         Family::Constant(config) => fixed::listed(config).to_vec(),
         Family::Fixed(config) => fixed::names(config, model),
         Family::Compatible(config) => return compatible::names(config, lookup, model).await,
-        Family::Reasoning(config) => reasoning_names(config, lookup, model),
+        Family::Reasoning(config) => {
+            let provider = Some(config.provider());
+            let support = ReasoningLookup { sources, provider };
+            reasoning_names(config, &support, catalog, model)
+        }
         Family::Platform(config) => return platform::names(config, lookup, model).await,
     };
     Some(listed.into_iter().map(str::to_owned).collect())

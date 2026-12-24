@@ -11,7 +11,8 @@ use betterlite_openai::hosted_chat_options::cerebras;
 use betterlite_openai::json_provider_policy::{ChatCapabilities, ChatPolicy};
 use betterlite_openai::mistral_options;
 use betterlite_openai::openai_base_config::{
-    ConfigFamily, Headers, ModelFamily, OpenAiConfig, OpenAiSettings, model_family,
+    CatalogCapabilities, ConfigFamily, Headers, ModelFamily, OpenAiConfig, OpenAiSettings,
+    model_family,
 };
 use betterlite_openai::openrouter_chat::openrouter_params;
 use betterlite_openai::proxy;
@@ -59,6 +60,22 @@ pub(super) enum ReasoningConfig {
     Wandb,
     XaiChat,
     ZaiChat,
+}
+
+impl ReasoningConfig {
+    // The provider name each config passes to supports_reasoning.
+    pub(super) const fn provider(self) -> &'static str {
+        match self {
+            Self::Cerebras => "cerebras",
+            Self::DeepInfra => "deepinfra",
+            Self::EdenAiChat => "edenai",
+            Self::Mistral => "mistral",
+            Self::MoonshotChat => "moonshot",
+            Self::Wandb => "wandb",
+            Self::XaiChat => "xai",
+            Self::ZaiChat => "zai",
+        }
+    }
 }
 
 pub(super) async fn names(
@@ -150,37 +167,23 @@ async fn json_provider(
 
 pub(super) fn reasoning_names(
     config: ReasoningConfig,
-    lookup: &Lookup<'_>,
+    support: &ReasoningLookup<'_, '_>,
+    catalog: &CatalogCapabilities,
     model: &str,
 ) -> Vec<&'static str> {
-    let catalog = lookup.catalog;
-    let provider = match config {
-        ReasoningConfig::Cerebras => "cerebras",
-        ReasoningConfig::DeepInfra => "deepinfra",
-        ReasoningConfig::EdenAiChat => "edenai",
-        ReasoningConfig::Mistral => "mistral",
-        ReasoningConfig::MoonshotChat => "moonshot",
-        ReasoningConfig::Wandb => "wandb",
-        ReasoningConfig::XaiChat => "xai",
-        ReasoningConfig::ZaiChat => "zai",
-    };
-    let support = ReasoningLookup {
-        sources: lookup.sources,
-        provider: Some(provider),
-    };
     match config {
         ReasoningConfig::Cerebras => cerebras::supported_params(support.supports_reasoning(model)),
         ReasoningConfig::DeepInfra => {
             deepinfra::supported_openai_params(support.supports_reasoning(model))
         }
-        ReasoningConfig::EdenAiChat => edenai_chat::supported_params(&support, model, catalog),
+        ReasoningConfig::EdenAiChat => edenai_chat::supported_params(support, model, catalog),
         ReasoningConfig::Mistral => {
             mistral_options::supported_openai_params(model, support.supports_reasoning(model))
         }
-        ReasoningConfig::MoonshotChat => moonshot::supported_params(&support, model, catalog),
-        ReasoningConfig::Wandb => WandbConfig::supported_params(&support, model, catalog),
+        ReasoningConfig::MoonshotChat => moonshot::supported_params(support, model, catalog),
+        ReasoningConfig::Wandb => WandbConfig::supported_params(support, model, catalog),
         ReasoningConfig::XaiChat => xai::supported_with(model, support.supports_reasoning(model)),
-        ReasoningConfig::ZaiChat => ZaiChatConfig::supported_params(&support, model),
+        ReasoningConfig::ZaiChat => ZaiChatConfig::supported_params(support, model),
     }
 }
 
