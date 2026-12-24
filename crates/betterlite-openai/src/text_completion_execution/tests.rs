@@ -11,6 +11,7 @@ use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyT
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use futures_util::StreamExt as _;
 use http::HeaderMap;
@@ -42,6 +43,8 @@ use crate::text_completion_transport::sdk::{
     TextCompletionSdk as _, status_error,
 };
 use betterlite_http::client_kind::ClientKind;
+
+mod hosted;
 
 fn deployment(model: &str) -> ChatDeployment {
     let listed = ModelDeployment {
@@ -205,19 +208,22 @@ fn chat_catalog_selection_scenario() {
     assert_eq!(
         route_for(&deployment("openai/gpt-3.5-turbo-instruct"), &catalog()),
         CompletionRoute::Text {
-            model: String::from("gpt-3.5-turbo-instruct")
+            model: String::from("gpt-3.5-turbo-instruct"),
+            provider: ProviderId::TextCompletionOpenai,
         }
     );
     assert_eq!(
         route_for(&unsupported("text-completion-openai/gpt-4o"), &catalog()),
         CompletionRoute::Text {
-            model: String::from("gpt-4o")
+            model: String::from("gpt-4o"),
+            provider: ProviderId::TextCompletionOpenai,
         }
     );
     assert_eq!(
         route_for(&unsupported("gpt-3.5-turbo-instruct"), &catalog()),
         CompletionRoute::Text {
-            model: String::from("gpt-3.5-turbo-instruct")
+            model: String::from("gpt-3.5-turbo-instruct"),
+            provider: ProviderId::TextCompletionOpenai,
         }
     );
     // an unprefixed name still needs the text catalog, so a completion model newer than the bundle refuses
@@ -735,6 +741,17 @@ async fn read_streamed_completion(
     assert!(rest_text.ends_with("data: [DONE]\n\n"), "{rest_text}");
 }
 
+// an executor over the bundled catalog whose client goes straight out, the way the route builds it
+fn executor() -> CompletionExecutor {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
+    CompletionExecutor {
+        client,
+        bundled_catalog: BundledCatalog::default().get(),
+        catalog: OnceCell::new(),
+    }
+}
+
 // The answer shape a transport or an executor was built for.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -750,13 +767,7 @@ async fn crossed_send(
 ) -> Result<CompletionCallAnswer, CompletionFailure> {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
-    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
-    let executor = CompletionExecutor {
-        client,
-        bundled_catalog: BundledCatalog::default().get(),
-        catalog: OnceCell::new(),
-    };
+    let executor = executor();
     let mut deployment = deployment("openai/gpt-3.5-turbo-instruct");
     deployment.api_base = format!("http://{address}/v1");
     let request = completion(r#""hi""#);
