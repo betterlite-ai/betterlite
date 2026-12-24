@@ -36,12 +36,12 @@ impl From<&HeaderMap> for ResponseHeaders {
 }
 
 impl FromIterator<(String, String)> for ResponseHeaders {
-    fn from_iter<Pairs>(pairs: Pairs) -> Self
+    fn from_iter<Pairs>(iter: Pairs) -> Self
     where
         Pairs: IntoIterator<Item = (String, String)>,
     {
         let mut kept: IndexMap<String, String> = IndexMap::new();
-        for (name, value) in pairs {
+        for (name, value) in iter {
             match kept.entry(name) {
                 Entry::Occupied(mut held) => {
                     let joined = held.get_mut();
