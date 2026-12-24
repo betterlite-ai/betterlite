@@ -1,0 +1,17 @@
+name: router-preview-catalog-unavailable-503
+config: |
+  model_list: [{model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-fake}}]
+  general_settings: {master_key: sk-test}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/availability
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
