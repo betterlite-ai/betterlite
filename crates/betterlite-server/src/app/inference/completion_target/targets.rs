@@ -8,6 +8,7 @@ use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
+use betterlite_sdk::completion_request::ports::ProviderLookup;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 
 use crate::routes::chat::streaming::ChatCalls;
@@ -41,7 +42,12 @@ fn resolve_deployment(client: &Client, request: &RequestMap) -> Result<ChatDeplo
         return Err(field_error("model", "a string"));
     };
     client
-        .deployment(model)
+        .deployment(&ProviderLookup {
+            model,
+            api_base: None,
+            api_key: None,
+            custom_llm_provider: None,
+        })
         .map_err(|error| client.deployment_error(model, error))
 }
 
