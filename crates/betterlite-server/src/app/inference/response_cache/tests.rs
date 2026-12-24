@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +9,6 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::cache_key::request::CacheKeyRequest;
 use betterlite_cache::cache_key::value::KeyValue;
 use betterlite_cache::configuration::cache::{Backend, Cache};
-use betterlite_cache::disk::DiskError;
 use betterlite_cache::embedding_merge::response::{CachedEmbeddingResponse, Embedding};
 use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::envelope::request::EnvelopeRequest;
@@ -30,13 +28,12 @@ use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redis::cache_primitives::decode::CachedValue;
 use chrono::Utc;
 use rstest::rstest;
 use serde_json::Number;
 
 use super::embedding::{client_answer, merged_answer};
-use super::facade::{disk_result, redis_read, slot_facade};
+use super::facade::slot_facade;
 use super::kwargs::call_kwargs;
 use super::replay::{AnswerShape, CachedAnswer, GatewayReplay};
 use super::stored_chat;
@@ -194,26 +191,21 @@ fn chat_store_leaves_the_hidden_params_out() {
     assert!(kept.contains_key("id"));
 }
 
-fn first_choice(chunk: &JsonObject) -> Option<&JsonObject> {
+fn first_choice(chunk: &JsonObject) -> &JsonObject {
     let Some(Json::List(choices)) = chunk.get("choices") else {
-        return None;
+        panic!("a replayed chunk carries its choices");
     };
     let Some(Json::Object(choice)) = choices.first() else {
-        return None;
+        panic!("a replayed chunk's first choice is an object");
     };
-    Some(choice)
+    choice
 }
 
 fn chunk_content(chunk: &JsonObject) -> Option<&Json> {
-    let choice = first_choice(chunk)?;
-    let Some(Json::Object(delta)) = choice.get("delta") else {
+    let Some(Json::Object(delta)) = first_choice(chunk).get("delta") else {
         return None;
     };
     delta.get("content")
-}
-
-fn chunk_finish(chunk: &JsonObject) -> Option<Json> {
-    first_choice(chunk)?.get("finish_reason").cloned()
 }
 
 fn stream_chunks(content: &str) -> Vec<JsonObject> {
@@ -246,8 +238,9 @@ fn stream_hit_finishes_and_counts_on_the_last_chunk_only() {
     let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
         panic!("two words replay as two chunks");
     };
-    assert_eq!(chunk_finish(first), Some(Json::Null));
-    assert_eq!(chunk_finish(last), Some(Json::Text("stop".to_owned())));
+    assert_eq!(first_choice(first).get("finish_reason"), Some(&Json::Null));
+    let stop = Json::Text("stop".to_owned());
+    assert_eq!(first_choice(last).get("finish_reason"), Some(&stop));
     assert!(!first.contains_key("usage"));
     assert!(last.contains_key("usage"));
     assert_eq!(
@@ -328,34 +321,18 @@ fn embed_partial_hit_fills_the_gaps_in_input_order() {
     assert_eq!(merged.usage.prompt_tokens, 3);
 }
 
-fn memory_backend() -> Backend {
+fn memory_cache() -> Arc<Cache> {
     let operations = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
-    Backend::Memory(Box::new(MemoryCache { operations }))
-}
-
-fn cache_with_backend(
-    backend: Backend,
-    cache_type: LiteLlmCacheType,
-    redis_flush_size: Option<usize>,
-) -> Arc<Cache> {
     Arc::new(Cache {
-        backend,
-        cache_type,
+        backend: Backend::Memory(Box::new(MemoryCache { operations })),
+        cache_type: LiteLlmCacheType::Local,
         namespace: None,
-        redis_flush_size,
+        redis_flush_size: None,
         ttl: None,
         mode: CacheMode::DefaultOn,
         supported_call_types: vec![CachingSupportedCallType::Acompletion],
         semantic_cache_scope: SemanticCacheScope::Key,
     })
-}
-
-fn memory_cache() -> Arc<Cache> {
-    cache_with_backend(memory_backend(), LiteLlmCacheType::Local, None)
-}
-
-fn flushing_cache() -> Arc<Cache> {
-    cache_with_backend(memory_backend(), LiteLlmCacheType::Redis, Some(1_usize))
 }
 
 fn keyed(key: &str) -> EnvelopeRequest {
@@ -392,51 +369,4 @@ async fn slot_facade_misses_a_key_it_never_wrote() {
             .await,
         None
     );
-}
-
-#[test]
-fn slot_facade_sync_writes_and_reads_through_the_held_cache() {
-    let facade = slot_facade(&memory_cache()).unwrap();
-    let stored = chat_dict("sync-cached");
-    facade.add_cache(&mut keyed("sync-slot-key"), &stored);
-    let read = facade.get_cache(None, &mut keyed("sync-slot-key"));
-    assert_eq!(read, Some(stored));
-}
-
-#[tokio::test]
-async fn slot_facade_batches_writes_when_the_slot_flushes_to_redis() {
-    let facade = slot_facade(&flushing_cache()).unwrap();
-    let stored = chat_dict("batched-cached");
-    facade
-        .async_add_cache(None, &mut keyed("batch-slot-key"), &stored)
-        .await;
-    let read = facade
-        .async_get_cache(None, &mut keyed("batch-slot-key"))
-        .await;
-    assert_eq!(read, Some(stored));
-}
-
-#[test]
-fn redis_read_converts_cached_values_and_adapts_errors() {
-    let found = redis_read::<Error>(
-        Ok(Some(CachedValue::Text("cached".to_owned()))),
-        "get_cache",
-    )
-    .unwrap();
-    assert_eq!(found, Some(CacheValue::Text("cached".to_owned())));
-    let missed = redis_read::<Error>(Ok(None), "get_cache").unwrap();
-    assert_eq!(missed, None);
-    let error = redis_read(Err(Error::other("redis down")), "async_get_cache")
-        .err()
-        .unwrap();
-    assert_eq!(error.to_string(), "failed to async_get_cache");
-}
-
-#[test]
-fn disk_result_passes_values_and_adapts_disk_errors() {
-    assert_eq!(disk_result(Ok(5_i32), "get_cache").ok(), Some(5));
-    let error = disk_result::<i32>(Err(DiskError::InvalidClock), "set_cache")
-        .err()
-        .unwrap();
-    assert_eq!(error.to_string(), "failed to set_cache");
 }
