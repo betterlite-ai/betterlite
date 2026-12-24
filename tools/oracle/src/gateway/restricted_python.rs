@@ -82,14 +82,14 @@ pub(crate) fn add_to_python_path(
     directory: &Path,
 ) -> Result<(), OracleError> {
     let present = env.iter().position(|(name, _)| name == PYTHON_PATH);
-    let mut entries: Vec<PathBuf> = present
-        .and_then(|index| env.get(index))
-        .map(|(_, value)| {
-            split_paths(OsStr::new(value))
-                .filter(|entry| !entry.as_os_str().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut entries: Vec<PathBuf> =
+        present
+            .and_then(|index| env.get(index))
+            .map_or_else(Vec::new, |(_, value)| {
+                split_paths(OsStr::new(value))
+                    .filter(|entry| !entry.as_os_str().is_empty())
+                    .collect()
+            });
     entries.push(directory.to_owned());
     let joined = join_paths(entries).map_err(|source| OracleError::Filesystem {
         path: directory.to_owned(),
