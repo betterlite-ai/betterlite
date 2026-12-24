@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
@@ -75,11 +74,7 @@ impl<'case> Route<'case> {
         let resolution = Resolution::new();
         let context = resolution.context();
         let probe = Probe::default();
-        probe
-            .answers
-            .lock()
-            .unwrap()
-            .extend(self.probes.iter().copied());
+        locked(&probe.answers).extend(self.probes.iter().copied());
         let write = file_write(
             Providers {
                 file_id: "file-abc".to_owned(),
@@ -112,8 +107,16 @@ impl<'case> Route<'case> {
             )),
             files: &self.files,
         };
+        let outcome = self.send(deps).await;
+        (outcome, locked(&write.providers.sent).clone())
+    }
+
+    async fn send(
+        &self,
+        deps: RouteDeps<'_, Router, Grants, Providers, ManagedFileContentRepository<'_>, Balancer>,
+    ) -> Outcome {
         let names: Vec<String> = self.targets.iter().map(|name| (*name).to_owned()).collect();
-        let identity: Principal = super::support::principal();
+        let identity = super::support::principal();
         let request = RouteRequest {
             upload: upload(CreatePurpose::Batch),
             principal: &identity,
@@ -125,15 +128,16 @@ impl<'case> Route<'case> {
             model: self.model,
             target_storage: self.storage,
         };
-        let outcome = route_create_file(deps, request).await;
-        (outcome, locked(&write.providers.sent).clone())
+        route_create_file(deps, request).await
     }
 }
 
 fn proxy(outcome: Outcome) -> (String, Option<String>, String) {
     let exception = match outcome {
-        Err(RouteError::Policy(UploadPolicyError::Proxy(exception))) => exception,
-        Err(RouteError::Storage(StorageServiceError::Proxy(exception))) => exception,
+        Err(
+            RouteError::Policy(UploadPolicyError::Proxy(exception))
+            | RouteError::Storage(StorageServiceError::Proxy(exception)),
+        ) => exception,
         other => panic!("expected a ProxyException, got {other:?}"),
     };
     (
