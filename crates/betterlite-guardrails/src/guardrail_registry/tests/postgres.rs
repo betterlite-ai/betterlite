@@ -61,6 +61,18 @@ impl Case {
         client.batch_execute(sql).await.unwrap();
     }
 
+    async fn count(&self, id: &str) -> i64 {
+        let client = self.store.session().await.unwrap();
+        let row = client
+            .query_one(
+                "SELECT count(*) FROM \"LiteLLM_GuardrailsTable\" WHERE guardrail_id = $1",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        row.get::<_, i64>(0)
+    }
+
     async fn close(self) {
         self.store.pool.unwrap().close();
         yield_now().await;
@@ -293,45 +305,26 @@ async fn guardrail_rows_read_the_replica() {
     let reader = Case::start().await;
     writer.seed(&named_row_seed("writer-guard")).await;
     reader.seed(&named_row_seed("reader-guard")).await;
-    let store_slot = Arc::new(OnceLock::new());
-    let reader_slot = Arc::new(OnceLock::new());
-    assert!(
-        store_slot
-            .set(Arc::new(writer.store.clone()))
-            .err()
-            .is_none()
-    );
+    let primary = Arc::new(OnceLock::new());
+    let replica = Arc::new(OnceLock::new());
+    assert!(primary.set(Arc::new(writer.store.clone())).err().is_none());
     let availability = Arc::new(Availability::default());
     let journal = Arc::new(Mutex::new(Vec::new()));
     let rows = DatabaseGuardrailRows::new(
-        Arc::clone(&store_slot),
-        Arc::clone(&reader_slot),
+        Arc::clone(&primary),
+        Arc::clone(&replica),
         Arc::clone(&availability),
         recording_publisher(&journal),
     );
     let before = rows.find_by_id("g-1").await.unwrap().unwrap();
     assert_eq!(before.guardrail_name, "writer-guard");
-    assert!(
-        reader_slot
-            .set(Arc::new(reader.store.clone()))
-            .err()
-            .is_none()
-    );
+    assert!(replica.set(Arc::new(reader.store.clone())).err().is_none());
     let routed = rows.find_by_id("g-1").await.unwrap().unwrap();
     assert_eq!(routed.guardrail_name, "reader-guard");
     let mut created = new_row();
     created.guardrail_id = "g-2".to_owned();
     rows.create(created).await.unwrap();
-    let client = writer.store.session().await.unwrap();
-    let written = client
-        .query_one(
-            "SELECT count(*) FROM \"LiteLLM_GuardrailsTable\" WHERE guardrail_id = 'g-2'",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(written.get::<_, i64>(0), 1);
-    drop(client);
+    assert_eq!(writer.count("g-2").await, 1);
     availability
         .reader_unavailable
         .store(true, Ordering::SeqCst);
