@@ -158,8 +158,12 @@ impl Inputs {
 
 // Router.__init__ hands the cooldown service to the route's cooldown stage, and with no routing Runtime nothing cools
 fn started_services(state: &ServerState) -> Result<RouterServices, RouterPortError> {
-    let started =
-        startup_services(state).map_err(|source| RouterPortError::Services(Box::new(source)))?;
+    let started = startup_services(state)
+        .map_err(|source| RouterPortError::Services(Box::new(source)))?
+        .with_routing_budgets(
+            state.routing_budgets.get().cloned().flatten(),
+            &state.config,
+        );
     let Some(runtime) = &state.token_limits else {
         return Ok(started);
     };

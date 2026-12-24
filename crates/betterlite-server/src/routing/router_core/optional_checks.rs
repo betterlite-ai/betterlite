@@ -25,6 +25,8 @@ pub struct OptionalChecks {
     prompt_affinity: PromptAffinity,
     model_rate_limits: Option<ModelRateLimits>,
     deployment_affinity: Option<DeploymentAffinity>,
+    // _ensure_deployment_affinity_callback appends the check after every listed one when no global flag registered it first
+    pub(crate) affinity_after_listed: bool,
 }
 
 impl OptionalChecks {
@@ -43,6 +45,7 @@ impl OptionalChecks {
         let affinity_registered = affinity.as_ref().is_some_and(|inputs| {
             deployment_affinity::configured(section, &flags, inputs.session_marker_in_use)
         });
+        let affinity_after_listed = affinity_registered && flags.is_empty();
         Self {
             state: Mutex::new(Reconciled {
                 enabled,
@@ -53,6 +56,7 @@ impl OptionalChecks {
             model_rate_limits: None,
             deployment_affinity: affinity
                 .map(|inputs| deployment_affinity::build(section, flags, inputs)),
+            affinity_after_listed,
         }
     }
 
