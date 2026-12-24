@@ -67,10 +67,29 @@ fn router_construction_reads_the_flag_and_the_environment_name(
     let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map);
     assert_eq!(construction.environment.as_deref(), expected_environment);
     assert_eq!(construction.ptu_cost_attribution, expected_attribution);
+    assert_eq!(construction.variables, map);
 }
 
 #[test]
 fn the_environment_name_is_kept_as_given() {
     let settings = load(&[("LITELLM_ENVIRONMENT", "")]);
     assert_eq!(settings.environment.as_deref(), Some(""));
+}
+
+#[test]
+fn router_construction_debug_never_prints_the_variables() {
+    let map = BTreeMap::from([
+        ("LITELLM_ENVIRONMENT".to_owned(), "staging".to_owned()),
+        (
+            "HOSTED_VLLM_API_KEY".to_owned(),
+            "sk-vllm-secret".to_owned(),
+        ),
+    ]);
+    let construction = RouterConstruction::read(&SecretLookup::environment_only(), &map);
+    let described = format!("{construction:?}");
+    assert!(described.starts_with("RouterConstruction {"));
+    assert!(described.contains("ptu_cost_attribution: false"));
+    assert!(described.contains("\"staging\""));
+    assert!(!described.contains("sk-vllm-secret"));
+    assert!(!described.contains("HOSTED_VLLM_API_KEY"));
 }

@@ -34,7 +34,6 @@ use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::transcription::TranscriptionUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
@@ -61,6 +60,7 @@ use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
+mod json_endpoint_lookup;
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
 const EXPLICIT_URL: &str = "https://huggingface.co/huggingface/org/model/raw/main/config.json";
 const INFERRED_URL: &str = "https://huggingface.co/org/model/raw/main/config.json";
@@ -94,7 +94,6 @@ fn configured_service(
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment: BTreeMap::new(),
-        registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
