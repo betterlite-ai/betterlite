@@ -1,13 +1,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::GatewaySetupError;
 use super::chunk_source::GatewayChunkSource;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::state::ServerState;
 use async_trait::async_trait;
-use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
@@ -92,17 +89,6 @@ struct ChatOverrides {
     timeout: Option<Duration>,
 }
 impl GatewayChatCompletion {
-    pub(super) fn new(
-        config: &Config,
-        executor: Arc<ChatExecutor>,
-        state: &ServerState,
-    ) -> Result<Self, GatewaySetupError> {
-        let calls = ChatCalls::new(config, executor, state).map_err(GatewaySetupError::Chat)?;
-        Ok(Self {
-            calls: Arc::new(calls),
-            context: None,
-        })
-    }
     async fn exchange(
         &self,
         arguments: &CompletionArguments,

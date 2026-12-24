@@ -14,7 +14,6 @@ use betterlite_core::operation::chat::{
 };
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -64,7 +63,7 @@ impl ChatCalls {
         let counter = runtime_counter(
             config,
             &Arc::new(executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &state.shared.bundled_catalog,
         )?;
         Ok(Self {
             executor,

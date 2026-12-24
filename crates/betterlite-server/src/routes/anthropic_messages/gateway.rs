@@ -76,7 +76,7 @@ pub(crate) enum GatewaySetupError {
     #[error("the token counter could not be built")]
     Counter(#[source] CountError),
     #[error("the chat calls could not be built")]
-    Chat(#[source] ChatCallsError),
+    Chat(#[source] Arc<ChatCallsError>),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
     #[error("the Vertex deployment settings are invalid")]
@@ -120,7 +120,6 @@ impl GatewayMessagesDispatch {
         vertex_credential_clock: Arc<dyn CredentialClock>,
     ) -> Self {
         let config = &state.config;
-        let executor = Arc::clone(&state.executor);
         let host = host::build(state, clock, vertex_google, vertex_credential_clock)
             .map(Arc::new)
             .map_err(Arc::new);
@@ -128,10 +127,16 @@ impl GatewayMessagesDispatch {
             parts: Arc::new(GatewayParts {
                 settings: call_settings(config),
                 summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
-                executor: Arc::clone(&executor),
+                executor: Arc::clone(&state.executor),
                 host,
                 selector: GatewaySelector::new(),
-                chat: GatewayChatCompletion::new(config, executor, state),
+                chat: state
+                    .chat_calls()
+                    .map(|calls| GatewayChatCompletion {
+                        calls,
+                        context: None,
+                    })
+                    .map_err(GatewaySetupError::Chat),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
                 cache: cache::GatewayCache::new(config, &state.shared.environment),
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)

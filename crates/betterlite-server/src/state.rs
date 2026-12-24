@@ -30,6 +30,7 @@ mod bedrock_runtime;
 pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
+pub mod chat_calls;
 pub mod cost_service;
 pub mod credentials;
 pub mod current_spend;
@@ -71,17 +72,18 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::routing_state::RoutingState;
 use crate::routing::{io_token_limits, routing_budgets};
 use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
@@ -123,6 +125,7 @@ pub struct ServerState {
     pub budget_admission_handoff: budget_admission_handoff::Slot,
     pub callback_loggers: callback_loggers::Slot,
     pub central_auth_checks: central_auth_checks::Slot,
+    pub chat_calls: chat_calls::Slot,
     pub cost_service: cost_service::Slot,
     pub credentials: credentials::Slot,
     pub current_spend: current_spend::Slot,
@@ -217,6 +220,7 @@ impl ServerState {
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
+            chat_calls: chat_calls::Slot::default(),
             cost_service: cost_service::Slot::new(config, &shared),
             credentials: credentials::Slot::new(config, &shared),
             current_spend: current_spend::Slot::new(config, &shared),
@@ -258,6 +262,18 @@ impl ServerState {
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
         }
+    }
+
+    // built on first use, since a fixture may still take the executor through Arc::get_mut after ServerState::new
+    pub(crate) fn chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>> {
+        self.chat_calls
+            .cell
+            .get_or_init(|| {
+                ChatCalls::new(&self.config, Arc::clone(&self.executor), self)
+                    .map(Arc::new)
+                    .map_err(Arc::new)
+            })
+            .clone()
     }
 
     #[must_use]

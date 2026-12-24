@@ -79,3 +79,11 @@ async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
         }
     );
 }
+
+#[tokio::test]
+async fn the_gateway_takes_the_server_chat_calls() {
+    let state = state_for(&load(""));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let chat = dispatch.parts.chat.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&chat.calls, &state.chat_calls().unwrap()));
+}

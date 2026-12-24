@@ -20,7 +20,6 @@ use tokio::sync::OnceCell;
 
 use self::options::provider_request;
 use super::intake::routed_deployment;
-use super::streaming::ChatCalls;
 use super::{CallContext, ChatRouteState, ErrorLayer, PreparedChat, execute_chat};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::stream_caller;
@@ -36,7 +35,7 @@ use crate::state::ServerState;
 #[derive(Error)]
 pub(crate) enum ExecutionError {
     #[error("chat transport is unavailable")]
-    Calls(#[source] Box<ChatCallsError>),
+    Calls(#[source] Arc<ChatCallsError>),
     #[error("chat error handling is unavailable")]
     Envelope(#[from] EnvelopeError),
     #[error("chat setup failed")]
@@ -182,12 +181,10 @@ fn take_text(data: &mut Object, name: &'static str) -> Result<Option<String>, Ex
 }
 
 fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
-    let executor = Arc::clone(&state.executor);
-    let calls = ChatCalls::new(&state.config, Arc::clone(&executor), state)
-        .map_err(|source| ExecutionError::Calls(Box::new(source)))?;
+    let calls = state.chat_calls().map_err(ExecutionError::Calls)?;
     Ok(ChatRouteState {
-        executor,
-        calls: Arc::new(calls),
+        executor: Arc::clone(&state.executor),
+        calls,
         include_call_id: state
             .config
             .sections

@@ -71,6 +71,7 @@ pub(crate) fn port_inputs(
         tag_cache,
         agents: Arc::clone(&shared.agents.registry),
         tokenizer: Arc::clone(tokenizer),
+        catalog: Arc::clone(&shared.bundled_catalog),
         failure_counters: Arc::clone(&routing.counters),
         responses_cache: Arc::clone(&shared.tool_calls),
         master_key: state.config.general_settings.master_key.is_some(),

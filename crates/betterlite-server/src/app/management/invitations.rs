@@ -16,7 +16,6 @@ use crate::invitation_routes::state::{
 use crate::invitation_routes::store::PostgresInvitations;
 use crate::management_admins::adapters::{LookupUserReads, PostgresTeamReads};
 use crate::pre_call::rewrites::CliOverrides;
-use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{request_scheduler, routing_timeouts};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{user_lookup, wall_clock};
@@ -61,7 +60,7 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
                 chat_models: models.chat_models,
                 text_models: models.text_models,
             },
-            calls: ChatCalls::new(&state.config, Arc::clone(&state.executor), state).map(Arc::new),
+            calls: state.chat_calls(),
         }),
     });
     let timeouts = match routing_timeouts::resolve(&sections.routing_timeouts) {

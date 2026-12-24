@@ -31,7 +31,6 @@ use betterlite_core::api::summary_execution::editor::{
 use betterlite_core::api::summary_execution::error::SummaryExecutionError;
 use betterlite_core::api::summary_history::count::TokenizerHistoryCounter;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::arguments::json::Json as PromptJson;
@@ -71,7 +70,7 @@ impl GatewayPolyfill {
     ) -> Result<Self, GatewaySetupError> {
         let client = Arc::new(executor.client.clone());
         let counter = Arc::new(
-            runtime_counter(config, &client, &BundledCatalog::default().get())
+            runtime_counter(config, &client, &executor.bundled_catalog)
                 .map_err(GatewaySetupError::Counter)?,
         );
         Ok(Self {
