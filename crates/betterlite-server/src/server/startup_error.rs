@@ -11,6 +11,7 @@ use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
+use crate::app::management::memory_sso::generation::SsoLoadError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
 
@@ -64,5 +65,10 @@ pub enum ServerError {
     SdkCallbacks {
         #[from]
         source: SdkCallbackError,
+    },
+    #[error("could not load the SSO settings: {source}")]
+    SsoSettings {
+        #[from]
+        source: SsoLoadError,
     },
 }

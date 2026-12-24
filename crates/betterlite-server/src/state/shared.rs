@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area and router completion slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -58,6 +58,8 @@ use betterlite_server_inference::router_preview_validation::catalog::AutoRouterC
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
@@ -66,6 +68,7 @@ use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::watch;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::mcp::state::McpState;
@@ -102,6 +105,12 @@ pub struct SharedModelSync {
     pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
     // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
+}
+
+// B063's SSO settings generation, loaded once before the routes mount; the settings routes publish a new one and edit the environment
+pub struct SharedSso {
+    pub settings: watch::Sender<Arc<Generation>>,
+    pub environment: Arc<SharedRuntimeEnvironment>,
 }
 
 pub struct SharedGuardrails {
@@ -164,6 +173,7 @@ pub struct Shared {
     pub router_completion: OnceLock<RouterCompletion>,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
     pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub sso: OnceLock<SharedSso>,
 }
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);

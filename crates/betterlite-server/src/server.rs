@@ -1,6 +1,7 @@
 pub mod chat_setup;
 
 use crate::app;
+use crate::app::management::memory_sso;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::routes::chat::headers::failure_headers;
@@ -155,6 +156,7 @@ pub(crate) async fn application(
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    memory_sso::generation::load(&state).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     parallel_limiter::install(&state, &calls.counter, tasks)?;

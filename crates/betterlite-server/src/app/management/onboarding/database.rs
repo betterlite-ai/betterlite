@@ -46,7 +46,7 @@ use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceSta
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 
-pub(super) struct Database {
+pub(crate) struct Database {
     server: Arc<ServerState>,
     invitations: PostgresInvitations,
     sessions: PostgresUiSessions,
@@ -58,7 +58,7 @@ pub(super) struct Database {
 }
 
 impl Database {
-    pub(super) fn build(server: &Arc<ServerState>, store: &Arc<PostgresStore>) -> Self {
+    pub(crate) fn build(server: &Arc<ServerState>, store: &Arc<PostgresStore>) -> Self {
         let config = &server.config;
         Self {
             server: Arc::clone(server),
@@ -78,6 +78,19 @@ impl Database {
             jitter: SystemJitter::try_new().map_err(Arc::new),
             availability: Availability::default(),
         }
+    }
+
+    // the onboarding session and the SSO dashboard key both answer the minted token alone
+    pub(crate) async fn issue(&self, input: &GenerateKeyInput) -> Result<SecretString, LoginError> {
+        let mut row = self.generate(input).await?;
+        let Some(JsonData::String(token)) = row.remove("token") else {
+            return Err(LoginError::from(rejection(
+                500,
+                "None",
+                "Missing UI session key",
+            )));
+        };
+        Ok(SecretString::from(token))
     }
 
     async fn generate(&self, input: &GenerateKeyInput) -> Result<Row, LoginError> {
@@ -155,15 +168,7 @@ impl Backend for Database {
             models: request.models.clone(),
             ..defaults
         };
-        let mut row = self.generate(&input).await?;
-        let Some(JsonData::String(token)) = row.remove("token") else {
-            return Err(LoginError::from(rejection(
-                500,
-                "None",
-                "Missing UI session key",
-            )));
-        };
-        Ok(SecretString::from(token))
+        self.issue(&input).await
     }
 }
 
