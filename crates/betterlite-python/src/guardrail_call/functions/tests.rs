@@ -1,5 +1,14 @@
 #![cfg(test)]
 
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::api::responses_tool_namespaces::records::{
+    CacheWrite, FunctionRecord, ToolCallRecord,
+};
+use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
+use betterlite_models::decisions::Json;
+
+use crate::responses::tool_calls::NativeToolCalls;
+
 use super::{
     add_guardrail_record, messages_for_call_type, sanitize_guardrail_response,
     summarize_guardrail_response, sync_log_target,
@@ -69,23 +78,70 @@ fn summaries_keep_the_verdict() {
 
 #[test]
 fn messages_follow_the_call_type() {
+    let tool_calls = NativeToolCalls::new().unwrap();
     let chat = r#"{"messages": [{"role": "user", "content": "hi"}]}"#;
-    let messages = messages_for_call_type("completion", Some(chat))
+    let messages = messages_for_call_type("completion", Some(chat), &tool_calls)
         .unwrap()
         .unwrap();
     assert!(messages.contains("\"content\":\"hi\""), "{messages}");
-    let responses = messages_for_call_type("responses", Some(r#"{"input": "hi"}"#))
+    let responses = messages_for_call_type("responses", Some(r#"{"input": "hi"}"#), &tool_calls)
         .unwrap()
         .unwrap();
     assert!(responses.contains("\"role\":\"user\""), "{responses}");
     assert!(
-        messages_for_call_type("embedding", Some(chat))
+        messages_for_call_type("embedding", Some(chat), &tool_calls)
             .unwrap()
             .is_none()
     );
     assert!(
-        messages_for_call_type("completion", None)
+        messages_for_call_type("completion", None, &tool_calls)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn messages_read_tool_calls() {
+    let tool_calls = NativeToolCalls::new().unwrap();
+    let call = CacheWrite {
+        key: "call_7".to_owned(),
+        value: ToolCallRecord {
+            id: "call_7".to_owned(),
+            kind: "function".to_owned(),
+            function: FunctionRecord {
+                name: "lookup".to_owned(),
+                arguments: Json::Text(r#"{"city":"Paris"}"#.to_owned()),
+                status: None,
+                provider_specific_fields: None,
+            },
+            provider_specific_fields: None,
+        },
+    };
+    store_tool_calls(&tool_calls.cache, vec![call]);
+    let body =
+        r#"{"input": [{"type": "function_call_output", "call_id": "call_7", "output": "done"}]}"#;
+    let messages = messages_for_call_type("responses", Some(body), &tool_calls)
+        .unwrap()
+        .unwrap();
+    let expected = r#"[
+        {"role": "assistant", "tool_calls": [{"id": "call_7", "type": "function", "index": 0,
+          "function": {"name": "lookup", "arguments": "{\"city\":\"Paris\"}"}}]},
+        {"role": "tool", "content": "done", "tool_call_id": "call_7"}
+    ]"#;
+    assert_eq!(
+        serde_json::from_str::<Vec<GuardrailValue>>(&messages).unwrap(),
+        serde_json::from_str::<Vec<GuardrailValue>>(expected).unwrap()
+    );
+    let unknown =
+        r#"{"input": [{"type": "function_call_output", "call_id": "call_8", "output": "done"}]}"#;
+    let alone = messages_for_call_type("responses", Some(unknown), &tool_calls)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<GuardrailValue>>(&alone).unwrap(),
+        serde_json::from_str::<Vec<GuardrailValue>>(
+            r#"[{"role": "tool", "content": "done", "tool_call_id": "call_8"}]"#
+        )
+        .unwrap()
     );
 }

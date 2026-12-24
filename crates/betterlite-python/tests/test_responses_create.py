@@ -26,7 +26,7 @@ from typing_extensions import TypedDict
 import betterlite
 from betterlite._completion.arguments import SessionLike
 from betterlite._endpoints import CallValue
-from betterlite._native import NativeResponsesError
+from betterlite._native import NativeResponsesError, NativeToolCalls
 from betterlite._responses import calls
 from betterlite._responses.results import ResponsesAnswer
 from betterlite.exceptions import APIConnectionError, AuthenticationError
@@ -404,7 +404,7 @@ class RecordedCallError(Exception): ...
 class RecordingSession:
     payloads: ClassVar[list[str]] = []
 
-    def __init__(self, _settings: str) -> None:
+    def __init__(self, _settings: str, _tool_calls: NativeToolCalls) -> None:
         pass
 
     def responses(self, payload: str, _blobs: list[bytes]) -> tuple[str, str]:
