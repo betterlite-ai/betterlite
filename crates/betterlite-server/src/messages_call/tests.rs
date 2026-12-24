@@ -145,7 +145,7 @@ impl MessagesRouting for FakeRouting {
         self.deployment_names.contains(model)
     }
 
-    async fn anthropic_messages(
+    async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,
