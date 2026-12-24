@@ -49,6 +49,7 @@ jobs:
       actions: read # a main run looks up the last green main run
     outputs:
       base: ${{ steps.find.outputs.base }}
+      branch: ${{ steps.find.outputs.branch }}
       task: ${{ steps.find.outputs.task }}
       parts: ${{ steps.passed.outputs.parts }}
       first: ${{ steps.find.outputs.first }}
@@ -149,7 +150,7 @@ jobs:
           echo "branch $branch, base $base, task ${task:-none}, all tests ${all_tests:-no}, parts $parts"
           first=$(jq -c '[.[] | select(startswith("mutants-") | not)]' <<<"$parts")
           mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")
-          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
+          printf 'branch=%s\nbase=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$branch" "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
 
       # a main merge, the done mark or a hand merge gives the PR a new head with the same change, and B8595's mutants took 17 runner hours a run on 11-28 (Max, 11-28)
       - name: Look for a mutants pass on the same change
@@ -213,6 +214,7 @@ jobs:
       base: ${{ needs.find.outputs.base }}
       task: ${{ needs.find.outputs.task }}
       all-tests: ${{ needs.find.outputs.all-tests }}
+      branch: ${{ needs.find.outputs.branch }}
 
   # on 11-15 79% of mutant runner time went to pushes whose lint or task part had failed; mutants start beside them since 11-29 to save that part's 31 minutes a round (Max), and pr-watch reports a failed lint or task part without waiting for them
   mutants:

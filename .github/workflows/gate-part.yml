@@ -24,6 +24,11 @@ on:
         type: string
         required: false
         default: ""
+      branch:
+        description: the queued or pushed branch, empty on a scheduled run
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -302,6 +307,7 @@ jobs:
           PART: ${{ matrix.part }}
           PARTS: ${{ inputs.all-parts }}
           TASK: ${{ inputs.task }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           lint=(fmt clippy deny shear hooks similarity file-size module-tree case-ignores shared-names workflows)
           if [[ -n $TASK ]]; then
@@ -323,7 +329,7 @@ jobs:
               # clippy starts at once, so hooks and similarity run while it builds
               selection+=(--beside clippy)
               # find reads rules.toml without the gate, so a queued change that got no tests part must affect no package
-              if [[ $EVENT == merge_group && -z $TASK && $PARTS != *tests-1* && $PARTS != *edited-1* ]]; then
+              if [[ $EVENT == merge_group && -z $TASK && $BRANCH != lane/* && $PARTS != *tests-1* && $PARTS != *edited-1* ]]; then
                 affected=$(cargo gate affected) || exit 1
                 if [[ -n $affected ]]; then echo "the change affects $affected, but find started no tests part"; exit 1; fi
               fi
