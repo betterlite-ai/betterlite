@@ -1,5 +1,6 @@
 mod responses;
 mod search;
+mod search_walk;
 mod tests;
 pub mod vector;
 

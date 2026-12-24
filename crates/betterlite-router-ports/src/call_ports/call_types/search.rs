@@ -7,28 +7,33 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
     ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
+    run as fallback_run,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::fallback_plans::chains::resolve_for_lookup_groups;
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
 };
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::search_tool_routing::attempt::{SearchAttempt, SearchCall};
-use betterlite_router::search_tool_routing::error::SearchRunError;
-use betterlite_router::search_tool_routing::run::{SearchRoute, run_search_with_fallbacks};
+use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, error::GenericError};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor, Search};
 use betterlite_sdk::router_completion::RouterSettings;
-use futures_util::FutureExt as _;
 use rand::rngs::{StdRng, SysRng};
 use rand::{Rng, SeedableRng as _};
 use secrecy::ExposeSecret as _;
 use std::sync::Arc;
+
+use super::search_walk::SearchSource;
+
+// async_search_with_fallbacks' metadata_variable_name: a search carries the router bucket under litellm_metadata
+const METADATA_KEY: &str = "litellm_metadata";
 
 pub(super) struct SearchAdapter {
     pub(super) walk: FallbacksAdapter,
@@ -68,6 +73,18 @@ impl SearchAdapter {
     }
 }
 
+// kwargs.get("search_tool_name", kwargs.get("model")): only a missing key falls back, and the name must be text
+fn tool_name(args: &RequestMap) -> Result<String, SearchToolRoutingError> {
+    let chosen = args.get("search_tool_name").or_else(|| args.get("model"));
+    let Some(Json::Text(name)) = chosen else {
+        return Err(SearchToolRoutingError::NameRequired);
+    };
+    if name.is_empty() {
+        return Err(SearchToolRoutingError::NameRequired);
+    }
+    Ok(name.clone())
+}
+
 #[async_trait]
 impl Search for SearchAdapter {
     async fn search(&self, request: GenericRequest, executor: Executor) -> Answer {
@@ -77,21 +94,25 @@ impl Search for SearchAdapter {
         let (settings, plans) = self.plans(&request.args)?;
         let names = tables.provider_names();
         let run = self.walk.engine_run(&settings, &names, &plan);
-        let route = SearchRoute {
-            list: &router.search_tools,
-            search: &ToolCall(executor),
-            aliases: &router.aliases,
-        };
         let mut random =
             StdRng::try_from_rng(&mut SysRng).map_err(|error| plain_error(&error.to_string()))?;
         let mut next = &plans;
-        // boxing checks Send here, where the run's borrows have concrete lifetimes; the async_trait future alone fails it
-        let future =
-            run_search_with_fallbacks(route, request.args, &run, &mut next, &mut random).boxed();
-        let result = future.await.map_err(|error| match error {
-            SearchRunError::Selection(reason) => plain_error(&reason.to_string()),
-            SearchRunError::Fallback(reason) => fallback_error(reason).class,
-        })?;
+        let mut args = request.args;
+        let name = tool_name(&args).map_err(|reason| plain_error(&reason.to_string()))?;
+        args.insert(String::from("model"), Json::Text(name.clone()));
+        update_kwargs_before_fallbacks(&mut args, &name, &router.aliases, METADATA_KEY)
+            .map_err(|error| fallback_error(error).class)?;
+        let available = router.search_tools.tool_names();
+        tracing::debug!(
+            "Inside SearchAPIRouter.async_search_with_fallbacks() - search_tool_name: {name}, Available Search Tools: {available:?}"
+        );
+        let mut source = SearchSource {
+            list: Arc::clone(&router.search_tools),
+            search: Arc::new(ToolCall(executor)),
+        };
+        let result = fallback_run(&mut source, &mut next, &mut args, &run, &mut random)
+            .await
+            .map_err(|error| fallback_error(error).class)?;
         let Response::Object(fields) = result else {
             return Err(GenericError::from(plain_error("missing search result")));
         };
@@ -99,18 +120,18 @@ impl Search for SearchAdapter {
     }
 }
 
-struct ToolCall(Executor);
+pub(super) struct ToolCall(Executor);
 #[async_trait]
 impl SearchCall for ToolCall {
-    async fn call(&self, picked: SearchAttempt) -> Result<Response, ErrorClass> {
-        let mut args = picked.params;
-        let provider = Json::Text(picked.search_provider);
+    async fn call(&self, attempt: SearchAttempt) -> Result<Response, ErrorClass> {
+        let mut args = attempt.params;
+        let provider = Json::Text(attempt.search_provider);
         args.insert("search_provider".to_owned(), provider);
-        if let Some(key) = picked.api_key {
+        if let Some(key) = attempt.api_key {
             let secret = Json::Text(key.expose_secret().to_owned());
             args.insert("api_key".to_owned(), secret);
         }
-        if let Some(base) = picked.api_base {
+        if let Some(base) = attempt.api_base {
             args.insert("api_base".to_owned(), Json::Text(base));
         }
         let call_type = String::from("asearch");
