@@ -17,8 +17,7 @@ use std::sync::Arc;
 
 use super::search::ToolCall;
 
-// The engine's hop source for search: it owns the tool list and the call handle, so no lifetime ties the source to
-// the request and the engine's future stays Send inside the async trait.
+// Search hop source owning the tool list and call handle, so its future stays Send.
 pub(super) struct SearchSource {
     pub(super) list: Arc<SearchToolList>,
     pub(super) search: Arc<ToolCall>,
