@@ -96,8 +96,8 @@ fn content_roots() -> Arc<[PathBuf]> {
     }
 }
 
-pub fn mount(router: Router, state: &Arc<ServerState>, routes: &GuardrailRouteState) -> Router {
-    let built = states(state, routes);
+pub fn mount(router: Router, state: &Arc<ServerState>, guardrails: &GuardrailRouteState) -> Router {
+    let built = states(state, guardrails);
     let submissions = submission_routes(built.submissions).route_layer(map_response(without_input));
     router
         .merge(submissions)
