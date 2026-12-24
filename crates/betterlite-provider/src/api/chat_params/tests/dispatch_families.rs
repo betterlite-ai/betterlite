@@ -128,9 +128,3 @@ fn a_fixed_list_comes_back_whole(
     let names = supported(model, Some(provider), None).expect("a dispatch family has a list");
     assert_eq!(names, expected);
 }
-
-// VLLMConfig takes hosted_vllm's list while the self-hosted dispatch sends vllm the plain one, so vllm waits for B10551
-#[test]
-fn vllm_has_no_list_yet() {
-    assert_eq!(supported("facebook/opt-125m", Some("vllm"), None), None);
-}

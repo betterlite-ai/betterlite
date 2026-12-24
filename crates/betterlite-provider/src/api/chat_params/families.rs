@@ -2,6 +2,9 @@ use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_models::params::capabilities::OpenAiConfigTag;
 
+use super::compatible::{CompatibleConfig, ReasoningConfig};
+use super::fixed::{ConstantConfig, FixedConfig};
+use super::platform::PlatformConfig;
 use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::regional_host_dispatch::gateway::Regional;
 use crate::self_hosted_dispatch::SelfHosted;
@@ -19,13 +22,18 @@ pub(super) enum Family {
     Hosted(HostedPlatform),
     Regional(Regional),
     SelfHosted(SelfHosted),
-    Unported,
+    Constant(ConstantConfig),
+    Fixed(FixedConfig),
+    Compatible(CompatibleConfig),
+    Reasoning(ReasoningConfig),
+    Platform(PlatformConfig),
 }
 
 // The configs whose list reads the Anthropic capability catalog.
 #[derive(Clone, Copy)]
 pub(super) enum CatalogFamily {
     Anthropic,
+    AzureAnthropic,
     VertexAnthropic,
     Bedrock(BedrockChatConfigTag),
 }
@@ -41,13 +49,18 @@ pub(super) enum GoogleFamily {
     Mistral,
 }
 
-// rustfmt keeps one tag a line in a match, so the dispatch members and the unported tags come in as lists.
+// rustfmt keeps one tag a line in a match, so the members of each family come in as lists; a list member names its tag and its family member alike.
 macro_rules! families {
     (
         hosted: [$($hosted_tag:ident => $hosted:ident),+ $(,)?],
         regional: [$($regional_tag:ident => $regional:ident),+ $(,)?],
         self_hosted: [$($self_hosted_tag:ident => $self_hosted:ident),+ $(,)?],
-        unported: [$($unported:ident),+ $(,)?] $(,)?
+        constant: [$($constant:ident),+ $(,)?],
+        fixed: [$($fixed:ident),+ $(,)?],
+        plain: [$($plain:ident),+ $(,)?],
+        compatible: [$($compatible:ident),+ $(,)?],
+        reasoning: [$($reasoning:ident),+ $(,)?],
+        platform: [$($platform:ident),+ $(,)?] $(,)?
     ) => {
         pub(super) const fn family(tag: ChatConfigTag) -> Family {
             match tag {
@@ -59,6 +72,8 @@ macro_rules! families {
                 ChatConfigTag::AzureOpenAiO1 => Family::AzureOSeries,
                 ChatConfigTag::AzureOpenAiGpt5 => Family::AzureGpt5,
                 ChatConfigTag::Anthropic => Family::Catalog(CatalogFamily::Anthropic),
+                // AzureAnthropicConfig inherits AnthropicConfig's list under the azure_ai provider name
+                ChatConfigTag::AzureAnthropic => Family::Catalog(CatalogFamily::AzureAnthropic),
                 ChatConfigTag::VertexAiAnthropic => Family::Catalog(CatalogFamily::VertexAnthropic),
                 ChatConfigTag::Bedrock(config) => Family::Catalog(CatalogFamily::Bedrock(config)),
                 ChatConfigTag::VertexGemini => Family::Google(GoogleFamily::Gemini),
@@ -70,13 +85,18 @@ macro_rules! families {
                 $(ChatConfigTag::$hosted_tag => Family::Hosted(HostedPlatform::$hosted),)+
                 $(ChatConfigTag::$regional_tag => Family::Regional(Regional::$regional),)+
                 $(ChatConfigTag::$self_hosted_tag => Family::SelfHosted(SelfHosted::$self_hosted),)+
-                $(ChatConfigTag::$unported)|+ => Family::Unported,
+                $(ChatConfigTag::$constant => Family::Constant(ConstantConfig::$constant),)+
+                $(ChatConfigTag::$fixed => Family::Fixed(FixedConfig::$fixed),)+
+                $(ChatConfigTag::$plain)|+ => Family::Compatible(CompatibleConfig::Plain),
+                $(ChatConfigTag::$compatible => Family::Compatible(CompatibleConfig::$compatible),)+
+                $(ChatConfigTag::$reasoning => Family::Reasoning(ReasoningConfig::$reasoning),)+
+                $(ChatConfigTag::$platform => Family::Platform(PlatformConfig::$platform),)+
             }
         }
     };
 }
 
-// B10551 fills the unported configs; vllm waits there, since VLLMConfig takes hosted_vllm's list and the self-hosted dispatch sends vllm the plain OpenAI one
+// VLLMConfig takes hosted_vllm's list, while the self-hosted dispatch sends vllm the plain OpenAI one, so vllm is a compatible member
 families! {
     hosted: [
         FireworksAi => FireworksAi, TogetherAiChat => TogetherAi, GroqChat => Groq,
@@ -93,18 +113,24 @@ families! {
         LlamafileChat => Llamafile, DockerModelRunnerChat => DockerModelRunner, Ollama => Ollama,
         OllamaChat => OllamaChat, Triton => Triton, Petals => Petals,
     ],
-    unported: [
-        A2a, AiohttpOpenAiChat, AmazonNovaChat, AnthropicText, AzureAiStudio, AzureAnthropic,
-        AzureModelRouter, AzureOpenAiText, Baseten, BedrockMantleChat, BytezChat, Cerebras,
-        ChatGpt, Clarifai, CodestralTextCompletion, CohereChat, CohereV2Chat, CometApi,
-        CompactifAiChat, DataRobot, Databricks, DeepInfra, DeepSeekChat, EdenAiChat, EmpowerChat,
-        FalAiChat, FeatherlessAi, FriendliaiChat, GaladrielChat, GdcGemini, GenAiHubOrchestration,
-        GithubChat, GithubCopilot, GradientAi, HerokuChat, HuggingFaceChat, HyperbolicChat,
-        IbmWatsonXAi, IbmWatsonXChat, InceptionChat, InceptionTextCompletion, JsonProvider,
-        LambdaAiChat, LangFlow, LangGraph, LitellmProxyChat, LlamaApi, Maritalk, Mistral,
-        MoonshotChat, MorphChat, Nadir, Nebius, Novita, Nscale, OciChat, OpenAiLikeChat,
-        OpenAiTextCompletion, Openrouter, OvhCloudChat, Predibase, RagFlow, Replicate, Sagemaker,
-        SagemakerChat, SagemakerNova, SailChat, Sambanova, Snowflake, V0Chat, VercelAiGateway,
-        Vllm, Wandb, XaiChat, ZaiChat,
+    constant: [
+        A2a, AmazonNovaChat, AnthropicText, AzureOpenAiText, Baseten, BytezChat, Clarifai,
+        CodestralTextCompletion, CohereChat, CohereV2Chat, Databricks, FalAiChat, FeatherlessAi,
+        GradientAi, HyperbolicChat, IbmWatsonXAi, IbmWatsonXChat, InceptionChat,
+        InceptionTextCompletion, LangFlow, LangGraph, Maritalk, OpenAiTextCompletion, Predibase,
+        Replicate, Sagemaker,
     ],
+    fixed: [GenAiHubOrchestration, MorphChat, Nadir, Nscale, OciChat, Snowflake, V0Chat],
+    // these configs inherit OpenAIGPTConfig's list unchanged; LlamaAPIConfig's override only calls super
+    plain: [
+        AiohttpOpenAiChat, CometApi, CompactifAiChat, DataRobot, EmpowerChat, FriendliaiChat,
+        GaladrielChat, GithubChat, HerokuChat, HuggingFaceChat, LambdaAiChat, LlamaApi, Nebius,
+        Novita, OpenAiLikeChat, OvhCloudChat,
+    ],
+    compatible: [
+        ChatGpt, RagFlow, JsonProvider, DeepSeekChat, GdcGemini, LitellmProxyChat, Openrouter,
+        SagemakerChat, SagemakerNova, SailChat, Sambanova, VercelAiGateway, Vllm,
+    ],
+    reasoning: [Cerebras, DeepInfra, EdenAiChat, Mistral, MoonshotChat, Wandb, XaiChat, ZaiChat],
+    platform: [AzureAiStudio, AzureModelRouter, BedrockMantleChat, GithubCopilot],
 }

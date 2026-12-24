@@ -20,9 +20,11 @@ use betterlite_vertex::partner_openai::llama::Llama3Config;
 use betterlite_vertex::studio_chat;
 
 use super::capabilities::{Reasoning, ReasoningLookup};
+use super::compatible::{self, reasoning_names};
 use super::families::{CatalogFamily, Family, GoogleFamily};
-use super::openai;
+use super::fixed;
 use super::sources::Sources;
+use super::{openai, platform};
 use crate::bedrock_dispatch::config_params::{ConfigParams, config_params};
 use crate::hosted_platform_dispatch::gateway::params::supported as hosted_names;
 use crate::regional_host_dispatch::compatible_gateway::params::supported_names as compatible_names;
@@ -32,11 +34,13 @@ use crate::self_hosted_dispatch::gateway::params::supported_names as self_hosted
 
 pub(super) struct Lookup<'call> {
     pub(super) family: Family,
+    // the provider name the config was selected for, which the JSON registry configs read their descriptor under
+    pub(super) provider: &'call str,
     pub(super) sources: &'call Sources<'call>,
     pub(super) catalog: &'call CatalogCapabilities,
 }
 
-// One config's get_supported_openai_params for one model name; an unported config has no list yet.
+// One config's get_supported_openai_params for one model name.
 pub(super) async fn names(lookup: &Lookup<'_>, model: &str) -> Option<Vec<String>> {
     let sources = lookup.sources;
     let catalog = lookup.catalog;
@@ -63,7 +67,11 @@ pub(super) async fn names(lookup: &Lookup<'_>, model: &str) -> Option<Vec<String
         }
         Family::Regional(regional) => regional_names(regional, lookup, model)?,
         Family::SelfHosted(member) => self_hosted_names(member, model, catalog),
-        Family::Unported => return None,
+        Family::Constant(config) => fixed::listed(config).to_vec(),
+        Family::Fixed(config) => fixed::names(config, model),
+        Family::Compatible(config) => return compatible::names(config, lookup, model).await,
+        Family::Reasoning(config) => reasoning_names(config, lookup, model),
+        Family::Platform(config) => return platform::names(config, lookup, model).await,
     };
     Some(listed.into_iter().map(str::to_owned).collect())
 }
@@ -90,6 +98,7 @@ async fn catalog_params(
     let mut environment = lookup.sources.environment(&mut keys);
     let provider = match family {
         CatalogFamily::Anthropic => "anthropic",
+        CatalogFamily::AzureAnthropic => "azure_ai",
         CatalogFamily::VertexAnthropic => "vertex_ai",
         CatalogFamily::Bedrock(tag) => {
             let config = MantleChatConfig::new(None).openai;

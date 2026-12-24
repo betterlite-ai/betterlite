@@ -16,12 +16,11 @@ use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
-use betterlite_models::resolution::{
-    ProviderIdentity, ResolutionContext, ResolutionRequest, resolve,
-};
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::FutureExt as _;
 
+use self::fallback::branch;
 use self::families::family;
 use self::lists::{Lookup, names};
 use self::sources::Sources;
@@ -29,9 +28,13 @@ use crate::bedrock_dispatch::selection::Probe;
 
 mod bedrock;
 mod capabilities;
+mod compatible;
+mod fallback;
 mod families;
+mod fixed;
 mod lists;
 mod openai;
+mod platform;
 mod sources;
 mod tests;
 
@@ -50,9 +53,8 @@ impl ChatParams<'_, '_> {
         custom_llm_provider: Option<&str>,
         base_model: Option<&str>,
     ) -> Option<Vec<String>> {
-        let provider = provider(self.resolution, model, custom_llm_provider)?;
+        let named = provider(self.resolution, model, custom_llm_provider)?;
         let catalog = openai::catalog(self.resolution);
-        let tag = self.selected(provider, model, base_model, &catalog)?;
         let sources = Sources {
             resolution: self.resolution,
             cost_map: self.cost_map,
@@ -62,19 +64,26 @@ impl ChatParams<'_, '_> {
             },
             providers: Catalog::new(),
         };
+        let selection = match known(&named) {
+            Some(listed) => self.selected(listed, model, base_model, &catalog)?,
+            None => Selection::Fallback,
+        };
+        let (config_family, config_provider, joined_base) = match selection {
+            Selection::Config(selected, tag) => (family(tag), <&str>::from(selected), base_model),
+            // the per-provider branches answer without the base model join
+            Selection::Fallback => (
+                branch(&named, model, self.resolution.custom_providers)?,
+                named.as_str(),
+                None,
+            ),
+        };
         let lookup = Lookup {
-            family: family(tag),
+            family: config_family,
+            provider: config_provider,
             sources: &sources,
             catalog: &catalog,
         };
-        // Without live metadata or HF reads every list finishes on its first poll.
-        let mut listed = names(&lookup, model).now_or_never().flatten()?;
-        if let Some(base) = base_model.filter(|base| !base.is_empty() && *base != model) {
-            listed.extend(names(&lookup, base).now_or_never().flatten()?);
-            let mut seen = BTreeSet::new();
-            listed.retain(|name| seen.insert(name.clone()));
-        }
-        Some(listed)
+        joined(&lookup, model, joined_base)
     }
 
     // ProviderConfigManager.get_provider_chat_config as B2230 ported it, with the facts its rows read.
@@ -84,7 +93,7 @@ impl ChatParams<'_, '_> {
         model: &str,
         base_model: Option<&str>,
         catalog: &CatalogCapabilities,
-    ) -> Option<ChatConfigTag> {
+    ) -> Option<Selection> {
         let bedrock_base = get_bedrock_base_model(model);
         // only the Bedrock row reads these facts, and its route needs the cost map rows
         let bedrock = if provider == ProviderId::Bedrock {
@@ -112,8 +121,11 @@ impl ChatParams<'_, '_> {
                 registry: &self.resolution.registry,
             },
         };
-        let selection = select_chat_config(&request, &mut ProviderConfigTable { rows: None });
-        selection.ok().flatten().map(|selected| selected.tag)
+        let selected =
+            select_chat_config(&request, &mut ProviderConfigTable { rows: None }).ok()?;
+        Some(selected.map_or(Selection::Fallback, |config| {
+            Selection::Config(provider, config.tag)
+        }))
     }
 }
 
@@ -129,20 +141,23 @@ impl SupportedParameterSource for ChatParams<'_, '_> {
     }
 }
 
-// The caller's provider or its head before a slash, then the declared authenticating one, then get_llm_provider's.
+// get_provider_chat_config's answer: a config, or none, which sends the lookup down the per-provider branches.
+enum Selection {
+    Config(ProviderId, ChatConfigTag),
+    Fallback,
+}
+
+// The provider name get_supported_openai_params holds: the caller's, then the declared authenticating one, then get_llm_provider's.
 fn provider(
     resolution: &ResolutionContext<'_>,
     model: &str,
     custom_llm_provider: Option<&str>,
-) -> Option<ProviderId> {
+) -> Option<String> {
     if let Some(named) = custom_llm_provider.filter(|name| !name.is_empty()) {
-        return named.parse().ok().or_else(|| {
-            let (head, _) = named.split_once('/')?;
-            head.parse().ok()
-        });
+        return Some(named.to_owned());
     }
     if let Some(declared) = authenticating_provider(Some(model), None) {
-        return Some(declared);
+        return Some(declared.to_string());
     }
     let request = ResolutionRequest {
         model,
@@ -150,9 +165,27 @@ fn provider(
         api_base: None,
         api_key: None,
     };
-    // a model get_llm_provider can't map has no list; a custom provider's OpenAI-like config waits for B10551
-    match resolve(&request, resolution).ok()?.provider {
-        ProviderIdentity::Known(known) => Some(known),
-        ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => None,
+    // a model get_llm_provider can't map has no list
+    let resolved = resolve(&request, resolution).ok()?;
+    Some(resolved.provider.slug().to_owned())
+}
+
+// LiteLLM looks the whole name up among its providers, then the head before a slash.
+fn known(named: &str) -> Option<ProviderId> {
+    named.parse().ok().or_else(|| {
+        let (head, _) = named.split_once('/')?;
+        head.parse().ok()
+    })
+}
+
+// The config's list for the model, then the names its list for a differing base model hint adds, as dict.fromkeys joins them.
+fn joined(lookup: &Lookup<'_>, model: &str, base_model: Option<&str>) -> Option<Vec<String>> {
+    // Without live metadata or HF reads every list finishes on its first poll.
+    let mut listed = names(lookup, model).now_or_never().flatten()?;
+    if let Some(base) = base_model.filter(|base| !base.is_empty() && *base != model) {
+        listed.extend(names(lookup, base).now_or_never().flatten()?);
+        let mut seen = BTreeSet::new();
+        listed.retain(|name| seen.insert(name.clone()));
     }
+    Some(listed)
 }
