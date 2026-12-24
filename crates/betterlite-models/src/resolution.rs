@@ -16,7 +16,7 @@ use crate::provider_defaults_b::globals::GlobalCredentials;
 
 mod defaults;
 mod endpoint;
-mod inference;
+pub mod inference;
 pub mod inferred;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

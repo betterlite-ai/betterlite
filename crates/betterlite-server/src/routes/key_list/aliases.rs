@@ -5,16 +5,15 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_management::key_list::aliases::{KeyAliasesResponse, run_aliases};
 use betterlite_server_management::key_list::error::http_exception;
 use betterlite_server_management::key_list::query::{AliasesParams, parse_aliases_query};
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::key_list_filters::postgres::PostgresKeyListFiltersStore;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use crate::team_access::caller::TeamCaller;
 
 use super::scope::ProductionAliasScope;
@@ -64,16 +63,13 @@ async fn execute_aliases(
 ) -> Result<KeyAliasesResponse, Box<ProxyException>> {
     let caller = TeamCaller::try_from(auth)
         .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
-    let store = cli_writer_store(state);
-    let availability = Availability::default();
-    let alias_store = store.as_deref().map(|pg| PostgresAliasStore {
-        writer: pg,
-        reader: pg,
-        availability: &availability,
+    let stores = routed_stores(state);
+    let alias_store = stores
+        .as_ref()
+        .map(|routed| PostgresAliasStore { stores: routed });
+    let filters = stores.as_ref().map(|routed| PostgresKeyListFiltersStore {
+        store: routed.writer.as_ref().clone(),
     });
-    let filters = store
-        .as_deref()
-        .map(|pg| PostgresKeyListFiltersStore { store: pg.clone() });
     let scope = ProductionAliasScope {
         caller: &caller,
         filters: filters.as_ref(),

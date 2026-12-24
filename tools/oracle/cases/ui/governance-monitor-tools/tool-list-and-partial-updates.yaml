@@ -1,0 +1,76 @@
+# The tool policies table lists every discovered tool with its owner, and each dropdown posts only the policy it changed, so the refetch after either write keeps the other policy.
+name: ui-governance-tool-list-and-partial-updates
+config: |
+  general_settings:
+    master_key: oracle-b9762-tools
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1, user_email: owner@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    keys:
+      - {token: sk-gov-tools-owner, user_id: owner1, team_id: team-a}
+    dashboard: {logs: []}
+    dashboard_governance:
+      # the written tool is seeded last: rows share created_at, so it keeps its place in both orders
+      tools:
+        - {tool_id: tool-a, tool_name: files/read, output_policy: trusted}
+        - {tool_id: tool-b, tool_name: get_weather, origin: mcp, input_policy: trusted, output_policy: trusted, call_count: 7, key_index: 0, team_id: team-a, key_alias: ops-key, user_agent: claude-code/1.0, last_used_at: "2026-03-10T08:00:00.000"}
+steps:
+  - request:
+      method: GET
+      path: /v1/tool/list
+      headers: {authorization: Bearer oracle-b9762-tools, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers: {authorization: Bearer oracle-b9762-tools, content-type: application/json}
+      body: {tool_name: get_weather, input_policy: blocked}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list
+      headers: {authorization: Bearer oracle-b9762-tools, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tools/1/updated_at
+          why: the write stamps the row with each gateway's own clock.
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers: {authorization: Bearer oracle-b9762-tools, content-type: application/json}
+      body: {tool_name: get_weather, output_policy: untrusted}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list
+      headers: {authorization: Bearer oracle-b9762-tools, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tools/1/updated_at
+          why: the write stamps the row with each gateway's own clock.

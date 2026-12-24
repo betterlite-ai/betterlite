@@ -1,0 +1,48 @@
+# The Usage page's agent activity tab after the admin picks two of the three User-Agent tags that /tag/distinct lists. The summary for 2026-01-14 to 2026-01-16, the DAU, WAU and MAU series and the per-user table repeat tag_filters once per picked tag, while the tag spend view sends the same two tags as one comma-joined tags value. The python-requests tag is not picked and stays out of those reads, and so do the rows from 2026-01-13. The active-user series and the per-user table count back from today whatever end_date says, so the January rows only show in the summary and the spend view.
+name: ui-usage-user-agent-selected-tags
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-usage-user-agent-selected-tags}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: alice, user_email: alice@example.org}
+      - {user_id: bob, user_email: bob@example.org}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-alice-laptop, user_id: alice, role: internal_user}
+      - {token: sk-bob-batch, user_id: bob, role: internal_user}
+    # claude-cli has three rows, python-requests two and curl one, and each tag its own request total, so no ORDER BY meets a tie
+    daily_usage:
+      - {table: tag, id: claude-before, entity_id: "User-Agent: claude-cli/1.0", date: "2026-01-13", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "6", prompt_tokens: 600, completion_tokens: 60, api_requests: 12, successful_requests: 12}
+      - {table: tag, id: claude-alice, entity_id: "User-Agent: claude-cli/1.0", date: "2026-01-14", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "1.25", prompt_tokens: 120, completion_tokens: 30, api_requests: 5, successful_requests: 4, failed_requests: 1}
+      - {table: tag, id: claude-bob, entity_id: "User-Agent: claude-cli/1.0", date: "2026-01-15", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "0.5", prompt_tokens: 50, completion_tokens: 10, api_requests: 2, successful_requests: 2}
+      - {table: tag, id: curl-bob, entity_id: "User-Agent: curl/8.4.0", date: "2026-01-16", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "0.75", prompt_tokens: 70, completion_tokens: 20, api_requests: 3, successful_requests: 3}
+      - {table: tag, id: python-alice, entity_id: "User-Agent: python-requests/2.32", date: "2026-01-15", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "2", prompt_tokens: 200, completion_tokens: 40, api_requests: 7, successful_requests: 7}
+      - {table: tag, id: python-bob, entity_id: "User-Agent: python-requests/2.32", date: "2026-01-16", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "0.3", prompt_tokens: 30, completion_tokens: 5, api_requests: 1, successful_requests: 1}
+steps:
+  - request: {method: GET, path: /tag/distinct, headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # "User-Agent: claude-cli/1.0" goes out as User-Agent%3A+claude-cli%2F1.0
+  - request: {method: GET, path: "/tag/summary?start_date=2026-01-14&end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/dau?end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/wau?end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/mau?end_date=2026-01-16&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/user-agent/per-user-analytics?page=1&page_size=50&tag_filters=User-Agent%3A+claude-cli%2F1.0&tag_filters=User-Agent%3A+curl%2F8.4.0",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&tags=User-Agent%3A+claude-cli%2F1.0%2CUser-Agent%3A+curl%2F8.4.0&timezone=-60",
+      headers: *admin, body: null}
+    compare: *json

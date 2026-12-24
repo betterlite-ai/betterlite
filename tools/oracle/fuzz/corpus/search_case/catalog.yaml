@@ -1,0 +1,9 @@
+name: search
+config: 'general_settings: {master_key: search-test}'
+env:
+  TINYFISH_API_BASE: '{{upstream}}'
+request: {method: GET, path: /search_tools/list, headers: {Authorization: Bearer search-test}, body: null}
+upstream: []
+database:
+  seed:
+    search_tools: catalog

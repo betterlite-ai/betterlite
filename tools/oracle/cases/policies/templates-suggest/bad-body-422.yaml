@@ -1,0 +1,15 @@
+name: policies-templates-suggest-bad-body-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {OPENAI_API_KEY: oracle-key, OPENAI_API_BASE: "{{upstream}}"}
+upstream: []
+request:
+  method: POST
+  path: /policy/templates/suggest
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {attack_examples: [ok, 1], model: openai/gpt-suggest-upstream}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: "", why: "the 422 detail carries pydantic's own error text, so only the status compares"}]
