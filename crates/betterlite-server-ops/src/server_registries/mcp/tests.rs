@@ -96,7 +96,7 @@ async fn mcp_config_load_and_reload_share_the_readers_registry() {
     let loaded = config();
     let registry = registry(&loaded);
     let instructions = Arc::new(CountingInstructions::default());
-    let installed: Arc<dyn InstructionsCache> = Arc::clone(&instructions);
+    let installed: Arc<dyn InstructionsCache> = Arc::<CountingInstructions>::clone(&instructions);
     assert!(registry.instructions.cache.set(installed).is_ok());
     let servers = json!({"github": {"url": "https://mcp.example.com/mcp", "transport": "http"}});
     let aliases = json!({"gh": "github"});
@@ -210,7 +210,7 @@ fn mcp_instructions_cell_forwards_clear_only_after_set() {
     let instructions = Arc::new(CountingInstructions::default());
     registry.instructions.clear();
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 0);
-    let installed: Arc<dyn InstructionsCache> = Arc::clone(&instructions);
+    let installed: Arc<dyn InstructionsCache> = Arc::<CountingInstructions>::clone(&instructions);
     assert!(registry.instructions.cache.set(installed).is_ok());
     registry.instructions.clear();
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 1);
