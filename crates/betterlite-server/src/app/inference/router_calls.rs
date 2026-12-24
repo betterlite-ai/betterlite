@@ -56,7 +56,7 @@ fn assemble(
     executors: CallExecutors,
 ) -> Result<RouterCalls, RouterCallsError> {
     let ports = call_ports(state, &completion)?;
-    let engine = RouterGeneric::new(ports.generic.clone(), executors.clone())
+    let router = RouterGeneric::new(ports.generic.clone(), executors.clone())
         .map_err(RouterCallsError::Executors)?;
     let single_calls = RouterSingleCalls::new(
         completion.clone(),
@@ -66,11 +66,12 @@ fn assemble(
     )
     .map_err(RouterCallsError::Executors)?;
     let single = Arc::new(single_calls);
-    let generic = Arc::new(engine);
+    let generic = Arc::new(router);
     let handle = Arc::clone(&state.shared.router);
     let source: Arc<dyn RouterSource> = handle;
     let weak = Arc::downgrade(state);
     let owners = Owners {
+        search: ports.fallbacks,
         assistants: Arc::new(AssistantAdapter(Arc::downgrade(state))),
         embeddings: Arc::new(VectorAdapter {
             source: Arc::clone(&source),
@@ -78,14 +79,9 @@ fn assemble(
             direct: Arc::new(move || vector::direct(&weak)),
         }),
     };
-    let table = call_types(
-        source,
-        Arc::clone(&generic),
-        &ports.generic,
-        executors,
-        owners,
-    )
-    .map_err(RouterCallsError::Executors)?;
+    let engine = Arc::clone(&generic);
+    let table = call_types(source, engine, &ports.generic, executors, owners)
+        .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
         call_types: table,
         completion: Arc::new(completion),

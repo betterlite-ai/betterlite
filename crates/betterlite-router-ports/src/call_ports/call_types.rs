@@ -7,6 +7,7 @@ use self::responses::ResponsesAdapter;
 use self::search::SearchAdapter;
 use super::batch_retrieve::ModelListAdapter;
 use super::support::text_of;
+use crate::completion_ports::fallbacks::FallbacksConfig;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_codecs::container::decode_container_id;
@@ -26,6 +27,7 @@ use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use std::sync::Arc;
 
 pub struct Owners {
+    pub search: Arc<FallbacksConfig>,
     pub assistants: Arc<dyn Assistants>,
     pub embeddings: Arc<dyn EmbeddingFactory>,
 }
@@ -54,7 +56,7 @@ pub fn call_types(
         search: Arc::new(SearchAdapter {
             source: Arc::clone(&source),
             settings: Arc::clone(settings),
-            fallbacks: Arc::clone(fallbacks),
+            config: owners.search,
         }),
         container: Arc::new(ContainerAdapter {
             source,

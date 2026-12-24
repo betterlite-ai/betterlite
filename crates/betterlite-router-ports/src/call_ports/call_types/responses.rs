@@ -37,13 +37,10 @@ pub(super) struct ResponsesAdapter {
 #[async_trait]
 impl Responses for ResponsesAdapter {
     async fn responses(&self, request: GenericRequest, executor: Executor) -> Answer {
+        let wrapper: Arc<dyn MessagesAttempt> = Arc::new(self.clone());
+        let name = &request.call_type;
         self.generic
-            .generic_call_with_fallbacks(
-                &request.call_type,
-                executor,
-                Some(Arc::new(self.clone())),
-                request.args,
-            )
+            .generic_call_with_fallbacks(name, executor, Some(wrapper), request.args)
             .await
     }
 }
@@ -82,12 +79,8 @@ impl MessagesAttempt for ResponsesAdapter {
             plain,
             adapter: self.clone(),
         };
-        let wrapped = ResponsesStreamFallback::new(
-            Box::new(Source(stream)),
-            Box::new(launcher),
-            state,
-            arguments,
-        );
+        let source = Box::new(Source(stream));
+        let wrapped = ResponsesStreamFallback::new(source, Box::new(launcher), state, arguments);
         Ok(GenericOutcome::Stream(Box::new(Events(wrapped))))
     }
 }
@@ -164,10 +157,8 @@ impl GenericAttempt for Resume {
         if request.get("fallback_depth") == self.depth.as_ref() {
             return Err(GenericError::from(self.failure.clone()));
         }
-        self.launcher
-            .adapter
-            .attempt(request, Arc::clone(&self.launcher.plain))
-            .await
+        let plain = Arc::clone(&self.launcher.plain);
+        self.launcher.adapter.attempt(request, plain).await
     }
 }
 
@@ -192,13 +183,8 @@ impl FallbackLauncher for Launcher {
             context_window_fallbacks: launch.context_window_fallbacks,
             include_fallback_errors: launch.include_fallback_errors,
         };
-        let outcome = self
-            .adapter
-            .fallbacks
-            .run(Box::new(run), Arc::new(resume))
-            .await
-            .map_err(failure)?;
-        match outcome {
+        let outcome = self.adapter.fallbacks.run(Box::new(run), Arc::new(resume));
+        match outcome.await.map_err(failure)? {
             GenericOutcome::Stream(stream) => {
                 Ok(FallbackResponse::Stream(Box::new(Source(stream))))
             }
@@ -258,11 +244,11 @@ pub(super) fn whole_response(mut body: Json) -> Result<FallbackResponse, StreamF
     } else {
         HiddenParams::new()
     };
-    let wire = serde_json::to_vec(&body)
+    let response = serde_json::to_vec(&body)
+        .and_then(|wire| serde_json::from_slice(&wire))
         .map_err(|error| failure(GenericError::from(plain_error(&error.to_string()))))?;
     Ok(FallbackResponse::NonStreaming {
-        response: serde_json::from_slice(&wire)
-            .map_err(|error| failure(GenericError::from(plain_error(&error.to_string()))))?,
+        response,
         hidden_params,
     })
 }

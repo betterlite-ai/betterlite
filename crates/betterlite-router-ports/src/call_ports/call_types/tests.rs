@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::responses::{Launcher, ResponsesAdapter, Source, whole_response};
+use super::search::SearchAdapter;
 use super::vector::{Embeddings, VectorContext};
 use super::{Owners, call_types, container_model};
 use crate::call_ports::controls::FallbackControlsAdapter;
@@ -39,7 +40,11 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_types::ports::Search as _;
+use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt as _};
+use secrecy::SecretString;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants, EmbeddingFactory, Executor};
@@ -188,6 +193,7 @@ fn table() -> Arc<RouterCallTypes> {
     });
     let router = Arc::new(ProxyRouter::build(inputs).unwrap());
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
+    let search = fallbacks_adapter(Arc::clone(&router)).config;
     let ports = services(router, &source);
     let fake: Executor = Arc::new(Fake);
     let entries: Vec<_> = RouterCallType::ALL
@@ -197,6 +203,7 @@ fn table() -> Arc<RouterCallTypes> {
         .collect();
     let generic = Arc::new(RouterGeneric::new(ports.clone(), entries.clone()).unwrap());
     let owners = Owners {
+        search,
         assistants: Arc::new(Fake),
         embeddings: Arc::new(Fake),
     };
@@ -724,4 +731,94 @@ async fn responses_resume_after_two_stream_failures() {
     };
     assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
     assert!(stream.next_chunk().await.unwrap().is_none());
+}
+
+struct RetryTool(AtomicUsize);
+
+#[async_trait]
+impl GenericCallExecutor for RetryTool {
+    async fn call(&self, request: GenericRequest) -> Answer {
+        assert_eq!(request.call_type, "asearch");
+        assert!(!request.args.contains_key("model"));
+        assert_eq!(request.args["api_key"], text("tool-key"));
+        assert_eq!(request.args["api_base"], text("https://search.example"));
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(GenericError::from(server_error()));
+        }
+        Ok(GenericOutcome::Json(Json::Object(request.args)))
+    }
+}
+
+fn search_adapter() -> SearchAdapter {
+    let mut inputs = parts(Vec::new());
+    for (name, selected) in [("web", "primary"), ("docs", "secondary")] {
+        inputs.search_tools.push(SearchToolEntry {
+            search_tool_id: None,
+            search_tool_name: Some(name.to_owned()),
+            search_tool_info: None,
+            litellm_params: SearchToolParams {
+                search_provider: Some(selected.to_owned()),
+                api_base: Some(String::from("https://search.example")),
+                api_key: Some(SecretString::from("tool-key")),
+                extra: RequestMap::new(),
+            },
+        });
+    }
+    let router = Arc::new(ProxyRouter::build(inputs).unwrap());
+    SearchAdapter {
+        source: Arc::new(Arc::clone(&router)),
+        config: fallbacks_adapter(router).config,
+        settings: Arc::new(RouterSettings::default()),
+    }
+}
+
+#[rstest]
+#[case::retry(r#"{"model":"web"}"#, Some("primary"))]
+#[case::fallback(
+    r#"{"model":"web","num_retries":0,"fallbacks":[{"web":["docs"]}]}"#,
+    Some("secondary")
+)]
+#[case::flat(
+    r#"{"model":"web","num_retries":0,"fallbacks":["docs","unknown"]}"#,
+    Some("secondary")
+)]
+#[case::disabled(
+    r#"{"model":"web","num_retries":0,"fallbacks":[{"web":["docs"]}],"disable_fallbacks":true}"#,
+    None
+)]
+#[tokio::test]
+async fn search_without_model_deployments(#[case] args: &str, #[case] provider: Option<&str>) {
+    let adapter = search_adapter();
+    let tool = Arc::new(RetryTool(AtomicUsize::new(0)));
+    let request = GenericRequest {
+        call_type: String::from("asearch"),
+        args: serde_json::from_str(args).unwrap(),
+    };
+    let executor = Arc::clone(&tool);
+    let outcome = adapter.search(request, executor).await;
+    if let Some(expected) = provider {
+        let GenericOutcome::Json(Json::Object(answer)) = outcome.unwrap() else {
+            panic!("no search result")
+        };
+        assert_eq!(answer["search_provider"], text(expected));
+        assert_eq!(tool.0.load(Ordering::SeqCst), 2);
+    } else {
+        let Err(error) = outcome else {
+            panic!("fallback ran")
+        };
+        assert!(error.to_string().contains("deployment is down"));
+        assert_eq!(tool.0.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn search_rejects_malformed_fallbacks() {
+    let request = GenericRequest {
+        call_type: String::from("asearch"),
+        args: serde_json::from_str(r#"{"model":"web","fallbacks":"docs"}"#).unwrap(),
+    };
+    let Err(error) = search_adapter().search(request, Arc::new(Fake)).await else {
+        panic!("malformed fallbacks reached the search tool")
+    };
+    assert!(error.to_string().contains("fallbacks"));
 }
