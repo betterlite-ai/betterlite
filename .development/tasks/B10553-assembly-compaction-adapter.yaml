@@ -112,6 +112,10 @@ description: >-
   and the parent request is never sent.
 scope:
   paths:
+  - "crates/betterlite-router/src/router_core/pipeline.rs"
+  - "crates/betterlite-router/src/deployment_catalog/tests.rs"
+  - "crates/betterlite-router/src/deployment_catalog/lookup.rs"
+  - "crates/betterlite-router-ports/src/proxy_router/parts.rs"
   - "crates/betterlite-sdk/src/router_batch_create/tests.rs"
   - "crates/betterlite-sdk/src/router_batch_create.rs"
   - crates/betterlite-server/src/app/inference/router_completion.rs
