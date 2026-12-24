@@ -73,6 +73,7 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
         | RoutingError::Eligibility(
             EligibilityError::Environment(_)
             | EligibilityError::WebSearch(_)
+            | EligibilityError::RateLimited(_)
             | EligibilityError::Blocked { .. },
         )
         | RoutingError::NotBuilt { .. }
