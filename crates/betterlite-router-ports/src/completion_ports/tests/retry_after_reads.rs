@@ -61,7 +61,8 @@ struct Scripted {
 impl AsyncAttempt for Scripted {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         lock(&self.seen).push(request);
-        if let Some(failure) = lock(&self.failures).pop_front() {
+        let queued = lock(&self.failures).pop_front();
+        if let Some(failure) = queued {
             return Err(failure);
         }
         let body = JsonObject::from([(String::from("id"), Json::Text(String::from("answered")))]);
