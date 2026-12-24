@@ -5,8 +5,7 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_base::management_admins::adapters::PostgresTeamReads;
 use betterlite_server_management::key_list::error::http_exception;
@@ -15,10 +14,10 @@ use betterlite_server_management::key_list::query::{KeyListParams, parse_key_lis
 use betterlite_server_management::key_query_plan::response::KeyListResponseObject;
 use chrono::Utc;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::key_list_filters::postgres::PostgresKeyListFiltersStore;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use crate::team_access::caller::TeamCaller;
 
 use super::scope::ProductionListScope;
@@ -67,22 +66,17 @@ async fn execute_list(
 ) -> Result<KeyListResponseObject, Box<ProxyException>> {
     let team_caller = TeamCaller::try_from(auth)
         .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
-    let store = cli_writer_store(state);
-    let availability = Availability::default();
-    let client = store.as_deref().map(|pg| PrismaClient {
-        writer: pg,
-        reader: pg,
-        availability: &availability,
+    let stores = routed_stores(state);
+    let client = stores.as_ref().map(RoutedStores::client);
+    let filters = stores.as_ref().map(|routed| PostgresKeyListFiltersStore {
+        store: routed.writer.as_ref().clone(),
     });
-    let filters = store
-        .as_deref()
-        .map(|pg| PostgresKeyListFiltersStore { store: pg.clone() });
-    let team_reads = store
-        .as_deref()
-        .map(|pg| PostgresTeamReads { store: pg.clone() });
-    let teams = store
-        .as_deref()
-        .map(|_store| team_lookup(state, auth))
+    let team_reads = stores.as_ref().map(|routed| PostgresTeamReads {
+        store: routed.writer.as_ref().clone(),
+    });
+    let teams = stores
+        .as_ref()
+        .map(|_stores| team_lookup(state, auth))
         .transpose()?;
     let scope = ProductionListScope {
         auth,

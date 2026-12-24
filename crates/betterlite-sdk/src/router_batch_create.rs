@@ -109,7 +109,7 @@ impl CreateAttempt {
             ),
         ]);
         let messages = Json::List(vec![Json::Object(message)]);
-        let selection = Selection(group, &messages, specific, request, None);
+        let selection = Selection(group, &messages, specific, request, None, None);
         self.completion
             .parts
             .routing
@@ -206,6 +206,7 @@ fn router_error(error: RouterError) -> GenericError {
         cause: FailureCause::Class(error.class),
         failed_deployment_id: error.failed_deployment_id,
         retry_skip_deployment_id: None,
+        response_headers: error.response_headers,
     }))
 }
 

@@ -4,6 +4,7 @@ use super::stream_state;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use tokio_util::task::TaskTracker;
 
 fn setup() -> StreamSetup {
     let mut request_data = IndexMap::new();
@@ -19,7 +20,7 @@ fn setup() -> StreamSetup {
 
 #[test]
 fn stream_state_carries_the_setup_and_starts_empty() {
-    let state = stream_state(&setup());
+    let state = stream_state(&setup(), TaskTracker::new());
     assert_eq!(state.model, "gpt-4o");
     assert_eq!(state.custom_llm_provider.as_deref(), Some("openai"));
     assert_eq!(
