@@ -6,7 +6,6 @@ use betterlite_core::api::image_generation_call::operations::{BranchAnswer, Gene
 use betterlite_error::dispatch::RawException;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::decisions::Json;
 use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig;
 use betterlite_provider::api::image_generation_http::error::ImageGenerationError;
 use betterlite_provider::api::image_generation_http::log::{ImageGenerationLogger, PreCallRecord};
@@ -18,6 +17,7 @@ use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, im
 use super::seam::{RouteImageOperations, not_supported};
 
 mod dashscope;
+mod runway;
 mod stability;
 
 // llm_http_handler.image_generation_handler for the tags whose BaseImageGenerationConfig the route has
@@ -28,6 +28,9 @@ pub(super) async fn send(
     if matches!(request.config, ImageGenerationConfigTag::Stability(_)) {
         let config = stability::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
+    }
+    if matches!(request.config, ImageGenerationConfigTag::RunwayMl(_)) {
+        return runway::send(operations, request).await;
     }
     match image_kind(&request.config) {
         Some(RegionalImageKind::Family(brand)) => {
@@ -83,17 +86,6 @@ where
         response: outcome.response,
         hidden_model: None,
     })
-}
-
-// the api_base B998 wrote into litellm_params, which get_complete_url takes before any secret
-fn given_base<'request>(request: &GenericRequest<'request>) -> Option<&'request str> {
-    match request.litellm_params.get("api_base") {
-        Some(Json::Text(base)) => Some(base.as_str()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
 }
 
 // the route's one outbound client; no call passes its own, so ssl_verify is the client's own setting

@@ -102,4 +102,33 @@ impl OutboundRequest {
     }
 }
 
+// a provider leaf that keeps its URL and headers as text: one the client cannot carry fails the way its request builder reports it
+pub fn text_request(
+    client: &Client,
+    method: &Method,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<(Url, HeaderMap), TransportError> {
+    let mut builder = client.request(method.clone(), url);
+    for (name, value) in headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    let built = builder.build().map_err(TransportError::Build)?;
+    Ok((built.url().clone(), built.headers().clone()))
+}
+
+// the way back to text pairs: a byte a header may carry and text cannot is replaced
+pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
+where
+    Pairs: FromIterator<(String, String)>,
+{
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), text)
+        })
+        .collect()
+}
+
 mod tests;

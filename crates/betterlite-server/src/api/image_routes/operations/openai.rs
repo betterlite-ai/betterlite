@@ -14,7 +14,7 @@ use betterlite_openai::image_generation::request::send_image_generation;
 use betterlite_provider::regional_host_dispatch::configs::RegionalImageKind;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::seam::{RouteImageOperations, looked_up};
+use super::seam::{Kept, RouteImageOperations, looked_up};
 
 // openai_chat_completions.image_generation: the OpenAI SDK request that ModelScope and the OpenAI-compatible hosts share
 pub(super) async fn send(
@@ -52,7 +52,7 @@ pub(super) async fn send(
     *operations
         .kept
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(kept);
+        .unwrap_or_else(PoisonError::into_inner) = Some(Kept::Sdk(kept));
     Ok(BranchAnswer {
         response: ImageResponse::default(),
         hidden_model: None,

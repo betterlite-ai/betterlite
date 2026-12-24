@@ -43,6 +43,13 @@ pub(super) fn generated(
         output_format: None,
         size: None,
     };
+    answered(reply)
+}
+
+// a reply the arm decoded itself, dumped the way the proxy answers it
+pub(super) fn answered(
+    reply: ImageGenerationReply,
+) -> Result<ImageGenerationResult, ImageRouteFailure> {
     let body: Json = serde_json::to_value(&reply)
         .and_then(serde_json::from_value)
         .map_err(|source| error::provider_failure(500, source.to_string()))?;

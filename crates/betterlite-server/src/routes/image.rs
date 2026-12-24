@@ -51,6 +51,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 config,
                 environment(state),
                 state.shared.live_secrets.clone(),
+                state.shared.aws_credentials.clone(),
             ),
         }),
         dispatch: Arc::new(

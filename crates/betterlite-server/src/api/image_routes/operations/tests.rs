@@ -4,11 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
+use betterlite_config::types::ProxyTrust;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall as GenerationPort, ImageGenerationResult, ImageRouteFailure,
 };
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply as http_reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
@@ -32,6 +36,8 @@ const OPENAI_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.exampl
 const DASHSCOPE_REPLY: &str = r#"{"output":{"choices":[{"message":{"content":[{"image":"https://images.example/2.png"}]}}]}}"#;
 const DASHSCOPE_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
 const STABILITY_REPLY: &str = r#"{"image":"aGVsbG8=","finish_reason":"SUCCESS","seed":1}"#;
+const AZURE_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/3.png"}]}"#;
+const TITAN_REPLY: &str = r#"{"images":["aGVsbG8="]}"#;
 
 // the route's setup with no secret manager, so every secret read answers from the given environment
 pub(crate) fn offline_setup(
@@ -42,19 +48,31 @@ pub(crate) fn offline_setup(
         lookup: Arc::new(SecretLookup::environment_only()),
         environment: Arc::new(AsyncMutex::new(environment)),
     };
-    GenerationSetup::new(config, BTreeMap::new(), secrets)
+    GenerationSetup::new(config, BTreeMap::new(), secrets, offline_chain())
+}
+
+// a chain over an empty environment: the route tests send a bearer key, so it never resolves anything
+fn offline_chain() -> AwsCredentialChain {
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
+    let secrets = Arc::new(SecretLookup::environment_only());
+    AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).expect("the chain")
 }
 
 fn loaded(model: &str, base: Option<&str>, key: Option<&str>) -> Config {
     let base_line = base.map_or_else(String::new, |base| format!("      api_base: \"{base}\"\n"));
     let key_line = key.map_or_else(String::new, |key| format!("      api_key: {key}\n"));
-    let source = format!(
+    parsed(&format!(
         "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: {model}\n{base_line}{key_line}"
-    );
+    ))
+}
+
+fn parsed(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load(&source)
+    .load(source)
     .expect("the config loads")
 }
 
@@ -80,7 +98,7 @@ fn recorded(config: &Config, answers: &[(&str, &str)]) -> (ImageCalls, Arc<Recor
         .expect("the executor builds");
     let route = ImageCalls {
         executor: Arc::new(executor),
-        generation: GenerationSetup::new(config, BTreeMap::new(), secrets),
+        generation: GenerationSetup::new(config, BTreeMap::new(), secrets, offline_chain()),
     };
     (route, reader)
 }
@@ -375,4 +393,96 @@ async fn route_recraft_deployment_answers_not_supported() {
         "{}",
         failure.message
     );
+}
+
+// AzureChatCompletion.image_generation posts to the deployment's dated path with the key in api-key and no model in the body
+#[tokio::test]
+async fn route_azure_deployment_posts_to_the_dated_deployment_path() {
+    let serving = answering(AZURE_REPLY);
+    let config = parsed(&format!(
+        "model_list:\n  - model_name: image-model\n    litellm_params:\n      model: azure/dall-e-3\n      api_base: \"http://{}\"\n      api_key: azure-key\n      api_version: \"2024-02-01\"\n",
+        serving.address
+    ));
+    let route = calls(&config, BTreeMap::new());
+    let answer = generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    assert_eq!(
+        answer.reply.data[0].url.as_deref(),
+        Some("https://images.example/3.png")
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(
+        sent.line,
+        "POST /openai/deployments/dall-e-3/images/generations?api-version=2024-02-01 HTTP/1.1"
+    );
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("api-key: azure-key"), "{head}");
+    let request = body(&sent.body);
+    assert_eq!(request["prompt"], "a lighthouse");
+    assert_eq!(request["size"], "1024x1024");
+    assert!(request.get("model").is_none(), "{request}");
+}
+
+// a bearer key skips SigV4: the Titan body goes to the base's invoke path with Bearer the deployment key
+#[tokio::test]
+async fn route_bedrock_deployment_invokes_the_model_with_its_bearer_key() {
+    let serving = answering(TITAN_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "bedrock/amazon.titan-image-generator-v1",
+        Some(&base),
+        Some("bedrock-key"),
+    );
+    let route = calls(&config, BTreeMap::new());
+    let answer = generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    assert_eq!(answer.reply.data[0].b64_json.as_deref(), Some("aGVsbG8="));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(
+        sent.line,
+        "POST /model/amazon.titan-image-generator-v1/invoke HTTP/1.1"
+    );
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer bedrock-key"), "{head}");
+    let request = body(&sent.body);
+    assert_eq!(request["taskType"], "TEXT_IMAGE");
+    assert_eq!(request["textToImageParams"]["text"], "a lighthouse");
+    assert_eq!(request["imageGenerationConfig"]["width"], 1024);
+    assert_eq!(request["imageGenerationConfig"]["numberOfImages"], 1);
+}
+
+// with no key or base of its own the Runway config reads RUNWAYML_API_SECRET, then RUNWAYML_API_BASE, and creates the task; a reply without a task id is the poll's ValueError
+#[tokio::test]
+async fn route_runway_deployment_creates_the_task_and_needs_its_id() {
+    let serving = answering("{}");
+    let base = format!("http://{}", serving.address);
+    let answers = [
+        ("RUNWAYML_API_SECRET", "sk-runway"),
+        ("RUNWAYML_API_BASE", base.as_str()),
+    ];
+    let (route, reader) = recorded(&loaded("runwayml/gen4_image", None, None), &answers);
+    // RunwayML supports only size, so n would be refused before the send
+    let optional = IndexMap::from([(String::from("size"), Json::Text("1024x1024".to_owned()))]);
+    let Err(failure) = generated(&route, &optional).await else {
+        panic!("the create reply has no task id");
+    };
+    assert!(
+        failure
+            .message
+            .contains("RunwayML response missing task ID"),
+        "{}",
+        failure.message
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/text_to_image HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-runway"), "{head}");
+    assert!(head.contains("x-runway-version: "), "{head}");
+    let request = body(&sent.body);
+    assert_eq!(request["model"], "gen4_image");
+    assert_eq!(request["promptText"], "a lighthouse");
+    assert_eq!(request["ratio"], "1024:1024");
+    assert_eq!(reads(&reader), ["RUNWAYML_API_SECRET", "RUNWAYML_API_BASE"]);
 }

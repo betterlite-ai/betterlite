@@ -20,8 +20,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
-use super::super::seam::{RouteImageOperations, looked_up, not_supported};
-use super::given_base;
+use super::super::seam::{RouteImageOperations, looked_up, not_supported, text_param};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DashscopeGenerationError {
@@ -140,7 +139,7 @@ async fn image_base(
     request: &GenericRequest<'_>,
     name: &str,
 ) -> Result<Option<String>, Box<RawException>> {
-    if explicit_image_base(given_base(request)).is_some() {
+    if explicit_image_base(text_param(request.litellm_params, "api_base")).is_some() {
         return Ok(None);
     }
     let base = looked_up(

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_config::sections::bedrock_aws_endpoints::Settings as BedrockEndpoints;
 use betterlite_config::sections::image_generation_call::Settings;
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::image_generation_call::call::ImageGenerationCall;
@@ -19,11 +21,14 @@ use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 
+use self::azure::AzureSetup;
 use self::seam::RouteImageOperations;
 use super::success::now_seconds;
 use super::{ImageCalls, error};
 
 mod answer;
+mod azure;
+mod bedrock;
 mod generic;
 mod mapper;
 mod openai;
@@ -42,6 +47,9 @@ pub(crate) struct GenerationSetup {
     secrets: LiveSecrets,
     // the model_list entries, whose litellm_params.api_version ChatDeployment does not carry
     model_list: Vec<ModelDeployment>,
+    azure: AzureSetup,
+    bedrock_endpoints: BedrockEndpoints,
+    aws_credentials: AwsCredentialChain,
 }
 
 impl GenerationSetup {
@@ -49,6 +57,7 @@ impl GenerationSetup {
         config: &Config,
         environment: BTreeMap<String, String>,
         secrets: LiveSecrets,
+        aws_credentials: AwsCredentialChain,
     ) -> Self {
         Self {
             settings: config.sections.image_generation_call.clone(),
@@ -65,6 +74,9 @@ impl GenerationSetup {
             drop_params: config.sections.drop_params.policy.global_drop_params,
             secrets,
             model_list: config.model_list.clone(),
+            azure: AzureSetup::new(config),
+            bedrock_endpoints: config.sections.bedrock_aws_endpoints.clone(),
+            aws_credentials,
         }
     }
 
@@ -81,12 +93,16 @@ impl GenerationSetup {
         }
     }
 
-    // the picked deployment's model_list entry, found by its group and model, for what ChatDeployment does not carry
-    fn entry(&self, deployment: &ChatDeployment) -> Option<&ModelDeployment> {
-        self.model_list.iter().find(|found| {
-            found.model_name == deployment.model_group
-                && found.litellm_params.model.as_deref() == Some(deployment.litellm_model.as_str())
-        })
+    // the executor builds one deployment per model_list entry in order, so the picked one's id names its own entry
+    fn entry(
+        &self,
+        deployments: &[ChatDeployment],
+        deployment: &ChatDeployment,
+    ) -> Option<&ModelDeployment> {
+        let index = deployments
+            .iter()
+            .position(|found| found.model_id == deployment.model_id)?;
+        self.model_list.get(index)
     }
 }
 
@@ -102,7 +118,7 @@ pub(super) async fn generate(
     let mut kwargs = optional_params.clone();
     // a null or non-text prompt is kept for the OpenAI arm, whose SDK body sends it as given
     let prompt_override = kwargs.shift_remove("prompt");
-    let entry = setup.entry(deployment);
+    let entry = setup.entry(&calls.executor.deployments, deployment);
     let call = image_call(deployment, prompt, kwargs, entry)?;
     let context = setup.context(calls.executor.bundled_catalog.as_ref());
     let identity = CatalogIdentity { context: &context };

@@ -1,10 +1,15 @@
 use std::error::Error;
 
 use betterlite_azure::images::selection::image_config as azure_image_config;
+use betterlite_bedrock::image_models::family::{Family, select_family};
+use betterlite_bedrock::image_models::{nova, stability1, stability3, titan};
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::runway::images::{
+    SUPPORTED_OPENAI_PARAMS as RUNWAY_PARAMS, params as runway,
+};
 use betterlite_core::api::stability::generation::StabilityImageGenerationConfig;
 use betterlite_foundry::image_generation::config::FoundryImageConfig;
 use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
@@ -29,6 +34,9 @@ pub(super) enum RouteMapper {
     FoundryFlux,
     // AzureFoundryMAIImageGenerationConfig, which the Azure and the Azure AI selectors both answer for a MAI model
     Mai,
+    Runway,
+    // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
+    Bedrock,
 }
 
 impl RouteMapper {
@@ -57,6 +65,7 @@ impl RouteMapper {
             ImageGenerationConfigTag::ModelScope(_model) => Some(Self::ModelScope),
             ImageGenerationConfigTag::DashscopeFamily(_brand) => Some(Self::Dashscope),
             ImageGenerationConfigTag::Stability(_model) => Some(Self::Stability),
+            ImageGenerationConfigTag::RunwayMl(_model) => Some(Self::Runway),
             ImageGenerationConfigTag::Xinference(_)
             | ImageGenerationConfigTag::Recraft(_)
             | ImageGenerationConfigTag::Aiml(_)
@@ -64,7 +73,6 @@ impl RouteMapper {
             | ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
             | ImageGenerationConfigTag::FalAi(_)
-            | ImageGenerationConfigTag::RunwayMl(_)
             | ImageGenerationConfigTag::BlackForestLabs(_)
             | ImageGenerationConfigTag::VertexAi(_)
             | ImageGenerationConfigTag::OpenRouter(_)
@@ -82,6 +90,13 @@ impl OptionalParamsMapper for RouteMapper {
             Self::Stability => &StabilityImageGenerationConfig::SUPPORTED_OPENAI_PARAMS,
             Self::FoundryFlux => flux_supported_params(model),
             Self::Mai => &mai::SUPPORTED_OPENAI_PARAMS,
+            Self::Runway => &RUNWAY_PARAMS,
+            Self::Bedrock => match select_family(Some(model)) {
+                Family::Titan => titan::SUPPORTED_OPENAI_PARAMS,
+                Family::Nova => nova::SUPPORTED_OPENAI_PARAMS,
+                Family::Stability1 => stability1::SUPPORTED_OPENAI_PARAMS,
+                Family::Stability3 => stability3::SUPPORTED_OPENAI_PARAMS,
+            },
         };
         names.iter().map(|name| (*name).to_owned()).collect()
     }
@@ -115,6 +130,10 @@ impl OptionalParamsMapper for RouteMapper {
             Self::Mai => merged(non_default_params, optional, |given, mapped| {
                 mai::map_openai_params(given, mapped, model, drop_params)
             }),
+            Self::Runway => merged(non_default_params, optional, |given, mapped| {
+                runway::map_openai_params(given, mapped, model, drop_params)
+            }),
+            Self::Bedrock => bedrock_params(non_default_params, optional, model),
         }
     }
 }
@@ -157,5 +176,25 @@ where
     MapperError {
         status_code: 400,
         message: source.to_string(),
+    }
+}
+
+// AmazonStability3Config maps no OpenAI parameter and answers the optional params as given
+fn bedrock_params(
+    non_default_params: &Params,
+    optional_params: &Params,
+    model: &str,
+) -> Result<Params, MapperError> {
+    match select_family(Some(model)) {
+        Family::Titan => merged(non_default_params, optional_params, |given, mapped| {
+            titan::map_openai_params(given, mapped)
+        }),
+        Family::Nova => merged(non_default_params, optional_params, |given, mapped| {
+            nova::map_openai_params(given, mapped)
+        }),
+        Family::Stability1 => merged(non_default_params, optional_params, |given, mapped| {
+            stability1::map_openai_params(given, mapped)
+        }),
+        Family::Stability3 => Ok(optional_params.clone()),
     }
 }

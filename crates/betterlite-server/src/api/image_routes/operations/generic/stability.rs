@@ -19,8 +19,7 @@ use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageU
 use secrecy::ExposeSecret as _;
 
 use super::super::super::success::now_seconds;
-use super::super::seam::{RouteImageOperations, looked_up};
-use super::given_base;
+use super::super::seam::{RouteImageOperations, looked_up, text_param};
 
 const API_KEY_SECRET: &str = "STABILITY_API_KEY";
 const API_BASE_SECRET: &str = "STABILITY_API_BASE";
@@ -137,7 +136,7 @@ pub(super) async fn resolved_config(
                 Some(request.provider),
             ))
         })?;
-    if given_base(request).is_none_or(str::is_empty) {
+    if text_param(request.litellm_params, "api_base").is_none_or(str::is_empty) {
         let base = looked_up(
             secrets.secret_str(API_BASE_SECRET).await,
             request.model,

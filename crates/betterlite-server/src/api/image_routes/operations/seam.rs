@@ -11,6 +11,7 @@ use betterlite_core::api::image_generation_call::error::{
 };
 use betterlite_core::api::image_generation_call::operations::{
     Branch, BranchAnswer, EntraRequest, FoundryAuthRequest, Headers, ImageGenerationOperations,
+    Params,
 };
 use betterlite_core::api::image_generation_call::plan::ImageGenerationAnswer;
 use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
@@ -18,12 +19,19 @@ use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
+use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 
 use super::super::{ImageCalls, error};
-use super::answer::generated;
+use super::answer::{answered, generated};
 use super::mapper::RouteMapper;
-use super::{generic, openai};
+use super::{azure, bedrock, generic, openai};
+
+// what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
+pub(super) enum Kept {
+    Sdk(ImageGenerationResult),
+    Reply(ImageGenerationReply),
+}
 
 // B998's operations for one route call; the OpenAI arm's own reply and raw body wait here for the route's answer
 pub(super) struct RouteImageOperations<'call> {
@@ -31,7 +39,7 @@ pub(super) struct RouteImageOperations<'call> {
     // the picked deployment's model_list entry, which tells a key or base the deployment set from one resolution filled
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,
-    pub(super) kept: Mutex<Option<ImageGenerationResult>>,
+    pub(super) kept: Mutex<Option<Kept>>,
     // the config B998 picked for the call, which tells the OpenAI arm a ModelScope call from a plain OpenAI one
     pub(super) picked: Mutex<Option<ImageGenerationConfigTag>>,
 }
@@ -48,7 +56,8 @@ impl RouteImageOperations<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         match (answer, kept) {
-            (Ok(_answer), Some(result)) => Ok(result),
+            (Ok(_answer), Some(Kept::Sdk(result))) => Ok(result),
+            (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
             (Ok(answer), None) => generated(answer.response),
             (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
                 error::provider_failure(class.metadata().status_code, message),
@@ -67,6 +76,17 @@ pub(super) fn not_supported(provider: &str, model: Option<&str>) -> Box<RawExcep
         model,
         Some(provider),
     ))
+}
+
+// a text value of the litellm_params B998 built, such as the api_base the generic arm wrote before any secret
+pub(super) fn text_param<'params>(params: &'params Params, name: &str) -> Option<&'params str> {
+    match params.get(name) {
+        Some(Json::Text(value)) => Some(value.as_str()),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    }
 }
 
 // a failed secret manager read surfaces as the call's failure, the way get_secret_str raises
@@ -112,34 +132,37 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
     }
 
     fn bedrock_mapper(&self) -> Option<&dyn OptionalParamsMapper> {
-        None
+        Some(&RouteMapper::Bedrock)
     }
 
     fn entra_token_provider(
         &self,
-        _request: EntraRequest<'_>,
+        request: EntraRequest<'_>,
     ) -> Option<Arc<dyn CallableTokenProvider>> {
-        None
+        Some(azure::entra_provider(self, &request))
     }
 
     fn foundry_auth_headers(
         &self,
-        _request: FoundryAuthRequest<'_>,
+        request: FoundryAuthRequest<'_>,
     ) -> Result<Headers, Box<RawException>> {
-        Err(not_supported("azure_ai", None))
+        azure::foundry_headers(self, &request)
     }
 
     async fn send(
         &self,
         branch: Branch<'_>,
-        _logging: &mut LoggingState,
+        logging: &mut LoggingState,
     ) -> Result<BranchAnswer, Box<RawException>> {
         match branch {
             Branch::OpenAi(request) => openai::send(self, &request).await,
             Branch::Generic(request) => generic::send(self, &request).await,
-            Branch::Azure(request) => Err(not_supported("azure", request.model)),
-            Branch::Foundry(request) => Err(not_supported("azure_ai", request.model)),
-            Branch::Bedrock(request) => Err(not_supported("bedrock", request.model)),
+            Branch::Azure(request) => azure::send_leaf(self, &request, "azure", logging).await,
+            Branch::Foundry(request) => {
+                let leaf = azure::foundry_request(&request);
+                azure::send_leaf(self, &leaf, "azure_ai", logging).await
+            }
+            Branch::Bedrock(request) => bedrock::send(self, &request, logging).await,
             // B046 adds Black Forest Labs and B044 the custom handlers; until then both answer B998's ValueError
             Branch::BlackForestLabs(request) => {
                 Err(not_supported("black_forest_labs", Some(request.model)))
