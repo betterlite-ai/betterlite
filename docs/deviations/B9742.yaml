@@ -1,0 +1,11 @@
+task: B9742
+deviations:
+  - what: >-
+      The old usage page's tag filter lists every tag under its own name and lets any admin pick it,
+      instead of greying the tags out with an "Enterprise only Feature" label for users without a
+      premium claim; the admin role check and the DISABLE_EXPENSIVE_DB_QUERIES branch stay as they are.
+    why: >-
+      README decision of 2026-10-24 has no paid tier, and the tag spend report behind the filter is MIT
+      code (B1723), not a paid feature.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usage.tsx#L139-L148
+kept_bugs: []

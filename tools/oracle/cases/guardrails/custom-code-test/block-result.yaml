@@ -1,0 +1,22 @@
+name: guardrails-custom-code-block-result
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-custom-code-empty}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/test_custom_code
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    custom_code: |
+      def apply_guardrail(inputs, request_data, input_type):
+          for text in inputs["texts"]:
+              if "secret" in text:
+                  return block("secret found")
+          return allow()
+    test_input: {texts: [a secret plan]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
