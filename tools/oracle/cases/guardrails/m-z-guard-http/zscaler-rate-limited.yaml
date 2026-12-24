@@ -1,0 +1,43 @@
+name: guardrails-m-z-guard-http-zscaler-rate-limited
+config: |
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: zscaler-guard
+      litellm_params:
+        guardrail: zscaler_ai_guard
+        mode: pre_call
+        api_base: "{{upstream}}/v1/detection/execute-policy"
+        api_key: oracle-zscaler-key
+        policy_id: 7
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-zscaler-rate-limited
+  body:
+    model: chat
+    guardrails: [zscaler-guard]
+    messages:
+      - {role: user, content: What is the capital of France?}
+upstream:
+  - status: 429
+    headers: {content-type: application/json}
+    body: {error: too many requests}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /error/message
+      why: the message is the JSON of the user-facing error, whose reason is the HTTP client's own error text for the guard's status, and httpx's names the mock's URL with its per-run port
+    - pointer: /error/provider_specific_fields/reason
+      why: the reason is the HTTP client's own error text for the guard's status, and httpx's names the mock's URL with its per-run port; error_type stays compared
