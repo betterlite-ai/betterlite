@@ -7,6 +7,7 @@ pub mod error;
 mod handler;
 pub mod metadata;
 pub mod ports;
+pub mod registry_loggers;
 mod tests;
 
 use std::sync::Arc;
