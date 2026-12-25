@@ -770,17 +770,15 @@ fn replayer() -> (
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
+        deployment_listeners: Vec::new(),
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         emitter: Arc::<RecordingEmitter>::clone(&emitter),
         cost: None,
     }));
-    (
-        CallbackReplayer::new(lifecycle, registry, redactor),
-        emitter,
-        logger,
-    )
+    let target = CallbackReplayer::new(lifecycle, registry, redactor);
+    (target, emitter, logger)
 }
 
 #[tokio::test]

@@ -71,6 +71,8 @@ fn failure_deps(runtime: &FailureRuntime) -> FailureDeps<'_> {
         baseline: runtime.baseline.as_deref(),
         flush: None,
         special_listeners: &[],
+        // deployment_callback_on_failure reads the deployment id, and a proxy-only failure has none
+        deployment_listeners: &[],
         counters: Vec::new(),
         excluded_fields: &runtime.excluded_fields,
         stamp: ResponseStamp {
@@ -212,11 +214,12 @@ impl FailureLogging for ProxyFailureLogging {
             logger_fn: None,
             now: self.runtime.clock.now(),
         };
-        if let Err(error) = pre_call(
+        let logged = pre_call(
             &mut self.state.lock().unwrap_or_else(PoisonError::into_inner),
             &call,
             &env,
-        ) {
+        );
+        if let Err(error) = logged {
             tracing::warn!(%error, "the proxy-only failure's pre-call log failed");
         }
     }
