@@ -224,6 +224,7 @@ fn harness() -> Harness {
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
+        deployment_listeners: Vec::new(),
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
@@ -237,6 +238,7 @@ fn harness() -> Harness {
         registry,
         redactor: redactor(),
         pre_call: PreCallSettings::default(),
+        input_callbacks: Vec::new(),
         state: realtime_state(),
         correlation: CorrelationContext::default(),
     });
