@@ -1,5 +1,5 @@
 import type { Server, ServerResponse } from "http";
-import { serveProvider } from "../shared/provider";
+import { MOCK_CREATED, MOCK_MODEL, answerJson, serveProvider, streamParts } from "../shared/provider";
 import { listField, member, textField } from "../admin-pages/flows";
 
 // One chat completion the gateway sent to the mock: whether it streamed, how many tools it offered and its roles.
@@ -10,8 +10,6 @@ export interface ProviderCall {
   readonly roles: string[];
 }
 
-const MODEL = "gpt-4o-mini";
-const CREATED = 1768435200;
 // The streamed answer after the tool result, in two chunks.
 export const ANSWER = ["u-two spent the most: ", "$9.00 of the $13.00 total."];
 
@@ -19,8 +17,8 @@ export const ANSWER = ["u-two spent the most: ", "$9.00 of the $13.00 total."];
 const TOOL_CALL = {
   id: "chatcmpl-usage-tool",
   object: "chat.completion",
-  created: CREATED,
-  model: MODEL,
+  created: MOCK_CREATED,
+  model: MOCK_MODEL,
   choices: [
     {
       index: 0,
@@ -41,31 +39,12 @@ const TOOL_CALL = {
   usage: { prompt_tokens: 120, completion_tokens: 18, total_tokens: 138 },
 };
 
-const chunk = (delta: Record<string, string>, finishReason: string | null): string =>
-  `data: ${JSON.stringify({
-    id: "chatcmpl-usage-answer",
-    object: "chat.completion.chunk",
-    created: CREATED,
-    model: MODEL,
-    choices: [{ index: 0, delta, finish_reason: finishReason }],
-  })}\n\n`;
-
 const answer = (call: ProviderCall, response: ServerResponse): void => {
-  if (call.path !== "/v1/chat/completions") {
-    response.writeHead(404, { "content-type": "application/json" });
-    response.end(JSON.stringify({ error: { message: `no mock for ${call.path}` } }));
+  if (call.stream) {
+    streamParts(response, "chatcmpl-usage-answer", ANSWER);
     return;
   }
-  if (!call.stream) {
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(TOOL_CALL));
-    return;
-  }
-  response.writeHead(200, { "content-type": "text/event-stream" });
-  response.write(chunk({ role: "assistant", content: ANSWER[0] ?? "" }, null));
-  response.write(chunk({ content: ANSWER[1] ?? "" }, null));
-  response.write(chunk({}, "stop"));
-  response.end("data: [DONE]\n\n");
+  answerJson(response, TOOL_CALL);
 };
 
 // Records every call the usage chat sends the shared mock and answers it as OpenAI would.

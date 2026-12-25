@@ -1,7 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import type { Server, ServerResponse } from "http";
-import { dashboard, proxyPath, uiPath } from "../shared/environment";
-import { serveProvider } from "../shared/provider";
+import { dashboard, proxyPath } from "../shared/environment";
+import { MOCK_CREATED, MOCK_MODEL, answerJson, serveProvider, streamParts } from "../shared/provider";
 import { expectClean, watchPage, type PageWatch } from "../shared/watch";
 import { streamEvents } from "../analytics-pages/pages";
 import {
@@ -16,6 +16,7 @@ import {
   textField,
   type Call,
 } from "../admin-pages/flows";
+import { expectServed, openPolicies } from "./pages";
 
 // dashboard_governance.rs runs this file at the root, then under /gateway on the same database: one policy per pass.
 const PASS = dashboard.rootPath === "" ? "root" : "prefixed";
@@ -60,7 +61,6 @@ const SUGGESTION = {
   selected_templates: [{ template_id: TEMPLATE_ID, reason: "Blocks referrals to competitor brands" }],
   explanation: "Your example steers customers to a competitor.",
 };
-const CREATED = 1768435200;
 
 // One completion the gateway sent the mock: the upstream model, whether it streamed or offered tools, its last prompt.
 interface ProviderCall {
@@ -70,24 +70,14 @@ interface ProviderCall {
   readonly prompt: string;
 }
 
-const completion = (message: Record<string, unknown>, finishReason: string): string =>
-  JSON.stringify({
-    id: "chatcmpl-template",
-    object: "chat.completion",
-    created: CREATED,
-    model: DEFAULT_MODEL,
-    choices: [{ index: 0, finish_reason: finishReason, message: { role: "assistant", ...message } }],
-    usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 },
-  });
-
-const chunk = (delta: Record<string, string>, finishReason: string | null): string =>
-  `data: ${JSON.stringify({
-    id: "chatcmpl-template-stream",
-    object: "chat.completion.chunk",
-    created: CREATED,
-    model: DEFAULT_MODEL,
-    choices: [{ index: 0, delta, finish_reason: finishReason }],
-  })}\n\n`;
+const completion = (message: Record<string, unknown>, finishReason: string): Record<string, unknown> => ({
+  id: "chatcmpl-template",
+  object: "chat.completion",
+  created: MOCK_CREATED,
+  model: MOCK_MODEL,
+  choices: [{ index: 0, finish_reason: finishReason, message: { role: "assistant", ...message } }],
+  usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 },
+});
 
 const SUGGESTED = completion(
   {
@@ -105,24 +95,15 @@ const SUGGESTED = completion(
 
 const answer = (call: ProviderCall, response: ServerResponse): void => {
   if (call.stream) {
-    response.writeHead(200, { "content-type": "text/event-stream" });
     const names = call.prompt.includes("User instruction:") ? REFINED : DISCOVERED;
-    response.write(chunk({ role: "assistant", content: names }, null));
-    response.write(chunk({}, "stop"));
-    response.end("data: [DONE]\n\n");
+    streamParts(response, "chatcmpl-template-stream", [names]);
     return;
   }
-  response.writeHead(200, { "content-type": "application/json" });
-  response.end(call.tools ? SUGGESTED : completion({ content: VARIATIONS }, "stop"));
+  answerJson(response, call.tools ? SUGGESTED : completion({ content: VARIATIONS }, "stop"));
 };
 
 const startProvider = (calls: ProviderCall[]): Promise<Server> =>
-  serveProvider(({ path, body }, response) => {
-    if (path !== "/v1/chat/completions") {
-      response.writeHead(404, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: { message: `no mock for ${path}` } }));
-      return;
-    }
+  serveProvider(({ body }, response) => {
     const call = {
       model: textField(body, "model"),
       stream: member(body, "stream") === true,
@@ -149,27 +130,16 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(() => {
   expectClean(watch);
-  const failed = sessionCalls.filter((call) => {
-    const route = call.path.slice(dashboard.rootPath.length);
-    return call.status >= 500 || (call.status >= 400 && PAGE_ROUTES.some((pattern) => pattern.test(route)));
-  });
-  const listed = failed.map((call) => `${String(call.status)} ${call.method} ${call.path}`);
-  expect(listed, "refused page requests or server errors").toEqual([]);
+  expectServed(sessionCalls, PAGE_ROUTES);
 });
-
-const openTemplates = async (page: Page): Promise<void> => {
-  const catalog = nextCall(page, "GET", "/policy/templates");
-  await page.getByRole("complementary").getByRole("link", { name: "Policies", exact: true }).click();
-  await page.waitForURL((url) => url.pathname.replace(/\/$/, "") === uiPath("policies"));
-  await succeeded(catalog);
-  await page.getByRole("tab", { name: "Templates", exact: true }).click();
-};
 
 test("suggests the template, streams Acme's competitors and previews the enriched guardrails", async ({ page }) => {
   const calls: ProviderCall[] = [];
   const provider = await startProvider(calls);
   try {
-    await openTemplates(page);
+    await openPolicies(page, "Templates");
+    // the suggestion modal joins the picked id to the loaded catalog
+    await expect(page.getByRole("heading", { name: TEMPLATE, exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Use AI to find templates" }).click();
     const modal = dialogNamed(page, "AI Policy Suggestion");
     await choose(page, modal.getByPlaceholder("Select a model to analyze your requirements"), DEFAULT_MODEL);
@@ -248,7 +218,7 @@ test("generates and refines the competitors, then installs the guardrails and sa
     }
   });
   try {
-    await openTemplates(page);
+    await openPolicies(page, "Templates");
     const card = page.getByRole("heading", { name: TEMPLATE, exact: true }).locator("..");
     await card.getByRole("button", { name: "Use Template", exact: true }).click();
     const form = page.getByRole("dialog").filter({ hasText: "Configure competitor blocking for your brand" });
