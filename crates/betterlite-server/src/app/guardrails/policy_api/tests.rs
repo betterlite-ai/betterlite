@@ -384,10 +384,10 @@ async fn router_reload_is_observed() {
     assert_eq!(done.competitors, ["Skyline"]);
     assert_eq!(done.competitor_variations, variations());
     let sent = upstream.finish().unwrap();
-    let [names, spellings] = sent.as_slice() else {
+    let [discovery, spellings] = sent.as_slice() else {
         panic!("two provider calls, got {}", sent.len());
     };
-    user_prompt(names, true);
+    user_prompt(discovery, true);
     let prompt = user_prompt(spellings, false);
     assert_eq!(prompt, build_variations_prompt(&[String::from("Skyline")]));
 }
