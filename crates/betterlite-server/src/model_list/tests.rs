@@ -2,7 +2,7 @@
 use super::model_routes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{executor_and_shared, state_for};
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use axum::body::{Body, to_bytes};
@@ -500,6 +500,38 @@ async fn full_listing_bare_model_retrieves_with_the_inferred_provider() {
     let (status, body) = send(CONFIG, "/v1/models/oracle-bare", "x-other").await;
     assert_eq!(status, 200);
     assert_eq!(row(&body), ("oracle-bare".to_owned(), "openai".to_owned()));
+}
+
+// the CONFIG router behind a proxy started with litellm --model; the loaded Config drops here, not across the listing's awaits
+fn cli_state(user_model: &str) -> Arc<ServerState> {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let document = loader.load(CONFIG).unwrap();
+    let (executor, mut shared) = executor_and_shared(&document);
+    shared.cli.user_model = Some(user_model.to_owned());
+    let state = Arc::new(ServerState::new(
+        &document,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let installed =
+        state
+            .shared
+            .router
+            .install_from_config(&document, false, RouterConstruction::default());
+    assert!(installed.unwrap());
+    state
+}
+
+// get_complete_model_list appends the CLI model after the proxy's models when the caller's key and team name none
+#[tokio::test]
+async fn full_listing_lists_the_cli_model_after_the_router_models() {
+    let app = router(cli_state("cli-model"), Router::new(), Router::new());
+    let (status, body) = respond(&app, get("/v1/models")).await;
+    assert_eq!(status, 200);
+    let expected = ["oracle-shared", "oracle-azure", "oracle-bare", "cli-model"];
+    assert_eq!(ids(body.as_bytes()), expected);
 }
 
 #[tokio::test]
