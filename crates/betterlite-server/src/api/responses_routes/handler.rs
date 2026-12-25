@@ -3,7 +3,9 @@ use std::sync::Arc;
 pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::chat::BridgedReply;
+use super::failed::CreateExit;
 use super::{blocked, hooked, processing};
+use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
@@ -61,6 +63,8 @@ pub(crate) struct CreateState {
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
     // B9560's cache step, built on the first create that needs it
     pub(crate) cache: CacheStepSlot,
+    // B10353's failure exit, built on the first create that needs it
+    pub(crate) failures: FailureSlot,
 }
 
 // what the route read from the request beside the pre-call step's output; the headers are what the headers hook receives
@@ -70,6 +74,8 @@ pub(super) struct CreateCaller {
     pub(super) client_model: Option<String>,
     pub(super) counter: Option<Arc<Counter>>,
     pub(super) headers: HeaderMap,
+    // the polling worker runs this create, so a failed call runs no failure hook
+    pub(super) polled: bool,
 }
 
 // the create built from the request data, its deployment's provider, the exit that logs its success and B8803's hooks around it
@@ -78,6 +84,7 @@ pub(super) struct Planned {
     pub(super) provider: Provider,
     pub(super) exit: SuccessExit,
     pub(super) hooks: RouteHooks,
+    pub(super) failure: CreateExit,
 }
 
 pub(super) fn request_tool_calls(
@@ -102,7 +109,11 @@ pub(super) async fn execute(
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };
-    let planned = match plan(state, &mut prepared.data, &caller) {
+    let failure = match route_exit(&state.failures, &state.server).await {
+        Ok(exit) => exit,
+        Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+    };
+    let planned = match plan(state, &mut prepared.data, &caller, failure) {
         Ok(planned) => planned,
         Err(mut response) => {
             let target = response.headers_mut();
@@ -172,6 +183,7 @@ fn plan(
     state: &CreateState,
     data: &mut Object,
     caller: &CreateCaller,
+    failure: Arc<FailureExit>,
 ) -> Result<Planned, Box<Response>> {
     let context = caller.context.as_ref();
     let (create, deployment) = prepare_call(state, data, context)?;
@@ -194,6 +206,11 @@ fn plan(
         provider,
         exit,
         hooks,
+        failure: CreateExit {
+            exit: failure,
+            server: Arc::clone(&state.server),
+            polled: caller.polled,
+        },
     })
 }
 

@@ -44,6 +44,17 @@ fn input_json(input: &FailureInput) -> Json {
     }
 }
 
+impl ProxyFailureLogging {
+    // Logging.async_failure_handler over the request's state, for a caller that holds a report
+    pub async fn async_report(&self, report: FailureReport) {
+        let run = StateRun {
+            runtime: Arc::clone(&self.runtime),
+            state: Arc::clone(&self.state),
+        };
+        dispatch_on_state(run, report, FailureEntry::Async).await;
+    }
+}
+
 fn failure_report(error: &ProxyHookError, traceback: &str) -> FailureReport {
     FailureReport {
         exception: Arc::new(hook_error_facts(error)),
@@ -167,11 +178,7 @@ impl FailureLogging for ProxyFailureLogging {
     }
 
     async fn async_failure_handler(&self, error: &ProxyHookError, traceback: &str) {
-        let run = StateRun {
-            runtime: Arc::clone(&self.runtime),
-            state: Arc::clone(&self.state),
-        };
-        dispatch_on_state(run, failure_report(error, traceback), FailureEntry::Async).await;
+        self.async_report(failure_report(error, traceback)).await;
     }
 
     fn failure_handler(&self, error: &ProxyHookError, traceback: &str) {

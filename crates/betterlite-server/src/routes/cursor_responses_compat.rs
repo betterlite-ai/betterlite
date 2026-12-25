@@ -120,6 +120,7 @@ async fn agent(services: &Services, request: Request, calls: &Arc<ChatCalls>) ->
         guardrail: None,
         failure: None,
         cache: Arc::clone(&services.cache),
+        failures: Arc::new(OnceCell::new()),
     });
     let caller = request
         .extensions()

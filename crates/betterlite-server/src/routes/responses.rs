@@ -5,6 +5,7 @@ use axum::routing::post;
 use tokio::sync::OnceCell;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::api::responses_routes::blocked::FailureReporter;
 use crate::api::responses_routes::handler::{CreateState, create};
 use crate::api::responses_routes::stream::StreamState;
 use crate::app::inference::pre_call::pre_call_step;
@@ -23,9 +24,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         read,
         guardrail: None,
-        failure: None,
+        failure: Some(Arc::new(FailureReporter)),
         chat,
         cache: Arc::new(OnceCell::new()),
+        failures: Arc::new(OnceCell::new()),
         generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),

@@ -28,11 +28,11 @@ use crate::routing::cooldown_policy::tests::listener::{
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 use crate::state::ServerState;
 
-const CALL_ID: &str = "call-failed";
+pub(crate) const CALL_ID: &str = "call-failed";
 const ROUTE: &str = "/v1/chat/completions";
 
 // the exit over the test server's one registry, with recording hooks in place of the proxy's
-fn exit(server: &ServerState, test: &TestProxyLogging) -> FailureExit {
+pub(crate) fn exit(server: &ServerState, test: &TestProxyLogging) -> FailureExit {
     FailureExit {
         runtime: Arc::new(failure_runtime(server).unwrap()),
         proxy_logging: Arc::clone(&test.logging),
@@ -41,7 +41,7 @@ fn exit(server: &ServerState, test: &TestProxyLogging) -> FailureExit {
 }
 
 // the pre-call's logging object, as function_setup builds it for the request, with the litellm_params the router stamped on it
-fn request_state(exit: &FailureExit, stamped: &str) -> Arc<Mutex<LoggingState>> {
+pub(crate) fn request_state(exit: &FailureExit, stamped: &str) -> Arc<Mutex<LoggingState>> {
     let factory = StateLoggingFactory {
         runtime: Arc::clone(&exit.runtime),
     };

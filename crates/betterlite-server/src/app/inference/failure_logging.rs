@@ -1,4 +1,4 @@
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -133,6 +133,17 @@ impl FailureExit {
         };
         Box::pin(post_call_failure_hook(&self.proxy_logging, call)).await
     }
+}
+
+// a route's exit, built by its first request that needs one and shared by every later one
+pub(crate) async fn route_exit(
+    slot: &FailureSlot,
+    server: &ServerState,
+) -> Result<Arc<FailureExit>, SuccessInputsError> {
+    let exit = slot
+        .get_or_try_init(|| async { FailureExit::for_server(server).map(Arc::new) })
+        .await?;
+    Ok(Arc::clone(exit))
 }
 
 // the LiteLLM class of the call's exception, which the failure payload, the metrics and the cooldown read
