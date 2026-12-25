@@ -51,7 +51,8 @@ fn hidden_params(result: &SuccessResult) -> Option<&Json> {
     let response = match result {
         SuccessResult::Chat(response)
         | SuccessResult::Embeddings(response)
-        | SuccessResult::Chunk(response) => response,
+        | SuccessResult::Chunk(response)
+        | SuccessResult::Typed(response) => response,
         SuccessResult::Other(_) => return None,
     };
     match response {

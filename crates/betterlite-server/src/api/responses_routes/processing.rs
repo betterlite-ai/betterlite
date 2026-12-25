@@ -16,19 +16,7 @@ use betterlite_openai::openai_base_config::Object;
 
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
-use crate::api::responses_read_routes::error::{failure_response, pre_call_failure};
-use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::PreCallOutput;
-use crate::sse_error_frames::exception_detail_parts;
-
-pub(super) fn admission_failure(error: PreCallError) -> Response {
-    if let PreCallFailure::Http { status, detail } = &error.failure {
-        let (message, _) = exception_detail_parts(detail);
-        return failure_response(&ProviderFailure::status(*status, message), None);
-    }
-    pre_call_failure(error)
-}
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
