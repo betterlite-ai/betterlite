@@ -11,8 +11,11 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 
 use crate::azure_prompt_shield::billing::BillingUsage;
@@ -24,7 +27,6 @@ use crate::guardrail_records::error::GuardrailSpanError;
 use crate::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailRecordContext, GuardrailSpanSink,
 };
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 pub(crate) const CLEAN: &str =
     r#"{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[]}"#;
@@ -50,31 +52,19 @@ pub(crate) fn request(json: &str) -> BTreeMap<String, GuardrailValue> {
     serde_json::from_str(json).unwrap()
 }
 
-pub(crate) struct MapSecrets(BTreeMap<String, String>);
-
-impl SecretLookup for MapSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        self.0
-            .get(name)
-            .map(|value| SecretString::from(value.as_str()))
+pub(crate) fn secrets(pairs: &[(&str, &str)]) -> LiveSecrets {
+    let environment = pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
     }
 }
 
-pub(crate) struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
-
-pub(crate) fn secrets(pairs: &[(&str, &str)]) -> MapSecrets {
-    MapSecrets(
-        pairs
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect(),
-    )
+pub(crate) fn no_secrets() -> LiveSecrets {
+    secrets(&[])
 }
 
 pub(crate) fn litellm_params(json: &str) -> LitellmParams {
@@ -106,17 +96,19 @@ pub(crate) fn priced(
     params
 }
 
-pub(crate) fn build(
+pub(crate) async fn build(
     params: PromptShieldParams,
-    lookup: &dyn SecretLookup,
+    lookup: &LiveSecrets,
 ) -> AzurePromptShieldGuardrail {
-    let mut guardrail = AzurePromptShieldGuardrail::new(params, lookup).unwrap();
+    let mut guardrail = AzurePromptShieldGuardrail::new(params, lookup)
+        .await
+        .unwrap();
     guardrail.base.settings.guardrail_name = Some("azure-prompt-shield".to_owned());
     guardrail
 }
 
-pub(crate) fn guardrail(api_base: &str) -> AzurePromptShieldGuardrail {
-    build(params(api_base), &NoSecrets)
+pub(crate) async fn guardrail(api_base: &str) -> AzurePromptShieldGuardrail {
+    build(params(api_base), &no_secrets()).await
 }
 
 pub(crate) fn usage_with(chunks: &[&str]) -> BillingUsage {

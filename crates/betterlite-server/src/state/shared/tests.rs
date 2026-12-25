@@ -375,7 +375,7 @@ async fn shared_classes_offline_ports() {
         &ports.aws.secrets,
         &outputs.live_secrets.lookup
     ));
-    assert!(ports.secrets.get_secret_str("UNSET").is_none());
+    assert!(ports.secrets.secret_str("UNSET").await.unwrap().is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);
     assert!(!ports.add_function_to_prompt);

@@ -5,7 +5,6 @@ pub mod ibm;
 pub mod model_armor;
 pub mod openai;
 pub mod purview;
-pub mod secret_lookup;
 
 use std::collections::BTreeMap;
 
