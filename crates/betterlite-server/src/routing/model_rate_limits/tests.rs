@@ -370,12 +370,12 @@ fn router_services(checks: &str) -> RouterServices {
     RouterServices::from_config(&config, inputs()).expect("the router builds")
 }
 
-pub(crate) fn rate_limit_inputs() -> Option<ModelRateLimitInputs> {
-    Some(ModelRateLimitInputs {
+pub(crate) fn rate_limit_inputs() -> ModelRateLimitInputs {
+    ModelRateLimitInputs {
         stores: stores(local()),
         io: None,
         clock: clock(),
-    })
+    }
 }
 
 // Router.add_optional_pre_call_checks: RouterServices answers the check the config names over the stores startup handed over, and none otherwise
@@ -386,9 +386,9 @@ fn the_router_services_expose_the_registered_check() {
             .model_rate_limits()
             .is_none()
     );
-    let named =
-        router_services("enforce_model_rate_limits").with_model_rate_limits(rate_limit_inputs());
+    let named = router_services("enforce_model_rate_limits")
+        .with_model_rate_limits(Some(rate_limit_inputs()));
     assert!(named.model_rate_limits().is_some());
-    let unnamed = router_services("").with_model_rate_limits(rate_limit_inputs());
+    let unnamed = router_services("").with_model_rate_limits(Some(rate_limit_inputs()));
     assert!(unnamed.model_rate_limits().is_none());
 }

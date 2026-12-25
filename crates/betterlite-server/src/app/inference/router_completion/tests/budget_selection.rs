@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
-use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::Selection;
 use tokio_util::task::TaskTracker;
 

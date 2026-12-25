@@ -4,7 +4,6 @@ use std::sync::Arc;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
-use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::Selection;
 
 use super::{chat_request, environment, install_router, state_from};
@@ -66,8 +65,14 @@ async fn applied_checks_keep_the_last_list_through_a_null() {
     let selection = Selection("chat", &messages, None, &request, None, None);
     apply_checks(&state, &["enforce_model_rate_limits"]);
     let routing = &completion.parts.routing;
-    assert!(routing.select(&selection).await.is_err());
+    routing
+        .select(&selection)
+        .await
+        .expect_err("the applied list turns the rpm check on");
     *state.shared.router.get().unwrap().applied.write().unwrap() =
         Arc::new(AppliedSettings::default());
-    assert!(routing.select(&selection).await.is_err());
+    routing
+        .select(&selection)
+        .await
+        .expect_err("a null list keeps the rpm check the last list enabled");
 }
