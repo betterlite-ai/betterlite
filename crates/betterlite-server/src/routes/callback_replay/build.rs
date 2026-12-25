@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
@@ -31,6 +31,7 @@ pub(super) enum StateError {
 pub(super) fn replayer(
     config: &Config,
     redactor: Arc<Redactor>,
+    registry: Arc<RwLock<CallbackRegistry>>,
 ) -> Result<CallbackReplayer, StateError> {
     let payload = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
@@ -46,9 +47,6 @@ pub(super) fn replayer(
         )?,
         privacy: config.sections.logging_privacy,
     });
-    let registry = Arc::new(CallbackRegistry::new(
-        config.sections.callback_settings.max_callbacks,
-    ));
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
         payload,
