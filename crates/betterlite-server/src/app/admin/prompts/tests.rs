@@ -38,7 +38,7 @@ use tracing::subscriber::set_default;
 use super::mount_prompts;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth::route_match::admit;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;

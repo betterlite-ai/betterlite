@@ -8,8 +8,11 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use self::breakdown::CalculatedCost;
+use self::view::JsonResponseError;
+use crate::cost::completion::usage::logging_usage;
 use crate::cost::context::ProviderInference;
 use crate::cost::prepare::{ResponseView, TypedResponse};
+use crate::cost::realtime::RealtimeBilling;
 use crate::cost::special::request::LoggingView;
 use crate::cost::usage::ResponseKind;
 
@@ -17,7 +20,9 @@ pub mod answer_parts;
 pub mod breakdown;
 mod diagnostics;
 mod flow;
+pub mod hidden;
 pub mod identity;
+pub mod success;
 mod tests;
 pub mod view;
 
@@ -64,7 +69,7 @@ pub trait MantleRegionResolver {
     fn region(&self, litellm_params: &IndexMap<String, Json>) -> Result<String, PortFailure>;
 }
 
-// The shape a caller logs: a typed response, a terminal stream event, a mapping body or a native Gemini body.
+// The shape a caller logs: a typed response, a terminal stream event, a mapping body, a native Gemini body or a realtime session.
 pub enum RecordResponse<'request> {
     Body {
         kind: ResponseKind,
@@ -77,6 +82,7 @@ pub enum RecordResponse<'request> {
     Event(&'request Json),
     Json(&'request Json),
     GenerateContent(&'request Json),
+    Realtime(&'request RealtimeBilling),
     Absent,
 }
 
@@ -111,36 +117,68 @@ where
             background: false,
             body: None,
         };
-        let parsed = match input.response {
-            RecordResponse::Body { kind, body } => {
-                request.background = view::background(body);
-                request.body = Some(body);
-                view::typed_body(kind, body).map(Some)
-            }
-            RecordResponse::Typed {
-                response,
-                background,
-            } => {
-                request.background = background;
-                Ok(Some(ResponseView::Typed(response)))
-            }
-            RecordResponse::Event(event) => view::event_view(event),
-            RecordResponse::Json(body) => {
-                request.background = view::background(body);
-                view::body_view(body)
-            }
-            RecordResponse::GenerateContent(body) => {
-                request.background = view::background(body);
-                return flow::record_generate_content(flow::GenerateContent {
+        match parse(input.response, &mut request) {
+            Parsed::View(parsed) => flow::record_prepared(self, log, parsed, &request).await,
+            Parsed::Realtime(record) => match logging_usage(&record.usage) {
+                Ok(usage) => {
+                    let session = ResponseView::Realtime {
+                        record,
+                        usage: &usage,
+                    };
+                    flow::record_prepared(self, log, Ok(Some(session)), &request).await
+                }
+                Err(error) => {
+                    let failed = Err(JsonResponseError::RealtimeUsage(Box::new(error)));
+                    flow::record_prepared(self, log, failed, &request).await
+                }
+            },
+            Parsed::GenerateContent(body) => {
+                flow::record_generate_content(flow::GenerateContent {
                     recorder: self,
                     log,
                     body,
                     request: &request,
                 })
-                .await;
+                .await
             }
-            RecordResponse::Absent => Ok(None),
-        };
-        flow::record_prepared(self, log, parsed, &request).await
+        }
+    }
+}
+
+// A native generateContent body is converted before any view is built, and a session owns its projected usage, so both stay apart.
+enum Parsed<'request> {
+    View(Result<Option<ResponseView<'request>>, JsonResponseError>),
+    GenerateContent(&'request Json),
+    Realtime(&'request RealtimeBilling),
+}
+
+fn parse<'request>(
+    response: RecordResponse<'request>,
+    request: &mut flow::ViewRequest<'request>,
+) -> Parsed<'request> {
+    match response {
+        RecordResponse::Body { kind, body } => {
+            request.background = view::background(body);
+            request.body = Some(body);
+            Parsed::View(view::typed_body(kind, body).map(Some))
+        }
+        RecordResponse::Typed {
+            response: typed,
+            background,
+        } => {
+            request.background = background;
+            Parsed::View(Ok(Some(ResponseView::Typed(typed))))
+        }
+        RecordResponse::Event(event) => Parsed::View(view::event_view(event)),
+        RecordResponse::Json(body) => {
+            request.background = view::background(body);
+            Parsed::View(view::body_view(body))
+        }
+        RecordResponse::GenerateContent(body) => {
+            request.background = view::background(body);
+            Parsed::GenerateContent(body)
+        }
+        RecordResponse::Realtime(record) => Parsed::Realtime(record),
+        RecordResponse::Absent => Parsed::View(Ok(None)),
     }
 }

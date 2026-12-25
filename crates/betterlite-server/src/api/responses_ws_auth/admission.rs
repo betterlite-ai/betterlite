@@ -18,7 +18,7 @@ use super::{Gateway, PATH, decode_responses_ws_auth};
 use crate::auth::key_context::errors::model_exception;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use http::uri::{Authority, PathAndQuery};
 
 #[derive(Debug, Error)]
