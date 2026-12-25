@@ -21,7 +21,7 @@ const RATE_LIMITS: [OptionalPreCallCheck; 1] = [OptionalPreCallCheck::EnforceMod
 fn services(checks: &[&str]) -> RouterServices {
     RouterServices::from_config(&loaded(checks), inputs(cache_at(clock())))
         .expect("the router builds")
-        .with_model_rate_limits(rate_limit_inputs())
+        .with_model_rate_limits(Some(rate_limit_inputs()))
 }
 
 fn sourced(source: &str) -> RouterServices {

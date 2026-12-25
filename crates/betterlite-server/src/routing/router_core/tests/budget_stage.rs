@@ -61,8 +61,8 @@ async fn budget_stage_drops_a_spent_provider_over_the_installed_runtime() {
             spec_with_id("azure/gpt-4o", "dep-2"),
         ],
     };
-    let stage = services.routing_budgets().unwrap();
-    let kept = stage.filter.filter(pool, &[]).await.unwrap();
+    let budgets = services.routing_budgets().unwrap();
+    let kept = budgets.filter.filter(pool, &[]).await.unwrap();
     assert_eq!(kept.deployments, [spec_with_id("azure/gpt-4o", "dep-2")]);
     shutdown(&tasks).await;
 }
