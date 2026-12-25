@@ -42,6 +42,8 @@ use serde::de::DeserializeOwned;
 
 use super::creation::HostedVllm;
 use super::openai::{Failure as TransformError, OpenAi};
+use super::status::status;
+use super::videos::{generation, list};
 
 impl ClientSource for OpenAi {
     type Client = ProxiedClient;
@@ -243,9 +245,9 @@ impl Direct for Calls {
 
     async fn call(&self, job: Job, args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
         match job {
-            Job::Generation => self.generation(args).await,
-            Job::List => self.list(args.fields).await,
-            Job::Status => self.status(args.fields).await,
+            Job::Generation => generation(self, args).await,
+            Job::List => list(self, args.fields).await,
+            Job::Status => status(self, args.fields).await,
         }
     }
 }

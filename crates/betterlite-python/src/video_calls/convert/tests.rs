@@ -18,6 +18,7 @@ use betterlite_sdk::call_files::CallFile;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use serde_json::Number;
 
 use crate::video_calls::adapter::OpenAiVideoConfig;
 use crate::video_calls::session::{VideoSession, config as session_config};
@@ -492,10 +493,7 @@ fn request_adapter_maps_generation_options_without_dropping_values() {
         user: Some("user-1".to_owned()),
         extra_headers: Some(IndexMap::from([("x-one".to_owned(), "one".to_owned())])),
         extra_body: Some(IndexMap::from([("watermark".to_owned(), "yes".to_owned())])),
-        extra: IndexMap::from([(
-            "fps".to_owned(),
-            Json::Number(serde_json::Number::from(24_i64)),
-        )]),
+        extra: IndexMap::from([("fps".to_owned(), Json::Number(Number::from(24_i64)))]),
     };
     let mapped = VideoGenerationConfig::map_openai_params(&config, &options, "model", false);
     assert_eq!(mapped.get("model"), Some(&Json::Text("sora-2".to_owned())));
@@ -507,10 +505,7 @@ fn request_adapter_maps_generation_options_without_dropping_values() {
     assert_eq!(mapped.get("size"), Some(&Json::Text("portrait".to_owned())));
     assert_eq!(mapped.get("user"), Some(&Json::Text("user-1".to_owned())));
     assert_eq!(mapped.get("image"), Some(&Json::Text("image".to_owned())));
-    assert_eq!(
-        mapped.get("fps"),
-        Some(&Json::Number(serde_json::Number::from(24_i64)))
-    );
+    assert_eq!(mapped.get("fps"), Some(&Json::Number(Number::from(24_i64))));
     assert!(
         matches!(mapped.get("extra_body"), Some(Json::Object(values)) if values.get("watermark") == Some(&Json::Text("yes".to_owned())))
     );

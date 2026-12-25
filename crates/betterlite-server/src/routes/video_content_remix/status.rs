@@ -80,18 +80,21 @@ impl VideoStatusProviders for OpenAi {
         provider: ProviderId,
     ) -> Result<Option<&StatusConfig<'_, Self>>, VideoSelectionError> {
         let tag = get_provider_video_config(None, provider)?;
-        Ok((tag == Some(VideoConfigTag::OpenAi)).then(|| -> &StatusConfig<'_, Self> { self }))
+        if tag == Some(VideoConfigTag::OpenAi) {
+            return Ok(Some(self));
+        }
+        Ok(None)
     }
 }
 
 impl VideoErrorClasses for OpenAi {
     fn get_error_class(
         &self,
-        message: &str,
+        error_message: &str,
         status_code: u16,
         headers: &Headers,
     ) -> BaseLlmException {
-        error_class(message, status_code, headers)
+        error_class(error_message, status_code, headers)
     }
 }
 
@@ -160,54 +163,55 @@ struct Status {
     kwargs: Params,
 }
 
-impl Calls {
-    pub(super) async fn status(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
-        let (input, mut logging) = self.prepare::<Status>(fields)?;
-        let env = self.env();
-        let (caller, request) = self.status_call(input, &env)?;
-        match Box::pin(caller.avideo_status(request, None, &mut logging)).await {
-            Ok(video) => serde_json::to_value(video).map_err(|error| rejected(error.to_string())),
-            Err(VideoStatusCallError::Mapped { class, message }) => {
-                Err(VideoRouterError::Mapped { class, message })
-            }
-            Err(error) => Err(rejected(error.to_string())),
+pub(super) async fn status(
+    calls: &Calls,
+    fields: VideoOptions,
+) -> Result<JsonValue, VideoRouterError> {
+    let (input, mut logging) = calls.prepare::<Status>(fields)?;
+    let env = calls.env();
+    let (caller, request) = status_call(calls, input, &env)?;
+    match Box::pin(caller.avideo_status(request, None, &mut logging)).await {
+        Ok(video) => serde_json::to_value(video).map_err(|error| rejected(error.to_string())),
+        Err(VideoStatusCallError::Mapped { class, message }) => {
+            Err(VideoRouterError::Mapped { class, message })
         }
+        Err(error) => Err(rejected(error.to_string())),
     }
+}
 
-    // B3339's caller over the gateway's OpenAI config, which is also its client factory
-    fn status_call<'call>(
-        &'call self,
-        input: Status,
-        env: &'call PrePostEnv<'call>,
-    ) -> Result<(StatusCaller<'call>, VideoStatusRequest), VideoRouterError> {
-        let request = VideoStatusRequest {
-            video_id: input.video_id,
-            timeout: input
-                .timeout
-                .map(Duration::try_from_secs_f64)
-                .transpose()
-                .map_err(|error| rejected(error.to_string()))?,
-            custom_llm_provider: input.custom_llm_provider,
-            extra_headers: input.extra_headers,
-            extra_query: input.extra_query,
-            extra_body: input.extra_body,
-            kwargs: input.kwargs,
-        };
-        let factories = &self.caller.providers;
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-            .map_err(|error| rejected(error.to_string()))?;
-        let caller = VideoStatusCaller {
-            providers: factories.clone(),
-            handler: VideoStatusHandler {
-                factories,
-                logging: env,
-                converter: &StatusConverter,
-            },
-            redactor,
-            request_timeout: self.caller.request_timeout,
-        };
-        Ok((caller, request))
-    }
+// B3339's caller over the gateway's OpenAI config, which is also its client factory
+fn status_call<'call>(
+    calls: &'call Calls,
+    input: Status,
+    env: &'call PrePostEnv<'call>,
+) -> Result<(StatusCaller<'call>, VideoStatusRequest), VideoRouterError> {
+    let request = VideoStatusRequest {
+        video_id: input.video_id,
+        timeout: input
+            .timeout
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|error| rejected(error.to_string()))?,
+        custom_llm_provider: input.custom_llm_provider,
+        extra_headers: input.extra_headers,
+        extra_query: input.extra_query,
+        extra_body: input.extra_body,
+        kwargs: input.kwargs,
+    };
+    let factories = &calls.caller.providers;
+    let redactor =
+        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| rejected(error.to_string()))?;
+    let caller = VideoStatusCaller {
+        providers: factories.clone(),
+        handler: VideoStatusHandler {
+            factories,
+            logging: env,
+            converter: &StatusConverter,
+        },
+        redactor,
+        request_timeout: calls.caller.request_timeout,
+    };
+    Ok((caller, request))
 }
 
 type StatusCaller<'call> = VideoStatusCaller<OpenAi, VideoStatusHandler<'call, OpenAi>>;

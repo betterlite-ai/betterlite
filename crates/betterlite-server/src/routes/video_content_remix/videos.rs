@@ -103,61 +103,62 @@ impl From<Listing> for VideoListCall {
     }
 }
 
-impl Calls {
-    pub(super) async fn generation(
-        &self,
-        args: VideoCallArgs,
-    ) -> Result<JsonValue, VideoRouterError> {
-        let (input, mut logging) = self.prepare::<Generation>(args.fields)?;
-        let upload = args.uploads.into_iter().next();
-        let request = input.request(upload.as_ref());
-        let mut hosted = self.hosted.clone();
-        hosted.openai.upload = upload;
-        let caller = VideoGenerationCaller {
-            providers: Creators {
-                openai: Creator::OpenAi(hosted.openai.clone()),
-                hosted: Creator::Hosted(hosted),
-            },
-            handler: TransportGenerationHandler,
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                .map_err(|error| rejected(error.to_string()))?,
-            request_timeout: self.caller.request_timeout,
-            drop_params: self.drop_params,
-        };
-        let tables = CatalogTables::new(Arc::clone(&self.catalog));
-        let env = self.env();
-        let context = LogContext {
-            state: &mut logging,
-            env: &env,
-        };
-        let video = Box::pin(caller.avideo_generation(request, None, &tables.context(), context))
-            .await
-            .map_err(|failure| VideoRouterError::Mapped {
-                class: failure.class,
-                message: failure.error.to_string(),
-            })?;
-        serde_json::to_value(video).map_err(|error| rejected(error.to_string()))
-    }
+pub(super) async fn generation(
+    calls: &Calls,
+    args: VideoCallArgs,
+) -> Result<JsonValue, VideoRouterError> {
+    let (input, mut logging) = calls.prepare::<Generation>(args.fields)?;
+    let upload = args.uploads.into_iter().next();
+    let request = input.request(upload.as_ref());
+    let mut hosted = calls.hosted.clone();
+    hosted.openai.upload = upload;
+    let caller = VideoGenerationCaller {
+        providers: Creators {
+            openai: Creator::OpenAi(hosted.openai.clone()),
+            hosted: Creator::Hosted(hosted),
+        },
+        handler: TransportGenerationHandler,
+        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+            .map_err(|error| rejected(error.to_string()))?,
+        request_timeout: calls.caller.request_timeout,
+        drop_params: calls.drop_params,
+    };
+    let tables = CatalogTables::new(Arc::clone(&calls.catalog));
+    let env = calls.env();
+    let context = LogContext {
+        state: &mut logging,
+        env: &env,
+    };
+    let video = Box::pin(caller.avideo_generation(request, None, &tables.context(), context))
+        .await
+        .map_err(|failure| VideoRouterError::Mapped {
+            class: failure.class,
+            message: failure.error.to_string(),
+        })?;
+    serde_json::to_value(video).map_err(|error| rejected(error.to_string()))
+}
 
-    pub(super) async fn list(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
-        let (input, mut logging) = self.prepare::<Listing>(fields)?;
-        let transport = VideoRemixListTransport {
-            source: self.caller.providers.clone(),
-        };
-        let env = self.env();
-        let tables = CatalogTables::new(Arc::clone(&self.catalog));
-        let request = ListRequest {
-            transport: &transport,
-            deps: self.deps(&mut logging, &env),
-            call: &VideoListCall::from(input),
-            client: None,
-        };
-        let page = Box::pin(avideo_list(request, &tables.context()))
-            .await
-            .map_err(|failure| VideoRouterError::Mapped {
-                class: failure.class,
-                message: failure.error.to_string(),
-            })?;
-        serde_json::to_value(page).map_err(|error| rejected(error.to_string()))
-    }
+pub(super) async fn list(
+    calls: &Calls,
+    fields: VideoOptions,
+) -> Result<JsonValue, VideoRouterError> {
+    let (input, mut logging) = calls.prepare::<Listing>(fields)?;
+    let transport = VideoRemixListTransport {
+        source: calls.caller.providers.clone(),
+    };
+    let env = calls.env();
+    let tables = CatalogTables::new(Arc::clone(&calls.catalog));
+    let request = ListRequest {
+        transport: &transport,
+        deps: calls.deps(&mut logging, &env),
+        call: &VideoListCall::from(input),
+        client: None,
+    };
+    let page = Box::pin(avideo_list(request, &tables.context()))
+        .await
+        .map_err(|failure| VideoRouterError::Mapped {
+            class: failure.class,
+            message: failure.error.to_string(),
+        })?;
+    serde_json::to_value(page).map_err(|error| rejected(error.to_string()))
 }

@@ -89,7 +89,7 @@ fn reference(parts: &Parts, bytes: &[u8]) -> Result<Vec<VideoUpload>, Box<Respon
         }
         if let PartValue::Upload(file) = part.value {
             let empty = file.filename.is_empty() && file.content.is_empty();
-            upload = (!empty).then(|| VideoUpload {
+            upload = (!empty).then_some(VideoUpload {
                 field: part.name,
                 filename: file.filename,
                 content_type: file.content_type,
@@ -124,19 +124,17 @@ async fn list(VideoServices(routes): VideoServices, request: Request) -> Respons
     }
     let mut data = Object::new();
     data.insert("query_params".to_owned(), JsonValue::Object(params));
-    let provider = match hint(&parts.headers, query) {
-        Some(name) => Some(name),
-        None => {
-            let bytes = match buffer(body, limit).await {
-                Ok(bytes) => bytes,
-                Err(response) => return *response,
-            };
-            match decode(&routes.server, &parts, &bytes) {
-                Ok(fields) => body_hint(&fields),
-                Err(response) => return *response,
-            }
-        }
-    };
+    let mut provider = hint(&parts.headers, query);
+    if provider.is_none() {
+        let bytes = match buffer(body, limit).await {
+            Ok(bytes) => bytes,
+            Err(response) => return *response,
+        };
+        provider = match decode(&routes.server, &parts, &bytes) {
+            Ok(fields) => body_hint(&fields),
+            Err(response) => return *response,
+        };
+    }
     if let Some(name) = provider {
         data.insert("custom_llm_provider".to_owned(), JsonValue::String(name));
     }
