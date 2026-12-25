@@ -8,6 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header, request::Parts,
 };
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
@@ -26,6 +27,7 @@ use betterlite_redact::secret::Redactor;
 use chrono::DateTime;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
@@ -37,7 +39,7 @@ use crate::api::anthropic_messages_routes::hooks::{
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
-    MessagesRouteParts, MessagesRouteServices, MessagesSettings,
+    MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
 };
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
@@ -47,9 +49,10 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCall
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::shared_stream::call::SharedSource;
+use crate::shared_stream::call::{SharedCall, SharedSource, StreamAbort};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
+use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::stream_chunks::StreamItem;
 
@@ -642,6 +645,18 @@ pub(crate) struct Harness {
     pub(crate) events: Events,
 }
 
+// the route's tests serve their streams on the standalone generator, which runs no proxy hooks
+#[async_trait]
+impl MessagesStreams for SharedStreamGenerator<UserAPIKeyAuth, StreamPassThroughHooks> {
+    async fn serve(
+        &self,
+        call: SharedCall<UserAPIKeyAuth>,
+        client_model: Option<&str>,
+    ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
+        self.messages_stream(call, client_model)
+    }
+}
+
 pub(crate) fn harness_with(
     reply: DispatchReply,
     hooks: Arc<FakeHooks>,
@@ -664,7 +679,10 @@ pub(crate) fn harness_with(
     };
     let parts = MessagesRouteParts {
         pre_call: pre_call_port,
-        generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
+        streams: Arc::new(SharedStreamGenerator::<
+            UserAPIKeyAuth,
+            StreamPassThroughHooks,
+        >::standalone(None)),
         calls,
         router_slot: None,
         hooks: hooks_port,
