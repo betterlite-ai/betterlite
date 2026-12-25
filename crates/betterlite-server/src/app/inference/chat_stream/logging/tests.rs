@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_core::cost::recording::PortFailure;
+use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_logging::logging_state::parked_stream::ParkedAssembled;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -15,6 +16,7 @@ use tokio_util::task::TaskTracker;
 
 use super::{ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::tests::{Counted, booted, config, logging_state};
+use crate::guardrails::proxy_stream_wrapper::env::SharedRequestData;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
@@ -51,6 +53,7 @@ fn parked_logging(
         state: Arc::clone(&shared),
         parked_job: Mutex::new(None),
         costs: Arc::new(FreeCost),
+        request_data: SharedRequestData(Arc::new(Mutex::new(RequestData::new()))),
         tasks: TaskTracker::new(),
     });
     let logging = ChatRequestLogging {

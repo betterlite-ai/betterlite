@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use betterlite_azure::credentials::source::{CallableTokenProvider, ProviderFailure, TokenReply};
+use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_azure::resource_urls::{ResourceAuth, video_validate_environment};
 use betterlite_config::sections::azure_credentials::DeploymentSettings;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
@@ -9,11 +9,10 @@ use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_http::interactions::base::RequestHeaders;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_secret_managers::secret_lookup::ports::AzureOidcTokens as _;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{sdk::invalid, transport::failed};
-use crate::shared_ports::secrets::azure::ProductionAzureTokens;
+use crate::shared_ports::secrets::azure::{EntraTokens, ProductionAzureTokens};
 use crate::state::ServerState;
 
 mod tests;
@@ -40,20 +39,6 @@ fn variables(row: &DeploymentSettings, env: &Environment) -> Environment {
         }
     }
     resolved
-}
-
-struct Entra(ProductionAzureTokens, String);
-
-impl CallableTokenProvider for Entra {
-    fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        match self.0.token(&self.1) {
-            Ok(Some(token)) => Ok(TokenReply::Text(token)),
-            Ok(None) | Err(_) => Err(ProviderFailure {
-                class: "ClientAuthenticationError".to_owned(),
-                message: "Azure token unavailable".to_owned(),
-            }),
-        }
-    }
 }
 
 pub(super) fn headers(
@@ -99,14 +84,17 @@ pub(super) fn headers(
         .collect())
 }
 
-fn provider(row: &DeploymentSettings, env: &Environment) -> Option<Entra> {
+fn provider(row: &DeploymentSettings, env: &Environment) -> Option<EntraTokens> {
     row.client_id.as_ref()?;
     if (row.tenant_id.is_some() && row.client_secret.is_some())
         || (row.azure_username.is_some() && row.azure_password.is_some())
     {
         let environment = variables(row, env);
-        let source = ProductionAzureTokens { environment };
-        return Some(Entra(source, row.azure_scope.clone()));
+        let tokens = ProductionAzureTokens { environment };
+        return Some(EntraTokens {
+            tokens,
+            scope: row.azure_scope.clone(),
+        });
     }
     None
 }

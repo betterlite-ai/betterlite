@@ -10,6 +10,7 @@ use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
+use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
@@ -73,6 +74,12 @@ pub trait RouteServices: Send + Sync {
     // Router.add_optional_pre_call_checks leaves PromptCachingDeploymentCheck out unless the config names it
     #[must_use]
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
+        None
+    }
+
+    // RouterBudgetLimiting.async_filter_deployments, absent unless the router installed a budget runtime, with its place in litellm.callbacks
+    #[must_use]
+    fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
         None
     }
 

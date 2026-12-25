@@ -29,7 +29,7 @@ pub struct LegacyPlan {
 #[must_use]
 pub fn plan_legacy_callbacks(
     items: &[GuardrailItem],
-    started: &dyn LegacyCallbackStarter,
+    is_started: &dyn Fn(&str) -> bool,
 ) -> LegacyPlan {
     let mut callbacks: Vec<String> = Vec::new();
     let mut callback_args = CallbackArgs::new();
@@ -40,7 +40,7 @@ pub fn plan_legacy_callbacks(
             continue;
         }
         for callback in &item.callbacks {
-            if !started.is_started(callback) && !callbacks.contains(callback) {
+            if !is_started(callback) && !callbacks.contains(callback) {
                 callbacks.push(callback.clone());
             }
             // this rewrite sits outside the started test in LiteLLM, so it also runs for a started presidio
@@ -62,7 +62,9 @@ pub fn start_legacy_guardrails(
     settings: &Settings,
     starter: &mut dyn LegacyCallbackStarter,
 ) -> Result<(), StartupError> {
-    let plan = plan_legacy_callbacks(&settings.items, starter);
+    let plan = plan_legacy_callbacks(&settings.items, &|callback: &str| {
+        starter.is_started(callback)
+    });
     if plan.callbacks.is_empty() {
         return Ok(());
     }

@@ -1,0 +1,9 @@
+task: B10417
+deviations:
+  - what: With model_group_affinity_config and no affinity name in optional_pre_call_checks, the budget filter runs before both affinity checks. LiteLLM appends the affinity check after every listed one, so when prompt_caching is listed ahead of the appended budget its order is prompt caching, budget, then affinity.
+    why: The pipeline keeps the deployment affinity check ahead of prompt caching in every config, so the budget can sit before the affinity check, between the two, or after both. Before both keeps LiteLLM's budget-before-affinity order, the one that decides whether a pinned deployment over budget falls back or empties the pool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1225-L1230
+kept_bugs:
+  - what: When every deployment left has crossed a provider, deployment or tag budget, the call answers 500 with param null and the type a 500 maps to.
+    why: RouterBudgetLimiting raises a bare ValueError with no status_code, and the proxy's exception handler answers any error without one with 500. A crossed budget is a refusal a client would expect as a 4xx, but a setup that works today may branch on the 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3742-L3775
