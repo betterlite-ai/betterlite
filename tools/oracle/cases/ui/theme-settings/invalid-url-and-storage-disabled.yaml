@@ -1,0 +1,63 @@
+# With store_model_in_db off the theme page still loads, and its inputs show the environment URLs. The route checks the
+# three URLs first, so a typed server path or a non-http scheme answers 400 naming the field; a valid save and the Reset
+# button both answer the 500 that asks for STORE_MODEL_IN_DB. The page's reload after each refusal shows the same values,
+# so a refused save cannot pass for a stored one.
+name: ui-theme-settings-invalid-url-and-storage-disabled
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: false}
+env:
+  ORACLE_CASE_GROUP: ui-theme-settings-invalid-url-and-storage-disabled
+  UI_LOGO_PATH: https://env-brand.example.test/logo.png
+  UI_LOGO_PATH_DARK: https://env-brand.example.test/logo-dark.png
+  LITELLM_FAVICON_URL: https://env-brand.example.test/favicon.ico
+upstream: []
+database:
+  seed:
+    users: [{user_id: theme-admin}]
+    keys: [{token: sk-theme-admin, user_id: theme-admin, role: proxy_admin}]
+steps:
+  - request: &read {method: GET, path: /get/ui_theme_settings, headers: &admin {authorization: Bearer sk-theme-admin, content-type: application/json}, body: null}
+    compare: &unchanged
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: &env_logo "https://env-brand.example.test/logo.png", rust: *env_logo, why: nothing is stored so UI_LOGO_PATH is shown, link: &fallback "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L149-L167"}
+        - {pointer: /values/logo_url_dark, reference: &env_dark "https://env-brand.example.test/logo-dark.png", rust: *env_dark, why: nothing is stored so UI_LOGO_PATH_DARK is shown, link: *fallback}
+        - {pointer: /values/favicon_url, reference: &env_favicon "https://env-brand.example.test/favicon.ico", rust: *env_favicon, why: nothing is stored so LITELLM_FAVICON_URL is shown, link: *fallback}
+  # the light logo input is replaced with a server path; the other two go out as shown
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: /srv/brand/logo.png, logo_url_dark: "https://env-brand.example.test/logo-dark.png", favicon_url: "https://env-brand.example.test/favicon.ico"}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: *read
+    compare: *unchanged
+  # an ftp favicon fails the same check before storage is looked at
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: "https://env-brand.example.test/logo.png", logo_url_dark: "https://env-brand.example.test/logo-dark.png", favicon_url: "ftp://brand.example.test/favicon.ico"}
+    compare: *same
+  # three valid URLs pass the check and then meet the disabled storage
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: "https://brand.example.test/logo.png", logo_url_dark: "https://brand.example.test/logo-dark.png", favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: *same
+  # the 500 came before any environment write, so the environment URLs are still shown
+  - request: *read
+    compare: *unchanged
+  # Reset clears the inputs on the page first, but its PATCH meets the same 500
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: null, logo_url_dark: null, favicon_url: null}
+    compare: *same
+  - request: *read
+    compare: *unchanged
