@@ -241,7 +241,7 @@ pub(crate) async fn run_async_call(
         call,
         executor,
     });
-    let run = calls.completion.fallback_run(request);
+    let run = calls.completion.fallback_run(request, None);
     let chains = calls.completion.parts.fallbacks.as_ref();
     let answered = FallbackRuns::run(chains, Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))

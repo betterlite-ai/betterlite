@@ -658,3 +658,54 @@ async fn logging_payloads_logging_payload_tests_behavior(#[case] behavior: Build
         }
     }
 }
+
+const CLASSIFIER_METADATA: &str = r#"{"internal_call_origin": "autorouter_classifier"}"#;
+const PARENT_REQUEST: &str = r#"{"model": "smart", "user": "u-1"}"#;
+
+#[rstest]
+#[case::classifier_call_logs_input_and_parent("acompletion", CLASSIFIER_METADATA, false, true)]
+#[case::responses_classifier_call_logs_them("aresponses", CLASSIFIER_METADATA, false, true)]
+#[case::ordinary_call_logs_neither("acompletion", "{}", false, false)]
+#[case::embedding_is_never_a_classifier_call("aembedding", CLASSIFIER_METADATA, false, false)]
+#[case::redacted_classifier_call_logs_neither("acompletion", CLASSIFIER_METADATA, true, false)]
+fn classifier_calls_log_their_input_and_masked_parent_request(
+    #[case] call_type: &str,
+    #[case] metadata: &str,
+    #[case] turn_off_message_logging: bool,
+    #[case] audited: bool,
+) {
+    let mut configuration = init(None);
+    configuration.call_type = call_type.to_owned();
+    set_params(
+        &mut configuration,
+        "metadata",
+        serde_json::from_str(metadata).unwrap(),
+    );
+    let masked: IndexMap<String, Json> = serde_json::from_str(PARENT_REQUEST).unwrap();
+    let parent = IndexMap::from([(
+        "originating_request_masked".to_owned(),
+        Json::Object(masked.clone()),
+    )]);
+    set_params(
+        &mut configuration,
+        "proxy_server_request",
+        Json::Object(parent),
+    );
+    let mut state = state_from(configuration);
+    let input = IndexMap::from([("model".to_owned(), Json::Text("gpt-4o-mini".to_owned()))]);
+    state.classifier_input = Some(Box::new(input.clone()));
+    let privacy = Settings {
+        turn_off_message_logging,
+        redact_user_api_key_info: false,
+    };
+    let payload =
+        StandardPayloadBuilder::build(&builder(privacy), &state, &chat_response(), start(), end())
+            .expect("the payload builds");
+    let expected = if audited {
+        (Some(input), Some(masked))
+    } else {
+        (None, None)
+    };
+    let logged = (payload.classifier_input, payload.originating_request_masked);
+    assert_eq!(logged, expected);
+}

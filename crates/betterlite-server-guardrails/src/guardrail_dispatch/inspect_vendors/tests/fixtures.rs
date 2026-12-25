@@ -5,7 +5,7 @@ mod straiker;
 
 pub(super) use self::cisco::serve as serve_cisco;
 pub(super) use self::panw::serve as serve_panw;
-pub(super) use self::purview::serve as serve_purview;
+pub(in crate::guardrail_dispatch) use self::purview::serve as serve_purview;
 pub(super) use self::straiker::serve as serve_straiker;
 
 use std::io;
@@ -30,14 +30,14 @@ impl Seen {
     }
 }
 
-pub(super) struct Fixture {
-    pub(super) base: String,
+pub(in crate::guardrail_dispatch) struct Fixture {
+    pub(in crate::guardrail_dispatch) base: String,
     pub(super) seen: Arc<Mutex<Vec<Seen>>>,
     pub(super) _server: JoinSet<io::Result<()>>,
 }
 
 impl Fixture {
-    pub(super) fn requests(&self) -> usize {
+    pub(in crate::guardrail_dispatch) fn requests(&self) -> usize {
         self.seen.lock().unwrap().len()
     }
 

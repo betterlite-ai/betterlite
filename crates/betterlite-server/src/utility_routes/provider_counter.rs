@@ -70,7 +70,11 @@ pub(super) fn provider_token_counter(
 ) -> ProviderChoice {
     let params = &deployment.litellm_params;
     let full = params.model.as_deref().unwrap_or_default();
-    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load());
+    let metadata = MetadataState::build(
+        &state.config,
+        &state.executor.model_cost.load(),
+        state.shared.router.get().as_deref(),
+    );
     let custom = state
         .config
         .sections

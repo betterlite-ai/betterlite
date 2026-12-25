@@ -17,6 +17,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
+use betterlite_logging::callback_logger::CallbackLogger;
 use futures_util::future::BoxFuture;
 
 use super::stream::VendorStream;
@@ -107,6 +108,16 @@ pub trait VendorHook: Send + Sync {
         _call_type: &'call str,
     ) -> HookFuture<'call, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    // a class that defines its own async_logging_hook; every other apply_guardrail class runs CustomGuardrail's logging_only scan
+    fn own_logging_hook(&self) -> bool {
+        false
+    }
+
+    // the CustomLogger the guardrail also is, whose success, failure and MCP tool events the held logger forwards
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        None
     }
 }
 
