@@ -13,10 +13,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::management_admins::adapters::{LookupUserReads, PostgresTeamReads};
-use betterlite_server_base::management_admins::ports::TeamReads;
+use betterlite_server_base::management_admins::privileges::user_has_admin_privileges;
 use betterlite_server_base::management_admins::scope::AdminCaller;
 use betterlite_server_base::management_rbac::guard::AdminPrivileges;
-use betterlite_server_base::management_rbac::store::StorePrivileges;
 use betterlite_server_mcp::agent_endpoints::agent_writes::pg::PgAgentWriteStore;
 use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads;
 use betterlite_server_mcp::agent_persistence::AgentStore;
@@ -86,12 +85,9 @@ impl AdminPrivileges for ServerPrivileges {
             // the user lookup is missing only when its redactor failed to build, so only a proxy admin passes
             return Ok(caller.proxy_admin);
         };
-        let reads = StorePrivileges {
-            users,
-            teams: self.teams.as_ref().map(|teams| -> &dyn TeamReads { teams }),
-            cache: Arc::clone(&self.cache),
-        };
-        reads.has_admin_privileges(caller).await
+        let cache = Some(Arc::clone(&self.cache));
+        let granted = user_has_admin_privileges(caller, users, self.teams.as_ref(), cache).await;
+        Ok(granted)
     }
 }
 
